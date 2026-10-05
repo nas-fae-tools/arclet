@@ -1,0 +1,6 @@
+out_*/
+release/
+*.exe
+_build_out.txt
+_gobuild_out.txt
+__pycache__/
