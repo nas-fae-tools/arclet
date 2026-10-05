@@ -57,7 +57,8 @@ Windows 10/11 x64 用户只需一个 EXE，无需安装 Python、tkinter 或 Web
 
 ## 开发与构建
 
-需要 Go **1.25+**、Windows x64、`goversioninfo` 和 Python 3（只用标准库编排构建；EXE 运行不依赖 Python）。
+需要 Go **1.27.1+**、Windows x64、`goversioninfo` 和 Python 3（只用标准库编排构建；EXE 运行不依赖 Python）。
+项目工具链版本以根目录 `go.mod` 为准；开启默认 `GOTOOLCHAIN=auto` 的 Go 启动器会按需获取对应工具链。
 
 ```powershell
 go mod download
@@ -97,3 +98,4 @@ build_release.py     唯一维护的构建入口
 统一使用根目录的 Go 模块和构建入口。原 Python 监控器及两个工具的独立构建入口已退出维护，旧源码由 Git 历史保留。
 旧版 tag 及 Release 不变；后续正式发布统一使用 `vX.Y.Z` 与合并 EXE，正式发布需另行授权。
 开发与验收说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。实际鼠标拖入及真实诊断包分析已由使用者实机确认通过；实际跨显示器 DPI 切换仍待验证。
+共同维护流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。针对 `main` 的 PR 和 `main` 推送会运行 Windows 自动测试、静态检查、构建及版本校验。

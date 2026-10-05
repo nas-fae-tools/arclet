@@ -7,6 +7,11 @@ __pycache__/
 *.syso
 versioninfo.generated.json
 
+# 开发环境与验证数据
+/envs/
+/dev-data/
+/DEVELOPMENT.local.md
+
 # 旧入口退出维护后保留的本地构建产物
 /log-analyzer/
 /tgz-monitor/

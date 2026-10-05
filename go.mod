@@ -1,6 +1,6 @@
 module github.com/ugreen-nas-wqt/ugreen-nas-diag-tools
 
-go 1.25.0
+go 1.27.1
 
 require (
 	github.com/klauspost/compress v1.20.0
