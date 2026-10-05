@@ -1,0 +1,9 @@
+*.exe
+out_*/
+out_test*
+out_dbg/
+release/
+build_v*/
+_build_out.txt
+_gobuild_out.txt
+resource_windows_amd64.syso
