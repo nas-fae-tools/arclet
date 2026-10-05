@@ -4,3 +4,9 @@ release/
 _build_out.txt
 _gobuild_out.txt
 __pycache__/
+*.syso
+versioninfo.generated.json
+
+# 旧入口退出维护后保留的本地构建产物
+/log-analyzer/
+/tgz-monitor/

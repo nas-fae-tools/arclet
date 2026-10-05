@@ -1,0 +1,3136 @@
+// ugreen-Log-Analyzer —— 绿联 NAS 日志分析器（重建增强版）
+//
+// 功能：
+//   - 解包 .tgz / .tgz.temp / .tar.gz 诊断包，或直接分析目录
+//   - 按内嵌规则库（可被外部 rules.json 覆盖）扫描日志关键词
+//   - 生成自包含单文件 HTML 报告（内联 CSS/JS，无外部依赖）
+//   - 支持 -o 指定输出目录、-clean-gz 清理解压出的 .gz 明文副本
+//
+// 规则库提取自原版 log_analyzer1.exe（123 条规则，20 个文件分组），完整保留。
+package analyzer
+
+import (
+	"archive/tar"
+	"bufio"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"github.com/klauspost/compress/gzip"
+	"html"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
+)
+
+//go:embed rules.json
+var embeddedRules embed.FS
+
+// ---------------------------------------------------------------- 规则结构
+
+type Keyword struct {
+	Term             string `json:"term"`
+	Result           string `json:"result"`
+	Regex            bool   `json:"regex"`
+	ContextLines     int    `json:"context_lines"`
+	ContextDirection string `json:"context_direction"` // down / up
+	SearchDirection  string `json:"search_direction"`
+	Major            bool   `json:"major,omitempty"`  // v2.3.27：重大故障（IO错误/超时/掉盘/根分区异常/内核崩溃级），命中时标题标红
+	Advice           string `json:"advice,omitempty"` // v2.3.80：排查建议（标题只放关键信息，详细排查方式小字展示）
+}
+
+type FileGroup struct {
+	Name     string    `json:"name"`
+	Category string    `json:"category"`
+	Keywords []Keyword `json:"keywords"`
+}
+
+type Config struct {
+	Files          []FileGroup `json:"files"`
+	IgnorePatterns []string    `json:"ignore_patterns,omitempty"` // 命中即整行忽略（噪声日志）
+}
+
+// ---------------------------------------------------------------- 扫描结果
+
+type Match struct {
+	File    string
+	LineNo  int
+	Line    string
+	Context []string
+	Time    string // v2.3.81：命中行无时间戳时从同文件上文回溯的时间（dmidecode/sysinfo 等纯文本块）
+}
+
+// MatchGroup 同一规则下"归一化内容 + 日期 + 盘位标识"相同的命中聚合为一组：
+// 展示首次与最后一次原文（同一代码块）和出现次数，避免重复日志刷屏
+type MatchGroup struct {
+	Norm  string // 归一化后的文本（去掉时间戳/数字等易变部分）
+	Date  string // 出现日期（用于区分不同日期）
+	Dev   string // v2.3.29：盘位/设备标识（ata1/ata2/sdd/nvme0n1/md0…），不同盘位不合并
+	Count int
+	First Match // 首次出现（含上下文）
+	Last  Match // 最后一次出现（v2.3.0，无上下文）
+}
+
+type RuleResult struct {
+	Term     string
+	Result   string
+	Total    int
+	Groups   map[string]*MatchGroup
+	Exceeded bool
+	Major    bool   // v2.3.27：重大故障规则，命中时折叠条标题标红
+	Advice   string // v2.3.80：排查建议（summary 小字展示）
+}
+
+type CategoryResult struct {
+	Category string
+	Rules    []*RuleResult
+	Total    int
+}
+
+// catHasMajor v2.3.27：分类下是否有重大故障规则命中（IO错误/超时/掉盘/根分区异常/内核崩溃等）
+func catHasMajor(c *CategoryResult) bool {
+	for _, r := range c.Rules {
+		if r.Major && r.Total > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- 噪声忽略
+
+// ---------------------------------------------------------------- 归一化
+
+var (
+	reISO    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2})?`)
+	reSysTs  = regexp.MustCompile(`[A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2}`)
+	reKernel = regexp.MustCompile(`\[ *\d+\.\d+\]`)
+	rePid    = regexp.MustCompile(`\[\d+\]`)
+	reHex    = regexp.MustCompile(`0[xX][0-9a-fA-F]+`)
+	reNum    = regexp.MustCompile(`\d+`)
+	reDate   = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
+)
+
+// sysMonthNum 传统 syslog 英文月份缩写 → 月份数字（v2.3.34）
+var sysMonthNum = map[string]int{
+	"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+	"Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}
+
+// reSysDate 传统 syslog 时间戳 "Sep  6 03:40:57"（月份缩写 + 空格补位日，无年份）
+var reSysDate = regexp.MustCompile(`\b([A-Z][a-z]{2}) +(\d{1,2}) \d{2}:\d{2}:\d{2}`)
+
+// extractDate 提取日志行日期（YYYY-MM-DD），用于分组 key 与展示。
+// 支持 ISO（2026-09-06T...）与传统 syslog（Sep  6 03:40:57，无年份）两种格式；
+// syslog 无年份：journal-5days 类文件为近几天日志，按当前年推断，若推断出的日期在未来
+// （如 1 月生成报告、日志是去年 12 月的）则回退一年。
+func extractDate(line string) string {
+	if m := reDate.FindString(line); m != "" {
+		return m
+	}
+	if m := reSysDate.FindStringSubmatch(line); m != nil {
+		if mo, ok := sysMonthNum[m[1]]; ok {
+			if day, err := strconv.Atoi(m[2]); err == nil && day >= 1 && day <= 31 {
+				y := time.Now().Year()
+				if d := time.Date(y, time.Month(mo), day, 0, 0, 0, 0, time.Local); d.After(time.Now().AddDate(0, 0, 1)) {
+					y-- // 跨年：日期比今天还晚，说明是上一年的同月日
+				}
+				return fmt.Sprintf("%04d-%02d-%02d", y, mo, day)
+			}
+		}
+	}
+	return "未知日期"
+}
+
+// lookupUpstreamTS v2.3.81：命中行自身无时间戳时，从同文件上文回溯最近一条带时间戳的行
+// （dmidecode / sysinfo 等纯文本块写入 syslog 不带 rsyslog 前缀，时间只能从上文查——
+// 用户需求：内存信息要显示出现时间）。向上最多扫 2000 行，找不到返回空串。
+// 仅用于展示，不参与分组 key（聚合行为与旧版完全一致）。
+func lookupUpstreamTS(lines []string, i int) string {
+	if lines == nil || i <= 0 {
+		return ""
+	}
+	lo := i - 2000
+	if lo < 0 {
+		lo = 0
+	}
+	for j := i - 1; j >= lo; j-- {
+		if extractDate(lines[j]) != "未知日期" {
+			return hitTimeKey(lines[j])
+		}
+		// v2.3.81：appLog 常见的斜杠时间戳（ctl_serv: 2026/10/05 10:00:12）——
+		// extractDate 不认这种格式，单独识别（仅展示用，不影响分组）
+		if m := reSlashTs.FindString(lines[j]); m != "" {
+			return m
+		}
+		// v2.3.81：短斜杠时间戳（迅雷 etm.xlog: 10/04 22:21:38.93，无年份）——
+		// 按当前年推断，推断结果在未来则回退一年（与 extractDate 的 syslog 无年份逻辑一致）
+		if m := reMDTs.FindStringSubmatch(lines[j]); len(m) > 0 {
+			mo, _ := strconv.Atoi(m[1])
+			day, _ := strconv.Atoi(m[2])
+			y := time.Now().Year()
+			if d := time.Date(y, time.Month(mo), day, 0, 0, 0, 0, time.Local); d.After(time.Now().AddDate(0, 0, 1)) {
+				y--
+			}
+			return fmt.Sprintf("%04d-%02d-%02d %s", y, mo, day, strings.TrimSpace(m[3]))
+		}
+	}
+	return ""
+}
+
+// reSlashTs appLog 斜杠时间戳（2026/10/05 10:00:12）
+var reSlashTs = regexp.MustCompile(`20\d\d/\d\d/\d\d \d\d:\d\d:\d\d`)
+
+// reMDTs 短斜杠时间戳（迅雷 etm.xlog: 10/04 22:21:38.93，无年份）：月 日 时间 三段
+var reMDTs = regexp.MustCompile(`^(\d\d)/(\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)`)
+
+// strSliceEqual 逐行对比两个上下文切片（v2.3.82：判定两次命中的信息块是否完全一致）
+func strSliceEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// stripTsLines 过滤掉带时间戳前缀的日志行（rsyslog/appLog 行）。
+// v2.3.82：dmidecode/sysinfo 等信息块是纯文本行，context_lines 窗口尾部常扫进块后面
+// 的带时间戳日志行（每次开机时间必然不同）——直接对比会永远判"不一致"。
+// 只比无时间戳的纯信息行，才是"信息是否完全一致"的正确判据。
+func stripTsLines(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if reISO.MatchString(l) || reSysTs.MatchString(l) || reSlashTs.MatchString(l) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// hitTimeKey 提取日志行内时间戳作为排序键（ISO 优先，回退 syslog 格式；无则空串）。
+// 用于跨文件合并 MatchGroup 时比较首次/最后一次的先后
+func hitTimeKey(line string) string {
+	if m := reISO.FindString(line); m != "" {
+		return m
+	}
+	if m := reSysTs.FindString(line); m != "" {
+		return m
+	}
+	return ""
+}
+
+// normalizeLine 把时间戳、进程号、十六进制值、数字等易变部分替换为占位符，
+// 相同"模式"的重复日志即归为一组
+func normalizeLine(line string) string {
+	s := reISO.ReplaceAllString(line, "<TS>")
+	s = reSysTs.ReplaceAllString(s, "<TS>")
+	s = reKernel.ReplaceAllString(s, "[<T>]")
+	s = reHex.ReplaceAllString(s, "0x#")
+	s = rePid.ReplaceAllString(s, "[#]")
+	s = reNum.ReplaceAllString(s, "#")
+	return strings.TrimSpace(s)
+}
+
+// v2.3.29：盘位/设备标识提取——归一化会把数字替换成 #，导致 ata1/ata2、sda/sdb
+// 这类"同模式不同盘位"的命中被合并成一组，部分盘位的上下文被吞掉。
+// 从原始行提取盘位标识拼进分组 key：不同盘位各自成组（上下文/首现末次独立），
+// 同一盘位的重复日志仍照常归并。无盘位标识的行返回空串（行为与旧版一致）。
+// v2.3.59：补裸控制器名 nvme<N>（如 "nvme nvme2: I/O tag ... timeout"——M.2 盘
+// 报错只带控制器号不带 nvmeXnY 分区名，此前提取不到设备、全部归并成无标注组）；
+// nvme\d+n\d+ 仍在前面优先匹配，设备名 nvme2n1 不会被拆成 nvme2
+// v2.3.69：加 dm-\d+（LVM 设备）——BTRFS 报错只给 "device dm-0"，不提取就分不了组、
+// 也没机会翻译成卷组。注意排在 sd[a-z]+ 之前无所谓（\b 边界已隔开），但要避免
+// 误吃 "dmsda" 之类：\bdm-\d+\b 只认带连字符的数字形式。
+var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|sd[a-z]+|eth\d+|nvme\d+)\b`)
+
+// rePartSuffix 分区后缀：nvme0n1p2 / mmcblk0p1 → 归到盘级（nvme0n1 / mmcblk0），同盘各分区不拆组
+var rePartSuffix = regexp.MustCompile(`(?i)^(nvme\d+n\d+|mmcblk\d+)p\d+$`)
+
+// reScsiHostAddr SCSI host 地址：sd 3:0:0:0（host 号才是真正的盘位线索，sdd 只是块设备名）
+var reScsiHostAddr = regexp.MustCompile(`\bsd\s+(\d+):\d+:\d+:\d+`)
+
+// reSdhSynthetic 合成 token `sdh<host>`：devKeys 在只有 host 地址无块设备名时生成（sdh5=host5）。
+// 必须要求 sdh 后带数字，否则会误命中真实设备名 sdh（v2.3.64 修复外接盘误标 ATA1）。
+var reSdhSynthetic = regexp.MustCompile(`^sdh(\d+)$`)
+
+func devKeys(line string) string {
+	var toks []string
+	seen := map[string]bool{}
+	hasBlockSD := false
+	add := func(tk string) {
+		if !seen[tk] {
+			seen[tk] = true
+			toks = append(toks, tk)
+		}
+	}
+	for _, m := range reDevTok.FindAllString(line, -1) {
+		m = strings.ToLower(m)
+		if mm := rePartSuffix.FindStringSubmatch(m); mm != nil {
+			m = mm[1]
+		}
+		if len(m) > 2 && m[:2] == "sd" && m[2] >= 'a' && m[2] <= 'z' {
+			hasBlockSD = true
+		}
+		add(m)
+	}
+	// 行里有 sd H:C:T:L 但没有块设备名（[sdx]）时，用 sdh<host> 兜底，保证不与其他行混组
+	if !hasBlockSD {
+		if m := reScsiHostAddr.FindStringSubmatch(line); m != nil {
+			add("sdh" + m[1])
+		}
+	}
+	if len(toks) == 0 {
+		return ""
+	}
+	sort.Strings(toks)
+	return strings.Join(toks, "+")
+}
+
+// devGroupLabel v2.3.30：把分组里的设备标识翻译成盘位显示。
+// v2.3.58（用户提报 DXP6800 Ultra）：x86 优先走 sysinfo slot 权威映射（见 devMap）——
+// 该机型内核 ata 口编号与物理盘位不一致（错误行 ata6 的 sdf 实际是盘位4），推算不再可靠；
+// 映射证据不足时回退原启发式。
+// 用户定规则（2026-09-09）：sdd 是块设备名不是盘位，盘位按 scsi host 号映射——
+//
+//	x86：sd H:0:0:0 → ATA(H+1)，如 host3 → ATA4；
+//	arm（aarch64）：盘位顺序反转，偶数 H→H+2、奇数 H→H（0→ATA2, 1→ATA1, 2→ATA4, 3→ATA3）；
+//	host 号 ≥ 内部盘位数 → 外接 USB 存储（四盘位 host4、两盘位 host2 均属此类）。
+//
+// ata<N> token 是内核 ATA 口号：x86 直接显示；ARM 编号反转（v2.3.32，ata2→盘位1）；nvme/md 等显示为"设备 xxx"。
+// host 号取不到或盘位数未知时，保守显示块设备名。
+func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
+	d := strings.ToLower(dev)
+	switch {
+	case d == "":
+		return ""
+	}
+	// v2.3.58：sysinfo slot 权威映射（sdf→ata4）。ARM 的 sysinfo slot 语义未验证
+	//（DH2300 实测 slot 跟内核 ata 口走），维持反转启发式不启用
+	if dm != nil && arch != "arm" {
+		if lbl, ok := dm.authoritativeLabel(d, firstLine, lastLine); ok {
+			return lbl
+		}
+	}
+	// v2.3.83（用户提报 DH4300PLUS，ARM）：盘位徽章不带 SN——x86 走 authoritativeLabel
+	// （ugvolume 时间线/sysinfo 快照均附带 SN），ARM 因上面不启用权威映射、启发式标签
+	// 从不带 SN，用户无法对照报错的是哪块物理盘。此处只补 SN（报错时刻 ugvolume 时间线
+	// 优先，回退 sysinfo 快照），盘位编号仍按 ARM 反转启发式，不受 sysinfo slot 语义影响。
+	snOf := func(dev string) string {
+		if dm == nil {
+			return ""
+		}
+		if _, sn, ok := dm.ugSlotAt(dev, lineTsNano(firstLine)); ok && sn != "" {
+			return sn
+		}
+		return dm.serialByDev[dev]
+	}
+	// v2.3.69：LVM 设备（BTRFS 报错里的 dm-N）→ 翻译成卷组名
+	// 放在权威映射之后、启发式之前：卷组标注只依赖日志证据（dm-N→poolN），
+	// 不涉及 ARM 反转那套盘位推算，所以 ARM 同样适用。
+	if dm != nil {
+		for _, tk := range strings.Split(d, "+") {
+			if lbl := dm.poolLabel(tk); lbl != "" {
+				return lbl
+			}
+		}
+	}
+	switch {
+	case strings.HasPrefix(d, "ata"):
+		n, err := strconv.Atoi(strings.TrimPrefix(d, "ata"))
+		if err != nil {
+			return "盘位 " + strings.ToUpper(d)
+		}
+		// v2.3.32（用户定规则）：ARM 的 ata 口编号也是反的——ata1→盘位2、ata2→盘位1、
+		// ata3→盘位4、ata4→盘位3（1 基成对互换：奇数 N→N+1，偶数 N→N-1），与 sd host 映射同源（host0=ata1）
+		if arch == "arm" {
+			if n%2 == 1 {
+				n++
+			} else {
+				n--
+			}
+		}
+		return fmt.Sprintf("盘位 ATA%d", n)
+	case strings.HasPrefix(d, "sd"):
+		host := -1
+		// v2.3.64（用户提报 DX4600 外接盘误标 ATA1）：devKeys 在"只有 host 地址、
+		// 无块设备名"时会造合成 token `sdh<host>`（如 sdh5=host5，见 devKeys HostOnly）。
+		// 但真实设备名 sdh 恰好也以 "sdh" 开头且不带数字，旧代码
+		// `strings.HasPrefix(d,"sdh")` 判据太宽 → 裸 "sdh" 走了合成 token 分支，
+		// TrimPrefix 后得到空串、Atoi("")=0（error 被丢弃）→ host=0 → 推算成 ATA1，
+		// 把一块 USB 外接盘误标成内置盘位1，且 name 被置空连设备名都不显示。
+		// 现在要求必须带数字才算合成 token，裸 sdh 走下面的原文取 host 路径。
+		synthHost := -1
+		if m := reSdhSynthetic.FindStringSubmatch(d); m != nil {
+			synthHost, _ = strconv.Atoi(m[1])
+		}
+		if synthHost >= 0 {
+			host = synthHost
+		} else {
+			for _, ln := range []string{firstLine, lastLine} {
+				if m := reScsiHostAddr.FindStringSubmatch(ln); m != nil {
+					host, _ = strconv.Atoi(m[1])
+					break
+				}
+			}
+		}
+		// 合成 token（sdh5）不是真实设备名，不显示；真实设备名照常显示（v2.3.64 修复 sdh）
+		name := ""
+		if synthHost < 0 {
+			name = d
+		}
+		if host >= 0 && bayCount > 0 {
+			if host >= bayCount {
+				if name != "" {
+					return "外接 USB 存储（" + name + "）"
+				}
+				return "外接 USB 存储"
+			}
+			ata := host + 1    // x86：host H → ATA(H+1)
+			if arch == "arm" { // arm：盘位顺序反转，奇数 H→H，偶数 H→H+2（1→1, 0→2, 3→3, 2→4）
+				if host%2 == 1 {
+					ata = host
+				} else {
+					ata = host + 2
+				}
+			}
+			if name != "" {
+				if sn := snOf(name); sn != "" {
+					return fmt.Sprintf("盘位 ATA%d（%s，SN %s）", ata, name, sn)
+				}
+				return fmt.Sprintf("盘位 ATA%d（%s）", ata, name)
+			}
+			return fmt.Sprintf("盘位 ATA%d", ata)
+		}
+		if name != "" {
+			return "块设备 " + name
+		}
+		return ""
+	case strings.HasPrefix(d, "eth"): // v2.3.35：网口标识（eth0/eth1…）
+		return "网口 " + d
+	default:
+		// v2.3.83：设备名标签（nvme0n1 等）同样附带 SN（有证据时）
+		if sn := snOf(d); sn != "" {
+			return "设备 " + d + "（SN " + sn + "）"
+		}
+		return "设备 " + d
+	}
+}
+
+// ---------------------------------------------------------------- 设备→盘位权威映射（v2.3.58）
+
+// devMap 盘位标注的两级证据。
+// 背景（用户提报 DXP6800 Ultra，SN X68004J667008048）：该机型内核 SATA 端口编号与
+// 物理盘位不一致——错误行 "sd 5:0:0:0: [sdf]"（host5 → 内核 ata6）里的 sdf 在
+// sysinfo.json 里是 slot ata4（盘位4），且 scsi host 与盘位也不是逐一加一
+// （实测 sdb=host3、sdd=host2，双 ahci 控制器 0000:00:17.0 两口 + 0000:58:00.0 四口）。
+// 因此盘位标注不再按 "host+1 → ata 口 → 盘位" 推算，改为两级证据：
+//  1. sysinfo.json 的 slot 字段（UGOS 应用层的物理盘位标注，与报告 SMART 表「盘位」列
+//     同源，用户确认该顺序正确）——权威；
+//  2. 内核日志 "sd H:C:T:L: [sdX]" 同句直接证据建立 host → 设备 映射（多数票），
+//     供行内只有 ata 口号（无 [sdX]）的命中按 ata 口 → host(=N-1) → sd → slot 补全。
+//
+// 仅 x86 启用权威映射：ARM 的 sysinfo slot 语义未验证，维持 v2.3.32 反转启发式。
+//
+// v2.3.59（用户提报 DXP8800PRO，SN EF756JJ352508E35）：M.2 NVMe 的控制器编号
+// （nvme0/1/2）由内核按每次开机探测顺序动态分配——该机 20 次开机编号几乎每次重排
+// （nvme1 在不同开机分别落到 01:00.0 / 56:00.0 / 57:00.0），而物理 M.2 槽位的 PCI
+// 地址固定。因此 NVMe 命中不能用设备名直查 sysinfo slot（快照名跨开机即失效），
+// 改为三级锚定：报错行时刻的 nvmeX ↔ PCI（"nvme nvmeX: pci function" 行逐开机记录）
+// → PCI（物理槽位稳定标识）→ sysinfo 快照链（快照开机的设备名 ↔ PCI）换算 UGOS 槽位。
+type devMap struct {
+	slotByDev map[string]string // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
+	sdByHost  map[int]string    // scsi host 号 → 块设备名（内核日志多数票）
+
+	// v2.3.59：NVMe PCI 锚定
+	nvmePci   map[int][]nvmePciEvent // 控制器号 → 该编号各次开机的 PCI 对应（时间升序）
+	slotByPci map[string]string      // PCI 地址 → UGOS 槽位（经 sysinfo 快照开机换算）
+
+	// v2.3.62：UGOS 槽位时间线（storage_serv_ugvolume 日志的 slot[ataN] disk[...]sdX 记录）。
+	// 背景（用户提报 DXP6800 Ultra 连续换盘排查，SN X68004J667008048）：坏盘拔出/换位后
+	// sysinfo 快照整体重排（sdf 消失、sda 从 ata5 挪到 ata6），快照只能代表"当前"，
+	// 之前的报错按快照标注必然错位。ugvolume 日志按时间记录了每次扫描的 设备↔槽位↔序列号，
+	// 报错行按自身时刻取"该时刻之前最近一条"，即报错当时的权威盘位（掉线盘也有历史记录）
+	ugSlot map[string][]ugSlotEvent // 设备名（小写）→ 槽位记录（时间升序）
+
+	// v2.3.63：序列号来源（报错标注附 SN，物理盘的唯一标识）
+	serialByDev map[string]string // sysinfo 快照：设备名 → 序列号
+	snByPci     map[string]string // sysinfo 快照链：PCI 地址 → 序列号
+
+	// v2.3.69：BTRFS/LVM 卷组标注（BTRFS 报错只给 device dm-N，用户无法判断是哪个池）
+	// 证据来源（均为内核开机时打印，dm-N 编号跨开机稳定）：
+	//   ① "BTRFS: device label pool1 devid 1 transid 640586 /dev/dm-0 scanned by (udev-worker)"
+	//      → dm-0 = pool1（最直接，一条顶一条；仅 btrfs 卷打印）
+	//   ② "/dev/mapper/ug_10833C_1758787940_pool1-volume1"（含 vg_poolN 与 LV 名）
+	//   ③ v2.3.71：EXT4 卷没有①的证据（device label 是 BTRFS 专属），改用挂载行的 UUID 桥：
+	//      "EXT4-fs (dm-0): mounted filesystem 6744d187-... r/w" → dm-0 的 fsuuid
+	//      → storage_db volume.extra.fsuuid 同值 → volume → pool → 挂载点
+	dmToPool   map[string]string   // dm-N → pool 名（pool1/pool2/pool3…）
+	poolInfo   map[string]poolInfo // pool 名 → 挂载点/vg 名/文件系统
+	dmEvidence bool                // 是否采到任何 dm 证据（无则不启用该维度标注）
+}
+
+// poolInfo 一个卷组的展示信息（来自 storage_db 的 pool / volume 表）
+type poolInfo struct {
+	Pool     string // pool1
+	VGName   string // ug_10833C_1758787940_pool1
+	MntPoint string // /volume1
+	FS       string // btrfs / ext4
+	LVName   string // volume1
+}
+
+// ugSlotEvent 一条 UGOS 槽位映射记录（slot[ataN] disk[HDD]sdX sn[...]）
+type ugSlotEvent struct {
+	ts   int64  // 行时间戳（UnixNano）；无时间戳的行记 0（排序最前，仅兜底）
+	slot string // UGOS 槽位（ataN / nvmeN，与 label "Hard Drive N" 一一对应）
+	sn   string // 序列号（该时刻此设备名对应的物理盘——换盘后同一设备名的 SN 随之变化）
+}
+
+// nvmePciEvent 一次开机内 "nvme nvmeX: pci function A" 的记录
+type nvmePciEvent struct {
+	ts  int64  // 行时间戳（UnixNano）；无时间戳的行记 0（排序最前，仅兜底）
+	pci string // PCI 地址（如 0000:56:00.0）
+}
+
+// buildDevMap 汇集 sysinfo 槽位表、内核日志 host↔设备/NVMe PCI 证据与 UGOS 槽位时间线。
+// v2.3.62：ugvolume 时间线不依赖 sysinfo，证据扫描不再因无 sysinfo 跳过
+func buildDevMap(root string, disks []DiskRow, runs ...*session) *devMap {
+	task := taskSession(runs)
+
+	dm := &devMap{slotByDev: map[string]string{}, serialByDev: map[string]string{}}
+	for _, d := range disks {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		name := strings.ToLower(strings.TrimPrefix(d.DevName, "/dev/"))
+		if name == "" || name == "-" {
+			name = strings.ToLower(d.Name)
+		}
+		slot := strings.TrimSpace(d.Slot)
+		if name == "" || slot == "" {
+			continue
+		}
+		dm.slotByDev[name] = slot
+		if sn := strings.TrimSpace(d.Serial); sn != "" && sn != "-" {
+			dm.serialByDev[name] = sn
+		}
+	}
+	dm.sdByHost, dm.nvmePci, dm.ugSlot = scanDevEvidence(root, task)
+	dm.scanPoolMapping(root, task)
+	// sysinfo 快照链：快照（最后一次开机）里 设备名 nvmeXnY → 控制器号 X → 当时 PCI
+	// → UGOS slot / 序列号。此后任何开机里同一 PCI 都能换算回这个槽位
+	dm.slotByPci = map[string]string{}
+	dm.snByPci = map[string]string{}
+	for _, d := range disks {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		name := strings.ToLower(strings.TrimPrefix(d.DevName, "/dev/"))
+		if name == "" || name == "-" {
+			name = strings.ToLower(d.Name)
+		}
+		if m := reNvmeUnit.FindStringSubmatch(name); m != nil {
+			unit, err := strconv.Atoi(m[1])
+			if err != nil {
+				continue
+			}
+			if evs := dm.nvmePci[unit]; len(evs) > 0 {
+				pci := evs[len(evs)-1].pci
+				if s := strings.TrimSpace(d.Slot); s != "" {
+					dm.slotByPci[pci] = s
+				}
+				if sn := strings.TrimSpace(d.Serial); sn != "" && sn != "-" {
+					dm.snByPci[pci] = sn
+				}
+			}
+		}
+	}
+	return dm
+}
+
+// reSdHctl 同一行内同时给出 scsi host 与块设备名的日志行："sd 5:0:0:0: [sdf]"
+var reSdHctl = regexp.MustCompile(`\bsd (\d+):\d+:\d+:\d+: \[([a-z0-9]+)\]`)
+
+// reNvmePci 每次开机打印一次的控制器↔PCI 对应行："nvme nvme2: pci function 0000:56:00.0"
+var reNvmePci = regexp.MustCompile(`\bnvme nvme(\d+): pci function ([0-9a-fA-F.:-]+)`)
+
+// reNvmeUnit 从设备 token（nvme2 / nvme2n1 / nvme2n1p3）取控制器号
+var reNvmeUnit = regexp.MustCompile(`^nvme(\d+)`)
+
+// reUgSlot UGOS 槽位映射行（storage_serv_ugvolume 日志）：
+// "slot[ata4]<TAB>disk[HDD]sdf<TAB>model[...]<TAB>sn[WD-1F04BXBU]<TAB>wwn[...]"。
+// 注意分隔符两种形态并存：slog 转义文本 "#011"（实测包内历史行）与真实制表符
+// （根目录 ugvolume.log），正则需同时兼容，否则历史记录全部漏采
+var reUgSlot = regexp.MustCompile(`slot\[([^\]]+)\](?:\s|#011)+disk\[[^\]]*\]([a-z0-9]+)`)
+
+// reUgSN 同行内的序列号字段（SATA 与 NVMe 记录均携带）
+var reUgSN = regexp.MustCompile(`sn\[([^\]]*)\]`)
+
+// devEvidencePrefixes 参与 host↔设备 证据扫描的内核类日志前缀（.gz 归档不直接读，
+// 其明文副本在主扫描前已由 decompressGzInDir 解出）
+var devEvidencePrefixes = []string{"kern", "syslog", "dmesg", "messages"}
+
+// ugEvidenceNames UGOS 槽位时间线日志（v2.3.62）：storage_serv_ugvolume 轮转段 + 根目录 ugvolume.log
+func isUgSlotFile(low string) bool {
+	return strings.HasPrefix(low, "storage_serv_ugvolume") || low == "ugvolume.log"
+}
+
+// scanDevEvidence 扫描日志，一次遍历收集三类证据：
+//   - 内核类日志（kern/syslog/dmesg/messages）中每个 scsi host 绑定的块设备名
+//     （"sd H:C:T:L: [sdX]" 同句证据，多数票）。同一 host 跨启动可能绑定不同设备
+//     （热插拔换盘后 sd 字母重排），取出现最多者；票数相同取最近一次绑定。
+//   - NVMe 控制器编号 ↔ PCI 地址的逐开机对应（"nvme nvmeX: pci function A"），
+//     按行时间戳升序记录，供报错行按当时刻回查当次开机的对应关系。
+//   - UGOS 槽位时间线（storage_serv_ugvolume / ugvolume.log 的 slot[ataN] disk[..]sdX），
+//     按时间升序记录，供报错行取"报错当时"的权威盘位（v2.3.62）。
+func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]nvmePciEvent, map[string][]ugSlotEvent) {
+	task := taskSession(runs)
+
+	dirs := []string{root}
+	for _, name := range []string{"log", "appLog", "log_serv"} {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if d := findSubDir(root, name, task); d != "" && d != root {
+			dirs = append(dirs, d)
+		}
+	}
+	var files []struct {
+		path string
+		ug   bool // UGOS 槽位时间线文件（storage_serv_ugvolume / ugvolume.log）
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		entries, err := task.readDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			name := e.Name()
+			if e.IsDir() || seen[name] {
+				continue
+			}
+			low := strings.ToLower(name)
+			if strings.HasSuffix(low, ".gz") {
+				continue
+			}
+			isUg := isUgSlotFile(low)
+			if !isUg {
+				ok := false
+				for _, p := range devEvidencePrefixes {
+					if task.ctx.Err() != nil {
+						break
+					}
+
+					if strings.HasPrefix(low, p) {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					continue
+				}
+			}
+			seen[name] = true
+			files = append(files, struct {
+				path string
+				ug   bool
+			}{filepath.Join(dir, name), isUg})
+		}
+	}
+	// 轮转序旧→新：.N 越大越旧排越前，无数字后缀的最新文件排最后（票数相同时较新绑定胜出）
+	rotKey := func(p string) int {
+		base := filepath.Base(p)
+		if i := strings.LastIndex(base, "."); i >= 0 {
+			if n, err := strconv.Atoi(base[i+1:]); err == nil {
+				return (1 << 30) - n
+			}
+		}
+		return 1 << 30
+	}
+	sort.Slice(files, func(i, j int) bool { return rotKey(files[i].path) < rotKey(files[j].path) })
+
+	votes := map[int]map[string]int{}
+	lastSeq := map[int]map[string]int{}
+	nvmeEvents := map[int][]nvmePciEvent{}
+	ugEvents := map[string][]ugSlotEvent{}
+	seq := 0
+	for _, file := range files {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		f, err := task.open(file.path)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		if file.ug {
+			// UGOS 槽位时间线：slot[ataN] disk[HDD]sdX（按时间升序入库）
+			for sc.Scan() {
+				line := sc.Text()
+				if !strings.Contains(line, "slot[") {
+					continue
+				}
+				m := reUgSlot.FindStringSubmatch(line)
+				if m == nil {
+					continue
+				}
+				ev := ugSlotEvent{slot: strings.ToLower(strings.TrimSpace(m[1]))}
+				if sm := reUgSN.FindStringSubmatch(line); sm != nil {
+					ev.sn = strings.TrimSpace(sm[1])
+				}
+				// v2.3.62：ugvolume 行的时间无时区后缀，须按本机时区（≈NAS 时区）解释——
+				// 若按 UTC 会比带 +08:00 的内核报错时间戳偏移 8 小时，
+				// "报错时刻之前最近一条"的查询就会选错记录（实测 sda 被错标成前一天槽位）
+				if t := parseDiagTSLocal(diagFindTS(line)); !t.IsZero() {
+					ev.ts = t.UnixNano()
+				}
+				dev := strings.ToLower(m[2])
+				ugEvents[dev] = append(ugEvents[dev], ev)
+			}
+			f.Close()
+			continue
+		}
+		for sc.Scan() {
+			line := sc.Text()
+			// 廉价预筛：两类证据行各含固定子串，绝大多数日志行两个都不含，避免逐行跑正则
+			hasHctl := strings.Contains(line, ":0:0:0: [")
+			hasPciFn := strings.Contains(line, "pci function")
+			if !hasHctl && !hasPciFn {
+				continue
+			}
+			if hasPciFn {
+				if m := reNvmePci.FindStringSubmatch(line); m != nil {
+					unit, err := strconv.Atoi(m[1])
+					if err == nil {
+						ev := nvmePciEvent{pci: strings.ToLower(m[2])}
+						if s, ok := extractLineTs(line); ok {
+							if t, perr := parseBootTs(s); perr {
+								ev.ts = t.UnixNano()
+							}
+						}
+						nvmeEvents[unit] = append(nvmeEvents[unit], ev)
+					}
+				}
+			}
+			if !hasHctl {
+				continue
+			}
+			m := reSdHctl.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			h, err := strconv.Atoi(m[1])
+			if err != nil {
+				continue
+			}
+			seq++
+			dev := strings.ToLower(m[2])
+			if votes[h] == nil {
+				votes[h] = map[string]int{}
+				lastSeq[h] = map[string]int{}
+			}
+			votes[h][dev]++
+			lastSeq[h][dev] = seq
+		}
+		f.Close()
+	}
+	out := map[int]string{}
+	for h, m := range votes {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		best, bestN, bestSeq := "", 0, 0
+		for dev, n := range m {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if n > bestN || (n == bestN && lastSeq[h][dev] > bestSeq) {
+				best, bestN, bestSeq = dev, n, lastSeq[h][dev]
+			}
+		}
+		if best != "" {
+			out[h] = best
+		}
+	}
+	// NVMe 事件按时间升序（稳定排序：文件旧→新、行序即探测序，无时间戳的行排最前仅兜底）
+	for u := range nvmeEvents {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		evs := nvmeEvents[u]
+		sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+	}
+	// UGOS 槽位记录按时间升序
+	for d := range ugEvents {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		evs := ugEvents[d]
+		sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+	}
+	return out, nvmeEvents, ugEvents
+}
+
+// ugSlotAt 回查报错时刻设备 dev 的 UGOS 槽位与序列号（该时刻之前最近一条 ugvolume
+// 记录，即报错当时的权威盘位/物理盘，掉线/换位前的历史报错同样适用）。
+// ts<=0（行无时间戳）取最新一条。
+func (dm *devMap) ugSlotAt(dev string, ts int64) (slot, sn string, ok bool) {
+	if dm == nil {
+		return "", "", false
+	}
+	evs := dm.ugSlot[strings.ToLower(dev)]
+	if len(evs) == 0 {
+		return "", "", false
+	}
+	var e ugSlotEvent
+	if ts <= 0 {
+		e = evs[len(evs)-1]
+	} else {
+		i := sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
+		if i == 0 {
+			return "", "", false // 比最早记录还早，无有效对应（回退其他来源）
+		}
+		e = evs[i-1]
+	}
+	return e.slot, e.sn, e.slot != ""
+}
+
+// nvmePciAt 回查报错时刻控制器 unit 对应的 PCI 地址（取该时刻之前最近一次
+// "pci function" 记录，即报错所在开机的对应关系）。ts<=0（行无时间戳）取最近一次开机。
+func (dm *devMap) nvmePciAt(unit int, ts int64) (string, bool) {
+	if dm == nil {
+		return "", false
+	}
+	evs := dm.nvmePci[unit]
+	if len(evs) == 0 {
+		return "", false
+	}
+	if ts <= 0 {
+		return evs[len(evs)-1].pci, true
+	}
+	i := sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
+	if i == 0 {
+		return "", false // 比最早记录还早，无有效对应
+	}
+	return evs[i-1].pci, true
+}
+
+// pciShort PCI 地址省略固定域号前缀（0000:56:00.0 → 56:00.0，与 /sys/block 展示一致）
+func pciShort(pci string) string {
+	return strings.TrimPrefix(pci, "0000:")
+}
+
+// pciOfRow 返回该盘的物理槽位 PCI 地址（仅 NVMe 有；取最近一次开机=sysinfo 快照
+// 时刻该控制器的 PCI）。SATA 盘经 slot 已稳定映射，返回空串
+func (dm *devMap) pciOfRow(d DiskRow) string {
+	if dm == nil {
+		return ""
+	}
+	name := strings.ToLower(strings.TrimPrefix(d.DevName, "/dev/"))
+	if name == "" || name == "-" {
+		name = strings.ToLower(d.Name)
+	}
+	m := reNvmeUnit.FindStringSubmatch(name)
+	if m == nil {
+		return ""
+	}
+	unit, err := strconv.Atoi(m[1])
+	if err != nil {
+		return ""
+	}
+	if pci, ok := dm.nvmePciAt(unit, 0); ok {
+		return pciShort(pci)
+	}
+	return ""
+}
+
+// clusterGroups v2.3.61（用户需求）：把同规则下的命中组按「同一块盘 + 同一日期」聚簇，
+// 供渲染层只完整展示簇内最早/最晚一组、中间组折叠——同盘连续数百条同类报错
+// （如 NVMe I/O 超时，归一化后仅 tag 十六进制字母不同）不再逐组平铺刷屏。
+// 设备归一：nvme token 按报错时刻的 PCI 锚定（控制器编号跨开机漂移，名字不同可能
+// 是同一根盘），ata/sdh 经 host 证据换算 sd 名；无设备标识的组按归一化文本独立成簇。
+// 簇内按行内时间戳升序（最早在前），簇间保持传入顺序（日期降序）。
+func clusterGroups(groups []*MatchGroup, dm *devMap) [][]*MatchGroup {
+	keyOf := func(g *MatchGroup) string {
+		if g.Dev == "" {
+			return "n\x00" + g.Norm + "\x00" + g.Date // 无设备标识：不同内容不互并
+		}
+		if m := reNvmeUnit.FindStringSubmatch(g.Dev); m != nil {
+			if unit, err := strconv.Atoi(m[1]); err == nil {
+				if pci, ok := dm.nvmePciAt(unit, lineTsNano(g.First.Line)); ok {
+					return "pci\x00" + pci + "\x00" + g.Date
+				}
+			}
+		}
+		dev := g.Dev
+		// v2.3.69：LVM 设备（dm-N）按 dm-N→poolN 映射换算成卷组名再归并，
+		// 这样同一池的 BTRFS 报错会聚成一簇（跨开机 dm-N 稳定，与 nvme 按 PCI 同理）
+		if dm != nil {
+			for _, tk := range strings.Split(g.Dev, "+") {
+				if p, ok := dm.dmToPool[strings.ToLower(tk)]; ok && strings.HasPrefix(strings.ToLower(tk), "dm-") {
+					dev = p
+					break
+				}
+			}
+		}
+		if dm != nil {
+			if strings.HasPrefix(g.Dev, "ata") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(g.Dev, "ata")); err == nil {
+					if sd, ok := dm.sdByHost[n-1]; ok {
+						dev = sd
+					}
+				}
+			} else if m := reSdhSynthetic.FindStringSubmatch(g.Dev); m != nil {
+				// 仅合成 token `sdh<host>` 走 host 换算；真实设备名 sdh 直接用自身
+				// （v2.3.64：旧判据 HasPrefix("sdh") 会把真实 sdh 也拉进来，
+				//  Atoi("")=0 → 误换成 sdByHost[0] 的设备，聚簇串到别的盘上）
+				if n, err := strconv.Atoi(m[1]); err == nil {
+					if sd, ok := dm.sdByHost[n]; ok {
+						dev = sd
+					}
+				}
+			}
+		}
+		return "dev\x00" + dev + "\x00" + g.Date
+	}
+	var out [][]*MatchGroup
+	idx := map[string]int{}
+	for _, g := range groups {
+		k := keyOf(g)
+		if i, ok := idx[k]; ok {
+			out[i] = append(out[i], g)
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, []*MatchGroup{g})
+	}
+	for _, cl := range out {
+		gs := cl
+		sort.SliceStable(gs, func(a, b int) bool { return hitTimeKey(gs[a].First.Line) < hitTimeKey(gs[b].First.Line) })
+	}
+	return out
+}
+
+// hhmmssOf 从 ISO 时间戳字符串截取 HH:MM:SS（非该形态返回空串）
+func hhmmssOf(ts string) string {
+	if len(ts) >= 19 && ts[4] == '-' && ts[7] == '-' && (ts[10] == 'T' || ts[10] == ' ') {
+		return ts[11:19]
+	}
+	return ""
+}
+
+// lineTsNano 行内时间戳转 UnixNano（提取不到返回 0）
+func lineTsNano(line string) int64 {
+	if s, ok := extractLineTs(line); ok {
+		if t, perr := parseBootTs(s); perr {
+			return t.UnixNano()
+		}
+	}
+	return 0
+}
+
+// hasHostInLine v2.3.65：判断该命中行内是否带 scsi host 直证（"sd H:C:T:L:"）。
+// 内核同句直证（如 "sd 5:0:0:0: [sdf] FAILED"）说明 host→设备 映射有多数票证据支撑，
+// 此时旧启发式能算对盘位，不该被"设备不在 sysinfo 表 → 判外接"的规则抢走。
+// 而 "I/O error, dev sdi, sector N ..." 这类行只给设备名、不给 host，正是要判外接的那种。
+func hasHostInLine(dev, firstLine, lastLine string) bool {
+	for _, ln := range []string{firstLine, lastLine} {
+		if ln == "" {
+			continue
+		}
+		// 必须与同一行里的 [sdX] 同现，避免把上文/下文的另一条 sd 行误当成本行证据
+		if reScsiHostAddr.FindStringSubmatch(ln) == nil {
+			continue
+		}
+		if strings.Contains(ln, "["+dev+"]") {
+			return true
+		}
+	}
+	return false
+}
+
+// slotLbl v2.3.63：组装盘位标签——有 SN 时附带（物理盘唯一标识，与 SMART 表序列号列对照）
+func slotLbl(slot, sn, detail string) string {
+	if sn != "" {
+		return "盘位 " + slot + "（" + detail + "，SN " + sn + "）"
+	}
+	return "盘位 " + slot + "（" + detail + "）"
+}
+
+// authoritativeLabel x86 权威盘位标注：dev token 组（"+" 连接）按证据解析。
+// 第一轮：块设备名（sdf/nvme0n1）——v2.3.62 起 UGOS 槽位时间线（storage_serv_ugvolume
+// 日志，报错时刻的权威槽位与 SN，精确覆盖换盘/插拔/掉线）优先，回退 sysinfo 快照；
+// NVMe 附 PCI 稳定锚；时间线与快照都无该设备时走 PCI 链兜底（换盘后设备名对不上快照）。
+// 第二轮：ata 口 / sdh host token → host 证据换 sd 设备 → 槽位。
+// 返回 ok=false 表示证据不足，调用方回退旧启发式。
+func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, bool) {
+	if dm == nil || (len(dm.slotByDev) == 0 && len(dm.ugSlot) == 0) {
+		return "", false
+	}
+	ts := lineTsNano(firstLine)
+	slotOfAt := func(dev string) (slot, sn string, ok bool) {
+		if s, sn, ok := dm.ugSlotAt(dev, ts); ok {
+			return s, sn, true
+		}
+		s, ok := dm.slotByDev[dev]
+		if !ok || s == "" {
+			return "", "", false
+		}
+		return s, dm.serialByDev[dev], true
+	}
+	toks := strings.Split(d, "+")
+	isBlockSd := func(t string) bool {
+		// sda…sdz（含真实的 sdh）；合成 token `sdh<host>` 是 host 线索不是块设备名
+		// （v2.3.64：旧判据用 HasPrefix("sdh") 会把真实设备名 sdh 也排除掉，
+		//  导致外接盘 sdh 走不到 slot 证据链、只能回退旧启发式被误标成 ATA1）
+		return len(t) > 2 && strings.HasPrefix(t, "sd") && t[2] >= 'a' && t[2] <= 'z' &&
+			!reSdhSynthetic.MatchString(t)
+	}
+	for _, tk := range toks {
+		if isBlockSd(tk) || strings.HasPrefix(tk, "nvme") || strings.HasPrefix(tk, "mmcblk") {
+			s, sn, ok := slotOfAt(tk)
+			if !ok {
+				// PCI 链兜底：报错行设备名与快照/时间线对不上（换盘、重编号）时，
+				// 按报错时刻该控制器号的 PCI → sysinfo 快照链换算 UGOS 槽位/序列号
+				if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
+					if unit, err := strconv.Atoi(m[1]); err == nil {
+						if pci, ok2 := dm.nvmePciAt(unit, ts); ok2 {
+							if s2, ok3 := dm.slotByPci[pci]; ok3 && s2 != "" {
+								return slotLbl(s2, dm.snByPci[pci], "PCI "+pciShort(pci)), true
+							}
+							return "M.2（PCI " + pciShort(pci) + "）", true
+						}
+					}
+				}
+				// v2.3.65（用户提报 DX4600-ZX0422，"硬盘I/O错误"在系统日志分类下
+				// 只显示"块设备 sdi/块设备 sdh"、没标内外）：I/O error 行只有设备名，
+				// **不带 sd H:C:T:L: host 地址**（`I/O error, dev sdi, sector N op 0x0:(READ)`），
+				// reScsiHostAddr 匹配不到 → 旧启发式拿不到 host → 退化成"块设备 xxx"。
+				// 但 sysinfo 槽位表本身就是完整证据源：内部 SATA/M.2 全部在册，
+				// 外接 USB 盘不在。所以「表里查不到」是判外接的可靠信号。
+				//
+				// ⚠ 必须同时要求「行内确实没有 host 证据」：若行内带了 sd H:C:T:L:，
+				// 说明是内核同句直证（多数票 host→设备），旧启发式能算对盘位，
+				// 此时不能抢在前面改判外接（v2.3.64 的 sdf 回归用例正是这种形态）。
+				// 典型 I/O error 行的 device token 来自 "I/O error, dev sdi"，
+				// 全文无 "sd N:0:0:0:"，因此不满足下面的 hasHostInLine。
+				if isBlockSd(tk) && !hasHostInLine(d, firstLine, lastLine) {
+					return "外接 USB 存储（" + tk + "）", true
+				}
+				continue
+			}
+			// NVMe：附 PCI 稳定锚（跨开机编号漂移时仍可对照物理槽位）
+			if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
+				if unit, err := strconv.Atoi(m[1]); err == nil {
+					if pci, ok2 := dm.nvmePciAt(unit, ts); ok2 {
+						return slotLbl(s, sn, "PCI "+pciShort(pci)), true
+					}
+				}
+			}
+			return slotLbl(s, sn, tk), true
+		}
+	}
+	for _, tk := range toks {
+		if strings.HasPrefix(tk, "ata") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(tk, "ata")); err == nil {
+				if sd, ok := dm.sdByHost[n-1]; ok {
+					if s, sn, ok2 := slotOfAt(sd); ok2 {
+						return slotLbl(s, sn, sd+"，内核 ata"+strconv.Itoa(n)), true
+					}
+				}
+			}
+		}
+		if m := reSdhSynthetic.FindStringSubmatch(tk); m != nil {
+			// 仅合成 token `sdh<host>`（v2.3.64：真实设备名 sdh 已在上面按块设备名处理）
+			if h, err := strconv.Atoi(m[1]); err == nil {
+				if sd, ok := dm.sdByHost[h]; ok {
+					if s, sn, ok2 := slotOfAt(sd); ok2 {
+						return slotLbl(s, sn, sd+"，host"+strconv.Itoa(h)), true
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// bayCountForReport v2.3.30：内部盘位数——优先取 NAS 型号里的盘位数（DXP4800→4、DXP2800→2），
+// 回退 sysinfo 磁盘槽位的最大 ata 编号（空盘位时比型号推断小，取两者较大值更稳）
+var reModelDigit = regexp.MustCompile(`\d`)
+
+func bayCountForReport(nasModel string, disks []DiskRow) int {
+	bay := 0
+	if m := reModelDigit.FindString(nasModel); m != "" {
+		bay, _ = strconv.Atoi(m)
+	}
+	for _, d := range disks {
+		dl := strings.ToLower(d.Slot)
+		if strings.HasPrefix(dl, "ata") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(dl, "ata")); err == nil && n > bay {
+				bay = n
+			}
+		}
+	}
+	return bay
+}
+
+// ---------------------------------------------------------------- 主流程
+
+func isArchive(p string) bool {
+	l := strings.ToLower(p)
+	if strings.HasSuffix(l, ".tgz") || strings.HasSuffix(l, ".tar.gz") {
+		return true
+	}
+	// 通配 tgz*temp：企微同名重复下载会插入 "（1）"/"(1)" 等标记（如 xxx.tgz（1）.temp）
+	return strings.Contains(l, ".tgz") && strings.HasSuffix(l, ".temp")
+}
+
+func countRules(c *Config) int {
+	n := 0
+	for _, f := range c.Files {
+		n += len(f.Keywords)
+	}
+	return n
+}
+
+// ---------------------------------------------------------------- 规则加载
+
+func loadRules(runs ...*session) (*Config, string, error) {
+	task := taskSession(runs)
+
+	// 优先级：exe 同目录 rules.json > %APPDATA%\ugreen-Log-Analyzer\rules.json > 内嵌
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules.json"))
+	}
+	if appd := os.Getenv("APPDATA"); appd != "" {
+		candidates = append(candidates, filepath.Join(appd, "ugreen-Log-Analyzer", "rules.json"))
+	}
+	for _, p := range candidates {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if b, err := task.readFile(p); err == nil {
+			var c Config
+			if err := json.Unmarshal(b, &c); err == nil && len(c.Files) > 0 {
+				return &c, p, nil
+			}
+			task.logger.Printf("外部规则文件无效，回退内置: %s", p)
+		}
+	}
+	b, err := embeddedRules.ReadFile("rules.json")
+	if err != nil {
+		return nil, "", err
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, "", err
+	}
+	return &c, "内置", nil
+}
+
+// ---------------------------------------------------------------- 解压
+
+// extractArchive 解包 tar.gz 到 outDir；成员中的 .gz 同时生成明文副本（保留原件）。
+// 返回 (解压条目数, 是否检测到压缩包不完整, 错误)
+func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
+	task := taskSession(runs)
+
+	f, err := task.open(arc)
+	if err != nil {
+		return 0, false, err
+	}
+	defer f.Close()
+	// v2.3.41：外层读入加大缓冲（1MB），减少小读块带来的系统调用开销
+	gz, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
+	if err != nil {
+		return 0, true, nil
+	}
+	defer gz.Close()
+	// Root 限制成员路径和已有目录链接，解包不能写到用户选定目录以外。
+	dir, err := os.OpenRoot(outDir)
+	if err != nil {
+		return 0, false, err
+	}
+	defer dir.Close()
+	tr := tar.NewReader(gz)
+	n := 0
+	truncated := false
+	// v2.3.41：1MB 写缓冲（io.Copy 默认 32KB，对百 MB 级日志成员太小）
+	copyBuf := make([]byte, 1<<20)
+	for {
+		if err := task.ctx.Err(); err != nil {
+			return n, false, err
+		}
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			// tar 的尾标记可能早于 gzip 校验尾；继续读取以发现截断和 CRC 错误。
+			if _, err := io.Copy(io.Discard, contextReader{task.ctx, gz}); err != nil {
+				truncated = true
+			}
+			break
+		}
+		if err != nil {
+			// 保留已解出的文件用于排查，但不生成完整报告；调用方继续下一任务。
+			task.logger.Printf("压缩包不完整或已损坏，提前结束解压: %v", err)
+			truncated = true
+			break
+		}
+		name := filepath.FromSlash(hdr.Name)
+		if !filepath.IsLocal(name) {
+			task.logger.Printf("跳过危险路径: %s", name)
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := dir.MkdirAll(name, 0o755); err != nil {
+				return n, false, fmt.Errorf("目录创建失败 %s: %w", name, err)
+			}
+			continue
+		case tar.TypeReg:
+			dst := filepath.Join(outDir, name)
+			if err := dir.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return n, false, fmt.Errorf("目录创建失败 %s: %w", name, err)
+			}
+			out, err := dir.Create(name)
+			if err != nil {
+				return n, false, fmt.Errorf("文件创建失败 %s: %w", dst, err)
+			}
+			if _, err := io.CopyBuffer(out, contextReader{task.ctx, tr}, copyBuf); err != nil {
+				out.Close()
+				if task.ctx.Err() != nil {
+					return n, false, task.ctx.Err()
+				}
+				if _, ok := err.(*os.PathError); ok {
+					return n, false, fmt.Errorf("文件写入失败 %s: %w", dst, err)
+				}
+				return n, true, nil
+			}
+			if err := out.Close(); err != nil {
+				return n, false, err
+			}
+			n++
+			if strings.HasSuffix(strings.ToLower(dst), ".gz") {
+				// 并行解压 .gz 明文副本，不阻塞 tar 主流程；force 重建避免残留上次截断副本
+				// （v2.3.41 实测：tee 管道边写边解因 io.Pipe 同步阻塞反而拖慢 tar 写入，已回滚）
+				select {
+				case task.decompSem <- struct{}{}:
+				case <-task.ctx.Done():
+					return n, false, task.ctx.Err()
+				}
+				task.workers.Add(1)
+				go func(p string) {
+					defer task.workers.Done()
+					defer func() { <-task.decompSem }()
+					defer task.recoverWorker()
+					decompressOne(p, true, task)
+				}(dst)
+			}
+		default:
+			// 跳过链接等特殊条目
+		}
+	}
+	task.workers.Wait()
+	return n, truncated, nil
+}
+
+// v2.3.41：并行度 8 → CPU 核数（上限 16）；解压为 CPU 密集型，核多吃满多核
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// decompressGzInDir 遍历目录，把 .gz 解出明文副本（已有则跳过），多核并行
+func decompressGzInDir(root string, runs ...*session) int {
+	task := taskSession(runs)
+
+	var gzs []string
+	task.walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi == nil || fi.IsDir() {
+			return nil
+		}
+		if strings.Contains(p, string(filepath.Separator)+"report"+string(filepath.Separator)) {
+			return filepath.SkipDir
+		}
+		if strings.HasSuffix(strings.ToLower(p), ".gz") {
+			gzs = append(gzs, p)
+		}
+		return nil
+	})
+	var mu sync.Mutex
+	n := 0
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxInt(8, minInt(runtime.NumCPU(), 16)))
+	for _, p := range gzs {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		select {
+		case sem <- struct{}{}:
+		case <-task.ctx.Done():
+			wg.Wait()
+			return n
+		}
+		wg.Add(1)
+		task.workers.Add(1)
+		go func(path string) {
+			defer wg.Done()
+			defer task.workers.Done()
+			defer func() { <-sem }()
+			defer task.recoverWorker()
+			ok := decompressOne(path, false, task)
+			if ok {
+				mu.Lock()
+				n++
+				mu.Unlock()
+			}
+		}(p)
+	}
+	wg.Wait()
+	return n
+}
+
+// decompressOne 解压单个 .gz -> 去掉 .gz 后缀的明文副本。
+// force=true 时强制重建（用于本次解包刚写入的 .gz：上次"不完整"尝试可能留下截断的明文副本）
+func decompressOne(gzPath string, force bool, runs ...*session) bool {
+	task := taskSession(runs)
+
+	out := gzPath[:len(gzPath)-3]
+	if !force {
+		if _, err := os.Stat(out); err == nil {
+			return false // 明文已存在
+		}
+	} else {
+		os.Remove(out)
+	}
+	in, err := task.open(gzPath)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	gz, err := gzip.NewReader(bufio.NewReaderSize(in, 1<<20))
+	if err != nil {
+		task.logger.Printf("非标准GZIP文件解压失败: %s", gzPath)
+		return false
+	}
+	defer gz.Close()
+	outF, err := os.Create(out)
+	if err != nil {
+		task.logger.Printf("创建明文副本失败 %s: %v", out, err)
+		return false
+	}
+	if _, err := io.CopyBuffer(outF, contextReader{task.ctx, gz}, make([]byte, 1<<20)); err != nil {
+		outF.Close()
+		os.Remove(out)
+		task.logger.Printf("解压失败 %s: %v", gzPath, err)
+		return false
+	}
+	outF.Close()
+	task.createdGzMu.Lock()
+	task.createdGzCopies = append(task.createdGzCopies, out)
+	task.createdGzMu.Unlock()
+	task.logger.Printf("解压完成: %s -> %s", gzPath, out)
+	return true
+}
+
+func cleanCreatedGz(root string, runs ...*session) int {
+	task := taskSession(runs)
+
+	n := 0
+	for _, p := range task.createdGzCopies {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if err := os.Remove(p); err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// ---------------------------------------------------------------- 扫描
+
+type compiledRule struct {
+	group    *FileGroup
+	kw       *Keyword
+	re       *regexp.Regexp // regex=true 时
+	lower    string         // regex=false 时
+	hint     string         // 字面量提示词（小写），匹配前的快速预筛
+	groupKey string
+}
+
+func compileRules(cfg *Config) ([]*compiledRule, []string) {
+	var rules []*compiledRule
+	var warns []string
+	for gi := range cfg.Files {
+		g := &cfg.Files[gi]
+		for ki := range g.Keywords {
+			kw := &g.Keywords[ki]
+			cr := &compiledRule{group: g, kw: kw, groupKey: fmt.Sprintf("%d-%d", gi, ki)}
+			if kw.Regex {
+				re, err := regexp.Compile("(?i)" + kw.Term)
+				if err != nil {
+					warns = append(warns, fmt.Sprintf("正则错误 [%s]: %v", kw.Term, err))
+					continue
+				}
+				cr.re = re
+				cr.hint = extractLiteralHint(kw.Term)
+			} else {
+				cr.lower = strings.ToLower(kw.Term)
+				if len([]rune(cr.lower)) >= 3 {
+					cr.hint = cr.lower // 字面量规则本身即提示词
+				}
+			}
+			rules = append(rules, cr)
+		}
+	}
+	return rules, warns
+}
+
+// matchFile 组名匹配：前缀匹配（kern -> kern.log / syslog -> syslog.3），"sync." 显式前缀；
+// 组名含 "/" 时按完整路径片段匹配（v1.8.7 规则库语法，如 xunlei/etm）
+func matchFile(groupName, path, base string) bool {
+	if strings.Contains(groupName, "/") {
+		return strings.Contains(filepath.ToSlash(path), groupName)
+	}
+	if strings.HasSuffix(groupName, ".") {
+		return strings.HasPrefix(base, groupName)
+	}
+	if base == groupName {
+		return true
+	}
+	return strings.HasPrefix(base, groupName+".") || strings.HasPrefix(base, groupName)
+}
+
+// looksBinary 判断是否为二进制文件：统计前 4KB 内不可打印字符占比（NUL 除外，
+// 因为部分正常日志如 ifconfig.log 会混入零星 NUL，原版工具也会扫描它们）
+func looksBinary(p string, runs ...*session) bool {
+	task := taskSession(runs)
+
+	f, err := task.open(p)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return true
+	}
+	garbage := 0
+	for _, c := range buf[:n] {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if c == 0 {
+			continue
+		}
+		if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c == 0x7f {
+			garbage++
+		}
+	}
+	// 不可打印字符超过 30% 视为二进制（xlog 等加密/压缩日志）
+	return garbage*10 > n*3
+}
+
+func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryResult, int, error) {
+	task := taskSession(runs)
+
+	rules, warns := compileRules(cfg)
+	for _, w := range warns {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		task.logger.Printf("%s", w)
+	}
+	// 噪声忽略规则（如 resize-helper /rootfs/base 触摸时间戳，实测不影响使用）
+	var ignores []*regexp.Regexp
+	for _, p := range cfg.IgnorePatterns {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if re, err := regexp.Compile("(?i)" + p); err == nil {
+			ignores = append(ignores, re)
+		} else {
+			task.logger.Printf("忽略规则编译失败 [%s]: %v", p, err)
+		}
+	}
+	if len(ignores) > 0 {
+		task.logger.Printf("已加载 %d 条噪声忽略规则", len(ignores))
+	}
+	atomic.StoreInt64(&task.ignoredTotal, 0)
+	// 按文件分组规则，减少重复读文件
+	byFile := map[string][]*compiledRule{}
+	for _, r := range rules {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		byFile[r.group.Name] = append(byFile[r.group.Name], r)
+	}
+
+	// 第一遍：收集待扫描文件
+	tWalk := time.Now()
+	type scanJob struct {
+		path  string
+		rel   string
+		rules []*compiledRule
+		big   bool
+	}
+	var jobs []scanJob
+	filesScanned := 0
+
+	err := task.walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi == nil {
+			return nil
+		}
+		if fi.IsDir() {
+			if strings.EqualFold(fi.Name(), "report") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := fi.Name()
+		if strings.EqualFold(base, "report.html") {
+			return nil
+		}
+		var hit []*compiledRule
+		for gname, rs := range byFile {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if matchFile(gname, p, base) {
+				hit = append(hit, rs...)
+			}
+		}
+		if len(hit) == 0 || fi.Size() == 0 {
+			return nil
+		}
+		if looksBinary(p, task) {
+			return nil
+		}
+		filesScanned++
+		jobs = append(jobs, scanJob{path: p, rel: base, rules: hit, big: fi.Size() > 64*1024*1024})
+		return nil
+	})
+	if err != nil {
+		return nil, filesScanned, err
+	}
+	task.logger.Printf("文件遍历完成: %d 个待扫描文件，耗时 %.1f 秒", filesScanned, time.Since(tWalk).Seconds())
+
+	// 第二遍：多 worker 并行扫描，结果按 groupKey 合并
+	tScan := time.Now()
+	resIdx := map[string]*RuleResult{}
+	var mu sync.Mutex
+	jobsCh := make(chan scanJob)
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		task.workers.Add(1)
+		go func() {
+			defer wg.Done()
+			defer task.workers.Done()
+			defer task.recoverWorker()
+			for j := range jobsCh {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				tf := time.Now()
+				fr := scanFile(j.path, j.rel, j.rules, maxPer, j.big, ignores, task)
+				if st, err := os.Stat(j.path); err == nil && st.Size() > 8*1024*1024 {
+					task.logger.Printf("扫描 %s (%.0f MB) 耗时 %.1f 秒", j.rel, float64(st.Size())/1048576, time.Since(tf).Seconds())
+				}
+				func() {
+					mu.Lock()
+					defer mu.Unlock()
+					for k, rr := range fr {
+						if task.ctx.Err() != nil {
+							break
+						}
+
+						dst := resIdx[k]
+						if dst == nil {
+							resIdx[k] = rr
+							continue
+						}
+						dst.Total += rr.Total
+						for gk, g := range rr.Groups {
+							if task.ctx.Err() != nil {
+								break
+							}
+
+							dg := dst.Groups[gk]
+							if dg == nil {
+								dst.Groups[gk] = g
+								continue
+							}
+							dg.Count += g.Count
+							// v2.3.0：跨文件合并时按行内时间戳保留真正的首次/最后一次
+							if g.Last.Line != "" && (dg.Last.Line == "" || hitTimeKey(g.Last.Line) > hitTimeKey(dg.Last.Line)) {
+								dg.Last = g.Last
+							}
+							if g.First.Line != "" && dg.First.Line != "" && hitTimeKey(g.First.Line) < hitTimeKey(dg.First.Line) {
+								dg.First = g.First
+							}
+						}
+						if rr.Exceeded {
+							dst.Exceeded = true
+						}
+					}
+				}()
+			}
+		}()
+	}
+enqueue:
+	for _, j := range jobs {
+		select {
+		case jobsCh <- j:
+		case <-task.ctx.Done():
+			break enqueue
+		}
+	}
+	close(jobsCh)
+	wg.Wait()
+	task.logger.Printf("扫描阶段完成: %d 个文件，耗时 %.1f 秒（并行 %d worker，忽略噪声 %d 行）",
+		filesScanned, time.Since(tScan).Seconds(), workers, atomic.LoadInt64(&task.ignoredTotal))
+
+	// 汇总为分类结构（保持规则库原顺序）
+	catMap := map[string]*CategoryResult{}
+	var catOrder []string
+	for _, r := range rules {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		rr := resIdx[r.groupKey]
+		if rr == nil {
+			continue
+		}
+		c, ok := catMap[r.group.Category]
+		if !ok {
+			c = &CategoryResult{Category: r.group.Category}
+			catMap[r.group.Category] = c
+			catOrder = append(catOrder, r.group.Category)
+		}
+		c.Rules = append(c.Rules, rr)
+		c.Total += rr.Total
+	}
+	var out []*CategoryResult
+	for _, cname := range catOrder {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		out = append(out, catMap[cname])
+	}
+
+	// v2.3.16：跨分类去重——rules.json 把同一批规则在 kern/syslog/journal-5days 等源重复收录，
+	// 且 rsyslog 会把内核消息同时写入 kern.log 与 syslog（物理上是同一行日志），
+	// 导致同一问题在「内核服务/系统日志/5天日志记录」下重复展示。
+	// 策略：按 关键词+说明 全局唯一；重复时保留命中数更多的实例、挂在最先出现的分类下（数据更全），
+	// 其余分类中的重复条目剔除，分类 Total 同步回撤，保证导航计数与实际条目一致。
+	type dedupKey struct{ term, result string }
+	bestCat := map[dedupKey]int{}
+	bestPos := map[dedupKey]int{}
+	for ci, c := range out {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		kept := make([]*RuleResult, 0, len(c.Rules))
+		for _, rr := range c.Rules {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			k := dedupKey{rr.Term, rr.Result}
+			if bj, ok := bestCat[k]; ok {
+				prev := out[bj].Rules[bestPos[k]]
+				if rr.Total > prev.Total {
+					out[bj].Total += rr.Total - prev.Total
+					out[bj].Rules[bestPos[k]] = rr
+				}
+				c.Total -= rr.Total
+				continue
+			}
+			bestCat[k] = ci
+			bestPos[k] = len(kept)
+			kept = append(kept, rr)
+		}
+		c.Rules = kept
+	}
+	return out, filesScanned, nil
+}
+
+// extractLiteralHint 从正则表达式中提取最长的"字面量提示词"（不含正则元字符的连续片段）。
+// 匹配前先用提示词做快速字符串包含预筛，未包含提示词的行必然不命中该正则，
+// 从而避免对每一行执行昂贵的正则引擎——这是性能的关键。
+func extractLiteralHint(pattern string) string {
+	best := ""
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > len(best) {
+			best = cur.String()
+		}
+		cur.Reset()
+	}
+	rs := []rune(pattern)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch r {
+		case '\\':
+			if i+1 < len(rs) {
+				cur.WriteRune(rs[i+1])
+				i++
+			} else {
+				flush()
+			}
+		case '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '^', '$':
+			flush()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	if len([]rune(best)) < 3 {
+		return ""
+	}
+	return strings.ToLower(best)
+}
+
+// matchOne 单条规则匹配（用于命中行回查具体规则；调用方需已通过提示词预筛）
+func matchOne(cr *compiledRule, line, low string) bool {
+	if cr.re != nil {
+		return cr.re.MatchString(line)
+	}
+	return strings.Contains(low, cr.lower)
+}
+
+// scanFile 扫描单个文件，返回 groupKey -> 结果（不修改共享状态，可并行调用）。
+// 命中按"归一化内容 + 日期"聚合：重复日志只累计次数，保留首条原文与上下文
+func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, runs ...*session) map[string]*RuleResult {
+	task := taskSession(runs)
+
+	res := map[string]*RuleResult{}
+	getRR := func(cr *compiledRule) *RuleResult {
+		rr := res[cr.groupKey]
+		if rr == nil {
+			rr = &RuleResult{Term: cr.kw.Term, Result: cr.kw.Result, Advice: cr.kw.Advice, Groups: map[string]*MatchGroup{}, Major: cr.kw.Major}
+			res[cr.groupKey] = rr
+		}
+		return rr
+	}
+
+	isIgnored := func(line string) bool {
+		for _, ig := range ignores {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if ig.MatchString(line) {
+				atomic.AddInt64(&task.ignoredTotal, 1)
+				return true
+			}
+		}
+		return false
+	}
+
+	record := func(cr *compiledRule, line string, lineNo int, keepContext bool, lines []string, i int) {
+		rr := getRR(cr)
+		rr.Total++
+		norm := normalizeLine(line)
+		date := extractDate(line)
+		// v2.3.29：盘位标识拼进分组 key——ata1/ata2、sdd/sde 等不同盘位不合并成组
+		dev := devKeys(line)
+		key := norm + "\x00" + date
+		if dev != "" {
+			key += "\x00" + dev
+		}
+		// v2.3.82：上下文提取提前为 First/Last 共用（Last 也要存块内容供"信息一致"对比）
+		var ctx []string
+		if keepContext {
+			n := cr.kw.ContextLines
+			if n > 0 {
+				if strings.EqualFold(cr.kw.ContextDirection, "up") {
+					lo := i - n
+					if lo < 0 {
+						lo = 0
+					}
+					for j := lo; j < i; j++ {
+						ctx = append(ctx, lines[j])
+					}
+				} else {
+					hi := i + 1 + n
+					if hi > len(lines) {
+						hi = len(lines)
+					}
+					for j := i + 1; j < hi; j++ {
+						ctx = append(ctx, lines[j])
+					}
+				}
+			}
+		}
+		g := rr.Groups[key]
+		if g == nil {
+			// 组数超上限：并入"其他"桶，只计数不展开
+			if len(rr.Groups) >= maxPer {
+				rr.Exceeded = true
+				key = "__overflow__"
+				if g = rr.Groups[key]; g == nil {
+					g = &MatchGroup{Norm: "（其他不同内容的日志，未逐一展开）", Date: ""}
+					rr.Groups[key] = g
+				}
+				g.Count++
+				return
+			}
+			g = &MatchGroup{Norm: norm, Date: date, Dev: dev}
+			g.First = Match{File: rel, LineNo: lineNo, Line: line, Time: lookupUpstreamTS(lines, i), Context: ctx}
+			rr.Groups[key] = g
+		}
+		g.Count++
+		// v2.3.0：记录最后一次出现（组内后命中的不断覆盖）
+		// v2.3.82：Last 也存上下文——"信息完全一致则不显示最后一次"要对比整个命中块
+		//（dmidecode 的命中行是版本行永远相同，内存信息变化体现在后续行里，只比首行判不出来）
+		g.Last = Match{File: rel, LineNo: lineNo, Line: line, Time: lookupUpstreamTS(lines, i), Context: ctx}
+	}
+
+	f, err := task.open(path)
+	if err != nil {
+		task.logger.Printf("打开文件失败 %s: %v", path, err)
+		return res
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1024*1024), 10*1024*1024)
+
+	// 每行：忽略噪声 → 逐规则（提示词预筛 + 回查）命中 → 归一化分组
+	evalLine := func(line string, lineNo int, keepContext bool, lines []string, i int) {
+		low := strings.ToLower(line)
+		for _, cr := range rules {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if cr.hint != "" && !strings.Contains(low, cr.hint) {
+				continue
+			}
+			if matchOne(cr, line, low) {
+				record(cr, line, lineNo, keepContext, lines, i)
+			}
+		}
+	}
+
+	if big {
+		// 超大文件：流式（仅计数+分组，不保留上下文）
+		task.logger.Printf("文件过大，跳过上下文（仅计数）: %s", path)
+		for sc.Scan() {
+			line := strings.ReplaceAll(sc.Text(), "\x00", "")
+			if isIgnored(line) {
+				continue
+			}
+			evalLine(line, 0, false, nil, 0)
+		}
+		if err := sc.Err(); err != nil {
+			task.logger.Printf("文件读取失败 %s: %v", path, err)
+		}
+		return res
+	}
+
+	// 常规文件：全量驻留以支持上下文
+	var lines []string
+	for sc.Scan() {
+		lines = append(lines, strings.ReplaceAll(sc.Text(), "\x00", ""))
+	}
+	if err := sc.Err(); err != nil {
+		task.logger.Printf("文件读取失败 %s: %v", path, err)
+	}
+
+	for i := range lines {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if isIgnored(lines[i]) {
+			continue
+		}
+		evalLine(lines[i], i+1, true, lines, i)
+	}
+	return res
+}
+
+// ---------------------------------------------------------------- 磁盘与 SMART 信息（sysinfo.json 结构化解析）
+
+type DiskInfo struct {
+	Model        string `json:"model"`
+	Serial       string `json:"serial"`
+	Size         uint64 `json:"size"`
+	Name         string `json:"name"`
+	DevName      string `json:"dev_name"`
+	Slot         string `json:"slot"`
+	UsedFor      string `json:"used_for"`
+	Temperature  int    `json:"temperature"`
+	PowerOnHours int    `json:"power_on_hours"`
+}
+
+type SmartAttr struct {
+	ID        int             `json:"id"`
+	Name      string          `json:"name"`
+	Raw       json.RawMessage `json:"raw"`
+	RawString string          `json:"raw_string"`
+	Status    int             `json:"status"`
+	Value     json.RawMessage `json:"value"` // v2.3.28：NVMe report 为 name/value 结构（无 raw/raw_string）
+}
+
+type SmartInfo struct {
+	Report []SmartAttr `json:"report"`
+}
+
+type DiskDevice struct {
+	DiskInfo  DiskInfo  `json:"disk_info"`
+	SmartInfo SmartInfo `json:"smart_info"`
+}
+
+type SysInfo struct {
+	SN            string `json:"sn"`
+	SystemVersion string `json:"systemVersion"`
+	DeviceName    string `json:"deviceName"`
+	Platform      string `json:"platform"`
+	Disk          struct {
+		Devices []DiskDevice `json:"devices"`
+	} `json:"disk"`
+}
+
+type DiskRow struct {
+	Slot     string
+	Name     string
+	DevName  string
+	Model    string
+	Serial   string
+	Size     string
+	UsedFor  string
+	Temp     string
+	Smart5   SmartCell
+	Smart197 SmartCell
+	Smart198 SmartCell
+	Smart199 SmartCell
+	PowerOnH string
+	// v2.3.28：NVMe/SSD 拆表展示关键指标（SMART 5/197/198/199 不适用 NVMe）
+	Nvme      bool
+	PctUsed   SmartCell // percentage_used 已用寿命（≥80% 红）
+	Spare     SmartCell // available_spare 可用备用空间（低于阈值红）
+	UnsafeSD  SmartCell // unsafe_shutdowns 不安全断电次数（>0 红）
+	WrittenTB string    // data_units_written 累计写入换算 TB
+	PCI       string    // v2.3.61：NVMe 物理槽位 PCI 地址（跨开机稳定，与报错标注对照定位盘）
+	RawJSON   string    // v2.3.77：sysinfo 原始六字段（model/serial/size/name/dev_name/slot），盘位点击复制用
+}
+
+type SmartCell struct {
+	Text string
+	Bad  bool // raw 不为 0 时标红
+}
+
+// RAIDArray mdstat.log 解析出的软 RAID 阵列（/proc/mdstat 快照）
+type RAIDArray struct {
+	Name    string   // md1
+	Level   string   // RAID1 / RAID5 ...
+	Members []string // 成员分区，如 sdb2（按 mdstat 出现顺序，下标即成员序号）
+	Sync    int      // [2/2] 在线成员数
+	Total   int      // [2/2] 应有成员数
+	Status  string   // "UU"，'_' 表示缺失
+	// v2.3.85（用户提报 EC671JJ382402DE9）：mdstat 的 (F) 故障标记——
+	// 成员被踢出阵列时行内仍列出 `sdc2[0](F)`，状态串对应槽位为 '_'。
+	// 此前 (F) 被丢弃、缺失槽位只显示「#0 缺失」，用户无法知道坏的是哪块盘。
+	SlotDev map[string]int // 分区名 → md 槽位号（[N] 的 N）
+	Failed  map[int]bool   // 槽位号 → 该成员带 (F) 故障标记
+}
+
+// slotAt v2.3.85：槽位号 → 成员分区名（SlotDev 反查；nil 安全，旧数据/测试零适配）
+func (a *RAIDArray) slotAt(slot int) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	for dev, s := range a.SlotDev {
+		if s == slot {
+			return dev, true
+		}
+	}
+	return "", false
+}
+
+// parseMdstat 在日志包中查找 mdstat.log 并解析 RAID 阵列成员与降级状态
+func parseMdstat(root string, runs ...*session) []RAIDArray {
+	task := taskSession(runs)
+
+	mdPath := ""
+	task.walk(root, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() {
+			return nil
+		}
+		if fi.Name() == "mdstat.log" && mdPath == "" {
+			mdPath = p
+		}
+		return nil
+	})
+	if mdPath == "" {
+		return nil
+	}
+	content, err := task.readFile(mdPath)
+	if err != nil {
+		return nil
+	}
+	headRe := regexp.MustCompile(`^(md\d+)\s*:\s*active\s+(\S+)\s+(.+)$`)
+	// v2.3.85：成员形如 sdc2[0](F)——设备[槽位]，(F)=被标记故障（kick 出阵列但设备仍在）
+	memRe := regexp.MustCompile(`(\S+?)\[(\d+)\](\(F\))?`)
+	progRe := regexp.MustCompile(`\[\s*(\d+)/(\d+)\]`)
+	statRe := regexp.MustCompile(`\[([U_]+)\]`)
+	var out []RAIDArray
+	for _, line := range strings.Split(string(content), "\n") {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		line = strings.TrimRight(line, "\r")
+		if m := headRe.FindStringSubmatch(line); m != nil {
+			lv := strings.ToUpper(m[2])
+			if strings.HasPrefix(lv, "RAID") {
+				lv = "RAID" + strings.TrimPrefix(lv, "RAID")
+			}
+			arr := RAIDArray{Name: m[1], Level: lv, SlotDev: map[string]int{}, Failed: map[int]bool{}}
+			for _, mm := range memRe.FindAllStringSubmatch(m[3], -1) {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				arr.Members = append(arr.Members, mm[1])
+				if slot, err := strconv.Atoi(mm[2]); err == nil {
+					arr.SlotDev[mm[1]] = slot
+					if mm[3] != "" { // (F)
+						arr.Failed[slot] = true
+					}
+				}
+			}
+			out = append(out, arr)
+			continue
+		}
+		if len(out) > 0 {
+			arr := &out[len(out)-1]
+			if mm := progRe.FindStringSubmatch(line); mm != nil {
+				// [3/2]：第一个数字=应有成员数，第二个=在线成员数（降级时 3/2）
+				arr.Total, _ = strconv.Atoi(mm[1])
+				arr.Sync, _ = strconv.Atoi(mm[2])
+			}
+			if sm := statRe.FindStringSubmatch(line); sm != nil {
+				arr.Status = sm[1]
+			}
+		}
+	}
+	// 兜底：mdstat 缺进度行时按状态/成员推导
+	for i := range out {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if out[i].Total == 0 {
+			if len(out[i].Status) > 0 {
+				out[i].Total = len(out[i].Status)
+			} else {
+				out[i].Total = len(out[i].Members)
+			}
+			if out[i].Sync == 0 {
+				out[i].Sync = strings.Count(out[i].Status, "U")
+			}
+		}
+	}
+	// v2.3.18：阵列正序——按名称尾部数字排序（md1 → md2 → … → md10），而非字典序
+	sort.Slice(out, func(i, j int) bool {
+		ni, _ := strconv.Atoi(strings.TrimPrefix(out[i].Name, "md"))
+		nj, _ := strconv.Atoi(strings.TrimPrefix(out[j].Name, "md"))
+		return ni < nj
+	})
+	return out
+}
+
+// findSysInfo 在扫描根目录下查找并解析 sysinfo.json
+func findSysInfo(root string, runs ...*session) *SysInfo {
+	task := taskSession(runs)
+
+	var path string
+	task.walk(root, func(p string, fi os.FileInfo, err error) error {
+		if path != "" || err != nil || fi == nil {
+			return nil
+		}
+		if fi.IsDir() {
+			if strings.EqualFold(fi.Name(), "report") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.EqualFold(fi.Name(), "sysinfo.json") {
+			path = p
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if path == "" {
+		return nil
+	}
+	b, err := task.readFile(path)
+	if err != nil {
+		return nil
+	}
+	var si SysInfo
+	if err := json.Unmarshal(b, &si); err != nil {
+		task.logger.Printf("sysinfo.json 解析失败（跳过磁盘表格）: %v", err)
+		return nil
+	}
+	return &si
+}
+
+func smartCell(attrs []SmartAttr, id int) SmartCell {
+	for _, a := range attrs {
+		if a.ID != id {
+			continue
+		}
+		// v2.3.22：优先取 raw 数值。Seagate 等盘的 raw_string 是 smartctl 解码视图
+		// （如重映射 raw=393216=0x60000，raw_string="0 (0 6)"，直接展示会被误读成 0）；
+		// raw 为 null（NVMe 常见）或非数值时回退 raw_string，再回退 raw 字符串形态
+		rawTxt := strings.TrimSpace(string(a.Raw))
+		txt := ""
+		if rawTxt != "" && rawTxt != "null" {
+			var num float64
+			if err := json.Unmarshal(a.Raw, &num); err == nil {
+				txt = strconv.FormatFloat(num, 'f', -1, 64)
+			}
+		}
+		if txt == "" {
+			txt = strings.TrimSpace(a.RawString)
+		}
+		if txt == "" && rawTxt != "" && rawTxt != "null" {
+			var s string
+			if err := json.Unmarshal(a.Raw, &s); err == nil {
+				txt = strings.TrimSpace(s)
+			}
+		}
+		if txt == "" {
+			txt = "-"
+		}
+		// 判断 raw 是否非 0（坏盘/重映射警示）
+		bad := false
+		var num float64
+		if err := json.Unmarshal(a.Raw, &num); err == nil {
+			bad = num != 0
+		} else if fields := strings.Fields(txt); len(fields) > 0 {
+			if v, err := strconv.ParseFloat(fields[0], 64); err == nil {
+				bad = v != 0
+			}
+		}
+		return SmartCell{Text: txt, Bad: bad}
+	}
+	return SmartCell{Text: "-"}
+}
+
+func humanSize(n uint64) string {
+	const TB = 1 << 40
+	const GB = 1 << 30
+	switch {
+	case n >= TB:
+		return fmt.Sprintf("%.2f TB", float64(n)/TB)
+	case n >= GB:
+		return fmt.Sprintf("%.1f GB", float64(n)/GB)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// nvmeVal v2.3.28：NVMe report（name/value 结构）按 name 取数值；数组/非数值返回 false
+func nvmeVal(attrs []SmartAttr, name string) (float64, bool) {
+	for _, a := range attrs {
+		if a.Name == name && len(a.Value) > 0 {
+			var v float64
+			if err := json.Unmarshal(a.Value, &v); err == nil {
+				return v, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func buildDiskRows(si *SysInfo) []DiskRow {
+	var rows []DiskRow
+	for _, d := range si.Disk.Devices {
+		di := d.DiskInfo
+		attrs := d.SmartInfo.Report
+		poh := ""
+		if di.PowerOnHours > 0 {
+			poh = fmt.Sprintf("%d 小时", di.PowerOnHours)
+		}
+		row := DiskRow{
+			Slot:     orDash(di.Slot),
+			Name:     orDash(di.Name),
+			DevName:  orDash(di.DevName),
+			Model:    orDash(di.Model),
+			Serial:   orDash(di.Serial),
+			Size:     humanSize(di.Size),
+			UsedFor:  orDash(di.UsedFor),
+			Temp:     tempStr(di.Temperature),
+			Smart5:   smartCell(attrs, 5),
+			Smart197: smartCell(attrs, 197),
+			Smart198: smartCell(attrs, 198),
+			Smart199: smartCell(attrs, 199),
+			PowerOnH: poh,
+		}
+		// v2.3.77：sysinfo 原始六字段 JSON（TAPD 工单粘贴用，size 保持原始字节数）。
+		// 字段顺序与用户样例一致，末行带逗号（sysinfo JSON 里该对象后面还有其他字段）。
+		row.RawJSON = fmt.Sprintf("\"model\": %q,\n\"serial\": %q,\n\"size\": %d,\n\"name\": %q,\n\"dev_name\": %q,\n\"slot\": %q,",
+			di.Model, di.Serial, di.Size, di.Name, di.DevName, di.Slot)
+		// v2.3.28：NVMe 盘拆表——SMART 5/197/198/199 对 NVMe 无意义（显示 "-"），改取 NVMe 健康指标
+		if strings.HasPrefix(di.Name, "nvme") || strings.HasPrefix(di.DevName, "nvme") {
+			row.Nvme = true
+			row.PctUsed = SmartCell{Text: "-"}
+			row.Spare = SmartCell{Text: "-"}
+			row.UnsafeSD = SmartCell{Text: "-"}
+			if v, ok := nvmeVal(attrs, "percentage_used"); ok {
+				row.PctUsed = SmartCell{Text: fmt.Sprintf("%d%%", int(v)), Bad: v >= 80}
+			}
+			if v, ok := nvmeVal(attrs, "available_spare"); ok {
+				thr := 10.0 // NVMe 规范默认阈值
+				if t, ok2 := nvmeVal(attrs, "available_spare_threshold"); ok2 {
+					thr = t
+				}
+				row.Spare = SmartCell{Text: fmt.Sprintf("%d%%", int(v)), Bad: v < thr}
+			}
+			if v, ok := nvmeVal(attrs, "unsafe_shutdowns"); ok {
+				row.UnsafeSD = SmartCell{Text: fmt.Sprintf("%d", int(v+0.5)), Bad: v > 0}
+			}
+			if v, ok := nvmeVal(attrs, "data_units_written"); ok {
+				// 1 data unit = 512,000 字节（NVMe 规范：1000 × 512B）
+				switch rawBytes := v * 512000; {
+				case rawBytes >= 1e12:
+					row.WrittenTB = fmt.Sprintf("%.1f TB", rawBytes/1e12)
+				case rawBytes >= 1e9:
+					row.WrittenTB = fmt.Sprintf("%.0f GB", rawBytes/1e9)
+				default:
+					row.WrittenTB = fmt.Sprintf("%.0f MB", rawBytes/1e6)
+				}
+			} else {
+				row.WrittenTB = "-"
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func tempStr(t int) string {
+	if t <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d°C", t)
+}
+
+// ---------------------------------------------------------------- 报告
+
+type reportHTMLInput struct {
+	Version   string
+	BuildDate string
+	Input     string
+	Root      string
+	Files     int
+	Elapsed   time.Duration
+	Cats      []*CategoryResult
+	Disks     []DiskRow
+	SysInfo   *SysInfo
+	RAIDs     []RAIDArray // v2.2.5：RAID 成员/降级状态（mdstat.log）
+	NASModel  string      // v2.2.7：归一化 NAS 型号（与工单模板同源，勿用 DeviceName）
+	Boots     []BootEvent // v2.3.0：开关机记录（syslog）
+	Ignored   int64
+	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
+	BasicInfo   string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
+	AppVerRows  string          // 应用 Build 版本表 HTML
+	AppVerDesc  string          // 应用版本说明文字
+	AppVerCount int             // 应用版本表列出的应用服务数（副文本显示用）
+	DiskDiag    []ReportKeyword // 硬盘诊断区块（诊断结论/CRC属性/时间线/数据库分析）
+	DevMap      *devMap         // v2.3.58：设备→盘位权威映射（sysinfo slot + 内核日志 host 证据）
+}
+
+func generateReport(path string, in reportHTMLInput, runs ...*session) error {
+	task := taskSession(runs)
+
+	var b strings.Builder
+	b.WriteString(`<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>系统日志分析报告</title>
+<style>
+:root{--bg:#f5f7fa;--card:#fff;--line:#e3e8ef;--txt:#24292f;--muted:#57606a;--acc:#0969da;--bad:#cf222e;--chip:#ddf4ff}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt);font-size:14px}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
+.meta{color:var(--muted);font-size:12.5px;line-height:1.7}
+.summary{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 16px;min-width:120px}
+.stat .num{font-size:22px;font-weight:600}
+.stat .lbl{color:var(--muted);font-size:12px}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.toc a{background:var(--chip);color:var(--acc);border-radius:16px;padding:4px 12px;text-decoration:none;font-size:13px}
+.match{border-top:1px solid var(--line);padding:10px 14px}
+.match .loc{color:var(--acc);font-size:12.5px;margin-bottom:4px}
+.match pre{margin:0;background:#f6f8fa;color:#24292f;border:1px solid var(--line);padding:10px;border-radius:6px;overflow-x:auto;font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
+.match pre .hl{display:inline-block;width:100%;background:#fef3c7;color:#92400e;font-weight:600;border-radius:4px}
+.more{padding:6px 14px;color:var(--muted);font-size:12.5px;border-top:1px dashed var(--line)}
+#q{width:100%;padding:9px 14px;border:1px solid var(--line);border-radius:8px;font-size:14px;margin:10px 0}
+.foot{margin-top:40px;color:var(--muted);font-size:12px;text-align:center}
+.empty{color:var(--muted)}
+.topbar{display:flex;align-items:center;gap:10px;margin:10px 0 4px;flex-wrap:wrap}
+.btn{display:inline-block;background:var(--acc);color:#fff;border-radius:8px;padding:8px 14px;text-decoration:none;font-size:13px;border:none;cursor:pointer;font-family:inherit}
+.btn:hover{opacity:.88}
+.btn.ghost{background:#eaeef2;color:var(--txt)}
+.metapath{color:var(--muted);font-size:12px;word-break:break-all}
+.disktbl{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px;margin:10px 0}
+.disktbl th{background:#eef2f7;text-align:left;padding:8px 10px;border-bottom:2px solid var(--line);white-space:nowrap}
+.disktbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.disktbl tr:last-child td{border-bottom:none}
+.disktbl code{background:#f0f3f7;border-radius:4px;padding:1px 5px;font-size:12px}
+.bad{color:var(--bad);font-weight:700}
+.okraw{color:#1a7f37}
+.hint{color:var(--muted);font-size:12px;margin:4px 0 0}
+/* ---- v2.2.0：硬盘诊断/系统信息面板（移植自 v1.8.7）---- */
+:root{--border:#e5e7eb;--text:#24292f;--accent:#0969da;--accent-bg:#ddf4ff;--danger:#cf222e}
+h3{font-size:15px;margin:18px 0 8px}
+.basic-pre{font-family:inherit;font-size:13.5px;line-height:1.9;white-space:pre-wrap;word-break:break-all;color:#1f2937;margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 18px}
+.disk-item{border:1px solid var(--border);border-radius:8px;padding:14px 18px;margin-bottom:12px;background:var(--card)}
+.disk-head{font-size:14px;font-weight:700;margin-bottom:6px}
+.smart-table{width:100%;border-collapse:collapse;font-size:13px}
+.smart-table th{text-align:left;padding:8px 12px;background:#f9fafb;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border);white-space:nowrap}
+.smart-table thead th{position:sticky;top:0;z-index:1;box-shadow:inset 0 -1px 0 var(--border)}
+.smart-table td{padding:7px 12px;border-bottom:1px solid #f3f4f6}
+.smart-table tr:last-child td{border-bottom:none}
+.smart-table td:first-child{font-family:monospace}
+.smart-table tr.bold td{font-weight:700}
+.smart-table tr.warn td{color:#b91c1c;font-weight:700;background:#fef2f2}
+details.fold-disk{margin-top:12px;border:1px solid var(--border);border-radius:8px;background:#fff;overflow:hidden}
+details.fold-disk>summary{cursor:pointer;padding:10px 14px;font-weight:700;font-size:13.5px;color:var(--text);list-style:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;user-select:none}
+details.fold-disk>summary::-webkit-details-marker{display:none}
+details.fold-disk>summary::before{content:'▸';color:var(--muted);font-size:11px;transition:transform .15s;flex:0 0 auto}
+details.fold-disk[open]>summary::before{transform:rotate(90deg)}
+details.fold-disk>summary:hover{background:#f9fafb}
+details.fold-disk>summary .dsub{font-weight:400;font-size:12px;color:#555}
+/* v2.3.19：右侧浅色计数条（替代原红色 badge） */
+details.fold-disk>summary .cnt{margin-left:auto;font-weight:400;font-size:12px;color:#6b7280;background:#f0f3f7;border:1px solid #e5e7eb;border-radius:10px;padding:1px 10px;white-space:nowrap}
+details.fold-disk>summary .dbad{color:#b91c1c;font-weight:700;font-size:12px}
+/* v2.3.27：重大故障高亮——红边框卡片 + 红标题 + 红 ⚠ + 红计数胶囊 + 红导航胶囊 + 红 h2 */
+details.fold-disk.fault{border-color:#f8b4b4;background:#fff8f8;box-shadow:inset 3px 0 0 #dc2626}
+details.fold-disk.fault>summary>span:first-child{color:#b91c1c;font-weight:700}
+details.fold-disk.fault>summary .fic{color:#dc2626;font-weight:700}
+details.fold-disk.fault>summary .cnt{background:#fee2e2;color:#b91c1c;border-color:#fca5a5;font-weight:700}
+details.fold-disk.fault>summary .dsub{color:#9f1d1d}
+.toc a.fault{background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;font-weight:700}
+h2.fault{color:#b91c1c}
+details.fold-disk .fold-body{padding:4px 14px 12px;border-top:1px solid #f3f4f6}
+/* v2.3.61：同盘同类型报错的中间组折叠区（默认收起，可展开核对全部原文） */
+details.fold-mid{margin:8px 14px 12px;border:1px dashed #e5e7eb;border-radius:8px;background:#fcfcfd}
+details.fold-mid>summary{cursor:pointer;padding:6px 12px;font-size:12px;color:#6b7280;list-style:none;user-select:none}
+details.fold-mid>summary::-webkit-details-marker{display:none}
+details.fold-mid>summary::before{content:'▸';margin-right:6px;font-size:10px;color:#9ca3af;display:inline-block;transition:transform .15s}
+details.fold-mid[open]>summary::before{transform:rotate(90deg)}
+details.fold-mid>summary:hover{color:#24292f}
+details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
+.no-build{color:#9ca3af}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>系统日志分析报告</h1>
+<div class="meta">
+生成时间：` + time.Now().Format("2006-01-02 15:04:05") + ` ｜ 工具版本：` + html.EscapeString(in.Version) + `（构建于 ` + html.EscapeString(in.BuildDate) + `）<br>
+分析对象：` + html.EscapeString(in.Input) + `<br>
+扫描文件数：` + fmt.Sprint(in.Files) + ` ｜ 总耗时：` + in.Elapsed.String() + `｜ 已过滤噪声日志 ` + fmt.Sprint(in.Ignored) + ` 行
+</div>
+<div class="topbar">
+<a class="btn" href="../" title="在浏览器中打开当前日志解包后的文件夹">📂 打开日志文件夹</a>
+<button class="btn ghost" type="button" onclick="copyFolderPath()">📋 复制文件夹路径</button>
+<span class="metapath" id="folderPath">` + html.EscapeString(in.Root) + `</span>
+</div>
+`)
+
+	totalIssues := 0
+	totalRules := 0
+	for _, c := range in.Cats {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		totalIssues += c.Total
+		totalRules += len(c.Rules)
+	}
+	b.WriteString(`<div class="summary">
+<div class="stat"><div class="num">` + fmt.Sprint(len(in.Cats)) + `</div><div class="lbl">命中分类</div></div>
+<div class="stat"><div class="num">` + fmt.Sprint(totalRules) + `</div><div class="lbl">命中规则</div></div>
+<div class="stat"><div class="num">` + fmt.Sprint(totalIssues) + `</div><div class="lbl">问题记录</div></div>
+</div>
+`)
+
+	// 磁盘与 SMART 信息（每块盘一行，SMART 5/197/198 合并展示）——保持历史版式，置顶
+	// v2.3.73：NAS型号/SN/系统版本与是否插盘解耦（用户提报：没插盘的机器整机信息也必须显示）。
+	// 无盘时区块标题改「设备信息」，只出型号/SN/版本行，不再出空磁盘表。
+	var metaHTML string
+	if in.SysInfo != nil {
+		meta := []string{}
+		// v2.2.7：统一显示归一化 NAS 型号（与工单模板同源）；不用 DeviceName（客户可改）
+		if in.NASModel != "" {
+			meta = append(meta, "NAS型号："+html.EscapeString(in.NASModel))
+		}
+		if in.SysInfo.SN != "" {
+			meta = append(meta, "SN："+html.EscapeString(in.SysInfo.SN))
+		}
+		if in.SysInfo.SystemVersion != "" {
+			meta = append(meta, "系统版本："+html.EscapeString(in.SysInfo.SystemVersion))
+		}
+		if len(meta) > 0 {
+			// v2.2.8：字体与工单信息模板（basic-pre → Segoe UI/微软雅黑）显式统一，字号维持 hint 的 12px
+			metaHTML = `<p class="hint" style="font-family:'Segoe UI','Microsoft YaHei',sans-serif">` + strings.Join(meta, " ｜ ") + `</p>`
+		}
+	}
+	if len(in.Disks) > 0 {
+		b.WriteString(`<h2 id="disksec">磁盘与 SMART 信息</h2>`)
+	} else if metaHTML != "" {
+		b.WriteString(`<h2 id="disksec">设备信息</h2>`)
+	}
+	if len(in.Disks) > 0 || metaHTML != "" {
+		b.WriteString(metaHTML)
+		// v2.3.28：HDD（SMART 5/197/198/199 适用）与 NVMe（关键健康指标）拆开成两张表
+		var hddRows, nvRows []DiskRow
+		for _, d := range in.Disks {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if d.Nvme {
+				nvRows = append(nvRows, d)
+			} else {
+				hddRows = append(hddRows, d)
+			}
+		}
+		if len(hddRows) > 0 {
+			b.WriteString(`<table class="disktbl"><tr>
+<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
+<th title="Reallocated_Sector_Ct，raw 不为 0 说明有扇区重映射">SMART 5<br><span style="font-weight:400">重映射扇区</span></th>
+<th title="Current_Pending_Sector，raw 不为 0 说明有坏道">SMART 197<br><span style="font-weight:400">待映射扇区</span></th>
+<th title="Offline_Uncorrectable，raw 不为 0 说明有无法校正扇区">SMART 198<br><span style="font-weight:400">无法校正扇区</span></th>
+<th title="UDMA_CRC_Error_Count，raw 不为 0 说明接口链路有 CRC 错误（线缆/背板/接触不良，非盘体坏道）">SMART 199<br><span style="font-weight:400">接口 CRC 错误</span></th>
+</tr>`)
+			for hi, d := range hddRows {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				cell := func(c SmartCell) string {
+					cls := "okraw"
+					if c.Bad {
+						cls = "bad"
+					}
+					return `<span class="` + cls + `">` + html.EscapeString(c.Text) + `</span>`
+				}
+				// v2.3.77：盘位可点击复制 sysinfo 原始六字段（JSON 藏在 display:none span 里，
+				// copyText 走 textContent，display:none 不影响取值）
+				// v2.3.78：盘位文字加虚线下划线（可点击的视觉暗示，不需 hover title 才发现）
+				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkH` + strconv.Itoa(hi) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span style="display:none" id="dkH` + strconv.Itoa(hi) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
+				b.WriteString(`<tr>
+` + slotCell + `
+<td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
+<td>` + html.EscapeString(d.Model) + `</td>
+<td>` + html.EscapeString(d.Serial) + `</td>
+<td>` + html.EscapeString(d.Size) + `</td>
+<td>` + html.EscapeString(d.UsedFor) + `</td>
+<td>` + html.EscapeString(d.Temp) + `</td>
+<td>` + html.EscapeString(d.PowerOnH) + `</td>
+<td>` + cell(d.Smart5) + `</td>
+<td>` + cell(d.Smart197) + `</td>
+<td>` + cell(d.Smart198) + `</td>
+<td>` + cell(d.Smart199) + `</td>
+</tr>`)
+			}
+			b.WriteString(`</table>
+<p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p>`)
+		}
+		// v2.3.28：NVMe/SSD 关键指标独立成表（percentage_used / available_spare / unsafe_shutdowns / 累计写入）
+		if len(nvRows) > 0 {
+			b.WriteString(`<h2 style="margin-top:26px">NVMe/SSD 健康信息（关键指标）</h2>
+<div style="overflow-x:auto">
+<table class="disktbl"><tr>
+<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
+<th title="Percentage Used，标定寿命已消耗百分比，≥80% 标红">已用寿命<br><span style="font-weight:400">Percentage Used</span></th>
+<th title="Available Spare，备用空间百分比，低于阈值（默认 10%）标红">可用备用空间<br><span style="font-weight:400">Available Spare</span></th>
+<th title="Unsafe Shutdowns，非正常下电次数，&gt;0 标红（说明发生过异常断电/强拔）">不安全断电<br><span style="font-weight:400">Unsafe Shutdowns</span></th>
+<th title="Data Units Written × 512KB 换算，结合标称 TBW 评估磨损速度">累计写入<br><span style="font-weight:400">Data Units Written</span></th>
+</tr>`)
+			for ni, d := range nvRows {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				cell := func(c SmartCell) string {
+					cls := "okraw"
+					if c.Bad {
+						cls = "bad"
+					}
+					return `<span class="` + cls + `">` + html.EscapeString(c.Text) + `</span>`
+				}
+				// v2.3.78：盘位文字加虚线下划线（同 HDD 表）
+				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkN` + strconv.Itoa(ni) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span style="display:none" id="dkN` + strconv.Itoa(ni) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
+				pciCell := "-"
+				if d.PCI != "" {
+					pciCell = `<code>` + html.EscapeString(d.PCI) + `</code>`
+				}
+				b.WriteString(`<tr>
+` + slotCell + `
+<td>` + pciCell + `</td>
+<td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
+<td style="white-space:nowrap">` + html.EscapeString(d.Model) + `</td>
+<td style="white-space:nowrap">` + html.EscapeString(d.Serial) + `</td>
+<td>` + html.EscapeString(d.Size) + `</td>
+<td>` + html.EscapeString(d.UsedFor) + `</td>
+<td>` + html.EscapeString(d.Temp) + `</td>
+<td>` + html.EscapeString(d.PowerOnH) + `</td>
+<td>` + cell(d.PctUsed) + `</td>
+<td>` + cell(d.Spare) + `</td>
+<td>` + cell(d.UnsafeSD) + `</td>
+<td>` + html.EscapeString(d.WrittenTB) + `</td>
+</tr>`)
+			}
+			b.WriteString(`</table>
+</div>
+<p class="hint">注：NVMe/SSD 不适用 SMART 5/197/198/199（无重映射/坏道概念），关键指标为：已用寿命（Percentage Used，≥80% 标红）、可用备用空间（Available Spare，低于阈值标红）、不安全断电（Unsafe Shutdowns，&gt;0 标红，说明发生过异常断电，可与上方开关机记录交叉印证）、累计写入（按 Data Units Written × 512KB 换算，对比盘标称 TBW 评估磨损速度）。PCI 列为 M.2 物理槽位地址：内核 nvme 编号（nvme0/1/2）每次开机会重排，槽位号也可能随插拔变化，PCI 地址恒定不变——报错条目的「盘位 nvme2（PCI 56:00.0）」标注与本列对照即可确认是哪根盘。</p>`)
+		}
+	}
+
+	// RAID 成员状态（v2.2.5：mdstat.log 解析，成员数量 + 是否缺盘降级）
+	if len(in.RAIDs) > 0 {
+		// 成员分区 → 盘位映射（sdb2 → sdb → ata4）
+		devSlot := map[string]string{}
+		for _, d := range in.Disks {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			devSlot[strings.TrimPrefix(d.Name, "/dev/")] = d.Slot
+		}
+		slotOf := func(part string) string {
+			base := strings.TrimRight(part, "0123456789")
+			if _, ok := devSlot[base]; !ok {
+				// nvme 分区形如 nvme0n1p2，去掉尾部 p
+				if i := strings.LastIndex(base, "p"); i > 0 {
+					if _, ok2 := devSlot[base[:i]]; ok2 {
+						base = base[:i]
+					}
+				}
+			}
+			if s, ok := devSlot[base]; ok {
+				return s
+			}
+			return ""
+		}
+		b.WriteString(`<h2 id="raidsec">RAID 成员状态</h2>`)
+		// v2.3.18：与磁盘与 SMART 信息同一套 disktbl 带框外壳
+		b.WriteString(`<table class="disktbl"><tr>
+<th>阵列</th><th>级别</th><th>成员盘数量（在线/应有）</th><th>成员明细</th><th>降级状态</th></tr>`)
+		for _, arr := range in.RAIDs {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			upCount := strings.Count(arr.Status, "U")
+			if upCount == 0 {
+				upCount = arr.Sync
+			}
+			missing := arr.Total - upCount
+			if missing < 0 {
+				missing = 0
+			}
+			// 缺失的成员序号（状态串中 '_' 的位置）；v2.3.85：该槽位若有 (F) 故障成员，
+			// 直接点名（如「#0 sdc2（ata1）故障(F)」），不再只写「#0 缺失」
+			var missingIdx []string
+			for i, ch := range arr.Status {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				if ch != '_' {
+					continue
+				}
+				if dev, ok := arr.slotAt(i); ok && arr.Failed[i] {
+					txt := dev
+					if s := slotOf(dev); s != "" {
+						txt += "（" + s + "）"
+					}
+					missingIdx = append(missingIdx, `#`+fmt.Sprint(i)+` `+html.EscapeString(txt)+` 故障(F)`)
+				} else {
+					missingIdx = append(missingIdx, `#`+fmt.Sprint(i)+` 缺失`)
+				}
+			}
+			// 成员明细：分区名 + 对应盘位；v2.3.85：带 (F) 的成员追加故障标记
+			parts := make([]string, 0, len(arr.Members))
+			for _, mem := range arr.Members {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				txt := html.EscapeString(mem)
+				if s := slotOf(mem); s != "" {
+					txt += "（" + html.EscapeString(s) + "）"
+				}
+				if arr.Failed[arr.SlotDev[mem]] {
+					txt += ` <span class="bad">⚠ 故障(F)</span>`
+				}
+				parts = append(parts, txt)
+			}
+			// 缺失成员按序号补占位
+			for _, idx := range missingIdx {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				parts = append(parts, `<span class="bad">`+idx+`</span>`)
+			}
+			degradedCell, countTxt := "", ""
+			if missing > 0 {
+				// v2.3.85：降级原因点名故障盘
+				reason := ""
+				var failedNames []string
+				for slot := range arr.Failed {
+					if task.ctx.Err() != nil {
+						break
+					}
+
+					if !arr.Failed[slot] {
+						continue
+					}
+					if dev, ok := arr.slotAt(slot); ok {
+						txt := dev
+						if s := slotOf(dev); s != "" {
+							txt += "（" + s + "）"
+						}
+						failedNames = append(failedNames, txt)
+					}
+				}
+				if len(failedNames) > 0 {
+					sort.Strings(failedNames)
+					reason = "（" + html.EscapeString(strings.Join(failedNames, "、")) + " 故障）"
+				}
+				degradedCell = `<span class="bad">⚠ 降级：缺少 ` + fmt.Sprint(missing) + ` 块成员盘` + reason + `</span>`
+				countTxt = `<span class="bad">` + fmt.Sprint(upCount) + "/" + fmt.Sprint(arr.Total) + `</span>`
+			} else {
+				degradedCell = `<span class="okraw">正常</span>`
+				countTxt = fmt.Sprint(upCount) + "/" + fmt.Sprint(arr.Total)
+			}
+			b.WriteString(`<tr>
+<td><b>` + html.EscapeString(arr.Name) + `</b></td>
+<td>` + html.EscapeString(arr.Level) + `</td>
+<td>` + countTxt + `</td>
+<td>` + strings.Join(parts, "、") + `</td>
+<td>` + degradedCell + `</td>
+</tr>`)
+		}
+		b.WriteString(`</table>
+<p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p>`)
+	}
+
+	// 硬盘诊断（v1.8.7 引擎；v2.2.1：剔除与 SMART 表重复的"诊断结论"，
+	// 数据库分析/完整SMART记录默认折叠，仅标题可见）
+	if len(in.DiskDiag) > 0 {
+		b.WriteString(`<h2 id="diskdiag">硬盘诊断</h2>`)
+		for _, kw := range in.DiskDiag {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			// "诊断结论"与 SMART 表重复（v2.2.1 剔除）；"硬盘CRC与介质属性"与 SMART 表 5/199 列重复（v2.2.2 剔除）
+			if kw.Name == "诊断结论" || kw.Name == "硬盘CRC与介质属性" {
+				continue
+			}
+			content := kw.RichHTML + kw.BasicInfo
+			// v2.3.1：故障时间线也默认收起（列表可能很长，展开看明细）
+			// v2.3.72：内核异常/存储服务异常加入折叠（RichHTML 已补齐，此前渲染空 h3）
+			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" ||
+				kw.Name == "内核异常" || kw.Name == "存储服务异常" {
+				// 顶部折叠：默认收起，点标题展开（内部按盘折叠的样式与 v1.8.7 一致）
+				b.WriteString(`<details class="fold-disk"><summary><span>` + html.EscapeString(kw.Name) +
+					`</span><span class="dsub">共 ` + fmt.Sprint(kw.Count) + ` 条记录，点击展开</span></summary><div class="fold-body">` + content + `</div></details>`)
+				continue
+			}
+			b.WriteString(`<h3>` + html.EscapeString(kw.Name) + `</h3>`)
+			b.WriteString(content)
+		}
+	}
+
+	// 应用版本（v2.3.3：并入分类"应用中心"作折叠子项，样式与规则条目一致；分类未命中时兜底渲染）
+	appCatIdx := -1
+	for i, c := range in.Cats {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		if c.Category == "应用中心" {
+			appCatIdx = i
+			break
+		}
+	}
+	writeAppVer := func() {
+		b.WriteString(`<details class="fold-disk" data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 ` + fmt.Sprint(in.AppVerCount) + ` 个应用服务，点击展开</span><span class="cnt">` + fmt.Sprint(in.AppVerCount) + ` 条</span></summary><div class="fold-body">`)
+		if in.AppVerDesc != "" {
+			b.WriteString(`<p class="hint">` + in.AppVerDesc + `</p>`)
+		}
+		b.WriteString(in.AppVerRows + `</div></details>`)
+	}
+
+	// 系统信息（工单模板；v2.2.1：默认折叠，供开 TAPD 单复制；v2.3.15：开关机记录移入本节作子项——它属于系统运行信息，与硬盘诊断不符）
+	if in.BasicInfo != "" || len(in.Boots) > 0 {
+		b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
+		if in.BasicInfo != "" {
+			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（开 TAPD 单用，点开后复制）</span></summary><div class="fold-body">` +
+				`<button class="btn ghost" type="button" onclick="copyText('sysinfoText', this)">📋 复制工单模板</button>` +
+				`<pre class="basic-pre" id="sysinfoText">` + html.EscapeString(in.BasicInfo) + `</pre></div></details>`)
+		}
+		// 开关机记录（v2.3.0：syslog 内核启动横幅 + 重启标记；v2.3.13：fold-disk 外壳）
+		if len(in.Boots) > 0 {
+			bootN, offN, abnN, riskN := 0, 0, 0, 0
+			var tb strings.Builder
+			// v2.3.76：时间/事件列 white-space:nowrap 不换行（用户提报：100% 缩放下时间戳
+			// 换行成两行没法看日期），说明列允许换行 + word-break 防超长串撑表。
+			// 事件列着色样式（Abnormal/Risk）在 kindStyle 里合并 nowrap，避免双 style 属性。
+			tb.WriteString(`<div style="max-height:70vh;overflow-y:auto"><table class="smart-table"><tr>
+<th style="white-space:nowrap">时间</th><th style="white-space:nowrap">事件</th><th>说明</th></tr>`)
+			for i, e := range in.Boots {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				kindTxt, cls, detail := e.Kind, ` style="white-space:nowrap"`, e.Detail
+				if e.Abnormal {
+					kindTxt = "开机（⚠ 异常关机）"
+					cls = ` style="color:#b91c1c;font-weight:700;white-space:nowrap"`
+					detail = "上次会话无正常关机流程，疑似直接断电/死机断电"
+					// v2.3.75：pstore 复位原因佐证（正常关机必有软件原因记录，unknown=未走正常关机）
+					if e.pstoreReason != "" && !pstoreReasonNormal(e.pstoreReason) {
+						detail += "；pstore 复位原因 " + e.pstoreReason + "（软件原因不可得，佐证非正常关机）"
+					}
+					abnN++
+				} else if e.Risk {
+					// v2.3.45：恶意关机服务合并到开机行（同异常关机标在开机上的模式），琥珀色警示
+					kindTxt = "开机（⚠ 恶意关机服务）"
+					cls = ` style="color:#b45309;font-weight:700;white-space:nowrap" title="本次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes，启动后 5 分钟自动关机），NAS 可能被恶意服务/脚本注入触发定时关机"`
+					detail = "本次开机后被恶意服务注入定时关机，建议排查 shutdown.service 来源"
+					riskN++
+				}
+				if e.Kind == "开机" && !e.Abnormal {
+					bootN++
+				} else if e.Kind != "开机" {
+					offN++
+				}
+				// v2.3.47：时间单元格点击即复制精确时间戳（用户反馈：双击划选复制会带上
+				// 浏览器选区的不可见空白，而复制时间戳去 syslog 定位是高频操作）——
+				// 复用 copyText（textContent 精确取值）；v2.3.48：反馈改为浮动 toast，
+				// 不再替换单元格文字（否则复制后时间就看不见了，用户反馈）
+				tb.WriteString(`<tr><td style="cursor:pointer;white-space:nowrap" title="点击复制时间戳" onclick="copyText('bts` + strconv.Itoa(i) + `')"><span id="bts` + strconv.Itoa(i) + `">` + html.EscapeString(e.Time) + `</span></td><td` + cls + `>` + html.EscapeString(kindTxt) + `</td><td style="font-size:12px;color:#555;word-break:break-word">` + html.EscapeString(detail) + `</td></tr>`)
+			}
+			tb.WriteString(`</table></div>
+<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
+			sum := fmt.Sprintf("共 %d 次开机、%d 次关机·重启", bootN+abnN, offN)
+			// v2.3.27：存在异常关机时，开关机记录折叠条整体标红（重大故障快速定位）
+			// v2.3.43：存在疑似恶意关机服务时，加琥珀色警示标记
+			bootFault := ""
+			bootWarn := ""
+			if abnN > 0 {
+				bootFault = ` fault`
+				bootWarn = `<span class="fic">⚠</span> `
+				sum += fmt.Sprintf("，其中 %d 次异常关机", abnN)
+			}
+			if riskN > 0 {
+				bootWarn = `<span class="fic" style="color:#b45309">⚠</span> `
+				sum += fmt.Sprintf("，%d 次疑似恶意关机服务", riskN)
+			}
+			b.WriteString(`<details class="fold-disk` + bootFault + `" data-t="开关机记录 boot shutdown reboot"><summary><span>` + bootWarn + `开关机记录</span><span class="dsub">` + sum + `，点击展开</span><span class="cnt">` + fmt.Sprint(len(in.Boots)) + ` 条</span></summary><div class="fold-body">` + tb.String() + `</div></details>`)
+		}
+	}
+
+	if totalIssues == 0 {
+		b.WriteString(`<p class="empty">未发现任何关键词命中，日志看起来一切正常 ✅</p>`)
+	}
+	b.WriteString(`<div class="toc">`)
+	if len(in.Disks) > 0 {
+		b.WriteString(`<a href="#disksec">磁盘与SMART</a>`)
+	}
+	if len(in.DiskDiag) > 0 {
+		b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
+	}
+	if in.BasicInfo != "" {
+		b.WriteString(`<a href="#sysinfo">系统信息</a>`)
+	}
+	if in.AppVerRows != "" {
+		if appCatIdx >= 0 {
+			b.WriteString(`<a href="#cat` + fmt.Sprint(appCatIdx) + `">应用中心</a>`)
+		} else {
+			b.WriteString(`<a href="#appcenter">应用中心</a>`)
+		}
+	}
+	if totalIssues > 0 {
+		for i, c := range in.Cats {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			if i == appCatIdx && in.AppVerRows != "" {
+				continue // 应用版本已并入该分类，避免导航重复
+			}
+			// v2.3.16：去重后空分类不进导航
+			if len(c.Rules) == 0 {
+				continue
+			}
+			// v2.3.27：分类含重大故障命中时，导航胶囊标红
+			cls := ""
+			if catHasMajor(c) {
+				cls = ` class="fault"`
+			}
+			b.WriteString(`<a href="#cat` + fmt.Sprint(i) + `"` + cls + `>` + html.EscapeString(c.Category) + `（` + fmt.Sprint(c.Total) + `）</a>`)
+		}
+	}
+	b.WriteString(`</div>`)
+
+	b.WriteString(`<input id="q" type="search" placeholder="输入关键词过滤问题条目…" oninput="filterAll(this.value)">`)
+
+	for i, c := range in.Cats {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		// v2.3.16：跨分类去重后可能整个分类为空（如 5天日志记录 的条目全是 kern/syslog 重复），跳过不渲染
+		if len(c.Rules) == 0 {
+			continue
+		}
+		// v2.3.27：分类含重大故障时 h2 标红
+		h2cls := ""
+		if catHasMajor(c) {
+			h2cls = ` class="fault"`
+		}
+		b.WriteString(`<h2 id="cat` + fmt.Sprint(i) + `"` + h2cls + `>` + html.EscapeString(c.Category) + `</h2>`)
+		for _, r := range c.Rules {
+			if task.ctx.Err() != nil {
+				break
+			}
+
+			// 组排序：溢出桶最后，其余按日期降序（最新在最上），同日期按次数降序
+			groups := make([]*MatchGroup, 0, len(r.Groups))
+			var overflow *MatchGroup
+			for _, g := range r.Groups {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				if g.Norm == "（其他不同内容的日志，未逐一展开）" {
+					overflow = g
+					continue
+				}
+				groups = append(groups, g)
+			}
+			sort.Slice(groups, func(a, b int) bool {
+				da, db := groups[a].Date, groups[b].Date
+				ka, kb := da == "未知日期", db == "未知日期"
+				if ka != kb {
+					return kb // 未知日期排最后
+				}
+				if da != db {
+					return da > db // 日期降序：最新在前
+				}
+				return groups[a].Count > groups[b].Count
+			})
+
+			// v2.3.27：重大故障规则命中时，折叠条标红 + 标题加红 ⚠ 前缀（快速定位）
+			fdcls, warn := "", ""
+			if r.Major && r.Total > 0 {
+				fdcls = ` fault`
+				warn = `<span class="fic">⚠</span> `
+			}
+			b.WriteString(`<details class="fold-disk` + fdcls + `" data-t="` + html.EscapeString(strings.ToLower(r.Term+" "+r.Result)) + `">`)
+			// v2.3.19：左侧 标题+英文关键词，右侧浅色日志条数（.cnt）
+			if r.Result != "" {
+				// v2.3.80：标题只放关键信息（result 短句），排查建议（advice）小字从属展示
+				adv := ""
+				if r.Advice != "" {
+					adv = `<span style="display:block;font-size:12px;color:#6b7280;font-weight:400;margin-top:2px">` + html.EscapeString(r.Advice) + `</span>`
+				}
+				b.WriteString(`<summary><span>` + warn + html.EscapeString(r.Result) + adv + `</span><span class="dsub">` + html.EscapeString(r.Term) + `</span><span class="cnt">` + fmt.Sprint(r.Total) + ` 条</span></summary>`)
+			} else {
+				b.WriteString(`<summary><span>` + warn + html.EscapeString(r.Term) + `</span><span class="cnt">` + fmt.Sprint(r.Total) + ` 条</span></summary>`)
+			}
+			// v2.3.30：盘位标签上下文——架构（x86/arm）与内部盘位数，按用户规则把 sd 块设备映射成 ATA 盘位
+			arch := "x86"
+			if in.SysInfo != nil {
+				p := strings.ToLower(in.SysInfo.Platform)
+				if strings.Contains(p, "arm") || strings.Contains(p, "aarch64") {
+					arch = "arm"
+				}
+			}
+			bayCount := bayCountForReport(in.NASModel, in.Disks)
+			// v2.3.61：单组渲染（首现+末次同块）——簇逻辑复用
+			shortTS := func(ts string) string {
+				if len(ts) > 19 && ts[4] == '-' { // ISO 截到秒：2026-09-06T03:40:57
+					return ts[:19]
+				}
+				return ts
+			}
+			renderGroup := func(g *MatchGroup) {
+				// v2.3.0：首次 + 最后一次放在同一代码块展示
+				// v2.3.82（用户定规则）：**信息完全一致则不显示最后一次**——对比整个命中块
+				//（首行 + 上下文，过滤带时间戳的日志行后只比纯信息行），完全相同只显示一次
+				//（loc 行的首次/末次时间仍保留，时刻变化可见）；信息有变化（如换内存、容量变更）
+				// 才首末各输出一次。位置/时间不同不触发末次展示。
+				sameBlock := g.Last.Line == g.First.Line && strSliceEqual(stripTsLines(g.First.Context), stripTsLines(g.Last.Context))
+				showLast := g.Count > 1 && g.Last.Line != "" && !sameBlock
+				b.WriteString(`<div class="match"><div class="loc">`)
+				if g.Count > 1 {
+					b.WriteString(`<b>×` + fmt.Sprint(g.Count) + `</b> ｜ `)
+				} else {
+					b.WriteString(`1 次 ｜ `)
+				}
+				b.WriteString(`首现 ` + html.EscapeString(g.First.File) + ` : ` + fmt.Sprint(g.First.LineNo))
+				if showLast {
+					b.WriteString(` ｜ 末次 ` + html.EscapeString(g.Last.File) + ` : ` + fmt.Sprint(g.Last.LineNo))
+				}
+				// v2.3.81：时间展示——命中行无时间戳的（dmidecode 等纯文本块）用上文回溯时间，
+				// 有则取代「日期 未知日期」；v2.3.82：首次/末次时间始终展示（信息一致不重复
+				// 贴内容块，但最后一次出现的时刻仍要可见，不依赖 showLast）
+				switch {
+				case g.First.Time != "":
+					b.WriteString(` ｜ 首次 <b>` + html.EscapeString(shortTS(g.First.Time)) + `</b>`)
+					if g.Last.Time != "" {
+						b.WriteString(` ｜ 末次 <b>` + html.EscapeString(shortTS(g.Last.Time)) + `</b>`)
+					}
+				case g.Last.Time != "":
+					// v2.3.81：首次回溯不到时间（如文件头部即命中）但末次能回溯到
+					b.WriteString(` ｜ 末次 <b>` + html.EscapeString(shortTS(g.Last.Time)) + `</b>`)
+				default:
+					b.WriteString(` ｜ 日期 ` + html.EscapeString(g.Date))
+				}
+				// v2.3.29/30：盘位标签——同规则不同盘位各自成组；v2.3.58 起优先按
+				// sysinfo slot 权威映射（sdf→ata4），证据不足再按 host 号推算
+				lbl := devGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
+				if lbl != "" {
+					b.WriteString(` ｜ <span style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
+				}
+				// v2.3.33：ARM 机器内核盘位编号与实际盘位顺序相反，提示已换算
+				// （仅旧启发式标注「盘位 ATA%d」适用；v2.3.58 权威映射标注为小写 ata%d，无需换算提示）
+				if arch == "arm" && strings.HasPrefix(lbl, "盘位 ATA") {
+					b.WriteString(` <span title="ARM 架构内核的盘位编号顺序与实际盘位相反（如内核 ata2 即物理盘位 1），此处已自动换算为真实盘位" style="color:#92400e;font-size:12px">（ARM 盘序相反，已换算为真实盘位）</span>`)
+				}
+				b.WriteString(`</div><pre><span class="hl">` + html.EscapeString(g.First.Line) + `</span>`)
+				for _, cl := range g.First.Context {
+					if task.ctx.Err() != nil {
+						break
+					}
+
+					b.WriteString("\n" + html.EscapeString(cl))
+				}
+				if showLast {
+					lastTag := "【最后一次 · 第" + fmt.Sprint(g.Count) + "次"
+					if g.Last.Time != "" {
+						lastTag += " · " + shortTS(g.Last.Time)
+					}
+					lastTag += "】\n"
+					b.WriteString("\n" + lastTag + `<span class="hl">` + html.EscapeString(g.Last.Line) + `</span>`)
+				}
+				b.WriteString(`</pre></div>`)
+			}
+			// v2.3.61：同盘同日同类型报错折叠——大量重复报错（如 NVMe I/O 超时同盘连续
+			// 数百条，归一化后仅 tag 十六进制字母不同）逐组平铺会淹没报告。按设备聚簇
+			// （nvme 按报错时刻 PCI 锚定，跨开机编号漂移不分裂；ata/sdh 换算 sd 名），
+			// 每簇只完整展示最早与最晚一组，中间各组收进可展开的折叠区；不同盘各自成簇
+			for _, gs := range clusterGroups(groups, in.DevMap) {
+				if task.ctx.Err() != nil {
+					break
+				}
+
+				if len(gs) <= 2 {
+					for _, g := range gs {
+						if task.ctx.Err() != nil {
+							break
+						}
+
+						renderGroup(g)
+					}
+					continue
+				}
+				renderGroup(gs[0])
+				renderGroup(gs[len(gs)-1])
+				mid := gs[1 : len(gs)-1]
+				midCount := 0
+				for _, g := range mid {
+					if task.ctx.Err() != nil {
+						break
+					}
+
+					midCount += g.Count
+				}
+				span := ""
+				if h0, h1 := hhmmssOf(hitTimeKey(mid[0].First.Line)), hhmmssOf(hitTimeKey(mid[len(mid)-1].Last.Line)); h0 != "" && h1 != "" {
+					span = "，时间 " + h0 + " ~ " + h1
+				}
+				b.WriteString(`<details class="fold-mid"><summary>同盘同类型另有 ` + fmt.Sprint(len(mid)) + ` 组（共 ` + fmt.Sprint(midCount) + ` 条` + span + `），点击展开</summary><div class="fold-body">`)
+				for _, g := range mid {
+					if task.ctx.Err() != nil {
+						break
+					}
+
+					renderGroup(g)
+				}
+				b.WriteString(`</div></details>`)
+			}
+			if overflow != nil {
+				b.WriteString(`<div class="more">另有 ` + fmt.Sprint(overflow.Count) + ` 条不同内容的日志未逐一展开（超过每组展示上限），建议打开原始日志进一步分析</div>`)
+			}
+			b.WriteString(`</details>`)
+		}
+		// v2.3.3：应用版本作为"应用中心"分类下的折叠子项（默认收起，样式与规则条目一致）
+		if i == appCatIdx && in.AppVerRows != "" {
+			writeAppVer()
+		}
+	}
+
+	// v2.3.1：日志包"应用中心"分类零命中时兜底独立渲染应用版本
+	if in.AppVerRows != "" && appCatIdx < 0 {
+		b.WriteString(`<h2 id="appcenter">应用中心</h2>`)
+		writeAppVer()
+	}
+
+	b.WriteString(`
+<div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库源自原版 log_analyzer 提取，可自定义扩展</div>
+</div>
+<script>
+function filterAll(q){
+  q=q.toLowerCase();
+  document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
+    var t=el.getAttribute('data-t')||'';
+    el.style.display = (q===''||t.indexOf(q)>=0)?'':'none';
+  });
+  document.querySelectorAll('h2').forEach(function(h){
+    var sib=h.nextElementSibling, vis=false, n=0;
+    while(sib && sib.tagName==='DETAILS'){ if(sib.style.display!=='none'){vis=true;n++;} sib=sib.nextElementSibling; }
+    h.style.display=(q===''||vis)?'':'none';
+  });
+}
+// 手风琴：同一时间只展开一条规则，点开新的自动收起之前展开的
+document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
+  d.addEventListener('toggle', function(){
+    if (!d.open) return;
+    document.querySelectorAll('details.fold-disk[data-t][open]').forEach(function(o){
+      if (o !== d) o.open = false;
+    });
+  });
+});
+function copyFolderPath(){
+  var p = (document.getElementById('folderPath')||{}).textContent || '';
+  var done = function(){ var b=document.querySelector('.btn.ghost'); if(b){ b.textContent='✅ 已复制'; setTimeout(function(){ b.textContent='📋 复制文件夹路径'; },1500);} };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(p).then(done).catch(function(){ fallbackCopy(p); done(); });
+  } else { fallbackCopy(p); done(); }
+}
+// v2.2.1：按元素 id 复制文本（工单模板等），按钮文字短暂反馈
+// v2.3.48：反馈统一改为页面顶部浮动 toast——v2.3.47 把时间戳 span 当反馈目标，
+// 复制后单元格文字被替换成「✅ 已复制」，时间反而看不见了（用户反馈）；
+// toast 不占布局、不覆盖任何内容，工单模板按钮同样适用
+function copyText(id, btn){
+  var p = (document.getElementById(id)||{}).textContent || '';
+  var done = function(){ toast('✅ 已复制'); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(p).then(done).catch(function(){ fallbackCopy(p); done(); });
+  } else { fallbackCopy(p); done(); }
+}
+function toast(msg){
+  var t=document.getElementById('copyToast');
+  if(!t){ t=document.createElement('div'); t.id='copyToast';
+    t.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;background:#16a34a;color:#fff;padding:6px 20px;border-radius:20px;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.25);transition:opacity .3s;pointer-events:none;opacity:0';
+    document.body.appendChild(t); }
+  t.textContent=msg; t.style.opacity='1';
+  clearTimeout(t._tm); t._tm=setTimeout(function(){ t.style.opacity='0'; },1500);
+}
+function fallbackCopy(text){
+  var ta=document.createElement('textarea');
+  ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); }catch(e){}
+  document.body.removeChild(ta);
+}
+</script>
+</body>
+</html>
+`)
+
+	return task.writeFile(path, []byte(b.String()), 0o644)
+}
