@@ -36,6 +36,25 @@ UGREEN NAS FAE 诊断工具链（原 `ugreen-Log-Analyzer` + `ugreen-TGZ-Monitor
 - **log-analyzer**：Go 1.22+，`goversioninfo -o resource_windows_amd64.syso && go build -o ugreen-Log-Analyzer.exe .`（syso 不入库）
 - **tgz-monitor**：必须在带 tkinter 的专用 venv（`envs/tgz-build`）打包，`build_release.py` 静默出 `_build_out.txt`
 
+### 跨机器构建（协作者环境搭建指引）
+
+两个子项目的 `build_release.py` 已做环境自适应，**在其他机器上跑是安全的**：
+
+- 所有路径从脚本所在目录自动推导；Go / goversioninfo / Python 解释器按 `环境变量 → PATH → 兜底` 自动发现
+- **部署动作（D:\ 覆盖、桌面归档/backup 轮转、杀旧实例、重启程序）只在原作者环境自动执行**；
+  其他机器默认「仅构建+校验」，产物在 `release\`（log-analyzer）或 `dist173\`（tgz-monitor），不碰任何机器级路径
+- 开关：`--deploy` 强制部署、`--no-deploy` 强制仅构建（优先级最高）；运行日志写各子项目 `_build_out.txt`
+
+各环境需要准备：
+
+| 依赖 | log-analyzer | tgz-monitor |
+|---|---|---|
+| 工具链 | Go 1.22+（首次构建需联网 `go mod download`，依赖含 modernc.org/sqlite） | Python 3.8+ **带 tkinter** |
+| 第三方包 | 无（纯 Go） | `pip install pyinstaller` |
+| 可选 | goversioninfo（生成版本资源，缺失时 exe 功能正常但无版本属性） | 无 |
+
+构建命令：进入对应子目录执行 `python build_release.py` 即可；缺依赖时脚本会给出明确提示后中止，不会产出半成品。
+
 ## 发布约定
 
 - Release tag：`log-analyzer-vX.Y.Z` / `tgz-monitor-vA.B.C`，附件为对应 EXE
