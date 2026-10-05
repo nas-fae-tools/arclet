@@ -1997,6 +1997,24 @@ type RAIDArray struct {
 	Sync    int      // [2/2] 在线成员数
 	Total   int      // [2/2] 应有成员数
 	Status  string   // "UU"，'_' 表示缺失
+	// v2.3.85（用户提报 EC671JJ382402DE9）：mdstat 的 (F) 故障标记——
+	// 成员被踢出阵列时行内仍列出 `sdc2[0](F)`，状态串对应槽位为 '_'。
+	// 此前 (F) 被丢弃、缺失槽位只显示「#0 缺失」，用户无法知道坏的是哪块盘。
+	SlotDev map[string]int // 分区名 → md 槽位号（[N] 的 N）
+	Failed  map[int]bool   // 槽位号 → 该成员带 (F) 故障标记
+}
+
+// slotAt v2.3.85：槽位号 → 成员分区名（SlotDev 反查；nil 安全，旧数据/测试零适配）
+func (a *RAIDArray) slotAt(slot int) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	for dev, s := range a.SlotDev {
+		if s == slot {
+			return dev, true
+		}
+	}
+	return "", false
 }
 
 // parseMdstat 在日志包中查找 mdstat.log 并解析 RAID 阵列成员与降级状态
@@ -2019,7 +2037,8 @@ func parseMdstat(root string) []RAIDArray {
 		return nil
 	}
 	headRe := regexp.MustCompile(`^(md\d+)\s*:\s*active\s+(\S+)\s+(.+)$`)
-	memRe := regexp.MustCompile(`(\S+?)\[(\d+)\]`)
+	// v2.3.85：成员形如 sdc2[0](F)——设备[槽位]，(F)=被标记故障（kick 出阵列但设备仍在）
+	memRe := regexp.MustCompile(`(\S+?)\[(\d+)\](\(F\))?`)
 	progRe := regexp.MustCompile(`\[\s*(\d+)/(\d+)\]`)
 	statRe := regexp.MustCompile(`\[([U_]+)\]`)
 	var out []RAIDArray
@@ -2030,9 +2049,15 @@ func parseMdstat(root string) []RAIDArray {
 			if strings.HasPrefix(lv, "RAID") {
 				lv = "RAID" + strings.TrimPrefix(lv, "RAID")
 			}
-			arr := RAIDArray{Name: m[1], Level: lv}
+			arr := RAIDArray{Name: m[1], Level: lv, SlotDev: map[string]int{}, Failed: map[int]bool{}}
 			for _, mm := range memRe.FindAllStringSubmatch(m[3], -1) {
 				arr.Members = append(arr.Members, mm[1])
+				if slot, err := strconv.Atoi(mm[2]); err == nil {
+					arr.SlotDev[mm[1]] = slot
+					if mm[3] != "" { // (F)
+						arr.Failed[slot] = true
+					}
+				}
 			}
 			out = append(out, arr)
 			continue
@@ -2551,29 +2576,61 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			if missing < 0 {
 				missing = 0
 			}
-			// 缺失的成员序号（状态串中 '_' 的位置）
+			// 缺失的成员序号（状态串中 '_' 的位置）；v2.3.85：该槽位若有 (F) 故障成员，
+			// 直接点名（如「#0 sdc2（ata1）故障(F)」），不再只写「#0 缺失」
 			var missingIdx []string
 			for i, ch := range arr.Status {
-				if ch == '_' {
-					missingIdx = append(missingIdx, "#"+fmt.Sprint(i))
+				if ch != '_' {
+					continue
+				}
+				if dev, ok := arr.slotAt(i); ok && arr.Failed[i] {
+					txt := dev
+					if s := slotOf(dev); s != "" {
+						txt += "（" + s + "）"
+					}
+					missingIdx = append(missingIdx, `#`+fmt.Sprint(i)+` `+html.EscapeString(txt)+` 故障(F)`)
+				} else {
+					missingIdx = append(missingIdx, `#`+fmt.Sprint(i)+` 缺失`)
 				}
 			}
-			// 成员明细：分区名 + 对应盘位
+			// 成员明细：分区名 + 对应盘位；v2.3.85：带 (F) 的成员追加故障标记
 			parts := make([]string, 0, len(arr.Members))
 			for _, mem := range arr.Members {
+				txt := html.EscapeString(mem)
 				if s := slotOf(mem); s != "" {
-					parts = append(parts, html.EscapeString(mem)+"（"+html.EscapeString(s)+"）")
-				} else {
-					parts = append(parts, html.EscapeString(mem))
+					txt += "（" + html.EscapeString(s) + "）"
 				}
+				if arr.Failed[arr.SlotDev[mem]] {
+					txt += ` <span class="bad">⚠ 故障(F)</span>`
+				}
+				parts = append(parts, txt)
 			}
 			// 缺失成员按序号补占位
 			for _, idx := range missingIdx {
-				parts = append(parts, `<span class="bad">`+idx+` 缺失</span>`)
+				parts = append(parts, `<span class="bad">`+idx+`</span>`)
 			}
 			degradedCell, countTxt := "", ""
 			if missing > 0 {
-				degradedCell = `<span class="bad">⚠ 降级：缺少 ` + fmt.Sprint(missing) + ` 块成员盘</span>`
+				// v2.3.85：降级原因点名故障盘
+				reason := ""
+				var failedNames []string
+				for slot := range arr.Failed {
+					if !arr.Failed[slot] {
+						continue
+					}
+					if dev, ok := arr.slotAt(slot); ok {
+						txt := dev
+						if s := slotOf(dev); s != "" {
+							txt += "（" + s + "）"
+						}
+						failedNames = append(failedNames, txt)
+					}
+				}
+				if len(failedNames) > 0 {
+					sort.Strings(failedNames)
+					reason = "（" + html.EscapeString(strings.Join(failedNames, "、")) + " 故障）"
+				}
+				degradedCell = `<span class="bad">⚠ 降级：缺少 ` + fmt.Sprint(missing) + ` 块成员盘` + reason + `</span>`
 				countTxt = `<span class="bad">` + fmt.Sprint(upCount) + "/" + fmt.Sprint(arr.Total) + `</span>`
 			} else {
 				degradedCell = `<span class="okraw">正常</span>`

@@ -46,6 +46,7 @@ UGREEN NAS 日志分析器（FAE 工具）：解包诊断包（.tgz/.tgz.temp/.t
 | 2.3.81 | **无时间戳日志的上文时间回溯 + 首末次展示**：Match 加 Time（lookupUpstreamTS 同文件向上回溯 ≤2000 行，支持 ISO/syslog/斜杠 2026/10/05/短斜杠 10/04 22:21:38 推年四种格式）；showLast 放宽（内容相同但时间/位置不同也显示末次）；loc 行「首次/末次 时间」取代「日期 未知日期」；时间仅展示不进分组 key（聚合行为零变化）；顺带删掉无条件日期写入（原来时间+日期双份重复） | 用户需求：内存信息（dmidecode 纯文本块无时间戳，显示「日期 未知日期」且只见首现）要显示第一次和最后一次的信息+时间 |
 | 2.3.82 | **首末次展示按用户规则收敛**：showLast 判定改为「信息完全一致则不显示最后一次」——对比整个命中块（Match Last 也存 Context；对比前 stripTsLines 过滤带时间戳的日志行，否则 context 窗口尾部扫进的 rsyslog 行会让对比永远不等）；首次/末次时间始终展示（不依赖 showLast）；上下文提取重构为 First/Last 共用 | 用户澄清：dmidecode 需要按第一次和最后一次输出，信息完全一致则不显示最后一次 |
 | 2.3.83 | **ARM 盘位徽章附带 SN**：devGroupLabel 启发式路径加 snOf（报错时刻 ugvolume 时间线 ugSlotAt 优先，回退 sysinfo 快照 serialByDev）——sd 分支输出 `盘位 ATA1（sdb，SN xxx）`、default 分支输出 `设备 nvme0n1（SN xxx）`；盘位编号仍按 ARM 反转启发式，不启用 sysinfo slot 权威映射（v2.3.58 DH2300 语义顾虑维持） | 用户提报（DH4300PLUS，ARM）：报错簇徽章只有「盘位 ATA1（sdb）」，无法对照是哪块物理盘；实测 ugvolume 时间线在 ARM 可用（10-04 sda 与 10-05 sdb 为同一块盘，SN 相同） |
+| 2.3.84 | **RAID 成员故障盘点名**：parseMdstat 捕获 mdstat 的 (F) 标记（RAIDArray 加 SlotDev/Failed），渲染层把缺失槽位从「#0 缺失」改为「#0 sdc2（ata1）故障(F)」、成员明细追加故障标记、降级原因点名故障盘 | 用户提报（EC671JJ382402DE9）：md1 RAID5 sdc2[0](F) 被 kick 出阵列，报告只显示「#0 缺失」看不出坏的是哪块盘 |
 
 ## 二·十二、v2.3.75 pstore 复位原因融合（掉电漏判根治）
 

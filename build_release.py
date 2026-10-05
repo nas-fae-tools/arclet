@@ -37,8 +37,8 @@ elif "--deploy" in sys.argv or os.environ.get("FAE_DEPLOY") == "1":
     DEPLOY = True
 else:
     DEPLOY = os.path.isdir(AUTHOR_ARCHIVE_ROOT)
-VER3 = "2.3.83"
-VER4 = "2.3.83.0"
+VER3 = "2.3.84"
+VER4 = "2.3.84.0"
 ARCH_NEW = os.path.join(ARCH_DIR, f"ugreen-Log-Analyzer-v{VER3}.exe")
 BUILD_DATE = time.strftime("%Y-%m-%d")
 lines = []
