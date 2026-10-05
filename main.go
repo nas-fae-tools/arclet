@@ -334,6 +334,19 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 			return lbl
 		}
 	}
+	// v2.3.83（用户提报 DH4300PLUS，ARM）：盘位徽章不带 SN——x86 走 authoritativeLabel
+	// （ugvolume 时间线/sysinfo 快照均附带 SN），ARM 因上面不启用权威映射、启发式标签
+	// 从不带 SN，用户无法对照报错的是哪块物理盘。此处只补 SN（报错时刻 ugvolume 时间线
+	// 优先，回退 sysinfo 快照），盘位编号仍按 ARM 反转启发式，不受 sysinfo slot 语义影响。
+	snOf := func(dev string) string {
+		if dm == nil {
+			return ""
+		}
+		if _, sn, ok := dm.ugSlotAt(dev, lineTsNano(firstLine)); ok && sn != "" {
+			return sn
+		}
+		return dm.serialByDev[dev]
+	}
 	// v2.3.69：LVM 设备（BTRFS 报错里的 dm-N）→ 翻译成卷组名
 	// 放在权威映射之后、启发式之前：卷组标注只依赖日志证据（dm-N→poolN），
 	// 不涉及 ARM 反转那套盘位推算，所以 ARM 同样适用。
@@ -404,6 +417,9 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 				}
 			}
 			if name != "" {
+				if sn := snOf(name); sn != "" {
+					return fmt.Sprintf("盘位 ATA%d（%s，SN %s）", ata, name, sn)
+				}
 				return fmt.Sprintf("盘位 ATA%d（%s）", ata, name)
 			}
 			return fmt.Sprintf("盘位 ATA%d", ata)
@@ -415,6 +431,10 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 	case strings.HasPrefix(d, "eth"): // v2.3.35：网口标识（eth0/eth1…）
 		return "网口 " + d
 	default:
+		// v2.3.83：设备名标签（nvme0n1 等）同样附带 SN（有证据时）
+		if sn := snOf(d); sn != "" {
+			return "设备 " + d + "（SN " + sn + "）"
+		}
 		return "设备 " + d
 	}
 }
