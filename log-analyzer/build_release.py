@@ -1,6 +1,13 @@
 # -*- coding: utf-8 -*-
-"""ugreen-Log-Analyzer 构建+部署+校验（v2.3.52 起固化，按 ugreen-pack-toolchain skill）
-改 VER3/VER4/ARCH 名即可复用。"""
+r"""ugreen-Log-Analyzer 构建+部署+校验（v2.3.52 起固化，按 ugreen-pack-toolchain skill）
+改 VER3/VER4/ARCH 名即可复用。
+
+v2.3.84 跨机器友好化（协作者反馈：原作者路径写死 + 部署动作误触）：
+  - PROJ 改为脚本所在目录自动推导；Go/goversioninfo 自动发现（PATH→GOPATH\bin→原作者路径兜底）
+  - 部署动作（D:\ 覆盖 + 桌面归档轮转）只在作者环境自动启用；其他机器默认仅构建，
+    产出 release\ugreen-Log-Analyzer.exe，不碰任何机器级路径
+  - 开关：--deploy 强制部署 / --no-deploy 强制跳过（优先级最高）
+"""
 import ctypes
 import glob
 import hashlib
@@ -8,20 +15,36 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
-PROJ = r"C:\Users\2721\.zcode\workspace\default\ugreen-log-analyzer"
-GO = r"C:\Users\2721\.workbuddy\binaries\go\go\bin\go.exe"
-GVI = r"C:\Users\2721\go\bin\goversioninfo.exe"
+PROJ = os.path.dirname(os.path.abspath(__file__))
+GO = os.environ.get("GO") or shutil.which("go") or r"C:\Users\2721\.workbuddy\binaries\go\go\bin\go.exe"
+_gvi_candidates = [os.environ.get("GOVERSIONINFO"),
+                   shutil.which("goversioninfo"),
+                   os.path.join(os.environ.get("GOPATH", os.path.expanduser("~\\go")), "bin", "goversioninfo.exe"),
+                   r"C:\Users\2721\go\bin\goversioninfo.exe"]
+GVI = next((p for p in _gvi_candidates if p and os.path.isfile(p)), _gvi_candidates[-1])
 EXE_NAME = "ugreen-Log-Analyzer.exe"
 REL = os.path.join(PROJ, "release", EXE_NAME)
 D_ROOT = "D:\\" + EXE_NAME
-ARCH_DIR = r"C:\Users\2721\Desktop\工具\监控+日志解压\ugreen-Log-Analyzer"
+# 部署开关：作者机器（桌面归档根存在）默认开启；其他机器默认仅构建
+AUTHOR_ARCHIVE_ROOT = r"C:\Users\2721\Desktop\工具\监控+日志解压"
+ARCH_DIR = os.path.join(AUTHOR_ARCHIVE_ROOT, "ugreen-Log-Analyzer")
+if "--no-deploy" in sys.argv:
+    DEPLOY = False
+elif "--deploy" in sys.argv or os.environ.get("FAE_DEPLOY") == "1":
+    DEPLOY = True
+else:
+    DEPLOY = os.path.isdir(AUTHOR_ARCHIVE_ROOT)
 VER3 = "2.3.83"
 VER4 = "2.3.83.0"
 ARCH_NEW = os.path.join(ARCH_DIR, f"ugreen-Log-Analyzer-v{VER3}.exe")
 BUILD_DATE = time.strftime("%Y-%m-%d")
 lines = []
+lines.append(f"[env] PROJ={PROJ}")
+lines.append(f"[env] GO={GO} | GVI={GVI}")
+lines.append(f"[env] DEPLOY={'开（作者环境/显式指定）' if DEPLOY else '关（仅构建，不碰 D:\\ 与桌面归档）'}")
 
 
 def run(cmd, cwd=None):
@@ -64,6 +87,7 @@ if c != 0 or not os.path.isfile(exe):
 # 4. 部署三件套 + 归档轮转（上限 8，按数字版本号排序）
 #    权威交付归档 = 桌面工具目录（用户 2026-10-03 确认：以后每次发版都要更新到该路径，
 #    覆盖式同名版本号命名，只保留最新 8 个；项目内 release\backup 同样保留 8 个）
+#    v2.3.84：D:\ 覆盖与桌面归档仅作者环境/显式 --deploy 时执行，协作者机器自动跳过
 def numver(n):
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", n)
     return tuple(map(int, m.groups())) if m else (0, 0, 0)
@@ -81,14 +105,17 @@ def rotate(d, tag):
     return files
 
 
-os.makedirs(ARCH_DIR, exist_ok=True)
 shutil.copy2(exe, REL)
-shutil.copy2(exe, D_ROOT)
-shutil.copy2(exe, ARCH_NEW)
-lines.append(f"[4] 已部署 release\\ / D:\\ / 桌面归档 v{VER3}")
-kept = rotate(ARCH_DIR, "4")
-lines.append(f"[4] 桌面归档保留 {len(kept)} 个: "
-             + ", ".join(sorted(os.path.basename(k) for k in kept)))
+if DEPLOY:
+    os.makedirs(ARCH_DIR, exist_ok=True)
+    shutil.copy2(exe, D_ROOT)
+    shutil.copy2(exe, ARCH_NEW)
+    lines.append(f"[4] 已部署 release\\ / D:\\ / 桌面归档 v{VER3}")
+    kept = rotate(ARCH_DIR, "4")
+    lines.append(f"[4] 桌面归档保留 {len(kept)} 个: "
+                 + ", ".join(sorted(os.path.basename(k) for k in kept)))
+else:
+    lines.append("[4] 未部署（非作者环境或 --no-deploy）：D:\\ 与桌面归档未触碰，产物仅在 release\\")
 
 # 4b. 项目内 release\backup 版本归档 + 轮转（用户要求：保留最近 8 个版本；
 #     兼容匹配无 v 前缀的历史命名，历史文件会按版本号自然轮转淘汰）
@@ -100,9 +127,10 @@ lines.append(f"[4b] 已归档 release\\backup\\ugreen-Log-Analyzer-v{VER3}.exe")
 baks = rotate(BAK_DIR, "4b")
 lines.append(f"[4b] 项目 backup 保留 {len(baks)} 个")
 
-# 5. 哈希一致性
-h = [hashlib.sha256(open(p, "rb").read()).hexdigest()[:16] for p in (REL, D_ROOT, ARCH_NEW)]
-lines.append(f"[5] 三处 SHA256 {'一致' if len(set(h)) == 1 else '不一致!'}: {h}")
+# 5. 哈希一致性（部署关闭时只校验本地 release\）
+targets = [REL] + ([D_ROOT, ARCH_NEW] if DEPLOY else [])
+h = [hashlib.sha256(open(p, "rb").read()).hexdigest()[:16] for p in targets]
+lines.append(f"[5] {'三处' if DEPLOY else '本地'} SHA256 {'一致' if len(set(h)) == 1 else '不一致!'}: {h}")
 
 # 6. PE 版本资源权威校验（UTF-16 字符串比对不可靠，用 VersionInfo API）
 def verinfo(path):
@@ -122,7 +150,7 @@ def verinfo(path):
             out.append(f"{key}={ctypes.wstring_at(lptr.value, ln.value).rstrip(chr(0))}")
     return " ".join(out)
 
-for path in (REL, D_ROOT, ARCH_NEW):
+for path in targets:
     lines.append(f"[6] {os.path.basename(path)}: {verinfo(path)}")
 
 # 7. 期望版本自检
