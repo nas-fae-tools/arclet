@@ -1,0 +1,41 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": {
+      "Major": 2,
+      "Minor": 3,
+      "Patch": 82,
+      "Build": 0
+    },
+    "ProductVersion": {
+      "Major": 2,
+      "Minor": 3,
+      "Patch": 82,
+      "Build": 0
+    },
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "040004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "UGREEN NAS 日志分析器：经典版报告 UI + v1.8.7 硬盘诊断引擎（storage.db/SMART/mdstat/sysinfo）+ 系统信息面板",
+    "CompanyName": "UGREEN FAE Tools",
+    "FileDescription": "UGREEN NAS 日志分析器",
+    "FileVersion": "2.3.82.0",
+    "InternalName": "ugreen-Log-Analyzer",
+    "LegalCopyright": "Copyright (C) 2026 小王爷",
+    "LegalTrademarks": "",
+    "OriginalFilename": "ugreen-Log-Analyzer.exe",
+    "PrivateBuild": "",
+    "ProductName": "ugreen-Log-Analyzer",
+    "ProductVersion": "2.3.82",
+    "SpecialBuild": ""
+  },
+  "VarFileInfo": {
+    "Translation": {
+      "LangID": "0804",
+      "CharsetID": "04B0"
+    }
+  }
+}
