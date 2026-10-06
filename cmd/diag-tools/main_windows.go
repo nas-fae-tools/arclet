@@ -1,0 +1,126 @@
+// 单一入口：无分析参数时启动原生窗口，命令行模式在同一进程调用分析模块。
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"time"
+
+	"github.com/rodrigocfd/windigo/co"
+	"github.com/rodrigocfd/windigo/win"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/desktop"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+	"golang.org/x/sys/windows"
+)
+
+func main() { os.Exit(run(os.Args[1:])) }
+func run(args []string) int {
+	flags := flag.NewFlagSet(buildinfo.Name, flag.ContinueOnError)
+	target := flags.String("d", "", "目标目录或诊断包（.tgz/.tgz.temp/.tar.gz）")
+	output := flags.String("o", "", "报告输出目录（默认目标旁的同名目录）")
+	max := flags.Int("n", 500, "每个关键词的最大输出条目数")
+	clean := flags.Bool("clean-gz", false, "清理本次生成的 .gz 明文副本")
+	open := flags.Bool("open", false, "分析后打开 HTML 报告")
+	version := flags.Bool("version", false, "显示版本信息")
+	silent := flags.Bool("silent", false, "后台静默启动窗口程序")
+	shortSilent := flags.Bool("s", false, "后台静默启动窗口程序")
+	cli := false
+	for _, arg := range args {
+		if arg != "--silent" && arg != "-silent" && arg != "-s" {
+			cli = true
+		}
+	}
+	if cli {
+		attachConsole()
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if len(flags.Args()) > 0 {
+		fmt.Fprintln(os.Stderr, "未知参数，请使用 -d 指定目录或日志包")
+		return 2
+	}
+	if *version {
+		fmt.Printf("%s 版本 v%s（构建于 %s）\n", buildinfo.Name, buildinfo.Version, buildinfo.BuildDate)
+		return 0
+	}
+	if cli {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+		defer cancel()
+		result, err := analyzer.Analyze(ctx, analyzer.Options{Target: *target, OutputDir: *output, MaxPerRule: *max, CleanGz: *clean, Logger: log.New(os.Stderr, "", log.LstdFlags)})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "分析失败：", err)
+			if errors.Is(err, analyzer.ErrIncompleteArchive) {
+				return 3
+			}
+			return 1
+		}
+		fmt.Printf("报告已生成至：%s\n分析完成，总耗时：%.2f 秒\n当前程序版本 v%s（构建于 %s）\n", result.ReportPath, result.Elapsed.Seconds(), buildinfo.Version, buildinfo.BuildDate)
+		if *open {
+			if err := desktop.Open(result.ReportPath); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+		return 0
+	}
+	listener, exists, err := desktop.ClaimInstance()
+	if err != nil {
+		win.HWND(0).MessageBox(err.Error(), buildinfo.Name, co.MB_ICONWARNING)
+		return 1
+	}
+	if exists {
+		return 0
+	}
+	defer listener.Close()
+	store, err := monitor.NewStore(desktop.DataDirectory())
+	if err != nil {
+		win.HWND(0).MessageBox(err.Error(), buildinfo.Name, co.MB_ICONERROR)
+		return 1
+	}
+	defer store.Close()
+	code, err := desktop.Run(store, listener, *silent || *shortSilent)
+	if err != nil {
+		store.Logger.Print(err)
+		win.HWND(0).MessageBox(err.Error()+"\n详见运行日志。", buildinfo.Name, co.MB_ICONERROR)
+		return 1
+	}
+	return code
+}
+
+// GUI 子系统不弹黑窗。命令行优先保留调用方传入的管道句柄，
+// 仅在标准句柄均不可用时附着父控制台，保证脚本能捕获输出和退出码。
+func attachConsole() {
+	valid := func(std uint32) bool {
+		h, err := windows.GetStdHandle(std)
+		if err != nil || h == 0 || h == windows.InvalidHandle {
+			return false
+		}
+		_, err = windows.GetFileType(h)
+		return err == nil
+	}
+	if valid(windows.STD_OUTPUT_HANDLE) || valid(windows.STD_ERROR_HANDLE) {
+		return
+	}
+	if err := win.AttachConsole(-1); err != nil {
+		return
+	}
+	if h, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE); err == nil {
+		os.Stdout = os.NewFile(uintptr(h), "stdout")
+	}
+	if h, err := windows.GetStdHandle(windows.STD_ERROR_HANDLE); err == nil {
+		os.Stderr = os.NewFile(uintptr(h), "stderr")
+	}
+}

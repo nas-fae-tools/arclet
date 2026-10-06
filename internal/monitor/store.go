@@ -1,0 +1,207 @@
+// Package monitor 维护目录监控、串行分析队列及兼容旧版的用户数据。
+package monitor
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Config 字段沿用旧监控器，Extractor 仅为旧版本回退保留，不用于运行程序。
+type Config struct {
+	Extractor     string   `json:"extractor"`
+	WatchDirs     []string `json:"watch_dirs"`
+	Autostart     bool     `json:"autostart"`
+	CloseToTray   bool     `json:"close_to_tray"`
+	OpenMode      string   `json:"open_mode"`
+	HotkeyEnabled bool     `json:"hotkey_enabled"`
+	HotkeyCtrl    bool     `json:"hotkey_ctrl"`
+	HotkeyAlt     bool     `json:"hotkey_alt"`
+	HotkeyShift   bool     `json:"hotkey_shift"`
+	HotkeyWin     bool     `json:"hotkey_win"`
+	HotkeyKey     string   `json:"hotkey_key"`
+	CleanEnabled  bool     `json:"clean_enabled"`
+	CleanDays     int      `json:"clean_days"`
+	HotkeyAction  string   `json:"hotkey_action"`
+	RecentCount   int      `json:"recent_count"`
+	RecentSort    string   `json:"recent_sort"`
+}
+
+func DefaultConfig() Config {
+	return Config{WatchDirs: []string{}, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, HotkeyAction: "open", RecentCount: 5, RecentSort: "old"}
+}
+
+type Record struct {
+	Size   int64   `json:"size"`
+	Time   float64 `json:"time"`
+	Status string  `json:"status,omitempty"`
+	Fails  int     `json:"fails,omitempty"`
+	// 旧记录可从压缩包路径推导；新版目录分析需要保存实际结果位置。
+	OutputDir string `json:"output_dir,omitempty"`
+}
+
+// Store 对配置和处理记录加锁；写入临时文件后替换，避免中断时丢失整个 JSON。
+type Store struct {
+	Dir     string
+	Logger  *log.Logger
+	mu      sync.Mutex
+	cfg     Config
+	records map[string]Record
+	writer  *rollingWriter
+}
+
+func NewStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("创建用户数据目录失败：%w", err)
+	}
+	w, err := newRollingWriter(filepath.Join(dir, "monitor.log"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{Dir: dir, cfg: DefaultConfig(), records: map[string]Record{}, writer: w, Logger: newLogger(w)}
+	for _, item := range []struct {
+		name  string
+		value any
+	}{{"config.json", &s.cfg}, {"processed.json", &s.records}} {
+		data, err := os.ReadFile(filepath.Join(dir, item.name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			s.Logger.Printf("读取 %s 失败：%v", item.name, err)
+			continue
+		}
+		if err = json.Unmarshal(data, item.value); err != nil {
+			s.Logger.Printf("读取 %s 失败：%v", item.name, err)
+		}
+	}
+	if s.records == nil {
+		s.records = map[string]Record{}
+	}
+	return s, nil
+}
+func (s *Store) Close() error { return s.writer.Close() }
+func (s *Store) Config() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cfg
+	c.WatchDirs = append([]string{}, c.WatchDirs...)
+	return c
+}
+func (s *Store) Update(update func(*Config)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	update(&s.cfg)
+	return saveJSON(filepath.Join(s.Dir, "config.json"), s.cfg)
+}
+func (s *Store) Records() map[string]Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := make(map[string]Record, len(s.records))
+	for k, v := range s.records {
+		m[k] = v
+	}
+	return m
+}
+func (s *Store) Record(key string, rec Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records[key] = rec
+	return saveJSON(filepath.Join(s.Dir, "processed.json"), s.records)
+}
+func saveJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// rollingWriter 沿用 2MB、3 份备份的日志轮转，窗口和任务共同使用同一写入锁。
+type rollingWriter struct {
+	mu   sync.Mutex
+	path string
+	file *os.File
+	size int64
+}
+
+func newRollingWriter(path string) (*rollingWriter, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("打开运行日志失败：%w", err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &rollingWriter{path: path, file: f, size: st.Size()}, nil
+}
+func (w *rollingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return 0, io.ErrClosedPipe
+	}
+	if w.size+int64(len(p)) > 2*1024*1024 {
+		w.file.Close()
+		os.Remove(w.path + ".3")
+		for i := 2; i >= 1; i-- {
+			os.Rename(fmt.Sprintf("%s.%d", w.path, i), fmt.Sprintf("%s.%d", w.path, i+1))
+		}
+		os.Rename(w.path, w.path+".1")
+		f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			w.file = nil
+			return 0, err
+		}
+		w.file = f
+		w.size = 0
+	}
+	n, err := w.file.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+func (w *rollingWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
+}
+func timestamp() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// formattedWriter 保留 Python 监控器的时间戳、等级和 UTF-8 日志格式。
+type formattedWriter struct{ io.Writer }
+
+func (w formattedWriter) Write(p []byte) (int, error) {
+	line := append([]byte(time.Now().Format("2006-01-02 15:04:05,000")+" [INFO] "), p...)
+	_, err := w.Writer.Write(line)
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func newLogger(w io.Writer) *log.Logger { return log.New(formattedWriter{w}, "", 0) }

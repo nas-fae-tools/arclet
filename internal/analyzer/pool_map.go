@@ -1,0 +1,331 @@
+// v2.3.69：BTRFS/LVM 卷组标注（BTRFS 报错只给 device dm-N，用户无法判断是哪个池）
+//
+// 背景（用户提报 EC671JJ192402DDE，截图里 279 条 BTRFS 报错全标着 "device dm-0"）：
+// BTRFS 内核报错只给 LVM 设备号 dm-N，不给盘位也不给卷组名。用户看到的是
+// "一堆 BTRFS 错误"，完全无法判断是哪个存储池、哪块盘。
+//
+// 两条证据链（都在内核日志里，每次开机稳定复现，dm-N 编号跨开机不变）：
+//
+//	① BTRFS: device label pool1 devid 1 transid 640586 /dev/dm-0 scanned by (udev-worker)
+//	   → dm-0 = pool1。一条顶一条，是最直接的映射证据。⚠ 仅 btrfs 卷打印（v2.3.71 认知修正）。
+//	② /dev/mapper/ug_10833C_1758787940_pool1-volume1
+//	   → 完整 VG/LV 名，可与 storage_db 的 pool 表交叉验证。
+//	③ v2.3.71：EXT4 卷不打印①，纯 ext4 机器（如 X48002J66H002792）两条链全空，
+//	   报错标签退化成「设备 dm-1」。EXT4 挂载行自带 fsuuid：
+//	   "EXT4-fs (dm-1): mounted filesystem d6d7327e-... r/w" → dm-1 的 fsuuid
+//	   → storage_db volume.extra.fsuuid 同值 → volume → pool → 挂载点。
+//	   BTRFS 挂载行不带 uuid，所以两链互补，各自覆盖自家文件系统。
+//
+// 用途/挂载点来自 storage_db 的 pool / volume 表（权威）：
+//
+//	pool1 = /volume1；pool2 = /volume2
+//
+// v2.3.70：挂载点按 UGOS 界面叫法显示——/volume1 → 存储空间1，/volume2 → 存储空间2
+// （UGOS 界面就是按 volumeN 的编号显示「存储空间N」，报错标签沿用同一叫法，用户能直接对上界面）。
+// v2.3.71：标签不再带用途描述（用户提报：不要「docker及应用」，界面里它不是稳定信息）。
+//
+// 为什么不用 lvs/vgs：本机不装 lvm2，且这些表是**离线快照**——读它更可靠。
+package analyzer
+
+import (
+	"bufio"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// openStorageDB 打开 storage_db（沿用 diag.go 里的 sql.Open("sqlite") 方式，
+// 现代版驱动无需额外参数；只做只读查询，不写回）
+func openStorageDB(path string) (*sql.DB, error) {
+	return sql.Open("sqlite", path)
+}
+
+// reDmPoolLabel 开机时的 dm-N ↔ pool 映射行（BTRFS 探测日志）
+// 形如：BTRFS: device label pool1 devid 1 transid 640586 /dev/dm-0 scanned by (udev-worker) (4494)
+var reDmPoolLabel = regexp.MustCompile(`device label\s+(pool\d+)\b.*?/dev/(dm-\d+)\b`)
+
+// reDmDevPath 行内独立的 /dev/dm-N（报错行只有 device dm-N 没有 label，映射靠证据表反查）
+var reDmDevPath = regexp.MustCompile(`\bdev(?:ice)?\s+(dm-\d+)\b`)
+
+// reMapperPath /dev/mapper/<vg>-<lv> 里的卷组名（交叉验证用）
+var reMapperPath = regexp.MustCompile(`/dev/mapper/([A-Za-z0-9_]+?_(pool\d+))-([A-Za-z0-9_]+)`)
+
+// reExt4Mount EXT4 挂载行（v2.3.71 证据链③）：dm-N ↔ fsuuid 桥
+// 形如：EXT4-fs (dm-1): mounted filesystem d6d7327e-ccbf-4b2f-9868-53443715cc95 r/w with ordered data mode.
+var reExt4Mount = regexp.MustCompile(`EXT4-fs \((dm-\d+)\): mounted filesystem ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+
+// scanPoolMapping 采集 dm-N → pool 映射 + pool 的挂载点/文件系统（来自 storage_db）
+//
+// 顺序（v2.3.71 调整）：先读 storage_db 建 uuidToPool，再扫内核日志——
+// 因为证据链③（EXT4 uuid 桥）需要在扫描时就能查 uuid → pool。
+func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
+	task := taskSession(runs)
+
+	dm.dmToPool = map[string]string{}
+	dm.poolInfo = map[string]poolInfo{}
+	dm.dmEvidence = false
+
+	// ① 先读 storage_db：pool 表（name/vg）+ volume 表（挂载点/LV/文件系统/fsuuid）
+	uuidToPool := map[string]string{} // fsuuid → pool 名（证据链③的查表）
+	dbPath := findStorageDB(root, task)
+	if dbPath != "" {
+		if db, err := openStorageDB(dbPath); err == nil {
+			if rows, err := db.QueryContext(task.ctx, `SELECT name, vg_name FROM pool`); err == nil {
+				for rows.Next() {
+					var name, vg sql.NullString
+					if rows.Scan(&name, &vg) == nil && name.String != "" {
+						pi := dm.poolInfo[name.String]
+						pi.Pool = name.String
+						if pi.VGName == "" {
+							pi.VGName = vg.String
+						}
+						dm.poolInfo[name.String] = pi
+					}
+				}
+				rows.Close()
+			}
+			// volume 表：pool → 挂载点 + LV 名（extra 里带 filesystem 与 fsuuid）
+			if rows, err := db.QueryContext(task.ctx, `SELECT pool_id, name, mnt_point, lv_name, extra FROM volume`); err == nil {
+				for rows.Next() {
+					var poolID int64
+					var name, mnt, lv, extra sql.NullString
+					if rows.Scan(&poolID, &name, &mnt, &lv, &extra) == nil {
+						if pname := poolNameByID(db, poolID, task); pname != "" {
+							pi := dm.poolInfo[pname]
+							pi.Pool = pname
+							pi.MntPoint = mnt.String
+							pi.LVName = lv.String
+							pi.FS = jsonExtraField(extra.String, "filesystem")
+							dm.poolInfo[pname] = pi
+							// fsuuid → pool（EXT4 桥的查表依据）
+							if u := jsonExtraField(extra.String, "fsuuid"); u != "" {
+								uuidToPool[u] = pname
+							}
+						}
+					}
+				}
+				rows.Close()
+			}
+			db.Close()
+		}
+	}
+
+	// ② 扫内核日志建立 dm-N → poolN（BTRFS 直证 + EXT4 uuid 桥）
+	for _, p := range kernelLogFiles(root, task) {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		f, err := task.open(p)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if m := reDmPoolLabel.FindStringSubmatch(line); m != nil {
+				if _, seen := dm.dmToPool[m[2]]; !seen { // 先出现的优先（开机最早那次）
+					dm.dmToPool[m[2]] = m[1]
+				}
+				dm.dmEvidence = true
+				continue
+			}
+			// 证据链③：EXT4 挂载行 dm-N + fsuuid → 查 storage_db 换 pool
+			if m := reExt4Mount.FindStringSubmatch(line); m != nil {
+				if pool, ok := uuidToPool[m[2]]; ok {
+					if _, seen := dm.dmToPool[m[1]]; !seen {
+						dm.dmToPool[m[1]] = pool
+					}
+					dm.dmEvidence = true
+				}
+				continue
+			}
+			// /dev/mapper/ug_xxx_pool1-volume1 → 反向补充（dm 号未知时至少知道 pool 存在）
+			if m := reMapperPath.FindStringSubmatch(line); m != nil {
+				if _, ok := dm.poolInfo[m[2]]; !ok {
+					dm.poolInfo[m[2]] = poolInfo{Pool: m[2], VGName: m[1], LVName: m[3]}
+				}
+			}
+		}
+		f.Close()
+		if len(dm.dmToPool) > 0 {
+			break // 证据已足够，不必翻更早的轮转文件
+		}
+	}
+}
+
+// poolNameByID 按 pool_id 查 pool 名（volume 表只存 id）
+func poolNameByID(db *sql.DB, id int64, runs ...*session) string {
+	task := taskSession(runs)
+
+	var name sql.NullString
+	if err := db.QueryRowContext(task.ctx, `SELECT name FROM pool WHERE id = ?`, id).Scan(&name); err != nil {
+		return ""
+	}
+	return name.String
+}
+
+// jsonExtraField 从 extra JSON 里取字符串字段（storage_db 的 extra 是 {"k":"v",...}）
+func jsonExtraField(s, key string) string {
+	i := strings.Index(s, `"`+key+`"`)
+	if i < 0 {
+		return ""
+	}
+	rest := s[i+len(key)+2:]
+	j := strings.Index(rest, `"`)
+	if j < 0 {
+		return ""
+	}
+	rest = rest[j+1:]
+	k := strings.Index(rest, `"`)
+	if k < 0 {
+		return ""
+	}
+	return rest[:k]
+}
+
+// poolLabel 渲染 dm-N 的卷组标注，如：
+//
+//	卷组 pool1（存储空间1，btrfs，dm-0）
+//	卷组 pool2（存储空间2，dm-1）
+//
+// v2.3.70：挂载点显示成 UGOS 界面的「存储空间N」（/volumeN → 存储空间N）；
+// 非 /volumeN 形态的挂载点（外接盘等）原样保留。
+// v2.3.71：不带用途描述（用户提报删除「docker及应用」）。
+//
+// 无映射时回退到裸 dm-N（诚实呈现"只知道到 LVM 设备这一层"）
+func (dm *devMap) poolLabel(dev string) string {
+	if dm == nil || dev == "" {
+		return ""
+	}
+	if !strings.HasPrefix(strings.ToLower(dev), "dm-") {
+		return ""
+	}
+	pool, ok := dm.dmToPool[dev]
+	if !ok {
+		if dm.dmEvidence {
+			return "LVM 设备 " + dev + "（未找到所属卷组映射）"
+		}
+		return ""
+	}
+	pi := dm.poolInfo[pool]
+	var parts []string
+	if pi.MntPoint != "" {
+		parts = append(parts, friendlyVolumeName(pi.MntPoint))
+	}
+	if pi.FS != "" {
+		parts = append(parts, pi.FS)
+	}
+	if len(parts) > 0 {
+		return "卷组 " + pool + "（" + strings.Join(parts, "，") + "，" + dev + "）"
+	}
+	return "卷组 " + pool + "（" + dev + "）"
+}
+
+// reVolumeMnt UGOS 标准卷挂载点 /volumeN（整行匹配，防 /volume1/sub 误转）
+var reVolumeMnt = regexp.MustCompile(`^/volume(\d+)$`)
+
+// friendlyVolumeName 挂载点转 UGOS 界面叫法（v2.3.70）：
+// /volume1 → 存储空间1，/volume2 → 存储空间2，编号一一对应。
+// UGOS 界面的「存储空间N」就是 volumeN，报错标签用同一叫法用户才能对上界面。
+// 非 /volumeN 形态（外接挂载、子目录等）原样返回，不编造。
+func friendlyVolumeName(mnt string) string {
+	if m := reVolumeMnt.FindStringSubmatch(mnt); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			return "存储空间" + strconv.Itoa(n)
+		}
+	}
+	return mnt
+}
+
+// kernelLogFiles 返回需要扫 dm 映射证据的内核日志（kern.log*，倒序优先新的）
+// v2.3.74：快路径（<root>/log/kern.log*）找不到时递归收集全树的 kern.log*——
+// 用户常把**外层目录**（diag_..._202610031532\）拖给工具，log/ 实际在内层
+// diag_..._2610031532\log\ 里；旧实现只看 <root>/log/ → 证据链全空，
+// 卷组标注退化成裸「设备 dm-N」（X48002 外层包复现）。与 findStorageDB 的
+// 递归兜底同策略；排序 kern.log 优先于轮转号、浅层优先于深层，先扫最新。
+func kernelLogFiles(root string, runs ...*session) []string {
+	task := taskSession(runs)
+
+	var out []string
+	logDir := filepath.Join(root, "log")
+	names := []string{"kern.log", "kern.log.1", "kern.log.2", "kern.log.3", "kern.log.4"}
+	for _, n := range names {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		p := filepath.Join(logDir, n)
+		if _, err := os.Stat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	type cand struct {
+		path  string
+		base  string
+		depth int
+	}
+	var cands []cand
+	task.walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		base := info.Name()
+		if base == "kern.log" || strings.HasPrefix(base, "kern.log.") {
+			if strings.HasSuffix(base, ".gz") {
+				return nil // 压缩件不参与（decompressGzInDir 已解压明文；与旧实现口径一致）
+			}
+			cands = append(cands, cand{path, base, strings.Count(path, string(filepath.Separator))})
+		}
+		return nil
+	})
+	sort.Slice(cands, func(i, j int) bool {
+		pi, pj := kernLogPrio(cands[i].base), kernLogPrio(cands[j].base)
+		if pi != pj {
+			return pi < pj
+		}
+		if cands[i].depth != cands[j].depth {
+			return cands[i].depth < cands[j].depth
+		}
+		return cands[i].base < cands[j].base
+	})
+	for _, c := range cands {
+		if task.ctx.Err() != nil {
+			break
+		}
+
+		out = append(out, c.path)
+	}
+	return out
+}
+
+// kernLogPrio 轮转序：kern.log=0（最新），kern.log.1=1……其余兜底 99
+func kernLogPrio(base string) int {
+	if base == "kern.log" {
+		return 0
+	}
+	if n := strings.TrimPrefix(base, "kern.log."); n != base {
+		if v, err := strconv.Atoi(n); err == nil {
+			return v
+		}
+	}
+	return 99
+}
+
+// numSuffix 提取 dm-N 的 N（用于按编号排序展示）
+func numSuffix(s string) int {
+	if m := regexp.MustCompile(`(\d+)$`).FindStringSubmatch(s); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			return n
+		}
+	}
+	return -1
+}
