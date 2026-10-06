@@ -250,11 +250,25 @@ func (e *Engine) worker() {
 
 type eventWriter struct{ engine *Engine }
 
+// routineNoise 是分析器的例行输出（逐文件明细、规则库统计、分类统计、清理统计），
+// 只写 monitor.log；界面保持旧版监控器的任务级关键行：开始分析、解压完成汇总、
+// 报告已生成、失败与告警。注意 formattedWriter 会先拼时间戳和 [INFO] 前缀，
+// 因此这里用 Contains 匹配而不是 HasPrefix。
+func routineNoise(msg string) bool {
+	if strings.Contains(msg, "解压完成: ") && strings.Contains(msg, " -> ") {
+		return true // 逐文件明文副本明细
+	}
+	for _, noise := range []string{"规则库加载完成", "命中规则 ", "已清理本次生成的"} {
+		if strings.Contains(msg, noise) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w eventWriter) Write(p []byte) (int, error) {
 	msg := strings.TrimSpace(string(p))
-	// 逐文件明文副本明细只写 monitor.log，不刷界面；界面仅显示解压汇总，
-	// 与旧版监控器"每包一条解压完成"的显示行为一致。
-	if strings.HasPrefix(msg, "解压完成: ") && strings.Contains(msg, " -> ") {
+	if routineNoise(msg) {
 		return len(p), nil
 	}
 	w.engine.event(Event{Kind: "log", Message: msg})
