@@ -732,7 +732,9 @@ func (a *App) showRecent() {
 	btn := ui.NewButton(dlg, ui.OptsButton().Text("打开文件夹").Position(ui.Dpi(12, 320)).Width(ui.DpiX(140)).Height(ui.DpiY(30)))
 	btn.On().BnClicked(open)
 	close := ui.NewButton(dlg, ui.OptsButton().Text("关闭").Position(ui.Dpi(530, 320)).Width(ui.DpiX(138)).Height(ui.DpiY(30)))
-	close.On().BnClicked(func() { dlg.Hwnd().DestroyWindow() })
+	// 必须走 WM_CLOSE 让 windigo 的默认处理器恢复父窗口可用状态；
+	// 直接 DestroyWindow 会跳过 EnableWindow(true)，主窗口关闭后永久点不动。
+	close.On().BnClicked(func() { dlg.Hwnd().PostMessage(co.WM_CLOSE, 0, 0) })
 	dlg.ShowModal()
 }
 func (a *App) showHelp() {
@@ -740,7 +742,7 @@ func (a *App) showHelp() {
 	dlg := ui.NewModal(a.wnd, ui.OptsModal().Title("使用说明 — "+buildinfo.Name).Size(ui.Dpi(640, 480)))
 	ui.NewEdit(dlg, ui.OptsEdit().Text(text).Position(ui.Dpi(12, 12)).Width(ui.DpiX(616)).Height(ui.DpiY(404)).CtrlStyle(co.ES_MULTILINE|co.ES_READONLY|co.ES_AUTOVSCROLL).WndStyle(co.WS_CHILD|co.WS_VISIBLE|co.WS_VSCROLL|co.WS_TABSTOP))
 	btn := ui.NewButton(dlg, ui.OptsButton().Text("关闭").Position(ui.Dpi(250, 434)).Width(ui.DpiX(140)).Height(ui.DpiY(30)))
-	btn.On().BnClicked(func() { dlg.Hwnd().DestroyWindow() })
+	btn.On().BnClicked(func() { dlg.Hwnd().PostMessage(co.WM_CLOSE, 0, 0) })
 	dlg.ShowModal()
 }
 

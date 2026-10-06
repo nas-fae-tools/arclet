@@ -1263,6 +1263,10 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 		}
 	}
 	task.workers.Wait()
+	// 界面只显示每包一条解压汇总；逐文件明细由 decompressOne 记入日志文件。
+	if task.ctx.Err() == nil {
+		task.logger.Printf("解压完成: %s（%d 个条目）", outDir, n)
+	}
 	return n, truncated, nil
 }
 

@@ -251,7 +251,13 @@ func (e *Engine) worker() {
 type eventWriter struct{ engine *Engine }
 
 func (w eventWriter) Write(p []byte) (int, error) {
-	w.engine.event(Event{Kind: "log", Message: strings.TrimSpace(string(p))})
+	msg := strings.TrimSpace(string(p))
+	// 逐文件明文副本明细只写 monitor.log，不刷界面；界面仅显示解压汇总，
+	// 与旧版监控器"每包一条解压完成"的显示行为一致。
+	if strings.HasPrefix(msg, "解压完成: ") && strings.Contains(msg, " -> ") {
+		return len(p), nil
+	}
+	w.engine.event(Event{Kind: "log", Message: msg})
 	return len(p), nil
 }
 func (e *Engine) execute(j job) {
