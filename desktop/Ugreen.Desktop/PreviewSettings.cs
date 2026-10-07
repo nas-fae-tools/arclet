@@ -1,0 +1,48 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Microsoft.UI.Xaml;
+
+namespace Ugreen.Desktop;
+
+/// <summary>
+/// 两个独立窗口共享同一份设置模型。正式模式通过核心持久化，预览模式仅修改内存。
+/// 关闭设置窗口不会丢失本次编辑，
+/// 主窗口暂停监控也会同步开关；这些值只在内存中，不写正式用户配置。
+/// </summary>
+public sealed class PreviewSettings : INotifyPropertyChanged
+{
+    private bool _monitorEnabled = true, _autostart, _shortcutEnabled, _cleanupEnabled;
+    private bool _updateCheck = true;
+    private bool _ctrl = true, _alt = true, _shift, _win;
+    private int _closeMode, _sortOrder, _shortcutAction;
+    private int _completionMode = 1;
+    private double _days = 3;
+    private string _key = "O", _appliedShortcut = "Ctrl + Alt + O";
+    private ElementTheme _theme = ElementTheme.Default;
+
+    public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
+    public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
+    public bool ShortcutEnabled { get => _shortcutEnabled; set => Set(ref _shortcutEnabled, value); }
+    public bool CleanupEnabled { get => _cleanupEnabled; set => Set(ref _cleanupEnabled, value); }
+    public bool UpdateCheck { get => _updateCheck; set => Set(ref _updateCheck, value); }
+    public bool Ctrl { get => _ctrl; set => Set(ref _ctrl, value); }
+    public bool Alt { get => _alt; set => Set(ref _alt, value); }
+    public bool Shift { get => _shift; set => Set(ref _shift, value); }
+    public bool Win { get => _win; set => Set(ref _win, value); }
+    public int CloseMode { get => _closeMode; set => Set(ref _closeMode, value); }
+    public int CompletionMode { get => _completionMode; set => Set(ref _completionMode, value); }
+    public int SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
+    public int ShortcutAction { get => _shortcutAction; set => Set(ref _shortcutAction, value); }
+    public double RetentionDays { get => _days; set => Set(ref _days, value); }
+    public string Key { get => _key; set => Set(ref _key, value); }
+    public string AppliedShortcut { get => _appliedShortcut; set => Set(ref _appliedShortcut, value); }
+    public ElementTheme Theme { get => _theme; set => Set(ref _theme, value); }
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+}

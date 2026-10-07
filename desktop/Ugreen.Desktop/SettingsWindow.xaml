@@ -1,0 +1,245 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Ugreen.Desktop" x:Class="Ugreen.Desktop.SettingsWindow">
+    <Grid x:Name="SettingsShell" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.Resources>
+            <!-- 缩小卡片内边距及最低高度，保持原生控件尺寸，避免缩小窗口后挤掉设置项。 -->
+            <Style x:Key="CompactSettingRow" TargetType="Grid" BasedOn="{StaticResource SettingRow}">
+                <Setter Property="Padding" Value="12"/>
+                <Setter Property="MinHeight" Value="60"/>
+                <Setter Property="ColumnSpacing" Value="16"/>
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <TitleBar x:Name="SettingsTitleBar" Title="设置">
+            <TitleBar.Resources>
+                <!-- 与主窗口统一图标和标题间距，保留原生标题栏与拖动区域。 -->
+                <Thickness x:Key="TitleBarIconMargin">0,0,8,0</Thickness>
+            </TitleBar.Resources>
+            <TitleBar.IconSource>
+                <FontIconSource Glyph="" Foreground="{ThemeResource SystemControlHighlightAccentBrush}"/>
+            </TitleBar.IconSource>
+        </TitleBar>
+        <Grid x:Name="SettingsRoot" Grid.Row="1" Margin="16,8,16,0" RowSpacing="12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <SelectorBar x:Name="SettingsSections" Grid.Row="0" SelectionChanged="SettingsSections_SelectionChanged" AutomationProperties.AutomationId="SettingsSections">
+                <SelectorBar.Items>
+                    <SelectorBarItem x:Name="GeneralSection" Text="常规" IsSelected="True"/>
+                    <SelectorBarItem x:Name="MonitorSection" Text="自动监控"/>
+                    <SelectorBarItem x:Name="ShortcutSection" Text="快捷键"/>
+                    <SelectorBarItem x:Name="UpdateSection" Text="关于与更新"/>
+                </SelectorBar.Items>
+            </SelectorBar>
+            <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch" Padding="0,0,8,8" AutomationProperties.AutomationId="SettingsScroll">
+                <Grid HorizontalAlignment="Stretch">
+                    <ContentControl x:Name="GeneralPanel" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="4">
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="开机启动" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="启动后驻留托盘" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.Autostart, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="AutostartSwitch" AutomationProperties.Name="开机启动"/>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="关闭窗口时" Style="{StaticResource SettingLabel}"/>
+                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CloseMode, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="关闭窗口时">
+                                <ComboBoxItem Content="隐藏到托盘"/>
+                                <ComboBoxItem Content="退出软件"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="完成后" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="适用于自动监控和手动分析" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CompletionMode, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="完成后" AutomationProperties.AutomationId="CompletionMode">
+                                <ComboBoxItem Content="不自动打开"/>
+                                <ComboBoxItem Content="打开报告"/>
+                                <ComboBoxItem Content="打开文件夹"/>
+                                <ComboBoxItem Content="打开报告和文件夹"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="列表顺序" Style="{StaticResource SettingLabel}"/>
+                            <ComboBox x:Name="SortOrder" Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.SortOrder, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="列表顺序">
+                                <ComboBoxItem Content="最新在前"/>
+                                <ComboBoxItem Content="最新在后"/>
+                            </ComboBox>
+                        </Grid>
+                    </StackPanel>
+                    </ContentControl>
+                    <ContentControl x:Name="MonitorPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                    <StackPanel>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="自动监控" Style="{StaticResource SettingLabel}"/>
+                            <ToggleSwitch x:Name="MonitorEnabled" Grid.Column="1" IsOn="{x:Bind Settings.MonitorEnabled, Mode=TwoWay}" Toggled="MonitorEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="启用自动监控"/>
+                        </Grid>
+                        <ContentControl x:Name="MonitorFields" HorizontalContentAlignment="Stretch">
+                            <StackPanel>
+                                <Grid Margin="0,16,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="监控文件夹" Style="{StaticResource SettingLabel}"/>
+                                    <Button Grid.Column="1" Content="添加…" Click="AddFolder_Click" AutomationProperties.AutomationId="AddWatchFolder"/>
+                                </Grid>
+                                <ListView x:Name="FolderList" ItemsSource="{x:Bind FolderRows}" SelectionMode="None" AutomationProperties.AutomationId="WatchFolderList" AutomationProperties.Name="监控文件夹">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:WatchFolderItem">
+                                            <Grid ColumnSpacing="8" RowSpacing="4" Padding="4,10" SizeChanged="FolderRow_SizeChanged" AutomationProperties.Name="{x:Bind Path}">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="" FontSize="16" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind Path}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Path}" VerticalAlignment="Center"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Status, Mode=OneWay}" Style="{StaticResource Description}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}"/>
+                                                <StackPanel Grid.Column="2" Grid.RowSpan="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <Button Content="扫描" Padding="8,4" Click="ScanFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" AutomationProperties.AutomationId="ScanWatchFolder"/>
+                                                    <Button Content="清理…" Padding="8,4" Click="CleanupFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" AutomationProperties.AutomationId="CleanupWatchFolder"/>
+                                                    <Button Content="移除" Padding="8,4" Click="RemoveFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" AutomationProperties.AutomationId="RemoveWatchFolder"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock x:Name="FolderEmptyHint" Text="添加文件夹，自动分析新增日志包" Style="{StaticResource Description}" Margin="0,8,0,16" Visibility="Collapsed"/>
+                                <TextBlock x:Name="MonitorScopeHint" Text="只处理监控期间新增或变化的日志包；移除文件夹不会删除文件。" Style="{StaticResource Description}" Margin="0,0,0,12"/>
+                            </StackPanel>
+                        </ContentControl>
+                        <Grid Style="{StaticResource CompactSettingRow}" Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="自动清理过期结果；目录的“清理”删除全部可清理结果。" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ToggleSwitch x:Name="CleanupEnabled" Grid.Column="1" IsOn="{x:Bind Settings.CleanupEnabled, Mode=TwoWay}" Toggled="CleanupEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动清理"/>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="保留天数" Style="{StaticResource SettingLabel}"/>
+                            <NumberBox x:Name="RetentionDays" Grid.Column="1" Width="140" Minimum="1" Maximum="90" Value="{x:Bind Settings.RetentionDays, Mode=TwoWay}" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="RetentionDays_Changed" AutomationProperties.Name="保留天数"/>
+                        </Grid>
+                        <TextBlock Text="手动清理删除解压结果、报告及对应源包，保留未分析包和原始日志文件夹。自动清理保留源包。" Style="{StaticResource Description}" Margin="0,8,0,12"/>
+                    </StackPanel>
+                    </ContentControl>
+                    <ContentControl x:Name="ShortcutPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                    <StackPanel>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="快捷键" Style="{StaticResource SettingLabel}"/>
+                            <ToggleSwitch x:Name="ShortcutEnabled" Grid.Column="1" IsOn="{x:Bind Settings.ShortcutEnabled, Mode=TwoWay}" Toggled="ShortcutEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="启用快捷键"/>
+                        </Grid>
+                        <ContentControl x:Name="ShortcutFields" IsEnabled="False" Margin="0,20" HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="16">
+                                <TextBlock Text="按键组合" Style="{StaticResource SettingLabel}"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ToggleButton x:Name="ShortcutCtrl" Content="Ctrl" IsChecked="{x:Bind Settings.Ctrl, Mode=TwoWay}"/>
+                                    <ToggleButton x:Name="ShortcutAlt" Content="Alt" IsChecked="{x:Bind Settings.Alt, Mode=TwoWay}"/>
+                                    <ToggleButton x:Name="ShortcutShift" Content="Shift" IsChecked="{x:Bind Settings.Shift, Mode=TwoWay}"/>
+                                    <ToggleButton x:Name="ShortcutWin" Content="Win" IsChecked="{x:Bind Settings.Win, Mode=TwoWay}"/>
+                                    <ComboBox x:Name="ShortcutKey" Width="88" ItemsSource="{x:Bind Keys}" SelectedItem="{x:Bind Settings.Key, Mode=TwoWay}" AutomationProperties.Name="按键"/>
+                                    <Button Content="应用" Click="ApplyShortcut_Click"/>
+                                </StackPanel>
+                                <TextBlock x:Name="ShortcutApplied" Text="当前组合：Ctrl + Alt + O" Style="{StaticResource Description}"/>
+                                <TextBlock x:Name="ShortcutError" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+                                <Grid ColumnSpacing="24">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="触发后" Style="{StaticResource SettingLabel}"/>
+                                    <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.ShortcutAction, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="快捷键触发后">
+                                        <ComboBoxItem Content="打开最新文件夹"/>
+                                        <ComboBoxItem Content="显示任务列表"/>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </ContentControl>
+                    </StackPanel>
+                    </ContentControl>
+                    <StackPanel x:Name="UpdatePanel" Visibility="Collapsed" Spacing="4">
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="CurrentVersionText" Style="{StaticResource SettingLabel}" AutomationProperties.AutomationId="CurrentVersion"/>
+                            <Button x:Name="CheckUpdate" Grid.Column="1" Content="检查更新" Click="CheckUpdate_Click" AutomationProperties.AutomationId="CheckUpdate"/>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="自动检查更新" Style="{StaticResource SettingLabel}"/>
+                            <ToggleSwitch x:Name="UpdateCheckEnabled" Grid.Column="1" IsOn="{x:Bind Settings.UpdateCheck, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动检查更新"/>
+                        </Grid>
+                        <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Style="{StaticResource Description}" Margin="0,12,0,0" AutomationProperties.AutomationId="UpdateStatus"/>
+                        <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="100" Visibility="Collapsed" AutomationProperties.AutomationId="UpdateProgress"/>
+                        <TextBlock x:Name="UpdateNotes" TextWrapping="Wrap" Style="{StaticResource Description}" Visibility="Collapsed"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="InstallUpdate" Content="更新并重启" Click="InstallUpdate_Click" Visibility="Collapsed" AutomationProperties.AutomationId="InstallUpdate"/>
+                            <Button x:Name="CancelUpdate" Content="取消更新" Click="CancelUpdate_Click" Visibility="Collapsed" AutomationProperties.AutomationId="CancelUpdate"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+            <Grid Grid.Row="2" Margin="0,0,0,16" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SettingsFeedback" Text="界面预览 · 设置仅在本次预览中生效" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <HyperlinkButton Grid.Column="1" Content="使用说明" Click="Help_Click" Padding="4,0" AutomationProperties.AutomationId="OpenHelp"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

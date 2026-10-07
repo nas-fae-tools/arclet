@@ -18,7 +18,7 @@ import (
 )
 
 // ErrIncompleteArchive 保留原分析器退出码 3 的语义；窗口模式只结束当前任务。
-var ErrIncompleteArchive = errors.New("压缩包不完整或已损坏，请重新下载完整诊断包")
+var ErrIncompleteArchive = errors.New("日志包不完整或已损坏，请重新下载")
 
 // Options 仅描述本次分析，不读取或更改监控器的配置。
 type Options struct {
@@ -28,6 +28,7 @@ type Options struct {
 	CleanGz    bool
 	Logger     *log.Logger
 	OnProgress func(string)
+	OnWarning  func(string) // 可恢复的问题单独通知界面；详细日志仍完整写入 Logger。
 }
 
 // Result 使用实际路径通知调用方，避免打开前一次任务留下的报告。
@@ -45,6 +46,7 @@ type session struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	logger          *log.Logger
+	onWarning       func(string)
 	ignoredTotal    int64
 	createdGzCopies []string
 	createdGzMu     sync.Mutex
@@ -82,6 +84,7 @@ func OutputDirectory(target, output string) string {
 // Analyze 在调用进程内完成全部工作。错误、超时和取消通过返回值传递，
 // 绝不退出主程序；任务结束之前等待所有内部解压/扫描协程退出。
 func Analyze(ctx context.Context, opts Options) (result Result, err error) {
+	started := time.Now()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -93,6 +96,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	if opts.Logger != nil {
 		task.logger = opts.Logger
 	}
+	task.onWarning = opts.OnWarning
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("分析任务异常：%v", p)
@@ -105,20 +109,22 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		if parent.Err() != nil {
 			err = parent.Err()
 		}
+		// 失败、取消也返回真实处理耗时，包含等待本次工作协程完全停止。
+		result.Elapsed = time.Since(started)
 	}()
 	if err = ctx.Err(); err != nil {
 		return
 	}
 	target := strings.TrimSpace(opts.Target)
 	if target == "" || strings.HasPrefix(target, "-") {
-		return result, errors.New("必须提供日志目录或诊断包路径")
+		return result, errors.New("请提供日志文件夹或日志包路径")
 	}
 	fi, err := os.Stat(target)
 	if err != nil {
 		return result, fmt.Errorf("路径访问错误：%w", err)
 	}
 	if !fi.IsDir() && !isArchive(target) {
-		return result, errors.New("不支持的文件类型，支持目录或 .tgz/.tgz.temp/.tar.gz")
+		return result, errors.New("不支持的文件类型，请选择日志文件夹或 .tgz/.tgz*.temp/.tar.gz 日志包")
 	}
 	maxPer := opts.MaxPerRule
 	if maxPer == 0 {
@@ -127,7 +133,6 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	if maxPer < 1 {
 		return result, errors.New("每个规则的条目上限必须大于 0")
 	}
-	started := time.Now()
 	stage := func(name string) {
 		task.logger.Print(name)
 		if opts.OnProgress != nil {
@@ -139,18 +144,19 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		return result, fmt.Errorf("输出路径无效：%w", err)
 	}
 	root := target
+	phaseStarted := time.Now()
 	if !fi.IsDir() {
 		root = result.OutputDir
 		if err = os.MkdirAll(root, 0755); err != nil {
-			return result, fmt.Errorf("目录创建失败：%w", err)
+			return result, fmt.Errorf("创建解压文件夹失败：%w", err)
 		}
-		stage("正在解包：" + filepath.Base(target))
+		stage("正在解压：" + filepath.Base(target))
 		_, incomplete, extractErr := extractArchive(target, root, task)
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
 		if extractErr != nil {
-			return result, fmt.Errorf("解包失败：%w", extractErr)
+			return result, fmt.Errorf("解压失败：%w", extractErr)
 		}
 		if incomplete {
 			return result, ErrIncompleteArchive
@@ -160,6 +166,8 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
+	task.logger.Printf("解压阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
+	phaseStarted = time.Now()
 	cfg, source, err := loadRules(task)
 	if err != nil {
 		return result, fmt.Errorf("规则加载失败：%w", err)
@@ -173,28 +181,79 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
-	stage("正在生成诊断报告")
+	task.logger.Printf("扫描阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
+	stage("正在整理诊断信息")
+	phaseStarted = time.Now()
 	si := findSysInfo(root, task)
 	var disks []DiskRow
 	if si != nil && len(si.Disk.Devices) > 0 {
 		disks = buildDiskRows(si)
 	}
-	raids := parseMdstat(root, task)
-	model := extractNASModel(root, task)
-	boots := extractBootEvents(root, task)
-	basic := extractBasicInfo(root, task)
-	appRows, appDesc, _, appMain, _ := buildAppVersionRows(root, cfg, task)
-	diskDiag := buildDiskDiag(root, task)
-	devMap := buildDevMap(root, disks, task)
+	var raids []RAIDArray
+	var model, basic, appRows, appDesc string
+	var memory *RuleResult
+	var sataController *RuleResult
+	var boots []BootEvent
+	var appMain int
+	var diskDiag []ReportKeyword
+	var devMap *devMap
+	// 信息采集只写各自结果，最多四路并行；设备快照先读取，供盘位映射使用。
+	// 机型与环境信息共用一次采集，最终仍按原顺序组装 HTML，不并行处理日志包。
+	collectors := []struct {
+		name string
+		run  func()
+	}{
+		{"设备信息", func() {
+			raids = parseMdstat(root, task)
+			model = extractNASModel(root, task)
+			basic = extractBasicInfo(root, model, task)
+			memory = collectMemoryInfo(root, task)
+			sataController = collectSATAControllerInfo(root, model, task)
+		}},
+		{"开关机记录", func() { boots = extractBootEvents(root, task) }},
+		{"应用版本", func() { appRows, appDesc, _, appMain, _ = buildAppVersionRows(root, cfg, task) }},
+		{"磁盘诊断", func() { diskDiag = buildDiskDiag(root, task) }},
+		{"盘位信息", func() { devMap = buildDevMap(root, disks, task) }},
+	}
+	sem := make(chan struct{}, maxInt(1, minInt(4, runtime.GOMAXPROCS(0))))
+	var collected sync.WaitGroup
+collect:
+	for _, collector := range collectors {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break collect
+		}
+		collected.Add(1)
+		task.workers.Add(1)
+		go func() {
+			defer collected.Done()
+			defer task.workers.Done()
+			defer func() { <-sem }()
+			defer task.recoverWorker()
+			begin := time.Now()
+			collector.run()
+			task.logger.Printf("%s整理耗时：%.2f 秒", collector.name, time.Since(begin).Seconds())
+		}()
+	}
+	collected.Wait()
+	cats = addMemoryInfo(cats, memory)
+	cats = addSATAControllerInfo(cats, sataController)
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
 	for i := range disks {
 		disks[i].PCI = devMap.pciOfRow(disks[i])
 	}
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}
+	task.logger.Printf("信息整理阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
+	stage("正在生成诊断报告")
+	phaseStarted = time.Now()
 	reportDir := filepath.Join(result.OutputDir, "report")
 	if err = os.MkdirAll(reportDir, 0755); err != nil {
-		return result, fmt.Errorf("创建报告目录失败：%w", err)
+		return result, fmt.Errorf("创建报告文件夹失败：%w", err)
 	}
 	reportPath := filepath.Join(reportDir, "report.html")
 	absRoot, _ := filepath.Abs(root)
@@ -202,6 +261,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	if err != nil {
 		return result, fmt.Errorf("生成报告失败：%w", err)
 	}
+	task.logger.Printf("报告生成阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
 	if opts.CleanGz {
 		task.logger.Printf("已清理本次生成的 .gz 明文副本：%d 个", cleanCreatedGz(root, task))
 	}

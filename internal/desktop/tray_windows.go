@@ -10,7 +10,6 @@ import (
 	"github.com/rodrigocfd/windigo/win"
 	"github.com/rodrigocfd/windigo/x/cosh"
 	"github.com/rodrigocfd/windigo/x/winsh"
-	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
 )
 
 // 图标编译进程序，托盘和窗口不依赖外部文件或临时解包目录。
@@ -61,7 +60,7 @@ func (t *tray) init(hwnd win.HWND) error {
 func (t *tray) data() winsh.NOTIFYICONDATA {
 	d := winsh.NOTIFYICONDATA{HWnd: t.hwnd, UID: 1, UFlags: cosh.NIF_MESSAGE | cosh.NIF_ICON | cosh.NIF_TIP, UCallbackMessage: trayMessage, HIcon: t.normal}
 	d.SetCbSize()
-	tip := buildinfo.Name
+	tip := "NAS诊断助手"
 	if t.active {
 		d.HIcon = t.alert
 		tip += " — 有未处理的异常"
@@ -95,7 +94,7 @@ func (t *tray) notify(path, reason string) error {
 	d := t.data()
 	d.UFlags |= cosh.NIF_INFO
 	d.DwInfoFlags = cosh.NIIF_WARNING
-	d.SetSzInfoTitle("NAS 诊断包处理异常")
+	d.SetSzInfoTitle("NAS 日志包处理异常")
 	d.SetSzInfo(filepath.Base(path) + "\n" + reason)
 	return winsh.Shell_NotifyIcon(cosh.NIM_MODIFY, &d)
 }

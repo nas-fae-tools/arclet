@@ -15,3 +15,7 @@ versioninfo.generated.json
 # 旧入口退出维护后保留的本地构建产物
 /log-analyzer/
 /tgz-monitor/
+
+# WinUI 编译与发布产物
+**/bin/
+**/obj/

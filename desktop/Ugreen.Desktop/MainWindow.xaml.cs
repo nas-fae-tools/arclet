@@ -1,0 +1,849 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Text.RegularExpressions;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+
+namespace Ugreen.Desktop;
+
+/// <summary>
+/// 紧凑工作台只展示本次任务；普通浏览与批量选择分离，选中不打开详情。
+/// 监控状态菜单与分析共用一行，设置入口位于标题栏，独立窗口共享内存设置。
+/// 预览模式操作示例数据；正式模式由隐藏 Go 核心执行分析、监控和受保护的删除。
+/// </summary>
+public sealed partial class MainWindow : Window
+{
+    public ObservableCollection<TaskItem> Tasks { get; } = [];
+    public ObservableCollection<string> WatchFolders { get; } = [];
+    public PreviewSettings Settings { get; } = new();
+    private SettingsWindow? _settingsWindow;
+    private bool _ready, _serviceInterrupted, _updatingSelection, _selectionMode;
+    private bool _selectingInputs;
+    private double _logHeightAdded;
+    private bool _logScrollPending;
+    private bool _selectingLog, _logHasSelection;
+    private int _logLength;
+    private ScrollViewer? RunLogScroll;
+    private Grid? _hoveredTaskRow, _focusedTaskRow, _dismissedFailureRow;
+    private const string NameWidthExample = "diag_EC661JJ36230BF38_2609141322.tgz";
+    private const int MinimumWindowHeight = 360;
+    private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
+        {
+            LogAutoScrollBar.Visibility = RunLogPanel.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
+            RequestLogScroll();
+        });
+        // 观察已由原生文本控件处理的指针事件，不接管其拖选和滚动。
+        RunLog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+            _selectingLog = e.GetCurrentPoint(RunLog).Properties.IsLeftButtonPressed), true);
+        RunLog.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(LogPointerReleased), true);
+        RunLog.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(LogPointerReleased), true);
+        Title = IsPreview ? "NAS诊断助手 · 界面预览" : "NAS诊断助手";
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(MainTitleBar);
+        // RightHeader 使原生 TitleBar 使用 48 像素展开高度，系统窗口按钮必须同步。
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        WindowLayout.Initialize(this, Dimension("preview-width", 600, 560), Dimension("preview-height", 400, MinimumWindowHeight), MainTitleBar);
+        Settings.Theme = Theme(Argument("preview-theme"));
+        ShellRoot.RequestedTheme = Settings.Theme;
+        ShellRoot.Loaded += ShellRoot_Loaded;
+        ShellRoot.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, ShellRoot);
+        Settings.PropertyChanged += Settings_Changed;
+        _durationTimer.Tick += (_, _) =>
+        {
+            if (AppWindow.IsVisible)
+                foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
+        };
+        WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
+        Closed += (_, _) => { _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
+        if (!IsPreview) InitializeRuntime();
+    }
+
+    private static ElementTheme Theme(string? theme) => theme switch
+    {
+        "dark" => ElementTheme.Dark, "light" => ElementTheme.Light, _ => ElementTheme.Default
+    };
+    private static int Dimension(string name, int fallback, int minimum) =>
+        int.TryParse(Argument(name), out var value) ? Math.Max(minimum, value) : fallback;
+    private static string? Argument(string name)
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i] == $"--{name}" && i + 1 < args.Length) return args[i + 1];
+            if (args[i].StartsWith($"--{name}=", StringComparison.Ordinal)) return args[i][(name.Length + 3)..];
+        }
+        return null;
+    }
+    private void ShellRoot_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_ready) return;
+        _ready = true;
+        if (IsPreview) ShowPreviewState(Argument("preview-state") ?? "tasks");
+        if (Argument("preview-page") is { } page) ShowSettings(page);
+        WindowLayout.UpdateCaption(this, ShellRoot);
+        UpdateCompletionOptions();
+        if (!IsPreview) { RefreshEmptyState(); UpdateMonitorStatus(); SortTasks(); }
+    }
+    private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PreviewSettings.Theme)) ShellRoot.RequestedTheme = Settings.Theme;
+        if (!_ready) return;
+        if (e.PropertyName == nameof(PreviewSettings.MonitorEnabled)) UpdateMonitorStatus();
+        if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();
+        if (e.PropertyName == nameof(PreviewSettings.SortOrder)) SortTasks();
+        if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
+    }
+    /// <summary>
+    /// 名称独占主行，以示例文件名的实际字体宽度为上限，并给右侧操作保留空间。
+    /// 状态移到辅助信息行后，不再挤占名称宽度；列的实际宽度用于窄窗口省略。
+    /// 显示文本与任务真实名称分开，打开、删除、日志和无障碍名称都使用原名。
+    /// </summary>
+    private void TaskTitle_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTaskTitle(sender as FrameworkElement);
+    private void TaskTitle_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element) UpdateTaskTitle(element);
+    }
+    private void TaskMetadata_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTaskTitle(sender as FrameworkElement);
+    private void UpdateDurationTimer()
+    {
+        if (Tasks.Any(t => t.State == TaskState.Running && t.Attempt > 0)) _durationTimer.Start();
+        else _durationTimer.Stop();
+    }
+    private void TaskRow_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        // 模板首次绑定或复用晚于 SizeChanged；等绑定完成再格式化，避免原名覆盖省略结果。
+        sender.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            UpdateTaskTitle(sender);
+            if (sender is Grid row) UpdateFailureOverlay(row);
+        });
+    }
+    private void UpdateTaskTitle(FrameworkElement? element)
+    {
+        while (element != null && element.Name != "TaskRow") element = element.Parent as FrameworkElement;
+        if (element is not Grid row || row.DataContext is not TaskItem task || row.Children[1] is not StackPanel text || text.Children[0] is not TextBlock name) return;
+        var measuring = new TextBlock { FontFamily = name.FontFamily, FontSize = name.FontSize, FontWeight = name.FontWeight };
+        double Measure(string value)
+        {
+            measuring.Text = value;
+            measuring.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            return measuring.DesiredSize.Width;
+        }
+        name.MaxWidth = Math.Max(0, Math.Min(Measure(NameWidthExample), row.ColumnDefinitions[1].ActualWidth));
+        name.Text = task.IsDirectoryInput ? task.Name : FormatTaskName(task.Name, name.MaxWidth, Measure);
+        // 极窄窗口中，完整序列号可换行显示；普通名称仍由原生控件省略，不猜测序列号。
+        var wrapSerial = name.Text != task.Name && Measure(name.Text) > name.MaxWidth;
+        name.TextWrapping = wrapSerial ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        name.TextTrimming = wrapSerial ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        if (row.FindName("TaskStageText") is TextBlock stage && row.FindName("TaskTimeLabel") is TextBlock time &&
+            row.FindName("TaskDuration") is StackPanel duration)
+        {
+            time.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            duration.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            // 时间和耗时使用自然宽度；窄窗口只截断阶段，保留图标、分隔符和右侧操作。
+            stage.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width -
+                (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - 40);
+        }
+    }
+    /// <summary>仅识别 diag_序列号_十位时间格式。先省略前缀与扩展名，再省略部分时间，始终保留完整序列号。</summary>
+    private static string FormatTaskName(string filename, double width, Func<string, double> measure)
+    {
+        if (measure(filename) <= width) return filename;
+        var match = StandardPackageName().Match(filename);
+        if (!match.Success) return filename;
+        var serial = match.Groups[1].Value;
+        var time = match.Groups[2].Value;
+        var compact = $"{serial}_{time}";
+        if (measure(compact) <= width) return compact;
+        // 保留时间末尾至少四位，便于区分同一设备在一天内导出的不同日志包。
+        for (var length = time.Length - 1; length >= 4; length--)
+        {
+            compact = $"{serial}_…{time[^length..]}";
+            if (measure(compact) <= width) return compact;
+        }
+        return serial;
+    }
+    [GeneratedRegex(@"^diag_([A-Z0-9]+)_([0-9]{10})(?=[_.])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex StandardPackageName();
+    /// <summary>两个入口编辑同一份完成后设置；监控暂停时手动分析仍可使用。</summary>
+    private void UpdateCompletionOptions()
+    {
+        var options = new[] { CompletionNone, CompletionReport, CompletionFolder, CompletionBoth };
+        var selected = Math.Clamp(Settings.CompletionMode, 0, options.Length - 1);
+        for (var i = 0; i < options.Length; i++) options[i].IsChecked = i == selected;
+        CompletionOptions.Text = $"完成后：{options[selected].Text}";
+    }
+    private void CompletionMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var mode))
+        {
+            Settings.CompletionMode = mode;
+            Feedback("预览设置已更新");
+        }
+    }
+
+    private static string ArchiveStem(string path)
+    {
+        foreach (var suffix in new[] { ".temp", ".tgz", ".tar.gz" })
+            if (path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) path = path[..^suffix.Length];
+        return path;
+    }
+    private static TaskItem Example(string name, TaskState state, int minute, string summary = "", string error = "") => new()
+    {
+        Source = $@"D:\诊断包\{name}", Output = $@"D:\诊断包\{ArchiveStem(name)}",
+        Time = DateTime.Today.AddHours(14).AddMinutes(minute), State = state, Summary = summary, Error = error,
+        Log = $"14:{minute:00}:00  {name}：" + (state == TaskState.Failed ? error : summary)
+    };
+    private void ShowPreviewState(string state)
+    {
+        Tasks.Clear();
+        WatchFolders.Clear();
+        _serviceInterrupted = state == "interrupted";
+        if (state != "empty")
+        {
+            WatchFolders.Add(@"D:\诊断包");
+            WatchFolders.Add(@"D:\下载");
+            Tasks.Add(Example("NAS_001.tgz", TaskState.Succeeded, 20, "扫描 1,580 个文件，命中 12 条记录，用时 38 秒。"));
+            var running = Example("NAS_002.tgz", TaskState.Running, 21, "正在解压。");
+            running.Stage = "正在解压";
+            Tasks.Add(running);
+            Tasks.Add(Example("NAS_003.tgz", TaskState.Failed, 12, "解压失败。", "日志包不完整或已损坏，请重新下载。"));
+            Tasks.Add(Example("NAS_004.tar.gz", TaskState.Waiting, 22, "等待前一个任务完成。"));
+            Tasks.Add(Example(NameWidthExample, TaskState.Succeeded, 4,
+                "扫描 946 个文件，未命中规则，用时 21 秒。"));
+            if (state == "names")
+            {
+                // 名称场景只保留下面一个处理中示例，符合串行分析的实际行为。
+                Tasks.Remove(running);
+                Tasks.Add(Example("diag_EC661JJ36230BF38_2609141345_完整诊断日志包.tgz", TaskState.Succeeded, 3));
+                Tasks.Add(Example("客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz", TaskState.Succeeded, 2));
+                var generating = Example("diag_EC661JJ36230BF38_2609141400.tgz", TaskState.Running, 23);
+                generating.Stage = "正在生成诊断报告";
+                Tasks.Add(generating);
+            }
+        }
+        if (state is "missing" or "updated" or "cleaned" or "uncertain")
+        {
+            var task = Tasks.First(t => t.Name == "NAS_001.tgz");
+            task.ReportState = state switch
+            {
+                "missing" => ReportState.Missing, "updated" => ReportState.Updated,
+                "cleaned" => ReportState.Cleaned, _ => ReportState.Uncertain
+            };
+            task.Refresh();
+        }
+        if (state == "long-error")
+        {
+            var failed = Tasks.First(t => t.State == TaskState.Failed);
+            failed.Error = "日志包不完整或已损坏，读取归档末尾时失败。请重新下载日志包，并等待文件下载或复制完成后再分析；如果仍然失败，请重新导出日志包。";
+            failed.Log = $"14:12:00  {failed.Name}：{failed.Error}";
+            failed.Refresh();
+        }
+        if (_serviceInterrupted)
+            foreach (var task in Tasks.Where(t => t.State is TaskState.Waiting or TaskState.Running))
+            {
+                task.State = TaskState.Interrupted;
+                task.Error = "分析服务已停止，恢复后可重试。";
+                task.Refresh();
+            }
+        Settings.MonitorEnabled = true;
+        foreach (var task in Tasks)
+            task.UpdateTiming(task.State switch { TaskState.Running => 12000, TaskState.Succeeded => 22700,
+                TaskState.Failed => 1250, TaskState.Interrupted => 5800, _ => 0 }, task.State == TaskState.Waiting ? 0 : 1);
+        UpdateDurationTimer();
+        SortTasks();
+        // 单选模式的 SelectedItems 只读，清空选择必须使用 SelectedItem。
+        if (_selectionMode) TaskList.SelectedItems.Clear();
+        else TaskList.SelectedItem = null;
+        RefreshEmptyState();
+        UpdateMonitorStatus();
+        RunLog.IsReadOnly = false;
+        try { RunLog.Document.SetText(TextSetOptions.None, ""); }
+        finally { RunLog.IsReadOnly = true; }
+        _logLength = 0;
+        foreach (var task in Tasks.OrderBy(t => t.Time)) AddLogEntry(task.Log);
+        if (_serviceInterrupted) AppendLog("分析服务已停止，未完成任务已标记为中断。");
+        SetLogExpanded(false);
+        Feedback("");
+        if (state == "shortcut-error") { ShowSettings("shortcut"); _settingsWindow?.ShowShortcutConflict(); }
+    }
+    private void SortTasks()
+    {
+        if (!_ready) return;
+        var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
+        var ordered = Tasks.OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
+            .ThenBy(t => Settings.SortOrder == 1 ? t.Time.Ticks : -t.Time.Ticks).ToArray();
+        _updatingSelection = true;
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            var current = Tasks.IndexOf(ordered[i]);
+            if (current != i) Tasks.Move(current, i);
+        }
+        if (_selectionMode)
+        {
+            foreach (var task in selected)
+                if (Tasks.Contains(task) && !TaskList.SelectedItems.Contains(task)) TaskList.SelectedItems.Add(task);
+        }
+        else TaskList.SelectedItem = selected.FirstOrDefault(Tasks.Contains);
+        _updatingSelection = false;
+        UpdateSelection();
+    }
+    private void RefreshEmptyState()
+    {
+        EmptyState.Visibility = Tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TaskList.Visibility = Tasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SelectionModeButton.IsEnabled = Tasks.Count > 0;
+        TaskToolbar.Visibility = _selectionMode && Tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (Tasks.Count == 0) SetSelectionMode(false);
+        UpdateSelection();
+    }
+    private void UpdateMonitorStatus()
+    {
+        if (!_ready) return;
+        if (!IsPreview) { UpdateRuntimeMonitorStatus(); return; }
+        // 状态反映实际可用性，缺少目录或服务中断时保留用户的启用偏好。
+        // 菜单始终可打开管理文件夹，只禁用当前不可执行的监控和扫描操作。
+        var available = !_serviceInterrupted && WatchFolders.Count > 0;
+        var active = available && Settings.MonitorEnabled;
+        MonitorStatusText.Text = _serviceInterrupted ? "服务已停止" : WatchFolders.Count == 0 ? "未配置监控" :
+            $"{(active ? "监控中" : "已暂停")} · {WatchFolders.Count} 个文件夹";
+        MonitorActiveDot.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        MonitorInactiveDot.Visibility = !active && !_serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        MonitorErrorIcon.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(MonitorButton, $"自动监控：{MonitorStatusText.Text}");
+        ToolTipService.SetToolTip(MonitorButton, WatchFolders.Count == 0 ? "设置监控文件夹" : string.Join("\n", WatchFolders));
+        ToggleMonitor.Text = Settings.MonitorEnabled ? "暂停监控" : "启用监控";
+        ToggleMonitor.Icon = new SymbolIcon(Settings.MonitorEnabled ? Symbol.Pause : Symbol.Play);
+        ToggleMonitor.IsEnabled = available;
+        ScanMonitor.IsEnabled = active;
+        MonitorError.IsOpen = _serviceInterrupted;
+        MonitorError.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void ToggleMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _serviceInterrupted || WatchFolders.Count == 0 || !RuntimeReady) return;
+        Settings.MonitorEnabled = !Settings.MonitorEnabled;
+        if (IsPreview) AppendLog(Settings.MonitorEnabled ? "示例监控已启用。" : "示例监控已暂停；已入队任务保留。");
+    }
+    private void ScanMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        if (!IsPreview) { _ = RuntimeScanAsync(); return; }
+        AppendLog("已请求示例扫描，未读取或分析实际文件。");
+        Feedback("预览不会扫描或分析文件");
+    }
+    private void RecoverService_Click(object sender, RoutedEventArgs e)
+    {
+        if (!IsPreview) { _ = StartCoreAsync(); return; }
+        _serviceInterrupted = false;
+        UpdateMonitorStatus();
+        AppendLog("示例服务已恢复；中断任务由用户重试。");
+    }
+
+    /// <summary>
+    /// 遮罩只在失败行被悬停或键盘聚焦时显示，始终避开删除按钮。
+    /// 不重建行、不改变高度；Escape 可临时收起，重新进入或聚焦时再显示。
+    /// 鼠标与键盘分别跟踪，移出鼠标不应关闭仍被键盘聚焦的错误提示。
+    /// </summary>
+    private void UpdateFailureOverlay(Grid? row)
+    {
+        if (row?.FindName("FailureOverlay") is Border overlay)
+            overlay.Visibility = row.DataContext is TaskItem { State: TaskState.Failed } &&
+                (row == _hoveredTaskRow || row == _focusedTaskRow) && row != _dismissedFailureRow
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void TaskRow_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        var previous = _hoveredTaskRow;
+        _hoveredTaskRow = sender as Grid;
+        _dismissedFailureRow = null;
+        UpdateFailureOverlay(previous);
+        UpdateFailureOverlay(_hoveredTaskRow);
+    }
+    private void TaskRow_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not Grid row) return;
+        if (_hoveredTaskRow == row) _hoveredTaskRow = null;
+        UpdateFailureOverlay(row);
+    }
+    private void TaskList_FocusChanged(object sender, RoutedEventArgs e) => UpdateFocusedFailure();
+    private void UpdateFocusedFailure()
+    {
+        var focused = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) as DependencyObject;
+        while (focused != null && focused is not ListViewItem) focused = VisualTreeHelper.GetParent(focused);
+        var row = (focused as ListViewItem)?.ContentTemplateRoot as Grid;
+        if (_focusedTaskRow == row) return;
+        var previous = _focusedTaskRow;
+        _focusedTaskRow = row;
+        _dismissedFailureRow = null;
+        UpdateFailureOverlay(previous);
+        UpdateFailureOverlay(row);
+    }
+    private void TaskList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_updatingSelection) UpdateSelection();
+    }
+    private void UpdateSelection()
+    {
+        if (!_ready) return;
+        var count = TaskList.SelectedItems.Count;
+        SelectAll.IsChecked = count == 0 ? false : count == Tasks.Count ? true : null;
+        SelectAll.IsEnabled = Tasks.Count > 0;
+        SelectionText.Text = count == 0 ? $"{Tasks.Count} 项" : $"已选 {count} 项";
+        RemoveSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanRemove);
+        CleanupSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanDelete);
+    }
+    private void SelectionMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_ready) SetSelectionMode(SelectionModeButton.IsChecked == true);
+    }
+    private void ShellRoot_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && !e.Handled)
+        {
+            var row = new[] { _hoveredTaskRow, _focusedTaskRow }.FirstOrDefault(r =>
+                r?.FindName("FailureOverlay") is Border { Visibility: Visibility.Visible });
+            if (row != null)
+            {
+                _dismissedFailureRow = row;
+                UpdateFailureOverlay(row);
+                e.Handled = true;
+                return;
+            }
+        }
+        if (!_selectionMode || e.Key != VirtualKey.Escape || e.Handled) return;
+        SetSelectionMode(false);
+        e.Handled = true;
+    }
+    private void SetSelectionMode(bool enabled)
+    {
+        if (_selectionMode == enabled) return;
+        // 只切换原生选择方式，不重建列表；保留已有选择，退出时留下第一项。
+        var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
+        _selectionMode = enabled;
+        _updatingSelection = true;
+        TaskList.SelectionMode = enabled ? ListViewSelectionMode.Multiple : ListViewSelectionMode.Single;
+        TaskList.IsMultiSelectCheckBoxEnabled = enabled;
+        if (enabled)
+        {
+            foreach (var task in selected)
+                if (!TaskList.SelectedItems.Contains(task)) TaskList.SelectedItems.Add(task);
+        }
+        else TaskList.SelectedItem = selected.FirstOrDefault();
+        _updatingSelection = false;
+        TaskToolbar.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        SelectionModeButton.IsChecked = enabled;
+        ToolTipService.SetToolTip(SelectionModeButton, enabled ? "退出选择（Esc）" : "选择多个任务");
+        UpdateSelection();
+    }
+    private void SelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_selectionMode) return;
+        var clear = TaskList.SelectedItems.Count == Tasks.Count;
+        _updatingSelection = true;
+        TaskList.SelectedItems.Clear();
+        if (!clear) TaskList.SelectAll();
+        _updatingSelection = false;
+        UpdateSelection();
+    }
+    private void TaskAction_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not TaskItem task) return;
+        if (task.ActionText == "打开报告") OpenTaskReport(task);
+        else if (task.ActionText is "重试" or "重新分析") QueuePreview(task);
+    }
+    private void QueuePreview(TaskItem task)
+    {
+        if (!IsPreview) { _ = EnqueueInputsAsync([task.Source]); return; }
+        task.State = TaskState.Waiting;
+        task.Error = "";
+        task.Summary = "已加入预览队列，未执行分析。";
+        task.Refresh();
+        AppendLog($"{task.Name} 已加入示例队列。");
+        SortTasks();
+    }
+    private void TaskList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (_selectionMode) return;
+        var element = e.OriginalSource as DependencyObject;
+        while (element != null)
+        {
+            if (element is Button) return;
+            if (element is ListViewItem { Content: TaskItem task })
+            {
+                if (task.State == TaskState.Succeeded && task.ReportState == ReportState.Available) OpenTaskReport(task);
+                return;
+            }
+            element = VisualTreeHelper.GetParent(element);
+        }
+    }
+    private void TaskList_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        var element = e.OriginalSource as DependencyObject;
+        while (element != null && element is not ListViewItem) element = VisualTreeHelper.GetParent(element);
+        if (element is not ListViewItem { Content: TaskItem task } container) return;
+        e.Handled = true;
+        // 失败项严格只保留删除按钮；选择模式通过批量工具栏操作，不再弹出行菜单。
+        if (_selectionMode || task.State == TaskState.Failed) return;
+        var menu = new MenuFlyout();
+        var folder = new MenuFlyoutItem { Text = "打开文件夹", Icon = new SymbolIcon(Symbol.Folder) };
+        folder.Click += (_, _) => OpenTaskFolder(task);
+        menu.Items.Add(folder);
+        if (task.CanRemove)
+        {
+            var analyze = new MenuFlyoutItem { Text = task.State == TaskState.Interrupted ? "重试" : "重新分析", Icon = new SymbolIcon(Symbol.Refresh) };
+            analyze.Click += (_, _) => QueuePreview(task);
+            menu.Items.Add(analyze);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var remove = new MenuFlyoutItem { Text = "移除任务" };
+            remove.Click += (_, _) => RemovePreview([task]);
+            menu.Items.Add(remove);
+            if (task.CanDelete)
+            {
+                var cleanup = new MenuFlyoutSubItem { Text = "删除文件…", Icon = new SymbolIcon(Symbol.Delete) };
+                var ranges = new[] { "仅源日志包", "仅解压文件夹（含报告）", "源日志包和解压文件夹" };
+                for (var i = 0; i < ranges.Length; i++)
+                {
+                    var option = new MenuFlyoutItem { Text = ranges[i], Tag = task, CommandParameter = i.ToString() };
+                    AutomationProperties.SetAutomationId(option, new[] { "DeleteSource", "DeleteOutput", "DeleteBoth" }[i]);
+                    option.Click += DeleteScope_Click;
+                    cleanup.Items.Add(option);
+                }
+                menu.Items.Add(cleanup);
+            }
+        }
+        if (e.TryGetPosition(container, out var point)) menu.ShowAt(container, point);
+        else menu.ShowAt(container);
+    }
+    private void TaskList_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_selectionMode || e.Key != VirtualKey.Enter || e.Handled || TaskList.SelectedItems.Count != 1) return;
+        if (TaskList.SelectedItems[0] is TaskItem { State: TaskState.Succeeded, ReportState: ReportState.Available } task)
+        { OpenTaskReport(task); e.Handled = true; }
+    }
+    private async void DeleteTask_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is TaskItem task && task.CanDelete) await DeletePreview([task], 2);
+    }
+    private async void CleanupSelection_Click(SplitButton sender, SplitButtonClickEventArgs e) =>
+        await DeletePreview(TaskList.SelectedItems.Cast<TaskItem>().ToArray(), 2);
+    private async void DeleteScope_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem option || option.CommandParameter is not string value || !int.TryParse(value, out var scope)) return;
+        var selected = option.Tag is TaskItem task ? new[] { task } : TaskList.SelectedItems.Cast<TaskItem>().ToArray();
+        await DeletePreview(selected, scope);
+    }
+    private void RemoveSelection_Click(object sender, RoutedEventArgs e) =>
+        RemovePreview(TaskList.SelectedItems.Cast<TaskItem>().ToArray());
+
+    /// <summary>移除只释放本次任务记录，与删除文件分开；活动项继续处理，失败项只能删除。</summary>
+    private void RemovePreview(TaskItem[] selected)
+    {
+        if (!IsPreview) { _ = RemoveTasksAsync(selected); return; }
+        var targets = selected.Where(t => t.CanRemove && Tasks.Contains(t)).ToArray();
+        foreach (var task in targets)
+        {
+            Tasks.Remove(task);
+            AppendLog($"移除示例任务 {task.Name}，源日志包、解压文件夹和报告保留。");
+        }
+        RefreshEmptyState();
+        Feedback($"已移除 {targets.Length} 个任务，文件保留" +
+            (selected.Length > targets.Length ? $"；已保留 {selected.Length - targets.Length} 项活动或失败任务" : ""));
+    }
+
+    /// <summary>
+    /// 单项与批量删除的主按钮均默认删除两者，下拉菜单明确选择其它范围。
+    /// 原生确认直接展示已选范围及可滚动的路径清单，不折叠、不重复选择，默认聚焦删除。
+    /// 这里只移除示例行，真实删除须在用户确认界面后由核心实现路径保护。
+    /// </summary>
+    private async Task DeletePreview(TaskItem[] selected, int scopeMode)
+    {
+        var targets = selected.Where(t => t.CanDelete).ToArray();
+        if (targets.Length == 0) return;
+        var source = scopeMode is 0 or 2;
+        var output = scopeMode is 1 or 2;
+        var scope = scopeMode switch { 0 => "源日志包", 1 => "解压文件夹（含报告）", _ => "源日志包和解压文件夹" };
+        var paths = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, IsTextSelectionEnabled = true };
+        AutomationProperties.SetAutomationId(paths, "DeletePaths");
+        var fileList = new ScrollViewer
+        {
+            Content = paths, MaxHeight = 144, HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        AutomationProperties.SetAutomationId(fileList, "DeleteFileList");
+        var content = new StackPanel { Spacing = 16 };
+        if (targets.Length == 1)
+        {
+            var filename = new TextBlock { Text = targets[0].Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+            AutomationProperties.SetAutomationId(filename, "DeleteName");
+            content.Children.Add(filename);
+        }
+        var range = new TextBlock
+        {
+            Text = scopeMode switch
+            {
+                0 => "仅删除源日志包。",
+                1 => "删除解压文件夹及其中的报告，保留源日志包。",
+                _ => "删除源日志包、解压文件夹及其中的报告。"
+            },
+            TextWrapping = TextWrapping.Wrap
+        };
+        AutomationProperties.SetAutomationId(range, "DeleteScope");
+        content.Children.Add(range);
+        if (selected.Length > targets.Length)
+            content.Children.Add(new TextBlock { Text = $"已跳过 {selected.Length - targets.Length} 项：处理中、等待分析或日志文件夹输入。", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        content.Children.Add(fileList);
+        if (IsPreview) content.Children.Add(new TextBlock { Text = "仅演示，不删除文件。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = ShellRoot.XamlRoot, Title = targets.Length == 1 ? "删除文件？" : $"删除 {targets.Length} 项任务的文件？", Content = content,
+            PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ShellRoot.ActualTheme
+        };
+        // 内容 Loaded 后再聚焦删除，避免初始焦点被可选择文本的路径清单夺走。
+        content.Loaded += (_, _) => dialog.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            FocusDelete(dialog);
+        });
+        static bool FocusDelete(DependencyObject root)
+        {
+            if (root is Button { Name: "PrimaryButton" } delete) return delete.Focus(FocusState.Programmatic);
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                if (FocusDelete(VisualTreeHelper.GetChild(root, i))) return true;
+            return false;
+        }
+        paths.Text = string.Join("\n", targets.SelectMany(t =>
+            (source ? new[] { t.Source } : Array.Empty<string>())
+            .Concat(output ? new[] { t.Output } : Array.Empty<string>())).Distinct(StringComparer.OrdinalIgnoreCase));
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!IsPreview) { await DeleteTasksAsync(targets, scopeMode); return; }
+        var deleted = 0;
+        foreach (var task in targets.Where(t => Tasks.Contains(t) && t.CanDelete))
+        {
+            Tasks.Remove(task);
+            AppendLog($"移除示例任务 {task.Name}，范围：{scope}；实际文件未删除。");
+            deleted++;
+        }
+        RefreshEmptyState();
+        Feedback($"已移除 {deleted} 个示例任务，实际文件未删除");
+    }
+
+    private void SetLogExpanded(bool expanded) => RunLogPanel.IsExpanded = expanded;
+
+    private void RunLogPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_ready || e.PreviousSize.Height <= 0) return;
+        if (AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored })
+        {
+            _logHeightAdded = 0;
+            return;
+        }
+        // 跟随面板实际尺寸变化调整窗口；Collapsed 早于原生动画结束，提前缩窗会挤压列表。
+        // 固定当前左上角，只伸缩底边。工作区余量不足时，列表与日志各自滚动。
+        var change = e.NewSize.Height - e.PreviousSize.Height;
+        var size = AppWindow.Size;
+        var position = AppWindow.Position;
+        var scale = ShellRoot.XamlRoot.RasterizationScale;
+        var height = size.Height;
+        if (RunLogPanel.IsExpanded && change > 0)
+        {
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+            var added = Math.Max(0, Math.Min((int)Math.Ceiling(change * scale),
+                area.Y + area.Height - 16 - position.Y - size.Height));
+            // 记录逻辑高度，跨屏后的收起按新 DPI 换算，不残留旧屏幕的物理像素。
+            _logHeightAdded += added / scale;
+            height += added;
+        }
+        else if (!RunLogPanel.IsExpanded && change < 0 && _logHeightAdded > 0)
+        {
+            var removed = Math.Min(_logHeightAdded, -change);
+            _logHeightAdded -= removed;
+            height = Math.Max((int)(MinimumWindowHeight * scale), size.Height - (int)Math.Round(removed * scale));
+        }
+        if (height != size.Height)
+            AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(position.X, position.Y, size.Width, height));
+    }
+    private void AppendLog(string message) => AddLogEntry($"{DateTime.Now:HH:mm:ss}  {message}");
+    private void AddLogEntry(string text)
+    {
+        // 独立范围追加原文，避免重设整个 Text 丢失用户选择；原生控件负责跨屏拖选。
+        var selection = RunLog.Document.Selection;
+        var start = selection.StartPosition;
+        var end = selection.EndPosition;
+        // 原生文档禁止只读状态写入；同步追加期间允许程序写入，结束立即恢复只读。
+        RunLog.IsReadOnly = false;
+        try
+        {
+            var range = RunLog.Document.GetRange(_logLength, _logLength);
+            range.SetText(TextSetOptions.None, (_logLength == 0 ? "" : "\r") + text);
+            range.ParagraphFormat.SetLineSpacing(LineSpacingRule.Exactly, 13.5f);
+            range.ParagraphFormat.SpaceAfter = 4;
+            _logLength = range.EndPosition;
+        }
+        finally { RunLog.IsReadOnly = true; }
+        if (selection.StartPosition != start || selection.EndPosition != end) selection.SetRange(start, end);
+        RequestLogScroll();
+    }
+    private void RunLog_Loaded(object sender, RoutedEventArgs e)
+    {
+        // 使用原生编辑控件唯一的内部滚动区域，避免外层 ScrollViewer 截断拖选滚动。
+        ScrollViewer? FindScroll(DependencyObject root)
+        {
+            if (root is ScrollViewer scroll) return scroll;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                if (FindScroll(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+            return null;
+        }
+        RunLogScroll = FindScroll(RunLog);
+        if (RunLogScroll != null) AutomationProperties.SetAutomationId(RunLogScroll, "RunLogScroll");
+        RequestLogScroll();
+    }
+    private void RunLog_SelectionChanged(object sender, RoutedEventArgs e)
+    {
+        var wasSelected = _logHasSelection;
+        _logHasSelection = RunLog.Document.Selection.StartPosition != RunLog.Document.Selection.EndPosition;
+        if (wasSelected && !_logHasSelection) RequestLogScroll();
+    }
+    private void LogPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        _selectingLog = false;
+        RequestLogScroll();
+    }
+    private void LogAutoScroll_Toggled(object sender, RoutedEventArgs e) { if (_ready) RequestLogScroll(); }
+    /// <summary>
+    /// 合并连续日志的滚动请求，低优先级回调先完成布局，再定位末尾。
+    /// 关闭开关、折叠或用户正在选择文本时继续收集日志，保留阅读位置及选择。
+    /// 自动滚动仅存在于当前窗口内存，每次启动默认开启。
+    /// </summary>
+    private void RequestLogScroll()
+    {
+        if (_logScrollPending || LogAutoScroll?.IsOn != true || !RunLogPanel.IsExpanded ||
+            RunLogScroll == null || _selectingLog || _logHasSelection) return;
+        _logScrollPending = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _logScrollPending = false;
+            if (!LogAutoScroll.IsOn || !RunLogPanel.IsExpanded || RunLogScroll == null || _selectingLog || _logHasSelection) return;
+            RunLogScroll.UpdateLayout();
+            RunLogScroll.ChangeView(null, RunLogScroll.ScrollableHeight, null, true);
+        });
+    }
+    private void ShowSettings(string section = "general")
+    {
+        if (_settingsWindow == null)
+        {
+            var window = new SettingsWindow(this, Settings, WatchFolders);
+            window.Closed += (_, _) => { if (_settingsWindow == window) _settingsWindow = null; };
+            _settingsWindow = window;
+        }
+        WindowLayout.Reposition(_settingsWindow, this);
+        _settingsWindow.ShowSection(section);
+        _settingsWindow.AppWindow.Show();
+        _settingsWindow.Activate();
+    }
+    private void Settings_Click(object sender, RoutedEventArgs e) => ShowSettings();
+    private void MonitorSettings_Click(object sender, RoutedEventArgs e) => ShowSettings("monitor");
+    private void Feedback(string message)
+    {
+        PreviewFeedback.Text = message;
+        // 长路径在底栏省略显示时，原生悬停提示仍保留完整原因和路径。
+        ToolTipService.SetToolTip(PreviewFeedback, message.Length > 0 ? message : null);
+        if (IsPreview) return;
+        // 仅有操作反馈时显示底栏，日常监控不留空白状态栏；预览保留示例标识。
+        var visible = message.Length > 0;
+        FeedbackBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        Workbench.Margin = new Thickness(16, 0, 16, visible ? 0 : 12);
+    }
+
+    /// <summary>按钮选中的目录是日志包容器，先完整展开再入队；拖入的已解压目录仍走原直接分析流程。</summary>
+    private async Task PickAnalysisInputsAsync()
+    {
+        if (_selectingInputs || !FileOperationsReady) return;
+        _selectingInputs = true;
+        AnalyzeButton.IsEnabled = EmptyAnalyzeButton.IsEnabled = false;
+        try
+        {
+            var inputs = AnalysisInputPicker.Pick(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            if (inputs.Length == 0) return;
+            if (IsPreview)
+            {
+                AddPreviewInputs(inputs.Where(File.Exists));
+                Feedback($"已选择 {inputs.Length} 项；预览不会扫描目录或执行分析。");
+                return;
+            }
+            Feedback("正在扫描日志包…");
+            var result = await CoreRequestAsync("archive_inputs", new { paths = inputs });
+            var paths = result.EnumerateArray().Select(p => p.GetString()!).ToArray();
+            if (_exiting) return;
+            if (paths.Length == 0) { Feedback("所选目录中未找到 TGZ、TGZ.TEMP、TAR.GZ 日志包。"); return; }
+            await EnqueueInputsAsync(paths);
+        }
+        catch (Exception ex)
+        {
+            var message = ex is TimeoutException ? "扫描日志包超时，请缩小目录范围后重试。" : $"无法选择或扫描日志包：{ex.Message}";
+            Feedback(message); AppendLog(message);
+        }
+        finally
+        {
+            _selectingInputs = false;
+            AnalyzeButton.IsEnabled = EmptyAnalyzeButton.IsEnabled = true;
+        }
+    }
+    private async void AnalyzeArchives_Click(object sender, RoutedEventArgs e) => await PickAnalysisInputsAsync();
+    private async void EmptyAnalyze_Click(object sender, RoutedEventArgs e) => await PickAnalysisInputsAsync();
+    internal static bool IsArchive(string path) => path.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+        path.Contains(".tgz", StringComparison.OrdinalIgnoreCase) && path.EndsWith(".temp", StringComparison.OrdinalIgnoreCase);
+    private void AddPreviewInputs(IEnumerable<string> paths)
+    {
+        if (!IsPreview) { _ = EnqueueInputsAsync(paths.ToArray()); return; }
+        var added = 0;
+        foreach (var path in paths)
+        {
+            var directory = Directory.Exists(path);
+            if (!directory && !IsArchive(path)) continue;
+            Tasks.Add(new TaskItem
+            {
+                Source = path, Output = directory ? path : ArchiveStem(path), IsDirectoryInput = directory,
+                State = TaskState.Waiting, Summary = "已加入预览队列，未执行分析。"
+            });
+            AppendLog($"已选择 {path}，未执行实际分析。");
+            added++;
+        }
+        SortTasks();
+        RefreshEmptyState();
+        Feedback(added == 0 ? "请选择 TGZ、TGZ.TEMP、TAR.GZ 日志包或已解压的日志文件夹" : $"已加入 {added} 个预览任务");
+    }
+    private void Workbench_DragOver(object sender, DragEventArgs e)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        e.DragUIOverride.Caption = "加入本次任务";
+        DropHint.Visibility = Visibility.Visible;
+        e.Handled = true;
+    }
+    private void Workbench_DragLeave(object sender, DragEventArgs e) => ResetDrop();
+    private void ResetDrop() => DropHint.Visibility = Visibility.Collapsed;
+    private async void Workbench_Drop(object sender, DragEventArgs e)
+    {
+        if (!FileOperationsReady) { Feedback("正在准备更新，请取消更新后再添加任务。"); return; }
+        var deferral = e.GetDeferral();
+        try
+        {
+            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+                AddPreviewInputs((await e.DataView.GetStorageItemsAsync()).Select(item => item.Path));
+        }
+        catch (Exception ex) { Feedback($"无法读取拖入内容：{ex.Message}"); }
+        finally { ResetDrop(); deferral.Complete(); }
+    }
+}

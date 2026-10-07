@@ -128,8 +128,8 @@ func extractNASModel(root string, runs ...*session) string {
 
 		if strings.HasPrefix(base, "kern") {
 			if content, err := task.readFile(path); err == nil {
-				if m := dmiModelRe.FindStringSubmatch(string(content)); len(m) > 1 {
-					dmiModel = strings.TrimSpace(m[1])
+				if m := dmiModelRe.FindSubmatch(content); len(m) > 1 {
+					dmiModel = strings.TrimSpace(string(m[1]))
 				}
 			}
 		}
@@ -140,7 +140,11 @@ func extractNASModel(root string, runs ...*session) string {
 				sc := bufio.NewScanner(f)
 				sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 				for sc.Scan() {
-					if m := discModelRe.FindStringSubmatch(sc.Text()); len(m) > 1 {
+					line := sc.Text()
+					if !strings.Contains(line, `"type"`) {
+						continue
+					}
+					if m := discModelRe.FindStringSubmatch(line); len(m) > 1 {
 						discModel = m[1] // 日志按时间追加，取最后一条即最新
 					}
 				}
@@ -154,7 +158,11 @@ func extractNASModel(root string, runs ...*session) string {
 				sc := bufio.NewScanner(f)
 				sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 				for sc.Scan() {
-					if m := hwmonModelRe.FindStringSubmatch(sc.Text()); len(m) > 1 {
+					line := sc.Text()
+					if !strings.Contains(line, "devmode:") {
+						continue
+					}
+					if m := hwmonModelRe.FindStringSubmatch(line); len(m) > 1 {
 						hwmonModel = m[1] // 日志按时间追加，取最后一条即最新
 					}
 				}
@@ -173,12 +181,11 @@ func extractNASModel(root string, runs ...*session) string {
 	return normalizeModel(hwmonModel)
 }
 
-func extractBasicInfo(root string, runs ...*session) string {
+func extractBasicInfo(root, model string, runs ...*session) string {
 	task := taskSession(runs)
 
 	sn := ""
 	firmware := ""
-	model := ""
 	uglink := ""
 	uglinkTime := ""
 
@@ -214,6 +221,9 @@ func extractBasicInfo(root string, runs ...*session) string {
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {
 				line := sc.Text()
+				if !strings.Contains(line, `"uglink"`) {
+					continue
+				}
 				if m := uglinkRe.FindStringSubmatch(line); len(m) > 1 {
 					ts := tsRe.FindString(line)
 					if ts >= uglinkTime {
@@ -227,8 +237,7 @@ func extractBasicInfo(root string, runs ...*session) string {
 		return nil
 	})
 
-	// 型号与工单模板/SMART 表共用同一来源
-	model = extractNASModel(root, task)
+	// 复用主流程的机型采集，保持来源和优先级，避免再次读取整批内核日志。
 
 	return fmt.Sprintf(`【环境信息】
 固件版本：%s
@@ -667,29 +676,70 @@ var (
 
 // parseBootTs 解析 syslog 行首 ISO 时间戳，兼容带/不带冒号两种时区写法
 func parseBootTs(s string) (time.Time, bool) {
-	if t, err := time.Parse("2006-01-02T15:04:05.999999999-07:00", s); err == nil {
-		return t, true
+	layout := "2006-01-02T15:04:05.999999999-0700"
+	if len(s) >= 3 && s[len(s)-3] == ':' {
+		layout = "2006-01-02T15:04:05.999999999-07:00"
 	}
-	if t, err := time.Parse("2006-01-02T15:04:05.999999999-0700", s); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
+	t, err := time.Parse(layout, s)
+	return t, err == nil
 }
 
 // extractLineTs 从日志行里提取首个合法时间戳。v2.3.7 修复：内核 Oops 崩溃会把前后两行
 // 拼接成 "...126438+02026-08-18T23:00:30..."，行首截出的 "+0202" 伪时区时间戳不可信——
 // 候选必须可解析且其后紧跟空格，否则继续找下一个候选；找不到返回 false
 func extractLineTs(line string) (string, bool) {
+	ts, _, ok := extractLineTimestamp(line)
+	return ts, ok
+}
+
+// extractLineTimestamp 同时返回原文和解析值，供开关机行距、活动统计及标记共用。
+// 常规 ISO 行首避免全行正则搜索；格式检查与原正则一致，拼接、非法前缀仍走原回退。
+func extractLineTimestamp(line string) (string, time.Time, bool) {
+	if len(line) >= 24 && line[4] == '-' && line[7] == '-' && line[10] == 'T' {
+		end := strings.IndexByte(line, ' ')
+		if end < 0 {
+			end = len(line)
+		}
+		if end >= 24 && end <= 64 {
+			candidate := line[:end]
+			i := 19
+			if candidate[i] == '.' {
+				i++
+				start := i
+				for i < len(candidate) && candidate[i] >= '0' && candidate[i] <= '9' {
+					i++
+				}
+				if i == start {
+					i = len(candidate)
+				}
+			}
+			if i < len(candidate) && (candidate[i] == '+' || candidate[i] == '-') {
+				if t, ok := parseBootTs(candidate); ok {
+					return candidate, t, true
+				}
+			}
+		}
+	}
 	for _, cand := range bootTsRe.FindAllString(line, 8) {
 		end := strings.Index(line, cand) + len(cand)
 		if end < len(line) && line[end] != ' ' {
 			continue
 		}
-		if _, ok := parseBootTs(cand); ok {
-			return cand, true
+		if t, ok := parseBootTs(cand); ok {
+			return cand, t, true
 		}
 	}
-	return "", false
+	return "", time.Time{}, false
+}
+
+// containsAny 只检查原固定正则的必要字面量。命中后仍执行原正则，不改变匹配顺序或判定。
+func containsAny(line string, literals ...string) bool {
+	for _, literal := range literals {
+		if strings.Contains(line, literal) {
+			return true
+		}
+	}
+	return false
 }
 
 // v2.3.75：pstore 复位原因（新固件 x86_intel 每次开机把上次复位原因落盘
@@ -809,7 +859,7 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 	//（实测 HB670EE 包 collected_at 距横幅 <2s；记录内 "Boot Time" 与横幅差 ~85s 是
 	// EFI RTC 未同步的固有偏差，不可用于对齐，必须用 collected_at）
 	pstoreAlignWindow := 5 * time.Minute
-	addSnap := func(ts, kind, detail string) bool {
+	addSnap := func(ts string, at time.Time, kind, detail string) bool {
 		if !add(ts, kind, detail) {
 			return false // 跨文件重复事件已存在，不覆盖快照
 		}
@@ -835,10 +885,10 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 				break
 			}
 		}
-		if t, ok := parseBootTs(ts); ok {
-			e.snapBootT = t
+		{
+			e.snapBootT = at
 			// 回写尾巴剔除：从新到旧找第一条早于 bootT-flushTailWindow 的日志
-			cutoff := t.Add(-flushTailWindow)
+			cutoff := at.Add(-flushTailWindow)
 			for j := len(recent) - 1; j >= 0; j-- {
 				if !recent[j].After(cutoff) {
 					e.snapLastAct = recent[j]
@@ -889,7 +939,7 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {
 				line := sc.Text()
-				ts, ok := extractLineTs(line)
+				ts, parsed, ok := extractLineTimestamp(line)
 				if !ok {
 					// v2.3.42：无时间戳的关机完成证据（实测 EC752 包 storageStop 控制台输出
 					// "/sbin/blkdeactivate complete" 紧贴下一条开机横幅、无任何前缀时间戳，
@@ -917,36 +967,32 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 				// 行距被不断归零（debug 实测 tailGap 恒为 ~100），衰减形同虚设。
 				// 真正的守门在 1018 行：豁免时额外要求「标记→本次开机 ≤ markerQuietWindow」，
 				// 用**时间**判定会话是否在标记后仍持续运行（这才是"标记后还在跑"的本质）。
-				if shutdownTailRe.MatchString(line) {
+				if containsAny(line, "shutdown", "acpid:", "SIGTERM", "Leaving mDNS", "restart-manager", "terminated", "Interrupted system call", "port_close_start", "exiting.", "blkdeactivate", "System halted", "Power down", "Unmounting ", "ups") && shutdownTailRe.MatchString(line) {
 					shutdownTailAge++
 				}
-				if bootOnRe.MatchString(line) {
+				if strings.Contains(line, "Booting Linux on physical CPU") && bootOnRe.MatchString(line) {
 					if untsMarkerPending { // 横幅紧随无时间戳关机证据 → 视同尾部标记
 						untsMarkerPending = false
 						linesSinceMarker = 0
-						if t, perr := parseBootTs(ts); perr {
-							lastMarkerT = t
-						}
+						lastMarkerT = parsed
 					}
 					// v2.3.66：横幅前累计了大量"关机退出类"证据 → 同样视同尾部标记
 					// （UPS 优雅关机尾巴能到 200+ 行，tailMarkerLines=48 覆盖不到）
 					if shutdownTailAge > 0 {
 						shutdownTailPending = true
 					}
-					addSnap(ts, "开机", "内核启动")
-				} else if bootOn2Re.MatchString(line) {
+					addSnap(ts, parsed, "开机", "内核启动")
+				} else if strings.Contains(line, "Linux version ") && bootOn2Re.MatchString(line) {
 					if untsMarkerPending {
 						untsMarkerPending = false
 						linesSinceMarker = 0
-						if t, perr := parseBootTs(ts); perr {
-							lastMarkerT = t
-						}
+						lastMarkerT = parsed
 					}
 					if shutdownTailAge > 0 {
 						shutdownTailPending = true
 					}
-					addSnap(ts, "开机", "内核启动") // x86：内核版本横幅（[0.000000]）
-				} else if bootOffRe.MatchString(line) {
+					addSnap(ts, parsed, "开机", "内核启动") // x86：内核版本横幅（[0.000000]）
+				} else if containsAny(line, "reboot", "shutdown", "poweroff", "System halted", "Powering off", "powerkey:", "btn_monitor,", "storageStop:", "mainloop:", "acpid:") && bootOffRe.MatchString(line) {
 					linesSinceMarker = 0 // v2.3.26：命中关机/重启流程标记，重置行距计数
 					// v2.3.66：新的关机标记出现 → 此前累计的退出证据作废（属于上一次关机）
 					shutdownTailAge = 0
@@ -981,15 +1027,13 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 					// 改为 30s 归并窗口：覆盖整个 nut 关机流程（含 blkdeactivate 存储卸载），
 					// 而真实的两次关机间隔必然远大于 30s（人手动关机也要几十秒）。
 					const markerDedupWindow = 30 * time.Second
-					if t, ok := parseBootTs(ts); ok && t.Sub(lastMarkerT) < markerDedupWindow && !lastMarkerT.IsZero() {
-						lastMarkerT = t // 刷新标记时间但不重复收录，仍走下方 recent 追加
+					if parsed.Sub(lastMarkerT) < markerDedupWindow && !lastMarkerT.IsZero() {
+						lastMarkerT = parsed // 刷新标记时间但不重复收录，仍走下方 recent 追加
 					} else {
-						addSnap(ts, "关机·重启", detail)
-						if t, ok := parseBootTs(ts); ok {
-							lastMarkerT = t
-						}
+						addSnap(ts, parsed, "关机·重启", detail)
+						lastMarkerT = parsed
 					}
-				} else if malShutdownRe.MatchString(line) {
+				} else if strings.Contains(line, "Auto Shutdown") && malShutdownRe.MatchString(line) {
 					// v2.3.45：疑似恶意关机服务（正常机器无 shutdown.service，启动后 5 分钟自动关机）
 					// 不再单独成条（用户反馈：告警要与开机信息合并显示，同异常关机标在开机上的模式），
 					// 改为把 Risk 位合并到本次会话的开机事件上——报告渲染为琥珀色「开机（⚠ 恶意关机服务）」。
@@ -1001,15 +1045,13 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 						}
 					}
 					linesSinceMarker = 0
-					if t, perr := parseBootTs(ts); perr {
-						lastMarkerT = t
-					}
+					lastMarkerT = parsed
 				}
-				if t, ok := parseBootTs(ts); ok {
-					recent = append(recent, t)
-					allTS = append(allTS, t.UnixNano()) // v2.3.38：全量行时间戳
-					linesSinceMarker++                  // v2.3.26：同步维护距上一条关机标记的行距
-					if len(recent) > 512 {              // 环形缓冲：只留最近 512 条的时间
+				{
+					recent = append(recent, parsed)
+					allTS = append(allTS, parsed.UnixNano()) // v2.3.38：全量行时间戳
+					linesSinceMarker++                       // v2.3.26：同步维护距上一条关机标记的行距
+					if len(recent) > 512 {                   // 环形缓冲：只留最近 512 条的时间
 						recent = recent[len(recent)-512:]
 					}
 					recentText = append(recentText, line) // v2.3.57：崩溃证据扫描窗口

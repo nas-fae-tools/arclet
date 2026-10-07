@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -23,39 +22,43 @@ import (
 
 type control interface{ Hwnd() win.HWND }
 type placement struct {
-	ctrl                        control
-	x, y, w, h                  int
-	right, bottom, growX, growY bool
+	ctrl control
+	slot string
 }
 
 // App 只在固定的 Windows UI 线程上操作控件、托盘和 COM。
 // 后台任务通过 events 投递值；退出时先取消投递和分析，再释放窗口资源。
 type App struct {
-	wnd                         *ui.Main
-	store                       *monitor.Store
-	engine                      *monitor.Engine
-	events                      chan monitor.Event
-	ctx                         context.Context
-	cancel                      context.CancelFunc
-	listener                    net.Listener
-	tray                        tray
-	dirs                        *ui.ListView
-	logBox                      *ui.Edit
-	status                      *ui.Static
-	auto, hotkey, clean         *ui.CheckBox
-	mods                        []*ui.CheckBox
-	key, action, sort, openMode *ui.ComboBox
-	count, days                 *ui.Edit
-	placements                  []placement
-	drop                        *win.IDropTarget
-	rel                         *win.OleReleaser
-	hoverPaths                  []string
-	quitting                    bool
-	alertUntil                  time.Time
-	dpi                         int
-	fontDPI                     int
-	font                        win.HFONT
-	cleanReplies                chan bool
+	wnd                                                *ui.Main
+	settings                                           *ui.Modal
+	store                                              *monitor.Store
+	engine                                             *monitor.Engine
+	events                                             chan monitor.Event
+	ctx                                                context.Context
+	cancel                                             context.CancelFunc
+	listener                                           net.Listener
+	tray                                               tray
+	dirs, recent                                       *ui.ListView
+	recentItems                                        []monitor.Recent
+	logBox                                             *ui.Edit
+	status, detail, badge                              *ui.Static
+	notice, dirsEmpty, recentEmpty                     *ui.Static
+	remove, scan, report, folder, logToggle, noticeLog *ui.Button
+	theme                                              *windowTheme
+	scroll                                             *windowScroll
+	layoutBusy                                         bool
+	layout                                             dashboardLayout
+	noticePath, noticeText                             string
+	busy, logExpanded                                  bool
+	hotkeyID                                           int
+	placements                                         []placement
+	drop                                               *win.IDropTarget
+	rel                                                *win.OleReleaser
+	hoverPaths                                         []string
+	quitting                                           bool
+	alertUntil                                         time.Time
+	dpi                                                int
+	cleanReplies                                       chan bool
 }
 
 func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err error) {
@@ -70,7 +73,7 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 	a := &App{store: s, events: make(chan monitor.Event, 1024), cleanReplies: make(chan bool, 1), ctx: ctx, cancel: cancel, listener: listener, rel: win.NewOleReleaser()}
 	defer a.rel.Release()
 	// 创建时不设置 WS_VISIBLE，静默启动不会在 ShowWindow(SW_HIDE) 前短暂弹窗。
-	opts := ui.OptsMain().ClassName("UGREEN_NAS_Diag_Main").Title(buildinfo.Name + " v" + buildinfo.Version + " — NAS 诊断助手").Style(co.WS_OVERLAPPEDWINDOW | co.WS_CLIPCHILDREN).Size(ui.Dpi(760, 600)).Center(true)
+	opts := ui.OptsMain().ClassName("UGREEN_NAS_Diag_Main").Title("NAS诊断助手 v" + buildinfo.Version).Style(co.WS_OVERLAPPEDWINDOW | co.WS_CLIPCHILDREN | co.WS_VSCROLL).Size(ui.Dpi(900, 620)).Center(true)
 	if silent {
 		opts.CmdShow(co.SW_HIDE)
 	}
@@ -79,10 +82,10 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 	a.buildUI()
 	a.wnd.On().WmCreate(func(_ ui.WmCreate) int {
 		a.dpi = a.wnd.Hwnd().GetDpiForWindow()
+		fitToWorkArea(a.wnd.Hwnd())
 		a.relayout()
-		for _, dir := range s.Config().WatchDirs {
-			a.dirs.AddItem(dir)
-		}
+		a.refreshDirs()
+		a.refreshRecent()
 		if err := a.tray.init(a.wnd.Hwnd()); err != nil {
 			a.log("托盘初始化失败：" + err.Error())
 		}
@@ -90,10 +93,11 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 			a.log("托盘启动失败：" + err.Error())
 		}
 		a.registerDrop()
+		styleList(a.recent)
 		a.applyHotkey()
 		a.wnd.Hwnd().SetTimer(1, 100)
 		a.engine.Start()
-		a.setStatus("空闲，等待新文件…")
+		a.idleStatus()
 		go a.acceptInstances()
 		s.Logger.Printf("%s v%s 启动（silent=%t，PID=%d）", buildinfo.Name, buildinfo.Version, silent, os.Getpid())
 		return 0
@@ -135,7 +139,8 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 		if dpi == 0 {
 			dpi = win.GetDpiForSystem()
 		}
-		info.PtMinTrackSize = win.POINT{X: int32(720 * dpi / 96), Y: int32(540 * dpi / 96)}
+		work := windowWorkArea(a.wnd.Hwnd())
+		info.PtMinTrackSize = win.POINT{X: min(int32(760*dpi/96), work.Right-work.Left), Y: min(int32(500*dpi/96), work.Bottom-work.Top)}
 	})
 	a.wnd.On().WmSize(func(_ ui.WmSize) {
 		if a.wnd.Hwnd() != 0 {
@@ -147,6 +152,7 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 		// WM_DPICHANGED 在回调期间提供有效的原生 RECT 指针；按 LPARAM 的 ABI 解读。
 		rc := *(**win.RECT)(unsafe.Pointer(&p.LParam))
 		a.wnd.Hwnd().SetWindowPos(0, win.POINT{X: rc.Left, Y: rc.Top}, win.SIZE{Cx: rc.Right - rc.Left, Cy: rc.Bottom - rc.Top}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
+		fitToWorkArea(a.wnd.Hwnd())
 		a.relayout()
 		return 0
 	})
@@ -165,9 +171,7 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 		}
 		a.engine.Stop()
 		a.tray.close()
-		if a.font != 0 {
-			a.font.DeleteObject()
-		}
+		a.theme.close()
 		if p := recover(); p != nil {
 			err = fmt.Errorf("窗口异常：%v", p)
 			code = 1
@@ -176,194 +180,6 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 	return a.wnd.RunAsMain(), nil
 }
 
-func (a *App) bind(c control, x, y, w, h int, right, bottom, growX, growY bool) {
-	a.placements = append(a.placements, placement{c, x, y, w, h, right, bottom, growX, growY})
-}
-func (a *App) label(parent ui.Parent, text string, x, y, w int) *ui.Static {
-	c := ui.NewStatic(parent, ui.OptsStatic().Text(text).Position(ui.Dpi(x, y)).Size(ui.Dpi(w, 22)))
-	if parent == a.wnd {
-		a.bind(c, x, y, w, 22, false, false, false, false)
-	}
-	return c
-}
-func (a *App) button(text string, x, y, w int, fn func()) *ui.Button {
-	c := ui.NewButton(a.wnd, ui.OptsButton().Text(text).Position(ui.Dpi(x, y)).Width(ui.DpiX(w)).Height(ui.DpiY(28)))
-	a.bind(c, x, y, w, 28, false, false, false, false)
-	c.On().BnClicked(fn)
-	return c
-}
-func (a *App) check(text string, x, y, w int, checked bool) *ui.CheckBox {
-	state := co.BST_UNCHECKED
-	if checked {
-		state = co.BST_CHECKED
-	}
-	c := ui.NewCheckBox(a.wnd, ui.OptsCheckBox().Text(text).Position(ui.Dpi(x, y)).Size(ui.Dpi(w, 24)).State(state))
-	a.bind(c, x, y, w, 24, false, false, false, false)
-	return c
-}
-func (a *App) combo(x, y, w int, texts []string, index int) *ui.ComboBox {
-	c := ui.NewComboBox(a.wnd, ui.OptsComboBox().Position(ui.Dpi(x, y)).Width(ui.DpiX(w)).Texts(texts...).Select(index))
-	a.bind(c, x, y, w, 25, false, false, false, false)
-	return c
-}
-func (a *App) number(x, y, w, value int) *ui.Edit {
-	c := ui.NewEdit(a.wnd, ui.OptsEdit().Text(strconv.Itoa(value)).Position(ui.Dpi(x, y)).Width(ui.DpiX(w)).Height(ui.DpiY(24)).CtrlStyle(co.ES_NUMBER|co.ES_AUTOHSCROLL))
-	a.bind(c, x, y, w, 24, false, false, false, false)
-	return c
-}
-func indexOf(s string, values []string) int {
-	for i, v := range values {
-		if s == v {
-			return i
-		}
-	}
-	return 0
-}
-func (a *App) buildUI() {
-	cfg := a.store.Config()
-	a.button("选择日志包…", 12, 12, 145, func() { a.pick(false, false) })
-	a.button("选择已解压目录…", 170, 12, 160, func() { a.pick(true, false) })
-	a.label(a.wnd, "支持拖入 .tgz / .tgz.temp 日志包", 346, 16, 392)
-	a.label(a.wnd, "1. 监控文件夹（递归包含子目录）", 12, 52, 510)
-	a.dirs = ui.NewListView(a.wnd, ui.OptsListView().Position(ui.Dpi(12, 76)).Size(ui.Dpi(602, 104)).CtrlStyle(co.LVS_REPORT|co.LVS_NOCOLUMNHEADER|co.LVS_SHOWSELALWAYS).CtrlExStyle(co.LVS_EX_FULLROWSELECT|co.LVS_EX_DOUBLEBUFFER).Column("监控目录", ui.DpiX(580)))
-	a.bind(a.dirs, 12, 76, 602, 104, false, false, true, false)
-	a.button("添加文件夹", 626, 76, 120, func() { a.pick(true, true) })
-	a.placements[len(a.placements)-1].right = true
-	a.button("移除选中", 626, 112, 120, a.removeDirs)
-	a.placements[len(a.placements)-1].right = true
-	a.button("立即扫描", 626, 148, 120, a.engine.ScanNow)
-	a.placements[len(a.placements)-1].right = true
-	a.label(a.wnd, "2. 选项", 12, 196, 450)
-	a.button("?", 712, 188, 34, a.showHelp)
-	a.placements[len(a.placements)-1].right = true
-	a.auto = a.check("开机自启（后台静默运行，仅托盘显示）", 12, 226, 365, autostartEnabled())
-	a.auto.On().BnClicked(a.toggleStartup)
-	a.button("更新自启到本程序", 400, 222, 170, func() { a.auto.SetCheck(true); a.toggleStartup() })
-	a.label(a.wnd, "分析后打开：", 12, 262, 112)
-	a.openMode = a.combo(126, 258, 174, []string{"仅 HTML 报告", "仅文件夹", "报告和文件夹"}, indexOf(cfg.OpenMode, []string{"report", "folder", "both"}))
-	a.openMode.On().CbnSelChange(func() {
-		a.update(func(c *monitor.Config) { c.OpenMode = []string{"report", "folder", "both"}[a.openMode.SelectedIndex()] })
-	})
-	a.hotkey = a.check("全局快捷键", 12, 296, 126, cfg.HotkeyEnabled)
-	for i, item := range []struct {
-		text    string
-		checked bool
-	}{{"Ctrl", cfg.HotkeyCtrl}, {"Alt", cfg.HotkeyAlt}, {"Shift", cfg.HotkeyShift}, {"Win", cfg.HotkeyWin}} {
-		a.mods = append(a.mods, a.check(item.text, 146+i*69, 296, 67, item.checked))
-	}
-	keys := []string{}
-	for ch := 'A'; ch <= 'Z'; ch++ {
-		keys = append(keys, string(ch))
-	}
-	for ch := '0'; ch <= '9'; ch++ {
-		keys = append(keys, string(ch))
-	}
-	for i := 1; i <= 12; i++ {
-		keys = append(keys, fmt.Sprintf("F%d", i))
-	}
-	a.key = a.combo(426, 294, 92, keys, indexOf(cfg.HotkeyKey, keys))
-	a.button("应用快捷键", 532, 291, 140, a.saveHotkey)
-	a.hotkey.On().BnClicked(a.saveHotkey)
-	for _, mod := range a.mods {
-		mod.On().BnClicked(a.saveHotkey)
-	}
-	a.key.On().CbnSelChange(a.saveHotkey)
-	a.label(a.wnd, "快捷键动作：", 12, 333, 112)
-	a.action = a.combo(126, 329, 184, []string{"直接打开最近文件夹", "弹出最近列表"}, indexOf(cfg.HotkeyAction, []string{"open", "list"}))
-	a.label(a.wnd, "最近条数：", 328, 333, 88)
-	a.count = a.number(416, 329, 48, cfg.RecentCount)
-	a.label(a.wnd, "排序：", 482, 333, 56)
-	a.sort = a.combo(540, 329, 154, []string{"最新在最后", "最新在最前"}, indexOf(cfg.RecentSort, []string{"old", "new"}))
-	saveRecent := func() {
-		n, _ := strconv.Atoi(a.count.Text())
-		if n < 1 {
-			n = 1
-		}
-		if n > 20 {
-			n = 20
-		}
-		a.count.SetText(strconv.Itoa(n))
-		a.update(func(c *monitor.Config) {
-			c.RecentCount = n
-			c.HotkeyAction = []string{"open", "list"}[a.action.SelectedIndex()]
-			c.RecentSort = []string{"old", "new"}[a.sort.SelectedIndex()]
-		})
-	}
-	a.action.On().CbnSelChange(saveRecent)
-	a.sort.On().CbnSelChange(saveRecent)
-	a.count.On().EnKillFocus(saveRecent)
-	a.clean = a.check("自动清理解压输出文件夹", 12, 369, 230, cfg.CleanEnabled)
-	a.days = a.number(250, 367, 48, cfg.CleanDays)
-	a.label(a.wnd, "天后清理（源包保留）", 306, 372, 205)
-	saveClean := func() {
-		days, _ := strconv.Atoi(a.days.Text())
-		if days < 1 {
-			days = 1
-		}
-		if days > 90 {
-			days = 90
-		}
-		a.days.SetText(strconv.Itoa(days))
-		a.update(func(c *monitor.Config) { c.CleanDays = days; c.CleanEnabled = a.clean.IsChecked() })
-	}
-	a.clean.On().BnClicked(saveClean)
-	a.days.On().EnKillFocus(saveClean)
-	a.button("立即清理…", 532, 365, 140, a.cleanManual)
-	a.button("最近分析…", 12, 406, 126, a.showRecent)
-	a.button("打开最近文件夹", 152, 406, 154, a.openRecent)
-	a.button("隐藏到托盘", 320, 406, 140, a.hide)
-	a.button("退出", 474, 406, 84, a.quit)
-	a.status = a.label(a.wnd, "初始化…", 12, 444, 732)
-	a.placements[len(a.placements)-1].growX = true
-	a.logBox = ui.NewEdit(a.wnd, ui.OptsEdit().Position(ui.Dpi(12, 470)).Width(ui.DpiX(734)).Height(ui.DpiY(116)).CtrlStyle(co.ES_MULTILINE|co.ES_READONLY|co.ES_AUTOVSCROLL).WndStyle(co.WS_CHILD|co.WS_VISIBLE|co.WS_VSCROLL|co.WS_TABSTOP))
-	a.bind(a.logBox, 12, 470, 734, 116, false, false, true, true)
-}
-
-func (a *App) relayout() {
-	if a.wnd.Hwnd() == 0 {
-		return
-	}
-	dpi := a.dpi
-	if dpi == 0 {
-		dpi = a.wnd.Hwnd().GetDpiForWindow()
-		a.dpi = dpi
-	}
-	rc, _ := a.wnd.Hwnd().GetClientRect()
-	dw, dh := int(rc.Right)*96/dpi-760, int(rc.Bottom)*96/dpi-600
-	if a.font == 0 || a.fontDPI != dpi {
-		if a.font != 0 {
-			a.font.DeleteObject()
-		}
-		a.font = createFont(dpi)
-		a.fontDPI = dpi
-	}
-	for _, p := range a.placements {
-		if p.ctrl.Hwnd() == 0 {
-			continue
-		}
-		x, y, w, h := p.x, p.y, p.w, p.h
-		if p.right {
-			x += dw
-		}
-		if p.bottom {
-			y += dh
-		}
-		if p.growX {
-			w += dw
-		}
-		if p.growY {
-			h += dh
-		}
-		if h < 30 && p.growY {
-			h = 30
-		}
-		p.ctrl.Hwnd().SetWindowPos(0, win.POINT{X: int32(x * dpi / 96), Y: int32(y * dpi / 96)}, win.SIZE{Cx: int32(w * dpi / 96), Cy: int32(h * dpi / 96)}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
-		p.ctrl.Hwnd().SendMessage(co.WM_SETFONT, win.WPARAM(a.font), 1)
-	}
-	if a.dirs.Hwnd() != 0 {
-		a.dirs.Hwnd().SendMessage(co.LVM_SETCOLUMNWIDTH, 0, win.LPARAM((602+dw-24)*dpi/96))
-	}
-}
 func (a *App) push(ev monitor.Event) {
 	select {
 	case a.events <- ev:
@@ -378,15 +194,41 @@ func (a *App) drain() {
 			case "log":
 				a.appendLog(ev.Message)
 			case "status":
+				// 手动入队通知不能覆盖正在执行任务的真实阶段。
+				if ev.Path != "" || !a.busy {
+					a.setStatus(ev.Message)
+				}
+			case "started":
+				a.busy = true
+				a.badge.Hwnd().SetWindowText("分析中")
+				a.setStatus("正在分析")
+				a.detail.Hwnd().SetWindowText(filepath.Base(ev.Path))
+			case "deferred":
+				a.busy = false
+				a.idleStatus()
 				a.setStatus(ev.Message)
+				a.detail.Hwnd().SetWindowText(filepath.Base(ev.Path))
+			case "failed", "skipped":
+				a.busy = false
+				a.idleStatus()
+				a.showNotice(ev.Path, ev.Message)
 			case "alert":
+				a.busy = false
 				a.alert(ev.Path, ev.Message)
 			case "done":
+				a.busy = false
+				// 同一任务重试成功后撤下旧错误，避免继续提示即将重试。
+				if strings.EqualFold(filepath.Clean(a.noticePath), filepath.Clean(ev.Path)) {
+					a.noticePath, a.noticeText = "", ""
+				}
+				a.refreshRecent()
+				a.idleStatus()
 				a.openResult(ev)
 			case "show":
 				a.show()
 			case "clean_done":
 				a.log(ev.Message)
+				a.refreshRecent()
 				if ev.Path != "auto" {
 					a.message(ev.Message, false)
 				}
@@ -400,6 +242,7 @@ func (a *App) drain() {
 	if !a.alertUntil.IsZero() && time.Now().After(a.alertUntil) {
 		a.clearAlert()
 	}
+	a.scroll.followFocus()
 }
 func (a *App) appendLog(msg string) {
 	if a.logBox.Hwnd() == 0 {
@@ -417,7 +260,7 @@ func (a *App) message(msg string, errorStyle bool) {
 	if errorStyle {
 		style = co.MB_ICONWARNING
 	}
-	a.wnd.Hwnd().MessageBox(msg, buildinfo.Name, style)
+	a.ownerHwnd().MessageBox(msg, "NAS诊断助手", style)
 }
 func (a *App) update(fn func(*monitor.Config)) {
 	if err := a.store.Update(fn); err != nil {
@@ -426,7 +269,7 @@ func (a *App) update(fn func(*monitor.Config)) {
 	}
 }
 func (a *App) pick(folder, watch bool) {
-	paths, err := choosePaths(a.wnd.Hwnd(), folder)
+	paths, err := choosePaths(a.ownerHwnd(), folder)
 	if err != nil {
 		a.message("选择失败："+err.Error(), true)
 		return
@@ -449,10 +292,11 @@ func (a *App) pick(folder, watch bool) {
 			}
 		}
 		a.update(func(c *monitor.Config) { c.WatchDirs = cfg.WatchDirs })
+		a.refreshDirs()
 		a.engine.ScanNow()
 	} else {
 		if a.engine.EnqueueManual(paths) == 0 {
-			a.message("未加入任务，请选择日志包或已解压的日志目录", true)
+			a.message("未加入任务，请选择日志包或已解压的日志文件夹", true)
 		}
 	}
 }
@@ -463,7 +307,8 @@ func (a *App) removeDirs() {
 		dirs = append(dirs, item.Text(0))
 	}
 	a.update(func(c *monitor.Config) { c.WatchDirs = dirs })
-	a.log("监控目录列表已更新")
+	a.refreshDirs()
+	a.log("监控文件夹列表已更新")
 }
 func (a *App) hide() {
 	if err := a.tray.show(); err != nil {
@@ -492,7 +337,7 @@ func (a *App) quit() {
 	go func() {
 		a.engine.Stop()
 		a.wnd.UiThread(func() {
-			unregisterHotkey(a.wnd.Hwnd())
+			unregisterHotkeyID(a.wnd.Hwnd(), a.hotkeyID)
 			a.clearAlert()
 			for _, h := range a.dropWindows() {
 				h.RevokeDragDrop()
@@ -523,63 +368,6 @@ func (a *App) acceptInstances() {
 		conn.Close()
 	}
 }
-func (a *App) toggleStartup() {
-	exe, err := os.Executable()
-	if err == nil {
-		err = setStartup(defaultStartup(), exe, a.auto.IsChecked())
-	}
-	if err != nil {
-		a.auto.SetCheck(autostartEnabled())
-		a.log(err.Error())
-		a.message(err.Error(), true)
-		return
-	}
-	a.update(func(c *monitor.Config) { c.Autostart = a.auto.IsChecked() })
-	a.log("自启设置已更新")
-}
-func (a *App) saveHotkey() {
-	a.update(func(c *monitor.Config) {
-		c.HotkeyEnabled = a.hotkey.IsChecked()
-		c.HotkeyCtrl = a.mods[0].IsChecked()
-		c.HotkeyAlt = a.mods[1].IsChecked()
-		c.HotkeyShift = a.mods[2].IsChecked()
-		c.HotkeyWin = a.mods[3].IsChecked()
-		c.HotkeyKey = a.key.CurrentText()
-	})
-	a.applyHotkey()
-}
-func (a *App) applyHotkey() {
-	unregisterHotkey(a.wnd.Hwnd())
-	cfg := a.store.Config()
-	if !cfg.HotkeyEnabled {
-		return
-	}
-	mods := uintptr(0)
-	if cfg.HotkeyAlt {
-		mods |= 1
-	}
-	if cfg.HotkeyCtrl {
-		mods |= 2
-	}
-	if cfg.HotkeyShift {
-		mods |= 4
-	}
-	if cfg.HotkeyWin {
-		mods |= 8
-	}
-	vk := virtualKey(cfg.HotkeyKey)
-	if mods == 0 || vk == 0 {
-		a.log("快捷键配置不完整，至少需要一个修饰键和有效主键")
-		a.setStatus("快捷键未启用：配置不完整")
-		return
-	}
-	if err := registerHotkey(a.wnd.Hwnd(), mods, vk); err != nil {
-		a.log(err.Error())
-		a.setStatus("快捷键注册失败，请换一个组合")
-	} else {
-		a.log("全局快捷键已启用：" + cfg.HotkeyKey)
-	}
-}
 func (a *App) alert(path, reason string) {
 	a.log(reason + "\n日志包：" + path)
 	flash(a.wnd.Hwnd(), false)
@@ -587,7 +375,8 @@ func (a *App) alert(path, reason string) {
 		a.log("气泡通知失败：" + err.Error())
 	}
 	a.alertUntil = time.Now().Add(120 * time.Second)
-	a.setStatus("解包失败：压缩包不完整")
+	a.idleStatus()
+	a.showNotice(path, "日志包不完整或已损坏，请重新下载")
 }
 func (a *App) clearAlert() {
 	if !a.tray.active {
@@ -600,19 +389,8 @@ func (a *App) clearAlert() {
 	}
 }
 func (a *App) openResult(ev monitor.Event) {
-	mode := a.store.Config().OpenMode
-	reportOK := false
-	if mode == "report" || mode == "both" {
-		if err := Open(ev.Result.ReportPath); err != nil {
-			a.log("打开报告失败：" + err.Error())
-		} else {
-			reportOK = true
-		}
-	}
-	if mode == "folder" || mode == "both" || !reportOK {
-		if err := Open(ev.Result.OutputDir); err != nil {
-			a.log("打开文件夹失败：" + err.Error())
-		}
+	if err := openCompletedResult(a.store.Config().OpenMode, ev, Open); err != nil {
+		a.log(err.Error())
 	}
 }
 func (a *App) openRecent() {
@@ -660,56 +438,6 @@ func (a *App) trayCallback(p ui.Wm) uintptr {
 	return 0
 }
 
-func (a *App) showRecent() {
-	items := a.engine.Recent()
-	if len(items) == 0 {
-		a.message("暂无最近分析结果", false)
-		return
-	}
-	if a.store.Config().RecentSort == "old" {
-		for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
-			items[i], items[j] = items[j], items[i]
-		}
-	}
-	dlg := ui.NewModal(a.wnd, ui.OptsModal().Title("最近分析结果").Size(ui.Dpi(680, 380)))
-	list := ui.NewListView(dlg, ui.OptsListView().Position(ui.Dpi(12, 12)).Size(ui.Dpi(656, 290)).CtrlStyle(co.LVS_REPORT|co.LVS_SINGLESEL|co.LVS_SHOWSELALWAYS).CtrlExStyle(co.LVS_EX_FULLROWSELECT).Column("分析时间", ui.DpiX(158)).Column("日志包", ui.DpiX(180)).Column("位置", ui.DpiX(298)))
-	open := func() {
-		selected := list.SelectedItems()
-		if len(selected) > 0 {
-			if err := Open(items[selected[0].Index()].Path); err != nil {
-				a.message(err.Error(), true)
-			}
-		}
-	}
-	dlg.On().WmCreate(func(_ ui.WmCreate) int {
-		for _, item := range items {
-			list.AddItem(time.Unix(0, int64(item.Time*1e9)).Format("2006-01-02 15:04:05"), item.Archive, item.Path)
-		}
-		selected := 0
-		if a.store.Config().RecentSort == "old" {
-			selected = len(items) - 1
-		}
-		list.Item(selected).Select(true)
-		return 0
-	})
-	list.On().NmDblClk(func(_ *win.NMITEMACTIVATE) { open() })
-	btn := ui.NewButton(dlg, ui.OptsButton().Text("打开文件夹").Position(ui.Dpi(12, 320)).Width(ui.DpiX(140)).Height(ui.DpiY(30)))
-	btn.On().BnClicked(open)
-	close := ui.NewButton(dlg, ui.OptsButton().Text("关闭").Position(ui.Dpi(530, 320)).Width(ui.DpiX(138)).Height(ui.DpiY(30)))
-	// 必须走 WM_CLOSE 让 windigo 的默认处理器恢复父窗口可用状态；
-	// 直接 DestroyWindow 会跳过 EnableWindow(true)，主窗口关闭后永久点不动。
-	close.On().BnClicked(func() { dlg.Hwnd().PostMessage(co.WM_CLOSE, 0, 0) })
-	dlg.ShowModal()
-}
-func (a *App) showHelp() {
-	text := "【手动分析】\r\n选择日志包或已解压目录；包支持 .tgz、.tgz.temp 和 .tar.gz。把 .tgz/.tgz.temp 拖入窗口可重复分析。\r\n\r\n【自动监控】\r\n递归监控所选目录，仅处理启动后新建且不小于 1KB 的包；跳过根目录下 Temp。普通失败每 60 秒重试，最多重试 3 次。\r\n\r\n【异常通知】\r\n不完整包停止分析、不重试；气泡、橙色托盘和任务栏闪烁提醒，不唤起窗口。\r\n\r\n【清理】\r\n仅清理过期解压输出目录，保留源包；分析中的目录和排队任务目录不会清理。手动清理先列出目录供确认。\r\n\r\n【自启与快捷键】\r\n自启指向当前程序并以 --silent 启动；至少选择一个修饰键。最近列表可设条数、排序和打开方式。\r\n\r\n【运行日志】\r\n" + filepath.Join(a.store.Dir, "monitor.log") + "\r\n\r\n【命令行】\r\nugreen-NAS-Diag-Tools.exe -d <目录或压缩包> [-o 输出目录] [-n 500] [-clean-gz] [-open]"
-	dlg := ui.NewModal(a.wnd, ui.OptsModal().Title("使用说明 — "+buildinfo.Name).Size(ui.Dpi(640, 480)))
-	ui.NewEdit(dlg, ui.OptsEdit().Text(text).Position(ui.Dpi(12, 12)).Width(ui.DpiX(616)).Height(ui.DpiY(404)).CtrlStyle(co.ES_MULTILINE|co.ES_READONLY|co.ES_AUTOVSCROLL).WndStyle(co.WS_CHILD|co.WS_VISIBLE|co.WS_VSCROLL|co.WS_TABSTOP))
-	btn := ui.NewButton(dlg, ui.OptsButton().Text("关闭").Position(ui.Dpi(250, 434)).Width(ui.DpiX(140)).Height(ui.DpiY(30)))
-	btn.On().BnClicked(func() { dlg.Hwnd().PostMessage(co.WM_CLOSE, 0, 0) })
-	dlg.ShowModal()
-}
-
 // 清理确认不在后台线程直接显示窗口；退出时取消等待，避免挂起主程序。
 func (a *App) cleanManual() {
 	if !a.engine.Clean(false, func(paths []string) bool {
@@ -733,7 +461,8 @@ func (a *App) cleanManual() {
 	}
 }
 func (a *App) confirmClean(ev monitor.Event) {
-	id, _ := a.wnd.Hwnd().MessageBox("将删除以下过期解压输出目录，源包保留：\n\n"+ev.Message+"\n\n确定删除吗？", "清理确认", co.MB_YESNO|co.MB_ICONQUESTION)
+	count := len(strings.Split(ev.Message, "\n"))
+	id, _ := a.ownerHwnd().MessageBox(fmt.Sprintf("将清理 %d 个过期解压文件夹及其中的报告：\n\n%s\n\n源日志包和日志文件夹保留。确定清理吗？", count, ev.Message), "清理确认", co.MB_YESNO|co.MB_ICONQUESTION|co.MB_DEFBUTTON2)
 	select {
 	case a.cleanReplies <- id == co.ID_YES:
 	default:
@@ -813,6 +542,6 @@ func (a *App) dropFiles(paths []string) {
 			a.log("已忽略拖入的不支持内容（仅 .tgz / .tgz.temp）")
 		}
 	} else {
-		a.message("拖入内容不支持分析，请拖入 .tgz / .tgz.temp 日志包；分析目录请使用上方按钮", true)
+		a.message("拖入内容不支持分析，请拖入 .tgz / .tgz*.temp 日志包；日志文件夹请使用“分析文件夹…”", true)
 	}
 }

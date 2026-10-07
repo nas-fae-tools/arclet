@@ -1,0 +1,110 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Ugreen.Desktop;
+
+/// <summary>网络回归使用注入的 HTTPS 响应，不接触发布服务器；所有下载写入现有隔离测试目录。</summary>
+internal static class UpdateTests
+{
+    internal static async Task RunAsync(string directory, string? installer)
+    {
+        const string source = "https://updates.example.test/nasdiag/";
+        void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
+        static UpdateManifest Manifest(string version, byte[] data) => new(version, version + $"/UGREEN-NasDiag-{version}-Setup.exe", data.Length, Convert.ToHexString(SHA256.HashData(data)), "测试更新说明");
+        static HttpResponseMessage Json(UpdateManifest manifest) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(manifest), Encoding.UTF8, "application/json") };
+        var newer = Manifest("1.0.10", [1,2,3]);
+        using (var client = new UpdateClient(source,"1.0.9",new Handler(_=>Json(newer))))
+        { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10","更新按数字版本比较，不误用字符串排序"); }
+        using (var client = new UpdateClient(source,"1.0.10",new Handler(_=>Json(newer))))
+        { await client.CheckAsync(); Check(client.Available==null,"相同版本不提示更新或降级"); }
+        using (var client = new UpdateClient("","1.0.0",new Handler(_=>throw new Exception("不应联网"))))
+        { await client.CheckAsync(); Check(client.Status.Contains("尚未配置"),"发布者未配置地址时不联网"); }
+        foreach (var invalid in new[] {
+            newer with { Package="../UGREEN-NasDiag-1.0.10-Setup.exe" },
+            newer with { Package="https://other.test/UGREEN-NasDiag-1.0.10-Setup.exe" },
+            newer with { Package="%2e%2e/UGREEN-NasDiag-1.0.10-Setup.exe" },
+            newer with { Version="1.0.10-beta" }, newer with { Sha256="invalid" }, newer with { Size=0 } })
+        {
+            using var client = new UpdateClient(source,"1.0.0",new Handler(_=>Json(invalid)));
+            try { await client.CheckAsync(); throw new Exception("接受了不安全清单"); } catch(IOException) { }
+        }
+        Check(true,"拒绝目录逃逸、外部地址、预发布版本及无效清单");
+        using (var client = new UpdateClient(source,"1.0.0",new Handler(_=> {
+            var response=new HttpResponseMessage(HttpStatusCode.Redirect);response.Headers.Location=new Uri("https://other.test/latest.json");return response;
+        })))
+        { try {await client.CheckAsync();throw new Exception("接受外部重定向");}catch(IOException){Check(true,"拒绝更新目录之外的重定向");} }
+        foreach (var invalid in new[]{"http://updates.example.test/nasdiag/","https://name:password@updates.example.test/nasdiag/","https://updates.example.test/nasdiag/?token=value"})
+        { try {using var client=new UpdateClient(invalid);throw new Exception("接受凭据地址");}catch(IOException){} }
+        Check(true,"更新源拒绝明文 HTTP、内置凭据及 Token");
+        foreach (var handler in new[] {
+            new Handler(_=>new(HttpStatusCode.Forbidden)),
+            new Handler(_=>new(HttpStatusCode.OK){Content=new StringContent("{")}),
+            new Handler(_=>throw new HttpRequestException("模拟网络连接失败")) })
+        {
+            using var client=new UpdateClient(source,"1.0.0",handler);
+            try {await client.CheckAsync();throw new Exception("无效响应仍提示可安装");}catch(IOException){}
+            Check(!client.Busy&&client.Available==null&&client.Status.StartsWith("检查更新失败"),"网络或清单失败显示中文原因并恢复检查状态");
+        }
+
+        // 真实本地安装包使测试同时覆盖 PE 版本检查，不用伪造一个只有文件名的可执行文件。
+        var version="1.0.0";
+        byte[] data=[1,2,3,4];
+        if(installer!=null)
+        {
+            var info=System.Diagnostics.FileVersionInfo.GetVersionInfo(installer);
+            version=$"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}";
+            data=await File.ReadAllBytesAsync(installer);
+        }
+        var manifest=Manifest(version,data);
+        HttpResponseMessage Response(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.EndsWith("latest.json") ? Json(manifest) : new(HttpStatusCode.OK){Content=new ByteArrayContent(data)};
+        if(installer!=null)
+        {
+            using var client=new UpdateClient(source,"0.0.0",new Handler(Response));
+            await client.CheckAsync();
+            var downloaded=await client.DownloadAsync(Path.Combine(directory,"download"),CancellationToken.None);
+            Check(File.Exists(downloaded)&&!File.Exists(downloaded+".part")&&client.Progress==100,"真实安装包下载校验及临时文件完成后替换通过");
+            try {UpdateClient.VerifyInstaller(downloaded,"999.0.0");throw new Exception("接受错误安装包版本");}catch(IOException){Check(true,"拒绝与清单版本不同的真实安装包");}
+            // 改动包尾字节保持长度及 PE 版本不变，只有对下载内容的校验才能识别损坏。
+            var damaged=(byte[])data.Clone(); damaged[^1]^=1;
+            using var damagedClient=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.OK){Content=new ByteArrayContent(damaged)}));
+            await damagedClient.CheckAsync();
+            var damagedFolder=Path.Combine(directory,"same-length-corruption");
+            try {await damagedClient.DownloadAsync(damagedFolder,CancellationToken.None);throw new Exception("接受同长度损坏包");}catch(IOException){}
+            Check(!Directory.EnumerateFiles(damagedFolder).Any(),"同长度且版本信息正确的损坏安装包仍被 SHA-256 拒绝");
+        }
+        var wrong=manifest with { Sha256=new string('0',64) };
+        using (var client=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(wrong):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})))
+        {
+            await client.CheckAsync();
+            var folder=Path.Combine(directory,"corrupt");
+            try {await client.DownloadAsync(folder,CancellationToken.None);throw new Exception("校验失败仍允许安装");}catch(IOException){}
+            Check(!Directory.EnumerateFiles(folder).Any(),"下载校验失败删除临时文件，保留正常安装包");
+        }
+        using (var client=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.OK){Content=new ByteArrayContent(data[..(data.Length/2)])})))
+        {
+            await client.CheckAsync();
+            try {await client.DownloadAsync(Path.Combine(directory,"truncated"),CancellationToken.None);throw new Exception("接受截断包");}catch(IOException){Check(true,"拒绝截断下载");}
+        }
+        using (var client=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.OK){Content=new StreamContent(new WaitingStream())})))
+        {
+            await client.CheckAsync(); using var cancel=new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            var folder=Path.Combine(directory,"cancelled");
+            try {await client.DownloadAsync(folder,cancel.Token);throw new Exception("取消未生效");}catch(OperationCanceledException){}
+            Check(!client.Busy&&!Directory.EnumerateFiles(folder).Any(),"取消下载释放操作状态并删除临时文件");
+        }
+    }
+    private sealed class Handler(Func<HttpRequestMessage,HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)=>Task.FromResult(respond(request));
+    }
+    private sealed class WaitingStream : Stream
+    {
+        public override bool CanRead=>true; public override bool CanSeek=>false; public override bool CanWrite=>false;
+        public override long Length=>throw new NotSupportedException();public override long Position{get=>0;set=>throw new NotSupportedException();}
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken token=default){await Task.Delay(Timeout.Infinite,token);return 0;}
+        public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        public override void Flush()=>throw new NotSupportedException(); public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+        public override void SetLength(long value)=>throw new NotSupportedException();public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+    }
+}

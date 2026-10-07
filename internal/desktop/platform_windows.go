@@ -93,7 +93,7 @@ func choosePaths(owner win.HWND, folder bool) ([]string, error) {
 		opts |= cosh.FOS_PICKFOLDERS
 	} else {
 		opts |= cosh.FOS_ALLOWMULTISELECT | cosh.FOS_FILEMUSTEXIST
-		if err := dialog.SetFileTypes([]winsh.COMDLG_FILTERSPEC{{Name: "NAS 诊断包", Spec: "*.tgz;*.temp;*.tar.gz"}, {Name: "所有文件", Spec: "*.*"}}); err != nil {
+		if err := dialog.SetFileTypes([]winsh.COMDLG_FILTERSPEC{{Name: "NAS 日志包", Spec: "*.tgz;*.temp;*.tar.gz"}, {Name: "所有文件", Spec: "*.*"}}); err != nil {
 			return nil, err
 		}
 	}
@@ -247,13 +247,21 @@ func createStartupLink(path, exe string) error {
 }
 
 func registerHotkey(hwnd win.HWND, mods, key uintptr) error {
-	r, _, err := userDLL.NewProc("RegisterHotKey").Call(uintptr(hwnd), 1, mods|0x4000, key)
+	return registerHotkeyID(hwnd, 1, mods, key)
+}
+func registerHotkeyID(hwnd win.HWND, id int, mods, key uintptr) error {
+	r, _, err := userDLL.NewProc("RegisterHotKey").Call(uintptr(hwnd), uintptr(id), mods|0x4000, key)
 	if r == 0 {
 		return fmt.Errorf("全局快捷键注册失败（可能被其他程序占用）：%v", err)
 	}
 	return nil
 }
 func unregisterHotkey(hwnd win.HWND) { userDLL.NewProc("UnregisterHotKey").Call(uintptr(hwnd), 1) }
+func unregisterHotkeyID(hwnd win.HWND, id int) {
+	if id != 0 {
+		userDLL.NewProc("UnregisterHotKey").Call(uintptr(hwnd), uintptr(id))
+	}
+}
 func virtualKey(key string) uintptr {
 	k := strings.ToUpper(strings.TrimSpace(key))
 	if len(k) == 1 && ((k[0] >= 'A' && k[0] <= 'Z') || (k[0] >= '0' && k[0] <= '9')) {

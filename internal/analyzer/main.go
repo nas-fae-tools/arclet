@@ -730,10 +730,8 @@ func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]n
 					unit, err := strconv.Atoi(m[1])
 					if err == nil {
 						ev := nvmePciEvent{pci: strings.ToLower(m[2])}
-						if s, ok := extractLineTs(line); ok {
-							if t, perr := parseBootTs(s); perr {
-								ev.ts = t.UnixNano()
-							}
+						if _, t, ok := extractLineTimestamp(line); ok {
+							ev.ts = t.UnixNano()
 						}
 						nvmeEvents[unit] = append(nvmeEvents[unit], ev)
 					}
@@ -1145,9 +1143,11 @@ func loadRules(runs ...*session) (*Config, string, error) {
 		if b, err := task.readFile(p); err == nil {
 			var c Config
 			if err := json.Unmarshal(b, &c); err == nil && len(c.Files) > 0 {
+				replaceLegacyMemoryRule(&c)
+				ensureMCUVersionRule(&c)
 				return &c, p, nil
 			}
-			task.logger.Printf("外部规则文件无效，回退内置: %s", p)
+			task.warningf("外部规则文件无效，回退内置: %s", p)
 		}
 	}
 	b, err := embeddedRules.ReadFile("rules.json")
@@ -1158,6 +1158,8 @@ func loadRules(runs ...*session) (*Config, string, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, "", err
 	}
+	replaceLegacyMemoryRule(&c)
+	ensureMCUVersionRule(&c)
 	return &c, "内置", nil
 }
 
@@ -1210,7 +1212,7 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 		}
 		name := filepath.FromSlash(hdr.Name)
 		if !filepath.IsLocal(name) {
-			task.logger.Printf("跳过危险路径: %s", name)
+			task.warningf("跳过危险路径: %s", name)
 			continue
 		}
 		switch hdr.Typeflag {
@@ -1263,7 +1265,7 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 		}
 	}
 	task.workers.Wait()
-	// 界面只显示每包一条解压汇总；逐文件明细由 decompressOne 记入日志文件。
+	// 逐文件明细只写文件日志，每个日志包保留一条解压完成摘要。
 	if task.ctx.Err() == nil {
 		task.logger.Printf("解压完成: %s（%d 个条目）", outDir, n)
 	}
@@ -1357,19 +1359,19 @@ func decompressOne(gzPath string, force bool, runs ...*session) bool {
 	defer in.Close()
 	gz, err := gzip.NewReader(bufio.NewReaderSize(in, 1<<20))
 	if err != nil {
-		task.logger.Printf("非标准GZIP文件解压失败: %s", gzPath)
+		task.warningf("非标准GZIP文件解压失败: %s", gzPath)
 		return false
 	}
 	defer gz.Close()
 	outF, err := os.Create(out)
 	if err != nil {
-		task.logger.Printf("创建明文副本失败 %s: %v", out, err)
+		task.warningf("创建明文副本失败 %s: %v", out, err)
 		return false
 	}
 	if _, err := io.CopyBuffer(outF, contextReader{task.ctx, gz}, make([]byte, 1<<20)); err != nil {
 		outF.Close()
 		os.Remove(out)
-		task.logger.Printf("解压失败 %s: %v", gzPath, err)
+		task.warningf("解压失败 %s: %v", gzPath, err)
 		return false
 	}
 	outF.Close()
@@ -1423,6 +1425,10 @@ func compileRules(cfg *Config) ([]*compiledRule, []string) {
 				}
 				cr.re = re
 				cr.hint = extractLiteralHint(kw.Term)
+				// 旧提示词提取器不认识 \b/\s；这条基础规则必含的字面字段是 mcu_ver。
+				if kw.Term == mcuVersionTerm {
+					cr.hint = "mcu_ver"
+				}
 			} else {
 				cr.lower = strings.ToLower(kw.Term)
 				if len([]rune(cr.lower)) >= 3 {
@@ -1491,7 +1497,7 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 			break
 		}
 
-		task.logger.Printf("%s", w)
+		task.warningf("%s", w)
 	}
 	// 噪声忽略规则（如 resize-helper /rootfs/base 触摸时间戳，实测不影响使用）
 	var ignores []*regexp.Regexp
@@ -1503,7 +1509,7 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 		if re, err := regexp.Compile("(?i)" + p); err == nil {
 			ignores = append(ignores, re)
 		} else {
-			task.logger.Printf("忽略规则编译失败 [%s]: %v", p, err)
+			task.warningf("忽略规则编译失败 [%s]: %v", p, err)
 		}
 	}
 	if len(ignores) > 0 {
@@ -1611,6 +1617,10 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 						dst := resIdx[k]
 						if dst == nil {
 							resIdx[k] = rr
+							continue
+						}
+						if strings.Contains(strings.ToLower(rr.Term), "mcu_ver") {
+							recordLatestMCUVersion(dst, rr.Groups[mcuVersionTerm].First)
 							continue
 						}
 						dst.Total += rr.Total
@@ -1797,12 +1807,19 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 
 	record := func(cr *compiledRule, line string, lineNo int, keepContext bool, lines []string, i int) {
 		rr := getRR(cr)
-		rr.Total++
 		norm := normalizeLine(line)
 		date := extractDate(line)
 		// v2.3.29：盘位标识拼进分组 key——ata1/ata2、sdd/sde 等不同盘位不合并成组
 		dev := devKeys(line)
 		key := norm + "\x00" + date
+		matchTime := lookupUpstreamTS(lines, i)
+		isMCU := strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver")
+		if isMCU {
+			// MCU 启动行已有精确时间，优先保留本行；不能使用上一行或首行空值。
+			if ownTime := hitTimeKey(line); ownTime != "" {
+				matchTime = ownTime
+			}
+		}
 		if dev != "" {
 			key += "\x00" + dev
 		}
@@ -1830,6 +1847,11 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 				}
 			}
 		}
+		if isMCU {
+			recordLatestMCUVersion(rr, Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx})
+			return
+		}
+		rr.Total++
 		g := rr.Groups[key]
 		if g == nil {
 			// 组数超上限：并入"其他"桶，只计数不展开
@@ -1844,19 +1866,19 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 				return
 			}
 			g = &MatchGroup{Norm: norm, Date: date, Dev: dev}
-			g.First = Match{File: rel, LineNo: lineNo, Line: line, Time: lookupUpstreamTS(lines, i), Context: ctx}
+			g.First = Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx}
 			rr.Groups[key] = g
 		}
 		g.Count++
 		// v2.3.0：记录最后一次出现（组内后命中的不断覆盖）
 		// v2.3.82：Last 也存上下文——"信息完全一致则不显示最后一次"要对比整个命中块
 		//（dmidecode 的命中行是版本行永远相同，内存信息变化体现在后续行里，只比首行判不出来）
-		g.Last = Match{File: rel, LineNo: lineNo, Line: line, Time: lookupUpstreamTS(lines, i), Context: ctx}
+		g.Last = Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx}
 	}
 
 	f, err := task.open(path)
 	if err != nil {
-		task.logger.Printf("打开文件失败 %s: %v", path, err)
+		task.warningf("打开文件失败 %s: %v", path, err)
 		return res
 	}
 	defer f.Close()
@@ -1883,7 +1905,7 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 
 	if big {
 		// 超大文件：流式（仅计数+分组，不保留上下文）
-		task.logger.Printf("文件过大，跳过上下文（仅计数）: %s", path)
+		task.warningf("文件过大，跳过上下文（仅计数）: %s", path)
 		for sc.Scan() {
 			line := strings.ReplaceAll(sc.Text(), "\x00", "")
 			if isIgnored(line) {
@@ -1892,7 +1914,7 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			evalLine(line, 0, false, nil, 0)
 		}
 		if err := sc.Err(); err != nil {
-			task.logger.Printf("文件读取失败 %s: %v", path, err)
+			task.warningf("文件读取失败 %s: %v", path, err)
 		}
 		return res
 	}
@@ -1903,7 +1925,7 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		lines = append(lines, strings.ReplaceAll(sc.Text(), "\x00", ""))
 	}
 	if err := sc.Err(); err != nil {
-		task.logger.Printf("文件读取失败 %s: %v", path, err)
+		task.warningf("文件读取失败 %s: %v", path, err)
 	}
 
 	for i := range lines {
@@ -2141,7 +2163,7 @@ func findSysInfo(root string, runs ...*session) *SysInfo {
 	}
 	var si SysInfo
 	if err := json.Unmarshal(b, &si); err != nil {
-		task.logger.Printf("sysinfo.json 解析失败（跳过磁盘表格）: %v", err)
+		task.warningf("sysinfo.json 无法解析，已省略磁盘信息；请重新导出日志包：%v", err)
 		return nil
 	}
 	return &si
@@ -2994,7 +3016,13 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				if arch == "arm" && strings.HasPrefix(lbl, "盘位 ATA") {
 					b.WriteString(` <span title="ARM 架构内核的盘位编号顺序与实际盘位相反（如内核 ata2 即物理盘位 1），此处已自动换算为真实盘位" style="color:#92400e;font-size:12px">（ARM 盘序相反，已换算为真实盘位）</span>`)
 				}
-				b.WriteString(`</div><pre><span class="hl">` + html.EscapeString(g.First.Line) + `</span>`)
+				b.WriteString(`</div>`)
+				if strings.Contains(strings.ToLower(r.Term), "mcu_ver") {
+					if advice := mcuVersionAdvice(in.NASModel, g.First.Line); advice != "" {
+						b.WriteString(`<p class="hint">` + html.EscapeString(advice) + `</p>`)
+					}
+				}
+				b.WriteString(`<pre><span class="hl">` + html.EscapeString(g.First.Line) + `</span>`)
 				for _, cl := range g.First.Context {
 					if task.ctx.Err() != nil {
 						break

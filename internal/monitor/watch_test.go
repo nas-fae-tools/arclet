@@ -1,0 +1,378 @@
+package monitor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+)
+
+// 注入时间只驱动扫描和重试，不启动后台 goroutine；验证真实文件变化而不等待墙钟。
+func watchEngine(t *testing.T, root string) (*Engine, *time.Time) {
+	t.Helper()
+	s := testStore(t)
+	if err := s.Update(func(c *Config) { c.WatchDirs = []string{root} }); err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(s, nil)
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	e.RefreshWatchFolders()
+	t.Cleanup(e.Stop)
+	return e, &now
+}
+func putArchive(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+func takeJob(t *testing.T, e *Engine) job {
+	t.Helper()
+	if len(e.jobs) == 0 {
+		t.Fatal("未入队")
+	}
+	j := e.jobs[0]
+	e.jobs = e.jobs[1:]
+	return j
+}
+func advance(now *time.Time, duration time.Duration) { *now = now.Add(duration) }
+
+func TestWatchSessionRecursionFormatsAndDeduplication(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, "old.tgz")
+	putArchive(t, old, "old")
+	e, now := watchEngine(t, root)
+	paths := []string{filepath.Join(root, "nested", "新日志.tgz（1）.temp"), filepath.Join(root, "small.tgz"), filepath.Join(root, "gzip.tar.gz")}
+	for _, p := range paths {
+		putArchive(t, p, "x")
+	}
+	putArchive(t, filepath.Join(root, "Temp", "skip.tgz"), "x")
+	e.scan()
+	advance(now, 5*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("稳定不足6秒提前入队")
+	}
+	advance(now, time.Second)
+	e.scan()
+	if len(e.jobs) != len(paths) {
+		t.Fatalf("格式/递归/旧包过滤错误: %+v", e.jobs)
+	}
+	for _, j := range e.jobs {
+		if j.path == old {
+			t.Fatal("补扫旧包")
+		}
+	}
+	e.scan()
+	if len(e.jobs) != len(paths) {
+		t.Fatal("重复入队")
+	}
+	if e.EnqueueManual([]string{old}) != 1 {
+		t.Fatal("旧包不能手动分析")
+	}
+}
+
+func TestWatchWritesReadabilityAndSameSizeChange(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	p := filepath.Join(root, "writing.tgz")
+	putArchive(t, p, "a")
+	e.scan()
+	advance(now, 5*time.Second)
+	putArchive(t, p, "ab")
+	e.scan()
+	advance(now, 5*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("写入变化未重新计时")
+	}
+	e.readable = func(string) bool { return false }
+	advance(now, time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("不可读输入入队")
+	}
+	e.readable = fileReadable
+	e.scan()
+	j := takeJob(t, e)
+	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
+		return analyzer.Result{}, analyzer.ErrIncompleteArchive
+	}
+	e.execute(j)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("同签名失败输入重复自动处理")
+	}
+	fi, _ := os.Stat(p)
+	changed := fi.ModTime().Add(time.Second)
+	if err := os.Chtimes(p, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	advance(now, 6*time.Second)
+	e.scan()
+	if len(e.jobs) != 1 || e.jobs[0].id == j.id {
+		t.Fatal("同大小修改时间变化未形成新任务")
+	}
+}
+
+func TestAddedAndOfflineFoldersEstablishExistingFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "offline")
+	e, now := watchEngine(t, root)
+	old := filepath.Join(root, "offline-added.tgz")
+	putArchive(t, old, "old")
+	e.scan()
+	advance(now, 8*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("离线恢复补扫旧包")
+	}
+	added := t.TempDir()
+	existing := filepath.Join(added, "existing.tgz")
+	putArchive(t, existing, "old")
+	e.SetMonitoring(false)
+	if err := e.store.Update(func(c *Config) { c.WatchDirs = append(c.WatchDirs, added) }); err != nil {
+		t.Fatal(err)
+	}
+	e.RefreshWatchFolders()
+	e.SetMonitoring(true)
+	e.scan()
+	advance(now, 8*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("添加目录补扫旧包")
+	}
+	putArchive(t, filepath.Join(added, "new.tgz"), "new")
+	e.scan()
+	advance(now, 6*time.Second)
+	e.scan()
+	if len(e.jobs) != 1 {
+		t.Fatal("新增文件未发现")
+	}
+	if e.EnqueueManual([]string{existing, old}) != 2 {
+		t.Fatal("已有包手动入口受限")
+	}
+}
+
+func TestPausedAndRemovedDiscoveryKeepsQueuedPending(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	p := filepath.Join(root, "pending.tgz")
+	putArchive(t, p, "initial")
+	e.EnqueueManual([]string{p})
+	j := takeJob(t, e)
+	putArchive(t, p, "still writing")
+	e.execute(j)
+	if len(e.pending) != 1 || !e.protected(j.output) {
+		t.Fatal("等待写入未保护输出")
+	}
+	e.SetMonitoring(false)
+	putArchive(t, filepath.Join(root, "paused.tgz"), "x")
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("暂停仍发现新任务")
+	}
+	e.store.Update(func(c *Config) { c.WatchDirs = nil })
+	e.RefreshWatchFolders()
+	advance(now, 6*time.Second)
+	e.checkPending()
+	if len(e.jobs) != 1 || e.jobs[0].id != j.id {
+		t.Fatal("暂停/移除取消已有等待任务")
+	}
+	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
+		return analyzer.Result{OutputDir: j.output}, nil
+	}
+	e.execute(takeJob(t, e))
+	if e.store.Records()[j.key].Status != "ok" || e.protected(j.output) {
+		t.Fatal("队列未继续完成或未释放保护")
+	}
+}
+
+func TestAnalysisInputChangesAndPendingDisappears(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	p := filepath.Join(root, "changing.tgz")
+	putArchive(t, p, "initial")
+	e.EnqueueManual([]string{p})
+	j := takeJob(t, e)
+	var calls int
+	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
+		calls++
+		if calls == 1 {
+			putArchive(t, p, "during analysis")
+		}
+		return analyzer.Result{OutputDir: j.output}, nil
+	}
+	e.execute(j)
+	if len(e.pending) != 1 || e.store.Records()[j.key].Status == "ok" {
+		t.Fatal("变化中的输入被宣告成功")
+	}
+	advance(now, 6*time.Second)
+	e.checkPending()
+	e.execute(takeJob(t, e))
+	if calls != 2 || e.store.Records()[j.key].Status != "ok" {
+		t.Fatal("变化后未稳定重做")
+	}
+	if e.EnqueueManual([]string{p}) != 1 {
+		t.Fatal("手动重新分析被去重")
+	}
+	j = takeJob(t, e)
+	putArchive(t, p, "change")
+	e.execute(j)
+	var failure Event
+	e.emit = func(ev Event) {
+		if ev.Kind == "failed" {
+			failure = ev
+		}
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	e.checkPending()
+	if failure.TaskID != j.id || len(e.pending) != 0 || e.protected(j.output) {
+		t.Fatal("消失的输入未失败并释放保护")
+	}
+}
+
+func TestRetryBudgetAndChangedInputReset(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	p := filepath.Join(root, "retry.tgz")
+	putArchive(t, p, "initial")
+	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
+		return analyzer.Result{}, errors.New("暂时占用，请关闭占用程序")
+	}
+	e.EnqueueManual([]string{p})
+	j := takeJob(t, e)
+	e.execute(j)
+	e.SetMonitoring(false)
+	advance(now, 59*time.Second)
+	e.checkRetries()
+	if len(e.jobs) != 0 {
+		t.Fatal("不足60秒重试")
+	}
+	advance(now, time.Second)
+	e.checkRetries()
+	if len(e.jobs) != 1 || e.jobs[0].id != j.id || e.jobs[0].attempt != 1 {
+		t.Fatal("暂停后已有重试未继续")
+	}
+	putArchive(t, p, "new version")
+	e.execute(takeJob(t, e))
+	if e.pending[j.key].job.attempt != 0 {
+		t.Fatal("输入变化未重置重试预算")
+	}
+	advance(now, 6*time.Second)
+	e.checkPending()
+	e.execute(takeJob(t, e))
+	if e.store.Records()[j.key].Fails != 1 {
+		t.Fatal("新输入继承旧失败次数")
+	}
+	if e.EnqueueManual([]string{p}) != 1 {
+		t.Fatal("手动重做未替代重试")
+	}
+	manual := takeJob(t, e)
+	if manual.id == j.id || manual.attempt != 0 || len(e.retries) != 0 {
+		t.Fatal("手动分析未独立重新计数")
+	}
+}
+
+func TestPersistentSignatureAndReappearance(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	p := filepath.Join(root, "processed.tgz")
+	putArchive(t, p, "x")
+	fi, _ := os.Stat(p)
+	e.store.Record(keyFor(p), Record{Size: fi.Size(), Modified: fi.ModTime().UnixNano(), Status: "ok"})
+	e.scan()
+	advance(now, 6*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("已处理签名重复自动入队")
+	}
+	backup := p + ".bak"
+	os.Rename(p, backup)
+	e.scan()
+	os.Rename(backup, p)
+	e.scan()
+	advance(now, 6*time.Second)
+	e.scan()
+	if len(e.jobs) != 0 {
+		t.Fatal("相同已处理包重现被重复处理")
+	}
+	fi, _ = os.Stat(p)
+	changed := fi.ModTime().Add(time.Second)
+	os.Chtimes(p, changed, changed)
+	e.scan()
+	advance(now, 6*time.Second)
+	e.scan()
+	if len(e.jobs) != 1 {
+		t.Fatal("不同签名未入队")
+	}
+}
+
+func TestInputDeletedDuringAnalysisIsNotSuccessful(t *testing.T) {
+	root := t.TempDir()
+	e, _ := watchEngine(t, root)
+	p := filepath.Join(root, "deleted.tgz")
+	putArchive(t, p, "input")
+	e.EnqueueManual([]string{p})
+	var failure Event
+	e.emit = func(ev Event) {
+		if ev.Kind == "done" {
+			t.Error("源文件消失仍被宣告成功")
+		}
+		if ev.Kind == "failed" {
+			failure = ev
+		}
+	}
+	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		return analyzer.Result{OutputDir: analyzer.OutputDirectory(p, "")}, nil
+	}
+	j := takeJob(t, e)
+	e.execute(j)
+	if failure.TaskID != j.id || e.protected(j.output) {
+		t.Fatal("未标记失败或保护未释放")
+	}
+}
+
+func TestDirectoryProtectionIsSavedBeforeAnalysis(t *testing.T) {
+	root := t.TempDir()
+	e, _ := watchEngine(t, root)
+	input := makeOldOutput(t, root, "original-logs")
+	if e.EnqueueManual([]string{input}) != 1 {
+		t.Fatal("目录输入未入队")
+	}
+	data, err := os.ReadFile(filepath.Join(e.store.Dir, "processed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]Record
+	if err := json.Unmarshal(data, &records); err != nil {
+		t.Fatal(err)
+	}
+	if rec := records[keyFor(input)]; rec.OutputDir != input || rec.Status != "" {
+		t.Fatal("分析前未保存保护或伪造成功记录", rec)
+	}
+	e.Stop()
+	next := NewEngine(e.store, nil)
+	defer next.Stop()
+	if !next.sourceDirectory(input) {
+		t.Fatal("核心退出后丢失未完成目录输入的保护")
+	}
+	paths, err := next.CleanupCandidates()
+	if err != nil || len(paths) != 0 {
+		t.Fatal("未完成的源目录可被自动清理", paths, err)
+	}
+}

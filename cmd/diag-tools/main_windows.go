@@ -14,20 +14,37 @@ import (
 	"github.com/rodrigocfd/windigo/co"
 	"github.com/rodrigocfd/windigo/win"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/bridge"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/desktop"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/updater"
 	"golang.org/x/sys/windows"
 )
 
 func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
+	if len(args) == 1 && args[0] == "--apply-update" {
+		return updater.Apply(os.Stdin, os.Stdout, os.Stderr)
+	}
+	// 管道模式是 WinUI 的私有入口，不改变原 CLI 参数及退出码。
+	if len(args) > 0 && args[0] == "--core-service" {
+		dir := desktop.DataDirectory()
+		if len(args) == 3 && args[1] == "--data-dir" {
+			dir = args[2]
+		}
+		if err := bridge.Run(dir, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "分析服务启动失败：", err)
+			return 1
+		}
+		return 0
+	}
 	flags := flag.NewFlagSet(buildinfo.Name, flag.ContinueOnError)
-	target := flags.String("d", "", "目标目录或诊断包（.tgz/.tgz.temp/.tar.gz）")
-	output := flags.String("o", "", "报告输出目录（默认目标旁的同名目录）")
+	target := flags.String("d", "", "日志文件夹或日志包（.tgz/.tgz*.temp/.tar.gz）")
+	output := flags.String("o", "", "报告输出文件夹（默认使用解压文件夹或输入的日志文件夹）")
 	max := flags.Int("n", 500, "每个关键词的最大输出条目数")
 	clean := flags.Bool("clean-gz", false, "清理本次生成的 .gz 明文副本")
-	open := flags.Bool("open", false, "分析后打开 HTML 报告")
+	open := flags.Bool("open", false, "完成后打开诊断报告")
 	version := flags.Bool("version", false, "显示版本信息")
 	silent := flags.Bool("silent", false, "后台静默启动窗口程序")
 	shortSilent := flags.Bool("s", false, "后台静默启动窗口程序")
@@ -47,7 +64,7 @@ func run(args []string) int {
 		return 2
 	}
 	if len(flags.Args()) > 0 {
-		fmt.Fprintln(os.Stderr, "未知参数，请使用 -d 指定目录或日志包")
+		fmt.Fprintln(os.Stderr, "未知参数，请使用 -d 指定日志文件夹或日志包")
 		return 2
 	}
 	if *version {
@@ -78,7 +95,7 @@ func run(args []string) int {
 	}
 	listener, exists, err := desktop.ClaimInstance()
 	if err != nil {
-		win.HWND(0).MessageBox(err.Error(), buildinfo.Name, co.MB_ICONWARNING)
+		win.HWND(0).MessageBox(err.Error(), "NAS诊断助手", co.MB_ICONWARNING)
 		return 1
 	}
 	if exists {
@@ -87,14 +104,14 @@ func run(args []string) int {
 	defer listener.Close()
 	store, err := monitor.NewStore(desktop.DataDirectory())
 	if err != nil {
-		win.HWND(0).MessageBox(err.Error(), buildinfo.Name, co.MB_ICONERROR)
+		win.HWND(0).MessageBox(err.Error(), "NAS诊断助手", co.MB_ICONERROR)
 		return 1
 	}
 	defer store.Close()
 	code, err := desktop.Run(store, listener, *silent || *shortSilent)
 	if err != nil {
 		store.Logger.Print(err)
-		win.HWND(0).MessageBox(err.Error()+"\n详见运行日志。", buildinfo.Name, co.MB_ICONERROR)
+		win.HWND(0).MessageBox(err.Error()+"\n详见运行日志。", "NAS诊断助手", co.MB_ICONERROR)
 		return 1
 	}
 	return code
