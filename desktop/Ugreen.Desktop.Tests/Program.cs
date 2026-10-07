@@ -30,6 +30,7 @@ Check(TaskTiming.Format(26730, false) == "耗时 26.7 秒" && TaskTiming.Format(
 Check(new TaskTiming(clock).ElapsedMilliseconds == 0, "手动重新分析的计时与旧任务隔离");
 try
 {
+    await BackgroundTests.RunAsync(directory);
     await UpdateTests.RunAsync(directory, args.FirstOrDefault());
     File.WriteAllText(executable, "fixture");
     StartupEntry.CreateLink(link, executable);

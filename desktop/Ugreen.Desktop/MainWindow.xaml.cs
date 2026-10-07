@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        Backgrounds = new BackgroundFile(Argument("data-dir") ?? (IsPreview ? Path.Combine(AppContext.BaseDirectory, "preview-data") :
+            Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ugreen-tgz-monitor")));
         InitializeComponent();
         RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
@@ -56,7 +58,9 @@ public sealed partial class MainWindow : Window
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         WindowLayout.Initialize(this, Dimension("preview-width", 600, 560), Dimension("preview-height", 400, MinimumWindowHeight), MainTitleBar);
         Settings.Theme = Theme(Argument("preview-theme"));
-        ShellRoot.RequestedTheme = Settings.Theme;
+        Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
+        Settings.Background = Argument("preview-background") ?? "";
+        _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, ReportAppearanceIssue);
         ShellRoot.Loaded += ShellRoot_Loaded;
         ShellRoot.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, ShellRoot);
         Settings.PropertyChanged += Settings_Changed;
@@ -98,7 +102,6 @@ public sealed partial class MainWindow : Window
     }
     private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(PreviewSettings.Theme)) ShellRoot.RequestedTheme = Settings.Theme;
         if (!_ready) return;
         if (e.PropertyName == nameof(PreviewSettings.MonitorEnabled)) UpdateMonitorStatus();
         if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();

@@ -159,6 +159,10 @@ func (s *Server) event(ev monitor.Event) {
 	copy := t.snapshot()
 	s.mu.Unlock()
 	s.send(message{Event: "task", Data: copy})
+	// 坏包仍是失败任务；提醒只随本次引擎告警发出，快照和恢复不能重放。
+	if ev.Kind == "alert" {
+		s.send(message{Event: "alert", Data: copy})
+	}
 }
 func (s *Server) snapshot() any {
 	s.refreshReports(nil)
@@ -176,6 +180,17 @@ func (s *Server) snapshot() any {
 	}{s.store.Config(), tasks, watchStatus}
 }
 func validate(c, previous monitor.Config) error {
+	if c.UITheme != "" && c.UITheme != "system" && c.UITheme != "obsidian" && c.UITheme != "softlight" && c.UITheme != "starry" {
+		return fmt.Errorf("主题选项无效")
+	}
+	// 图片是否可读由前端处理；缺失背景不能阻止修改其它设置。
+	if c.UIBackground != "" {
+		name := strings.TrimPrefix(c.UIBackground, "backgrounds/")
+		ext := strings.ToLower(filepath.Ext(name))
+		if name == c.UIBackground || name == "" || strings.ContainsAny(name, `/\\:`) || (ext != ".png" && ext != ".jpg" && ext != ".jpeg") {
+			return fmt.Errorf("背景图片路径需位于用户数据目录的 backgrounds 文件夹内")
+		}
+	}
 	if c.OpenMode != "none" && c.OpenMode != "report" && c.OpenMode != "folder" && c.OpenMode != "both" {
 		return fmt.Errorf("完成后选项无效")
 	}

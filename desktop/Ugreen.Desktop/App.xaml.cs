@@ -62,6 +62,7 @@ public partial class App : Application
             }
             catch (Exception ex) { WindowsError.Show(ex.Message); Exit(); return; }
         }
+        WindowAppearance.InitializeResources();
         _window = new MainWindow();
         if (Instance != null) Instance.Show += () => _window.DispatcherQueue.TryEnqueue(_window.ShowRuntimeWindow);
         if (IsPreview || !arguments.Any(a => a is "--silent" or "-silent" or "-s")) _window.Activate();

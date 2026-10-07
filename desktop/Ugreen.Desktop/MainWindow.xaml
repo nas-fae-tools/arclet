@@ -24,6 +24,8 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
+        <Border x:Name="MainWallpaper" Grid.RowSpan="4" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+        <Border x:Name="MainWallpaperTint" Grid.RowSpan="4" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
         <TitleBar x:Name="MainTitleBar" Title="NAS诊断助手">
             <TitleBar.Resources>
                 <!-- 图标与短软件名使用 8 像素间距，保持系统标题栏模板及拖动行为。 -->
@@ -32,7 +34,8 @@
                 <x:Double x:Key="TitleBarMinDragRegionWidth">0</x:Double>
             </TitleBar.Resources>
             <TitleBar.IconSource>
-                <FontIconSource Glyph="" Foreground="{ThemeResource SystemControlHighlightAccentBrush}"/>
+                <!-- 彩色软件标识与 EXE、任务栏和托盘共用同一绘制源，避免系统字形随主题变成另一套图标。 -->
+                <BitmapIconSource UriSource="ms-appx:///Assets/normal.png" ShowAsMonochrome="False"/>
             </TitleBar.IconSource>
             <TitleBar.RightHeader>
                 <Button x:Name="SettingsButton" Click="Settings_Click" Width="36" Height="32" Padding="0" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="设置" AutomationProperties.Name="设置" AutomationProperties.AutomationId="OpenSettings">

@@ -18,7 +18,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AnalysisLevel>latest</AnalysisLevel>
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>NAS诊断助手</Description>
     <Product>NAS诊断助手</Product>
@@ -29,5 +29,8 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.5.1" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.11" />
     <Content Include="../../internal/desktop/assets/normal.ico" Link="Assets/normal.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../internal/desktop/assets/alert.ico" Link="Assets/alert.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../internal/desktop/assets/normal.png" Link="Assets/normal.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/Themes/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
