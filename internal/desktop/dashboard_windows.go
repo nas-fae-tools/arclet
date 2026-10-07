@@ -155,24 +155,7 @@ func (a *App) buildUI() {
 		WndStyle(co.WS_CHILD|co.WS_VISIBLE|co.WS_VSCROLL|co.WS_TABSTOP))
 	a.theme.add(a.logBox, bodyFont, normalText, true)
 	a.bind(a.logBox, "log")
-	a.overlay = ui.NewControl(a.wnd, ui.OptsControl().Size(ui.Dpi(900, 620)).ExStyle(co.WS_EX_LEFT).Style(co.WS_CHILD|co.WS_CLIPCHILDREN))
-	a.overlayLabel = ui.NewStatic(a.overlay, ui.OptsStatic().Text("松开鼠标，开始分析").Position(ui.Dpi(32, 240)).Size(ui.Dpi(800, 100)).CtrlStyle(co.SS_CENTER|co.SS_NOPREFIX))
-	a.overlay.On().Wm(co.WM_ERASEBKGND, func(p ui.Wm) uintptr {
-		rc, _ := a.overlay.Hwnd().GetClientRect()
-		if a.hoverBrush != 0 {
-			win.HDC(p.WParam).FillRect(&rc, a.hoverBrush)
-		}
-		return 1
-	})
-	a.overlay.On().WmCtlColorStatic(func(p ui.WmCtlColor) win.HBRUSH {
-		color := a.theme.accent
-		if a.dropEffect(a.hoverPaths) == co.DROPEFFECT_NONE {
-			color = a.theme.warning
-		}
-		p.Hdc().SetTextColor(color)
-		p.Hdc().SetBkMode(co.BKMODE_TRANSPARENT)
-		return a.hoverBrush
-	})
+
 }
 
 func (a *App) relayout() {
@@ -227,11 +210,7 @@ func (a *App) relayout() {
 		a.recent.Hwnd().SendMessage(co.LVM_SETCOLUMNWIDTH, 0, win.LPARAM((w-timeWidth-4)*a.dpi/96-scrollWidth))
 		a.recent.Hwnd().SendMessage(co.LVM_SETCOLUMNWIDTH, 1, win.LPARAM(timeWidth*a.dpi/96))
 	}
-	if a.overlay.Hwnd() != 0 {
-		a.overlay.Hwnd().SetWindowPos(0, win.POINT{}, win.SIZE{Cx: rc.Right, Cy: rc.Bottom}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
-		a.overlayLabel.Hwnd().SetWindowPos(0, win.POINT{X: int32(32 * a.dpi / 96), Y: (rc.Bottom - int32(100*a.dpi/96)) / 2}, win.SIZE{Cx: rc.Right - int32(64*a.dpi/96), Cy: int32(100 * a.dpi / 96)}, co.SWP_NOZORDER|co.SWP_NOACTIVATE)
-		a.overlayLabel.Hwnd().SendMessage(co.WM_SETFONT, win.WPARAM(a.theme.fonts[headingFont]), 1)
-	}
+
 	a.wnd.Hwnd().InvalidateRect(nil, true)
 }
 

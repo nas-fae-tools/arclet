@@ -1265,6 +1265,10 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 		}
 	}
 	task.workers.Wait()
+	// 逐文件明细只写文件日志，每个日志包保留一条解压完成摘要。
+	if task.ctx.Err() == nil {
+		task.logger.Printf("解压完成: %s（%d 个条目）", outDir, n)
+	}
 	return n, truncated, nil
 }
 

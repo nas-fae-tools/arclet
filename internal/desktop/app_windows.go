@@ -52,16 +52,13 @@ type App struct {
 	busy, logExpanded                                  bool
 	hotkeyID                                           int
 	placements                                         []placement
-	overlay                                            *ui.Control
-	overlayLabel                                       *ui.Static
 	drop                                               *win.IDropTarget
 	rel                                                *win.OleReleaser
 	hoverPaths                                         []string
-	hover, quitting                                    bool
-	hoverHide, alertUntil                              time.Time
+	quitting                                           bool
+	alertUntil                                         time.Time
 	dpi                                                int
 	cleanReplies                                       chan bool
-	hoverBrush                                         win.HBRUSH
 }
 
 func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err error) {
@@ -87,7 +84,6 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 		a.dpi = a.wnd.Hwnd().GetDpiForWindow()
 		fitToWorkArea(a.wnd.Hwnd())
 		a.relayout()
-		a.overlay.Hwnd().ShowWindow(co.SW_HIDE)
 		a.refreshDirs()
 		a.refreshRecent()
 		if err := a.tray.init(a.wnd.Hwnd()); err != nil {
@@ -176,9 +172,6 @@ func Run(s *monitor.Store, listener net.Listener, silent bool) (code int, err er
 		a.engine.Stop()
 		a.tray.close()
 		a.theme.close()
-		if a.hoverBrush != 0 {
-			a.hoverBrush.DeleteObject()
-		}
 		if p := recover(); p != nil {
 			err = fmt.Errorf("窗口异常：%v", p)
 			code = 1
@@ -248,9 +241,6 @@ func (a *App) drain() {
 	}
 	if !a.alertUntil.IsZero() && time.Now().After(a.alertUntil) {
 		a.clearAlert()
-	}
-	if !a.hoverHide.IsZero() && time.Now().After(a.hoverHide) {
-		a.hideHover()
 	}
 	a.scroll.followFocus()
 }
@@ -484,7 +474,6 @@ func (a *App) dropWindows() []win.HWND {
 	for _, p := range a.placements {
 		handles = append(handles, p.ctrl.Hwnd())
 	}
-	handles = append(handles, a.overlay.Hwnd(), a.overlayLabel.Hwnd())
 	return handles
 }
 func (a *App) registerDrop() {
@@ -493,25 +482,21 @@ func (a *App) registerDrop() {
 	a.drop.DragEnter(func(obj *win.IDataObject, _ co.MK, _ win.POINT, effect *co.DROPEFFECT) co.HRESULT {
 		paths, err := readDropPaths(obj)
 		if err != nil {
-			a.log("读取拖拽悬停内容失败：" + err.Error())
+			a.store.Logger.Printf("读取拖拽悬停内容失败：%v", err)
 			*effect = co.DROPEFFECT_NONE
 			return co.HRESULT_S_OK
 		}
 		a.hoverPaths = paths
-		a.store.Logger.Printf("拖拽进入窗口：%v", paths)
-		a.showHover(paths)
 		*effect = a.dropEffect(paths)
 		return co.HRESULT_S_OK
 	})
 	a.drop.DragOver(func(_ co.MK, _ win.POINT, effect *co.DROPEFFECT) co.HRESULT {
-		a.hoverHide = time.Time{}
 		*effect = a.dropEffect(a.hoverPaths)
 		return co.HRESULT_S_OK
 	})
-	a.drop.DragLeave(func() co.HRESULT { a.hoverHide = time.Now().Add(150 * time.Millisecond); return co.HRESULT_S_OK })
+	a.drop.DragLeave(func() co.HRESULT { return co.HRESULT_S_OK })
 	a.drop.Drop(func(obj *win.IDataObject, _ co.MK, _ win.POINT, effect *co.DROPEFFECT) co.HRESULT {
 		paths, err := readDropPaths(obj)
-		a.hideHover()
 		if err == nil {
 			a.dropFiles(paths)
 			*effect = a.dropEffect(paths)
@@ -543,43 +528,6 @@ func (a *App) dropEffect(paths []string) co.DROPEFFECT {
 		}
 	}
 	return co.DROPEFFECT_NONE
-}
-func (a *App) showHover(paths []string) {
-	a.hover = true
-	a.hoverHide = time.Time{}
-	text := "松开鼠标，开始分析"
-	if a.dropEffect(paths) == co.DROPEFFECT_NONE {
-		text = "请拖入 TGZ 日志包\n日志文件夹请使用“分析文件夹…”"
-	}
-	if len(paths) > 0 {
-		text += "\n" + filepath.Base(paths[0])
-	}
-	a.overlayLabel.Hwnd().SetWindowText(text)
-	a.updateHoverBrush()
-	a.overlay.Hwnd().SetWindowPos(0, win.POINT{}, win.SIZE{}, co.SWP_NOMOVE|co.SWP_NOSIZE|co.SWP_NOACTIVATE|co.SWP_SHOWWINDOW)
-	a.overlay.Hwnd().InvalidateRect(nil, true)
-}
-
-func (a *App) updateHoverBrush() {
-	// 静态浅色反馈替代整屏闪烁，拖放效果仍由实际文件类型决定。
-	color := uintptr(rgb(0xEEF4FF))
-	if a.dropEffect(a.hoverPaths) == co.DROPEFFECT_NONE {
-		color = uintptr(rgb(0xFFF4E8))
-	}
-	if a.theme.highContrast {
-		color = uintptr(a.theme.surface)
-	}
-	brush, _, _ := windowsGDI.NewProc("CreateSolidBrush").Call(color)
-	previous := a.hoverBrush
-	a.hoverBrush = win.HBRUSH(brush)
-	if previous != 0 {
-		previous.DeleteObject()
-	}
-}
-func (a *App) hideHover() {
-	a.hover = false
-	a.hoverHide = time.Time{}
-	a.overlay.Hwnd().ShowWindow(co.SW_HIDE)
 }
 func (a *App) dropFiles(paths []string) {
 	var accepted []string
