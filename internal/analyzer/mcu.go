@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const mcuVersionTerm = `\bmcu_ver\s*:\s*([0-9]+)\b`
@@ -42,7 +43,41 @@ func ensureMCUVersionRule(cfg *Config) {
 	})
 }
 
-// 每组按原文版本给出提示，不能用整个规则的一条建议误导已升级后的日志。
+// recordLatestMCUVersion 将 MCU 视为当前版本快照，只保留日志时间最新的原文及来源。
+// 单文件扫描和并行跨文件合并共用此逻辑，不能用版本号大小或扫描顺序判断新旧。
+func recordLatestMCUVersion(rule *RuleResult, hit Match) {
+	if current := rule.Groups[mcuVersionTerm]; current != nil {
+		nextTime, currentTime := mcuVersionTime(hit.Time), mcuVersionTime(current.First.Time)
+		if nextTime.Before(currentTime) {
+			return
+		}
+		// 同一时间优先固定来源、同文件靠后的行，避免并行扫描导致选择漂移。
+		if nextTime.Equal(currentTime) && (hit.File > current.First.File || hit.File == current.First.File && hit.LineNo <= current.First.LineNo) {
+			return
+		}
+	}
+	rule.Total = 1
+	// 仅有一条快照，不保留末次字段，报告不再重复输出首末记录及时间。
+	rule.Groups[mcuVersionTerm] = &MatchGroup{
+		Norm: normalizeLine(hit.Line), Date: extractDate(hit.Line), Dev: devKeys(hit.Line), Count: 1, First: hit,
+	}
+}
+
+// mcuVersionTime 按真实时刻比较带时区的 ISO 时间；传统 syslog 沿用现有年份推断。
+// 无法解析的时间返回零值，有明确时间的记录优先于未知时间的记录。
+func mcuVersionTime(ts string) time.Time {
+	if t, ok := parseBootTs(ts); ok {
+		return t
+	}
+	if syslog := reSysTs.FindString(ts); syslog != "" {
+		if date := extractDate(syslog); date != "未知日期" {
+			ts = date + "T" + syslog[len(syslog)-8:]
+		}
+	}
+	return parseDiagTSLocal(ts)
+}
+
+// 按保留的最新记录给出版本提示，避免历史版本误导当前升级判断。
 func mcuVersionAdvice(model, line string) string {
 	if modelKey(model) != "DH4300+" {
 		return ""

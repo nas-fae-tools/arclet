@@ -192,6 +192,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	var raids []RAIDArray
 	var model, basic, appRows, appDesc string
 	var memory *RuleResult
+	var sataController *RuleResult
 	var boots []BootEvent
 	var appMain int
 	var diskDiag []ReportKeyword
@@ -207,6 +208,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 			model = extractNASModel(root, task)
 			basic = extractBasicInfo(root, model, task)
 			memory = collectMemoryInfo(root, task)
+			sataController = collectSATAControllerInfo(root, model, task)
 		}},
 		{"开关机记录", func() { boots = extractBootEvents(root, task) }},
 		{"应用版本", func() { appRows, appDesc, _, appMain, _ = buildAppVersionRows(root, cfg, task) }},
@@ -236,6 +238,7 @@ collect:
 	}
 	collected.Wait()
 	cats = addMemoryInfo(cats, memory)
+	cats = addSATAControllerInfo(cats, sataController)
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}

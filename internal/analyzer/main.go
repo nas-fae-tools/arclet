@@ -1615,6 +1615,10 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 							resIdx[k] = rr
 							continue
 						}
+						if strings.Contains(strings.ToLower(rr.Term), "mcu_ver") {
+							recordLatestMCUVersion(dst, rr.Groups[mcuVersionTerm].First)
+							continue
+						}
 						dst.Total += rr.Total
 						for gk, g := range rr.Groups {
 							if task.ctx.Err() != nil {
@@ -1799,21 +1803,17 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 
 	record := func(cr *compiledRule, line string, lineNo int, keepContext bool, lines []string, i int) {
 		rr := getRR(cr)
-		rr.Total++
 		norm := normalizeLine(line)
 		date := extractDate(line)
 		// v2.3.29：盘位标识拼进分组 key——ata1/ata2、sdd/sde 等不同盘位不合并成组
 		dev := devKeys(line)
 		key := norm + "\x00" + date
 		matchTime := lookupUpstreamTS(lines, i)
-		// 普通日志抹去易变数字，但 MCU 版本变化本身就是诊断信息，不能合并成一组。
-		if strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver") {
+		isMCU := strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver")
+		if isMCU {
 			// MCU 启动行已有精确时间，优先保留本行；不能使用上一行或首行空值。
 			if ownTime := hitTimeKey(line); ownTime != "" {
 				matchTime = ownTime
-			}
-			if version := mcuVersionPattern.FindStringSubmatch(line); version != nil {
-				key += "\x00mcu_ver:" + version[1]
 			}
 		}
 		if dev != "" {
@@ -1843,6 +1843,11 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 				}
 			}
 		}
+		if isMCU {
+			recordLatestMCUVersion(rr, Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx})
+			return
+		}
+		rr.Total++
 		g := rr.Groups[key]
 		if g == nil {
 			// 组数超上限：并入"其他"桶，只计数不展开
