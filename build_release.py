@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import datetime
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -68,6 +69,7 @@ def build():
     parser.add_argument('--ui-preview', action='store_true', help='仅构建第一阶段 WinUI 预览，不替换正式 EXE')
     parser.add_argument('--winui', action='store_true', help='构建 WinUI 前端和 Go 核心到独立目录')
     parser.add_argument('--installer', action='store_true', help='构建 WinUI 及当前用户安装包')
+    parser.add_argument('--release-notes', default='', help='安装包更新清单的纯文本说明，支持 @文件路径')
     options = parser.parse_args()
     if options.installer:
         if options.ui_preview: raise RuntimeError('界面预览不能打包为正式安装包')
@@ -110,7 +112,7 @@ def build():
         for previous_name in ('ugreen-NAS-Diag-Tools', 'NasDiag'):
             for suffix in ('.exe', '.dll', '.deps.json', '.runtimeconfig.json', '.pdb'):
                 (output / (previous_name + suffix)).unlink(missing_ok=True)
-        if options.winui:
+        if options.winui and not options.installer:
             # 系统自启验收只写隔离注册表键和临时快捷方式，不改用户实际启动入口。
             subprocess.run([dotnet, 'run', '--project', str(ROOT / 'desktop/Ugreen.Desktop.Tests'),
                             '-c', 'Release', '-p:RunAnalyzersDuringBuild=true'], cwd=ROOT, check=True)
@@ -118,7 +120,17 @@ def build():
             # 只打包已完成检查的自包含目录；配置、外部规则和诊断文件均不作为安装资源。
             subprocess.run([iscc, '/Q', f'/DAppVersion={VERSION}', f'/DAppSource={output}',
                             f'/DOutputPath={ROOT / "release"}', str(ROOT/'installer/ugreen.iss')], cwd=ROOT, check=True)
-            print(f'已生成安装包：{ROOT / "release" / (NAME + "-" + VERSION + "-Setup.exe")}\n仅本地构建，未发布。')
+            package = ROOT / 'release' / f'{NAME}-{VERSION}-Setup.exe'
+            notes = Path(options.release_notes[1:]).read_text(encoding='utf-8') if options.release_notes.startswith('@') else options.release_notes
+            # 只生成本地发布材料。先上传完整版本包，最后替换清单；客户端不包含写入凭据。
+            with package.open('rb') as content:
+                digest = hashlib.file_digest(content, 'sha256').hexdigest()
+            feed = {'version': VERSION, 'package': f'{VERSION}/{package.name}', 'size': package.stat().st_size,
+                    'sha256': digest, 'notes': notes}
+            (ROOT / 'release' / 'latest.json').write_text(json.dumps(feed, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            subprocess.run([dotnet, 'run', '--project', str(ROOT / 'desktop/Ugreen.Desktop.Tests'),
+                            '-c', 'Release', '-p:RunAnalyzersDuringBuild=true', '--', str(package)], cwd=ROOT, check=True)
+            print(f'已生成安装包：{package}\n更新清单：{ROOT / "release/latest.json"}\n仅本地构建，未发布。')
         print(f'已构建：{output / (NAME + ".exe")}\n' + ('仅示例数据，未接入分析核心。' if options.ui_preview else 'WinUI 前端与 Go 核心已生成，请保留整个 app 目录。'))
         return
     go = os.environ.get('GO') or shutil.which('go')

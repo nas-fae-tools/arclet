@@ -31,6 +31,7 @@ type job struct {
 	path, key, output string
 	id                string
 	manual            bool
+	stableWait        bool
 	signature         fileSignature
 	directory         bool
 	attempt           int
@@ -58,6 +59,7 @@ type Engine struct {
 	cancel                    context.CancelFunc
 	started                   time.Time
 	paused                    bool
+	updatePreparing           bool
 	sequence                  uint64
 	mu                        sync.Mutex
 	queued                    map[string]job
@@ -183,7 +185,12 @@ func IsArchive(name string) bool {
 func (e *Engine) enqueue(j job) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.ctx.Err() != nil {
+	return e.enqueueLocked(j)
+}
+
+// enqueueLocked 统一新任务与已有重试的准入。准备更新只阻止新任务，已有任务仍可完成。
+func (e *Engine) enqueueLocked(j job) bool {
+	if e.ctx.Err() != nil || e.updatePreparing && j.id == "" {
 		return false
 	}
 	if _, ok := e.queued[j.key]; ok {
@@ -208,7 +215,14 @@ func (e *Engine) enqueue(j job) bool {
 		}
 		e.sourceDirs[j.key] = j.path
 	}
+	waitStable := j.stableWait
+	j.stableWait = false
 	e.queued[j.key] = j
+	if waitStable {
+		e.pending[j.key] = pendingFile{job: j, since: e.now()}
+		e.event(j.taskEvent("deferred", "等待文件写入"))
+		return true
+	}
 	e.jobs = append(e.jobs, j)
 	// 先通知排队，再唤醒 worker；前端不会先收到开始事件而漏建任务。
 	e.event(j.taskEvent("queued", ""))
@@ -248,9 +262,13 @@ func (e *Engine) poll() {
 		e.checkPending()
 		e.checkRetries()
 		cfg := e.store.Config()
-		if cfg.CleanEnabled && (e.lastClean.IsZero() || time.Since(e.lastClean) >= 24*time.Hour) {
-			e.lastClean = time.Now()
-			e.Clean(true, nil)
+		e.mu.Lock()
+		preparing := e.updatePreparing
+		e.mu.Unlock()
+		if !preparing && cfg.CleanEnabled && (e.lastClean.IsZero() || time.Since(e.lastClean) >= 24*time.Hour) {
+			if e.Clean(true, nil) {
+				e.lastClean = time.Now()
+			}
 		}
 		select {
 		case <-e.ctx.Done():
@@ -285,15 +303,16 @@ func (e *Engine) checkRetries() {
 	var due []job
 	for k, r := range e.retries {
 		if !e.now().Before(r.at) {
-			due = append(due, r.job)
 			delete(e.retries, k)
+			// 重试表到队列的交接在同一锁下完成，更新空闲检查不能看到任务暂时消失。
+			if e.enqueueLocked(r.job) {
+				due = append(due, r.job)
+			}
 		}
 	}
 	e.mu.Unlock()
 	for _, j := range due {
-		if e.enqueue(j) {
-			e.taskMessage(j, "重试分析："+filepath.Base(j.path))
-		}
+		e.taskMessage(j, "重试分析："+filepath.Base(j.path))
 	}
 }
 func (e *Engine) worker() {
@@ -564,6 +583,11 @@ func (e *Engine) ProtectSourceDirectory(path string) {
 
 // FindOldOutputs 沿用旧版识别规则；只返回监控根目录内部的输出目录，跳过 Temp 和链接。
 func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, error) {
+	return findOutputs(ctx, roots, days, false)
+}
+
+// findOutputs 共用解压结果识别规则；全部清理只省略年龄限制，路径和来源保护仍由引擎检查。
+func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]string, error) {
 	if days < 1 {
 		days = 3
 	}
@@ -578,7 +602,13 @@ func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, er
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err != nil || fi == nil {
+			if err != nil {
+				if all {
+					return fmt.Errorf("无法读取清理目录：%s；%w", p, err)
+				}
+				return nil
+			}
+			if fi == nil {
 				return nil
 			}
 			if !fi.IsDir() {
@@ -593,13 +623,13 @@ func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, er
 			if strings.EqualFold(filepath.Dir(p), root) && strings.EqualFold(fi.Name(), "Temp") {
 				return filepath.SkipDir
 			}
-			if !isWithin(root, p) || !fi.ModTime().Before(cutoff) {
+			if !isWithin(root, p) || !all && !fi.ModTime().Before(cutoff) {
 				return nil
 			}
 			paired := false
 			entries, _ := os.ReadDir(filepath.Dir(p))
 			for _, entry := range entries {
-				if !entry.IsDir() && IsTarget(entry.Name()) && strings.EqualFold(analyzer.OutputDirectory(filepath.Join(filepath.Dir(p), entry.Name()), ""), p) {
+				if !entry.IsDir() && IsArchive(entry.Name()) && strings.EqualFold(analyzer.OutputDirectory(filepath.Join(filepath.Dir(p), entry.Name()), ""), p) {
 					paired = true
 					break
 				}
@@ -614,7 +644,7 @@ func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, er
 			}
 			return nil
 		})
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && (all || !os.IsNotExist(err)) {
 			return nil, err
 		}
 	}
@@ -623,8 +653,15 @@ func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, er
 
 // Clean 的确认回调由界面转发到 UI 线程；操作锁确保删除不会和分析重叠。
 func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
+	return e.clean("", false, auto, confirm)
+}
+
+func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool) bool {
 	e.cleanMu.Lock()
-	if e.cleaning || e.ctx.Err() != nil {
+	e.mu.Lock()
+	preparing := e.updatePreparing
+	e.mu.Unlock()
+	if e.cleaning || preparing || e.ctx.Err() != nil {
 		e.cleanMu.Unlock()
 		return false
 	}
@@ -639,48 +676,101 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 		if auto {
 			marker = "auto"
 		}
-		targets, err := FindOldOutputs(e.ctx, cfg.WatchDirs, cfg.CleanDays)
+		roots, err := e.cleanupRoots(root)
 		if err != nil {
-			e.message("清理扫描失败：" + err.Error())
+			e.event(Event{Kind: "clean_done", Message: err.Error()})
+			return
+		}
+		targets, err := findOutputs(e.ctx, roots, cfg.CleanDays, all)
+		if err != nil {
+			e.event(Event{Kind: "clean_done", Message: "清理扫描失败：" + err.Error()})
 			return
 		}
 		filtered := targets[:0]
 		for _, p := range targets {
-			if !e.protected(p) && !e.sourceDirectory(p) {
+			if !e.protected(p) && !e.sourceDirectory(p) && !e.watchDirectory(p) {
 				filtered = append(filtered, p)
 			}
 		}
 		targets = filtered
 		if len(targets) == 0 {
-			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有需要清理的过期解压文件夹"})
+			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有可清理的解压文件夹"})
 			return
+		}
+		confirmedSources := map[string]bool{}
+		if all {
+			sources, sourceErr := e.cleanupSources(targets)
+			if sourceErr != nil {
+				e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
+				return
+			}
+			for _, p := range sources {
+				confirmedSources[keyFor(p)] = true
+			}
 		}
 		if !auto && (confirm == nil || !confirm(targets)) {
 			return
 		}
 		e.opMu.Lock()
 		defer e.opMu.Unlock()
+		// 分析或其它操作结束后重新发现。新增结果不能悄悄扩大用户确认过的清单。
+		if !auto {
+			current, scanErr := e.CleanupCandidatesIn(root, all)
+			if scanErr != nil {
+				e.event(Event{Kind: "clean_done", Message: scanErr.Error()})
+				return
+			}
+			allowed := map[string]bool{}
+			for _, p := range targets {
+				allowed[keyFor(p)] = true
+			}
+			for _, p := range current {
+				if !allowed[keyFor(p)] {
+					e.event(Event{Kind: "clean_done", Message: "清理范围已变化，请重新确认目录清单"})
+					return
+				}
+			}
+			targets = current
+			if all {
+				sources, sourceErr := e.cleanupSources(targets)
+				if sourceErr != nil {
+					e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
+					return
+				}
+				for _, p := range sources {
+					if !confirmedSources[keyFor(p)] {
+						e.event(Event{Kind: "clean_done", Message: "源包清理范围已变化，请重新确认清单"})
+						return
+					}
+				}
+			}
+		}
 		n := 0
+		sourceRemoved, failures := 0, 0
 		var removed []string
 		for _, p := range targets {
 			if e.ctx.Err() != nil {
 				return
 			}
 			valid := false
-			for _, root := range cfg.WatchDirs {
-				if isWithin(root, p) && keyFor(root) != keyFor(p) {
+			currentRoots, rootErr := e.cleanupRoots(root)
+			if rootErr != nil {
+				break
+			}
+			for _, scope := range currentRoots {
+				if isWithin(scope, p) && keyFor(scope) != keyFor(p) {
 					valid = true
 					break
 				}
 			}
-			if !valid || e.sourceDirectory(p) {
+			if !valid || e.sourceDirectory(p) || e.watchDirectory(p) {
 				continue
 			}
 			// 等待分析结束期间目录可能被替换为链接或变为较新输出，删除前重新核对。
 			fi, statErr := os.Lstat(p)
 			resolved, resolveErr := filepath.EvalSymlinks(p)
 			if statErr != nil || resolveErr != nil || !fi.IsDir() || keyFor(resolved) != keyFor(p) ||
-				!fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) {
+				!all && !fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) {
 				continue
 			}
 			// 同一锁下检查队列并声明删除路径；删除期间拒绝新入队，封住检查后的竞态。
@@ -691,18 +781,44 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 			}
 			e.deleting = p
 			e.mu.Unlock()
+			if all {
+				sources, sourceErr := e.cleanupSources([]string{p})
+				if sourceErr != nil {
+					e.message(sourceErr.Error())
+					failures++
+				}
+				for _, source := range sources {
+					if !confirmedSources[keyFor(source)] {
+						continue
+					}
+					if err := os.Remove(source); err != nil {
+						e.message("源包清理失败：" + source + " | " + err.Error())
+						failures++
+					} else {
+						sourceRemoved++
+						e.store.Logger.Print("已清理对应源日志包：" + source)
+					}
+				}
+			}
 			if err := os.RemoveAll(p); err != nil {
 				e.message("清理失败：" + p + " | " + err.Error())
+				failures++
 			} else {
 				n++
 				removed = append(removed, p)
-				e.store.Logger.Print("已清理过期解压文件夹：" + p)
+				e.store.Logger.Print("已清理解压文件夹：" + p)
 			}
 			e.mu.Lock()
 			e.deleting = ""
 			e.mu.Unlock()
 		}
-		summary := fmt.Sprintf("清理完成：删除 %d 个过期解压文件夹，源日志包已保留", n)
+		summary := fmt.Sprintf("清理完成：删除 %d 个解压文件夹，源日志包已保留", n)
+		if all {
+			summary = fmt.Sprintf("清理完成：删除 %d 个解压文件夹和 %d 个对应源日志包，未分析的日志包保留", n, sourceRemoved)
+		}
+		if failures > 0 {
+			summary += fmt.Sprintf("；%d 项失败，请查看运行日志", failures)
+		}
 		e.message(summary)
 		e.event(Event{Kind: "clean_done", Path: marker, Paths: removed, Message: summary})
 	}()

@@ -11,5 +11,6 @@
     <Compile Include="../Ugreen.Desktop/ReportFile.cs" Link="ReportFile.cs"/>
     <Compile Include="../Ugreen.Desktop/InstallerStartup.cs" Link="InstallerStartup.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
+    <Compile Include="../Ugreen.Desktop/UpdateClient.cs" Link="UpdateClient.cs"/>
   </ItemGroup>
 </Project>

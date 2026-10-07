@@ -35,11 +35,11 @@ public static class CoreTestNative {
 '@
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('ugreen-winui-' + [guid]::NewGuid().ToString('N'))
 $data = Join-Path $testRoot 'data'
-$watch = Join-Path $testRoot 'watch'
+$watch = Join-Path $testRoot '监控 目录\较长的诊断日志包文件夹名称用于验证路径省略及行内操作的布局和可访问性'
 [void][IO.Directory]::CreateDirectory($data)
 [void][IO.Directory]::CreateDirectory($watch)
 $configPath = Join-Path $data 'config.json'
-$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false} | ConvertTo-Json
+$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false} | ConvertTo-Json
 [IO.File]::WriteAllText($configPath,$initialConfig,(New-Object Text.UTF8Encoding $false))
 $fixture = @'
 import io, tarfile, os, sys
@@ -94,13 +94,26 @@ try {
     Assert-Preview (!(Find-Name '本次任务') -and !(Find-Name '分析服务已就绪')) '主窗口移除常驻底栏提示'
     Assert-Preview ((Task-Count) -eq 0) '启动不展示处理记录且已有日志包未自动分析'
     Save-Preview '01-empty'
-    [void](Open-Settings)
+    $settingsHandle = Open-Settings
     Select-Section '自动监控'
     Assert-Preview (!(Find-Name '界面预览 · 设置仅在本次预览中生效') -and (Find-Name '设置有效后自动保存')) '正式设置不显示预览提示'
     Save-Preview '02-settings-monitor'
-    Invoke-Element (Find-Name '分析已有日志包…')
-    Assert-Preview ((Find-Name '加入队列') -and (Find-Name '取消')) '已有日志包先展示原生确认'
-    Invoke-Element (Find-Name '加入队列')
+    $settingsRect = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
+    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](440*$testedDpi/96),0x16)
+    Start-Sleep -Milliseconds 300
+    Assert-SettingsFit '自动监控'
+    $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$watch
+    $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
+    $folderPath = (Find-Id 'WatchFolderList').FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.AndCondition $nameCondition,$textCondition))
+    Assert-Preview ($folderPath -and (Find-Id 'ScanWatchFolder').Current.BoundingRectangle.Top -gt $folderPath.Current.BoundingRectangle.Bottom) '窄窗口将操作移动到长路径下方右侧，完整路径仍可通过可访问名称读取'
+    Save-Preview '02-settings-folder-narrow'
+    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,$settingsRect.Right-$settingsRect.Left,$settingsRect.Bottom-$settingsRect.Top,0x16)
+    Start-Sleep -Milliseconds 200
+    Invoke-Element (Find-Id 'ScanWatchFolder')
+    Wait-Core { (Find-Name '扫描完成：发现 1 个包，加入 1 个任务，跳过 0 个包') } '目录扫描补分析启动前已有日志包，并反馈发现和入队数量'
+    Invoke-Element (Find-Id 'ScanWatchFolder')
+    Wait-Core { (Find-Name '扫描完成：发现 1 个包，加入 0 个任务，跳过 1 个包') } '重复扫描跳过已排队任务'
     Close-Settings
     Wait-Core { Test-Path (Join-Path $watch 'diag_EC661JJ36230BF38_2609141322/report/report.html') } '真实分析沿用同名解压文件夹和报告路径'
     Wait-Core { try { $task = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'; (Find-TaskPart $task 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '零命中任务成功并显示未命中规则'
@@ -334,6 +347,30 @@ try {
     Invoke-Element (Find-Name '删除')
     Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 5 } '恢复后失败任务仍可按原任务编号受保护删除'
     Assert-Preview ((Test-Path $writing) -and (Test-Path $sessionReport)) '恢复任务的删除不影响其它任务源文件和报告'
+    Toggle-Monitor
+    Wait-Core { !(Read-Config).monitor_enabled } '手动目录管理前暂停监控'
+    $unprocessed = Join-Path $watch 'unprocessed.tgz'
+    Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
+    [void](Open-Settings)
+    Select-Section '自动监控'
+    Assert-Preview ((Find-Id 'ScanWatchFolder').Current.IsEnabled -and (Find-Id 'CleanupWatchFolder').Current.IsEnabled -and (Find-Id 'RemoveWatchFolder').Current.IsEnabled) '暂停后目录扫描、清理和移除仍可使用'
+    Invoke-Element (Find-Id 'CleanupWatchFolder')
+    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '真实目录清理默认取消'
+    Save-Preview '14-folder-cleanup-confirm'
+    Invoke-Element (Find-Name '取消')
+    Assert-Preview ((Test-Path $existing) -and (Test-Path $sessionReport)) '取消目录清理保留源包和报告'
+    Invoke-Element (Find-Id 'CleanupWatchFolder')
+    Invoke-Element (Find-Name '删除并清理')
+    Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
+    Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'downtime.tgz'))) '手动清理保留从未分析过的日志包'
+    Close-Settings
+    Wait-Core { Find-Name '报告已清理' } '目录清理后同步保留任务的报告状态'
+    [void](Open-Settings)
+    Select-Section '自动监控'
+    Invoke-Element (Find-Id 'RemoveWatchFolder')
+    Wait-Core { (Read-Config).watch_dirs.Count -eq 0 } '行内移除真实保存监控目录配置'
+    Assert-Preview ((Test-Path $watch) -and (Test-Path $unprocessed)) '移除目录保留现有源文件'
+    Close-Settings
     $core = Core-Process
     Stop-Preview
     Wait-Core { !(Get-Process -Id $core.ProcessId -ErrorAction SilentlyContinue) } '正常退出等待核心停止且没有孤儿进程'

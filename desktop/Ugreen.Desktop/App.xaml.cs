@@ -28,6 +28,8 @@ public partial class App : Application
         var installerArguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
         if (installerArguments.FirstOrDefault() is "--installer-migrate" or "--installer-remove-startup")
         { Environment.Exit(InstallerStartup.Run(installerArguments)); return; }
+        if (!IsPreview && (Mutex.TryOpenExisting("UGREEN-NAS-Diag-Tools-Updating", out var updating)))
+        { updating.Dispose(); WindowsError.Show("正在安装更新，请等待完成后再打开 NAS诊断助手。"); Environment.Exit(1); return; }
         // GUI、托盘驻留和 CLI 的整个前端生命周期都阻止覆盖安装，安装内部入口除外。
         _installerMutex = new Mutex(false, "UGREEN-NAS-Diag-Tools");
         InitializeComponent();
@@ -46,7 +48,7 @@ public partial class App : Application
         var uiArguments = new List<string>();
         for (var i = 0; i < arguments.Length; i++)
         {
-            if (arguments[i] == "--data-dir" && i + 1 < arguments.Length) { i++; continue; }
+            if (arguments[i] is "--data-dir" or "--after-update" && i + 1 < arguments.Length) { i++; continue; }
             uiArguments.Add(arguments[i]);
         }
         if (!IsPreview && uiArguments.Any(a => a is not ("--silent" or "-silent" or "-s")))

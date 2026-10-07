@@ -28,13 +28,14 @@ type Config struct {
 	HotkeyKey      string   `json:"hotkey_key"`
 	CleanEnabled   bool     `json:"clean_enabled"`
 	CleanDays      int      `json:"clean_days"`
+	UpdateCheck    bool     `json:"update_check"`
 	HotkeyAction   string   `json:"hotkey_action"`
 	RecentCount    int      `json:"recent_count"`
 	RecentSort     string   `json:"recent_sort"`
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, HotkeyAction: "open", RecentCount: 5, RecentSort: "new"}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new"}
 }
 
 type Record struct {

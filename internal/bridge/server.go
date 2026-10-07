@@ -50,6 +50,8 @@ func (t *Task) snapshot() Task {
 type request struct {
 	ID      string          `json:"id"`
 	Method  string          `json:"method"`
+	Root    string          `json:"root"`
+	Mode    string          `json:"mode"`
 	Paths   []string        `json:"paths"`
 	TaskIDs []string        `json:"task_ids"`
 	Scope   int             `json:"scope"`
@@ -224,7 +226,16 @@ func (s *Server) handle(r request) (any, error) {
 	case "scan":
 		s.engine.ScanNow()
 		return true, nil
+	case "prepare_update":
+		return s.engine.PrepareUpdate(true), nil
+	case "cancel_update":
+		return s.engine.PrepareUpdate(false), nil
+	case "update_status":
+		return s.engine.UpdateStatus(), nil
 	case "enqueue":
+		if s.engine.UpdateStatus().Preparing {
+			return nil, fmt.Errorf("正在准备更新，请取消更新后再添加任务")
+		}
 		for _, p := range r.Paths {
 			if fi, err := os.Stat(p); err != nil || (!fi.IsDir() && !monitor.IsArchive(p)) {
 				return nil, fmt.Errorf("输入不存在或格式不支持：%s", p)
@@ -239,9 +250,18 @@ func (s *Server) handle(r request) (any, error) {
 		}
 		return archiveInputs(context.Background(), r.Paths)
 	case "cleanup_list":
-		return s.engine.CleanupCandidates()
+		if r.Mode != "" && r.Mode != "all" && r.Mode != "expired" {
+			return nil, fmt.Errorf("清理模式无效")
+		}
+		if r.Mode == "all" {
+			return s.engine.CleanupPlan(r.Root)
+		}
+		return s.engine.CleanupCandidatesIn(r.Root, false)
 	case "cleanup":
-		return s.engine.CleanSelected(r.Paths), nil
+		if r.Mode != "" && r.Mode != "all" && r.Mode != "expired" {
+			return nil, fmt.Errorf("清理模式无效")
+		}
+		return s.engine.CleanSelectedIn(r.Root, r.Mode == "all", r.Paths)
 	case "delete":
 		if r.Scope < 0 || r.Scope > 2 {
 			return nil, fmt.Errorf("删除范围无效")
@@ -321,7 +341,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			s.send(message{ID: r.ID, Data: true})
 			return nil
 		}
-		if r.Method == "archive_inputs" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -329,8 +349,26 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer scans.Done()
 				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				paths, err := archiveInputs(scanCtx, r.Paths)
+				inputs := r.Paths
+				var err error
+				if r.Method == "scan_folder" {
+					inputs = []string{r.Root}
+					if r.Root == "" || !contains(s.store.Config().WatchDirs, r.Root) {
+						err = fmt.Errorf("文件夹不在监控清单中：%s", r.Root)
+					}
+				}
+				var paths []string
+				if err == nil {
+					paths, err = archiveInputs(scanCtx, inputs)
+				}
 				reply := message{ID: r.ID, Data: paths}
+				if err == nil && r.Method == "scan_folder" {
+					if !contains(s.store.Config().WatchDirs, r.Root) {
+						err = fmt.Errorf("监控文件夹已移除，请重新选择")
+					} else {
+						reply.Data, err = s.engine.EnqueueUnprocessed(paths)
+					}
+				}
 				if err != nil {
 					reply.Error = err.Error()
 				}

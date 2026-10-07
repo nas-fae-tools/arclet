@@ -211,8 +211,29 @@ function Toggle-Element($Element) {
 function Assert-SettingsFit([string]$Section) {
     $scroll = Find-Id 'SettingsScroll'
     $viewport = $scroll.Current.BoundingRectangle
+    if ($Section -eq '自动监控') {
+        # 合并页按视口纵向滚动，分别检查目录操作和底部清理设置，不能把正常滚动内容判为裁切。
+        $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        Assert-Preview (!$pattern.Current.HorizontallyScrollable) '自动监控设置无需水平滚动'
+        if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0); Start-Sleep -Milliseconds 200 }
+        foreach ($id in @('AddWatchFolder','ScanWatchFolder','CleanupWatchFolder','RemoveWatchFolder')) {
+            $element = Find-Id $id
+            $bounds = $element.Current.BoundingRectangle
+            Assert-Preview (!$element.Current.IsOffscreen -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -le $viewport.Right+1) "目录操作在视口内：$id"
+        }
+        if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,100); Start-Sleep -Milliseconds 200 }
+        Assert-Preview (!(Find-Id 'RetentionDays').Current.IsOffscreen -and !(Find-Name '自动清理').Current.IsOffscreen) '滚动后可访问自动清理及保留天数'
+        if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0); Start-Sleep -Milliseconds 200 }
+        return
+    }
     $clipped = @($scroll.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
         if ($_.Current.ControlType -notin @([System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::ComboBox,[System.Windows.Automation.ControlType]::CheckBox)) { return $false }
+        # 原生滚动条模板的翻页按钮可能暂留在 UIA 树中；它们不是设置项，裁切检查只覆盖实际字段和操作。
+        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($_)
+        while ($parent -and $parent.Current.AutomationId -ne 'SettingsScroll') {
+            if ($parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::ScrollBar) { return $false }
+            $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($parent)
+        }
         $bounds = $_.Current.BoundingRectangle
         return $_.Current.IsOffscreen -or $bounds.Left -lt $viewport.Left-1 -or $bounds.Right -gt $viewport.Right+1 -or $bounds.Top -lt $viewport.Top-1 -or $bounds.Bottom -gt $viewport.Bottom+1
     })
@@ -571,7 +592,7 @@ try {
     Assert-SettingsFit '自动监控'
     Save-Preview 'settings-monitor'
     Toggle-Element (Find-Name '启用自动监控')
-    Assert-Preview (!(Find-Id 'AddWatchFolder').Current.IsEnabled) '关闭自动监控后文件夹参数置灰'
+    Assert-Preview ((Find-Id 'AddWatchFolder').Current.IsEnabled -and (Find-Id 'ScanWatchFolder').Current.IsEnabled -and (Find-Id 'CleanupWatchFolder').Current.IsEnabled) '暂停监控仍可管理目录、扫描和清理'
     Switch-Root $script:MainHandle
     Assert-Preview ((Find-Id 'MonitorStatus').Current.Name -eq '自动监控：已暂停 · 2 个文件夹') '独立设置与主窗口监控状态同步'
     Set-CompletionMenu
@@ -591,14 +612,20 @@ try {
     Assert-Preview (!(Find-Id 'ShortcutKey').Current.IsEnabled) '关闭快捷键时参数置灰'
     Assert-SettingsFit '快捷键'
     Save-Preview 'settings-shortcut'
-    Select-Section '清理'
+    Select-Section '自动监控'
     Assert-Preview (!(Find-Id 'RetentionDays').Current.IsEnabled) '关闭自动清理时保留天数置灰'
-    Assert-SettingsFit '清理'
+    Assert-SettingsFit '自动监控'
     Save-Preview 'settings-cleanup'
-    Invoke-Element (Find-Name '立即清理…')
-    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '过期目录清理默认焦点为取消'
+    Invoke-Element (Find-Id 'CleanupWatchFolder')
+    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '目录结果和对应源包清理默认焦点为取消'
     Save-Preview 'cleanup-confirm'
     Invoke-Element (Find-Name '取消')
+    Select-Section '关于与更新'
+    Assert-Preview ([bool](Find-Id 'CheckUpdate') -and !(Find-Id 'UpdateSource')) '关于与更新提供检查入口，地址由发布者固定'
+    Invoke-Element (Find-Id 'CheckUpdate')
+    Assert-Preview ((Find-Id 'UpdateStatus').Current.Name -eq '界面预览不会连接更新服务') '更新预览不联网'
+    Assert-SettingsFit '关于与更新'
+    Save-Preview 'settings-update'
     Close-Settings
     Assert-Preview (((Find-Id 'TaskList').GetRuntimeId() -join ',') -eq $listId) '打开关闭设置不重建任务列表'
     $selection = (Find-Id 'TaskList').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()

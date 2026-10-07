@@ -27,6 +27,10 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 	}
 	out := analyzer.OutputDirectory(input, "")
 	e.mu.Lock()
+	if e.updatePreparing {
+		e.mu.Unlock()
+		return fmt.Errorf("正在准备更新，请取消更新后再删除文件")
+	}
 	if _, active := e.queued[keyFor(input)]; active {
 		e.mu.Unlock()
 		return fmt.Errorf("任务仍在等待或处理，不能删除")
@@ -89,14 +93,23 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 
 // CleanupCandidates 与自动清理使用相同范围和保护，用于前端显示真实确认清单。
 func (e *Engine) CleanupCandidates() ([]string, error) {
+	return e.CleanupCandidatesIn("", false)
+}
+
+// CleanupCandidatesIn 将预览严格限定到当前监控清单中的根目录，全部模式仅供手动清理。
+func (e *Engine) CleanupCandidatesIn(root string, all bool) ([]string, error) {
 	c := e.store.Config()
-	paths, err := FindOldOutputs(e.ctx, c.WatchDirs, c.CleanDays)
+	roots, err := e.cleanupRoots(root)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := findOutputs(e.ctx, roots, c.CleanDays, all)
 	if err != nil {
 		return nil, err
 	}
 	result := []string{}
 	for _, p := range paths {
-		if !e.protected(p) && !e.sourceDirectory(p) {
+		if !e.protected(p) && !e.sourceDirectory(p) && !e.watchDirectory(p) {
 			result = append(result, p)
 		}
 	}
@@ -105,11 +118,19 @@ func (e *Engine) CleanupCandidates() ([]string, error) {
 
 // CleanSelected 再次发现候选，只清理用户确认过的路径；期间新增候选不纳入删除。
 func (e *Engine) CleanSelected(selected []string) bool {
+	accepted, _ := e.CleanSelectedIn("", false, selected)
+	return accepted
+}
+
+func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool, error) {
+	if _, err := e.cleanupRoots(root); err != nil {
+		return false, err
+	}
 	allow := map[string]bool{}
 	for _, p := range selected {
 		allow[keyFor(p)] = true
 	}
-	return e.Clean(false, func(paths []string) bool {
+	return e.clean(root, all, false, func(paths []string) bool {
 		// Clean 会在回调之后删除原候选切片；原地筛选只能缩短局部切片，因此要求清单未扩大。
 		for _, p := range paths {
 			if !allow[keyFor(p)] {
@@ -117,6 +138,90 @@ func (e *Engine) CleanSelected(selected []string) bool {
 				return false
 			}
 		}
+		if all {
+			sources, err := e.cleanupSources(paths)
+			if err != nil {
+				e.event(Event{Kind: "clean_done", Message: err.Error()})
+				return false
+			}
+			for _, source := range sources {
+				if !allow[keyFor(source)] {
+					e.event(Event{Kind: "clean_done", Message: "源包清理范围已变化，请重新确认清单"})
+					return false
+				}
+			}
+		}
 		return len(paths) > 0
-	})
+	}), nil
+}
+
+// CleanupPlan 分别列出文件与文件夹。手动全部清理仅删除这些结果对应的源包，不扩大到未分析包。
+type CleanupPlan struct {
+	Outputs []string `json:"outputs"`
+	Sources []string `json:"sources"`
+}
+
+func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
+	outputs, err := e.CleanupCandidatesIn(root, true)
+	if err != nil {
+		return CleanupPlan{}, err
+	}
+	sources, err := e.cleanupSources(outputs)
+	return CleanupPlan{Outputs: outputs, Sources: sources}, err
+}
+
+func (e *Engine) cleanupSources(outputs []string) ([]string, error) {
+	sources := []string{}
+	seen := map[string]bool{}
+	records := e.store.Records()
+	for _, output := range outputs {
+		entries, err := os.ReadDir(filepath.Dir(output))
+		if err != nil {
+			return nil, fmt.Errorf("无法核对源日志包：%s：%w", output, err)
+		}
+		for _, entry := range entries {
+			source := filepath.Join(filepath.Dir(output), entry.Name())
+			if entry.IsDir() || !IsArchive(source) || keyFor(analyzer.OutputDirectory(source, "")) != keyFor(output) || seen[keyFor(source)] {
+				continue
+			}
+			fi, statErr := os.Lstat(source)
+			resolved, resolveErr := filepath.EvalSymlinks(source)
+			if statErr != nil || resolveErr != nil || !fi.Mode().IsRegular() || keyFor(resolved) != keyFor(source) {
+				continue
+			}
+			// 只有处理记录能确认这个源包对应当前结果；同名的新包或其它格式包不能借旧目录被删除。
+			// 旧记录没有修改时间时无法识别同大小替换，因此保留源包，仍可清理解压结果。
+			record, known := records[keyFor(source)]
+			if !known || record.Modified == 0 || record.Size != fi.Size() || record.Modified != fi.ModTime().UnixNano() ||
+				record.OutputDir != "" && keyFor(record.OutputDir) != keyFor(output) {
+				continue
+			}
+			sources = append(sources, source)
+			seen[keyFor(source)] = true
+		}
+	}
+	return sources, nil
+}
+
+func (e *Engine) cleanupRoots(root string) ([]string, error) {
+	roots := e.store.Config().WatchDirs
+	if root == "" {
+		return roots, nil
+	}
+	for _, configured := range roots {
+		if keyFor(configured) == keyFor(root) {
+			return []string{configured}, nil
+		}
+	}
+	return nil, fmt.Errorf("文件夹不在监控清单中：%s", root)
+}
+
+// 保护监控根目录及包含它的父目录，避免重叠监控目录被当作解压结果删除。
+func (e *Engine) watchDirectory(path string) bool {
+	for _, root := range e.store.Config().WatchDirs {
+		if isWithin(path, root) {
+			return true
+		}
+	}
+	return false
 }

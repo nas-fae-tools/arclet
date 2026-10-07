@@ -92,6 +92,7 @@ public sealed partial class MainWindow
             _core.Disconnected += reason => DispatcherQueue.TryEnqueue(() =>
             {
                 _serviceInterrupted = true;
+                _settingsWindow?.CompleteCleanup("分析服务已停止，请恢复服务后重新核对清理结果。");
                 foreach (var task in Tasks.Where(t => t.State is TaskState.Running or TaskState.Waiting))
                 { task.StopTiming(); task.State = TaskState.Interrupted; task.Error = reason; task.Refresh(); }
                 UpdateDurationTimer();
@@ -138,6 +139,8 @@ public sealed partial class MainWindow
                     if (Tasks.FirstOrDefault(t => t.Id == id && t.State == TaskState.Succeeded) is { } completed)
                         OpenCompletedTask(completed);
             _startupCompletions.Clear();
+            InitializeUpdates();
+            if (!_serviceInterrupted) ResumeAfterUpdate();
         }
     }
     private void ApplyCoreEvent(string kind, JsonElement data)
@@ -160,7 +163,7 @@ public sealed partial class MainWindow
                 RefreshEmptyState(); break;
             case "clean_done":
                 Feedback(data.GetString() ?? "清理完成");
-                _settingsWindow?.ShowRuntimeFeedback(data.GetString() ?? "清理完成");
+                _settingsWindow?.CompleteCleanup(data.GetString() ?? "清理完成");
                 break;
         }
     }
@@ -338,6 +341,7 @@ public sealed partial class MainWindow
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
+        next["update_check"] = Settings.UpdateCheck;
         next["hotkey_enabled"] = Settings.ShortcutEnabled; next["hotkey_action"] = Settings.ShortcutAction == 1 ? "list" : "open";
         if (shortcut)
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
@@ -398,6 +402,7 @@ public sealed partial class MainWindow
             if (Settings.CompletionMode < 0) Settings.CompletionMode = 1;
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
+            Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";
             Settings.AppliedShortcut = ShortcutLabel(c);

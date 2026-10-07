@@ -21,6 +21,7 @@ internal sealed class CoreClient : IAsyncDisposable
     public event Action<string, JsonElement>? Event;
     public event Action<string>? Disconnected;
     public static string Executable => Path.Combine(AppContext.BaseDirectory, "ugreen-diag-core.exe");
+    internal int ProcessId => _process is { HasExited: false } process ? process.Id : throw new IOException("分析服务已停止，无法交接更新。");
 
     public async Task<JsonElement> StartAsync(string? dataDirectory)
     {

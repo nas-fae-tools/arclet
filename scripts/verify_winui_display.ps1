@@ -129,7 +129,7 @@ try {
         Set-LogExpanded $false
         Click-CaptionSettings "$percent%"
         [void](Open-Settings)
-        foreach ($section in @('常规','自动监控','快捷键','清理')) { Select-Section $section; Assert-SettingsFit $section }
+        foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
         Save-Preview "settings-$percent"
         Close-Settings
         Stop-Preview
@@ -149,12 +149,12 @@ try {
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
     Assert-Preview ([PreviewWindowNative]::GetDpiForWindow($settingsHandle) -eq 144 -and $settingsRect.Right-$settingsRect.Left -eq 870 -and $settingsRect.Bottom-$settingsRect.Top -eq 660) '已有设置窗口重开只换算一次逻辑尺寸'
-    foreach ($section in @('常规','自动监控','快捷键','清理')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-live-150'
     $settingsPattern = $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     $settingsPattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Start-Sleep -Milliseconds 350
-    foreach ($section in @('常规','自动监控','快捷键','清理')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Select-Section '常规'
     $viewport = (Find-Id 'SettingsScroll').Current.BoundingRectangle
     Assert-Preview ((Find-Name '开机启动').Current.BoundingRectangle.Left - $viewport.Left -lt 24) '设置扩大后内容仍从视口左边起始，消除居中偏移'
@@ -181,10 +181,13 @@ try {
     Save-Preview 'main-high-contrast'
     Click-CaptionSettings '高对比度'
     [void](Open-Settings)
-    foreach ($section in @('常规','自动监控','快捷键','清理')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-high-contrast'
     Close-Settings
     $completed = $true
+} catch {
+    try { Save-Preview 'display-failure' } catch { Write-Output '无法截取显示验收失败的界面' }
+    throw
 } finally {
     Stop-Preview
     [DisplayAcceptance]::Contrast($originalContrast,$originalScheme)

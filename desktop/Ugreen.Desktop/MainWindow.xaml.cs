@@ -66,7 +66,7 @@ public sealed partial class MainWindow : Window
                 foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _durationTimer.Stop(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
+        Closed += (_, _) => { _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
     }
 
@@ -768,7 +768,7 @@ public sealed partial class MainWindow : Window
     /// <summary>按钮选中的目录是日志包容器，先完整展开再入队；拖入的已解压目录仍走原直接分析流程。</summary>
     private async Task PickAnalysisInputsAsync()
     {
-        if (_selectingInputs) return;
+        if (_selectingInputs || !FileOperationsReady) return;
         _selectingInputs = true;
         AnalyzeButton.IsEnabled = EmptyAnalyzeButton.IsEnabled = false;
         try
@@ -836,6 +836,7 @@ public sealed partial class MainWindow : Window
     private void ResetDrop() => DropHint.Visibility = Visibility.Collapsed;
     private async void Workbench_Drop(object sender, DragEventArgs e)
     {
+        if (!FileOperationsReady) { Feedback("正在准备更新，请取消更新后再添加任务。"); return; }
         var deferral = e.GetDeferral();
         try
         {

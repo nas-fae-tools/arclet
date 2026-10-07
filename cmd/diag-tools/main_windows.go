@@ -18,11 +18,15 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/desktop"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/updater"
 	"golang.org/x/sys/windows"
 )
 
 func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
+	if len(args) == 1 && args[0] == "--apply-update" {
+		return updater.Apply(os.Stdin, os.Stdout, os.Stderr)
+	}
 	// 管道模式是 WinUI 的私有入口，不改变原 CLI 参数及退出码。
 	if len(args) > 0 && args[0] == "--core-service" {
 		dir := desktop.DataDirectory()

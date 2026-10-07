@@ -523,7 +523,10 @@ func (e *Engine) checkCandidates() {
 	e.mu.Lock()
 	paused := e.paused
 	e.mu.Unlock()
-	if paused || len(e.candidates) == 0 {
+	e.mu.Lock()
+	preparing := e.updatePreparing
+	e.mu.Unlock()
+	if paused || preparing || len(e.candidates) == 0 {
 		return
 	}
 	records := e.store.Records()
