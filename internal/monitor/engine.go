@@ -768,8 +768,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 			// 等待分析结束期间目录可能被替换为链接或变为较新输出，删除前重新核对。
 			fi, statErr := os.Lstat(p)
-			resolved, resolveErr := filepath.EvalSymlinks(p)
-			if statErr != nil || resolveErr != nil || !fi.IsDir() || keyFor(resolved) != keyFor(p) ||
+			if statErr != nil || !fi.IsDir() || checkPathWithoutLinks(p) != nil ||
 				!all && !fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) {
 				continue
 			}

@@ -62,8 +62,7 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 		if statErr != nil {
 			return statErr
 		}
-		resolved, resolveErr := filepath.EvalSymlinks(p)
-		if resolveErr != nil || keyFor(resolved) != keyFor(p) || fi.Mode()&os.ModeSymlink != 0 {
+		if checkPathWithoutLinks(p) != nil {
 			return fmt.Errorf("路径涉及链接，已保留：%s", p)
 		}
 		if p == input && fi.IsDir() {
@@ -185,8 +184,7 @@ func (e *Engine) cleanupSources(outputs []string) ([]string, error) {
 				continue
 			}
 			fi, statErr := os.Lstat(source)
-			resolved, resolveErr := filepath.EvalSymlinks(source)
-			if statErr != nil || resolveErr != nil || !fi.Mode().IsRegular() || keyFor(resolved) != keyFor(source) {
+			if statErr != nil || !fi.Mode().IsRegular() || checkPathWithoutLinks(source) != nil {
 				continue
 			}
 			// 只有处理记录能确认这个源包对应当前结果；同名的新包或其它格式包不能借旧目录被删除。

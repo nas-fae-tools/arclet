@@ -15,13 +15,36 @@ type ReportInfo struct {
 	Identity  string `json:"identity"`
 }
 
-func ReadReportInfo(path string) (ReportInfo, error) {
-	resolved, err := filepath.EvalSymlinks(path)
+// checkPathWithoutLinks 逐级核对 Windows 重解析点，保护符号链接和目录联接，
+// 不把普通 8.3 短路径展开误认为链接。读取失败时拒绝删除及报告归属确认。
+func checkPathWithoutLinks(path string) error {
+	path, err := filepath.Abs(path)
 	if err != nil {
-		return ReportInfo{}, err
+		return err
 	}
-	if keyFor(resolved) != keyFor(path) {
-		return ReportInfo{}, fmt.Errorf("报告路径涉及链接，请重新分析")
+	for {
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return err
+		}
+		attributes, err := windows.GetFileAttributes(name)
+		if err != nil {
+			return err
+		}
+		if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("路径涉及链接，请重新核对文件")
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return nil
+		}
+		path = parent
+	}
+}
+
+func ReadReportInfo(path string) (ReportInfo, error) {
+	if err := checkPathWithoutLinks(path); err != nil {
+		return ReportInfo{}, err
 	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
