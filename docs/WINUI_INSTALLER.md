@@ -12,7 +12,7 @@
 python build_release.py --installer --no-deploy
 ```
 
-当前产物为 `release/UGREEN-NasDiag-1.0.0-Setup.exe`，约 82.5 MiB。它使用中文原生安装向导，当前用户安装，不要求管理员权限；开始菜单快捷方式默认创建，桌面快捷方式默认不选。安装最低系统版本为 Windows 10 22H2（19045），支持 Windows 11 x64。
+当前安装包为 `release/UGREEN-NasDiag-1.0.3-Setup.exe`。它使用中文原生安装向导，当前用户安装，不要求管理员权限；开始菜单快捷方式默认创建，桌面快捷方式默认不选。安装最低系统版本为 Windows 10 22H2（19045），支持 Windows 11 x64。
 
 默认目录：`%LOCALAPPDATA%\Programs\NasDiag`。前端仍名为 `UGREEN-NasDiag.exe`，核心为 `ugreen-diag-core.exe`，其余运行时和界面资源必须保留在同一目录。安装资源排除调试符号、日志、配置、处理记录和外部规则。
 
