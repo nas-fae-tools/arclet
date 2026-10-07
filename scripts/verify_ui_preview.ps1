@@ -1,0 +1,876 @@
+﻿param(
+    [string]$PreviewExe = "$PSScriptRoot/../dev-data/winui-preview/app/UGREEN-NasDiag.exe",
+    [string]$OutputDirectory = "$PSScriptRoot/../dev-data/winui-preview/screenshots"
+)
+
+# 在交互式 Windows 桌面上验证真实 WinUI 控件；截图只截取预览窗口。
+# 预览不接入核心，因此不会分析文件、清理目录或更改正式配置和系统快捷键。
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class PreviewWindowNative {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] public struct Input { public uint Type; public MouseInput Mouse; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, ref Input input, int size);
+    // 使用虚拟桌面坐标发送真实移动输入，避免只定位光标时 WinUI 不产生完整的进入/离开事件。
+    public static bool MovePointer(int x, int y) {
+        var input = new Input { Mouse = new MouseInput {
+            X = (int)Math.Round((x - GetSystemMetrics(76)) * 65535.0 / (GetSystemMetrics(78) - 1)),
+            Y = (int)Math.Round((y - GetSystemMetrics(77)) * 65535.0 / (GetSystemMetrics(79) - 1)), Flags = 0xC001
+        }};
+        return SendInput(1, ref input, Marshal.SizeOf(typeof(Input))) == 1;
+    }
+}
+'@
+[void][PreviewWindowNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$PreviewExe = [IO.Path]::GetFullPath($PreviewExe)
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+[void][IO.Directory]::CreateDirectory($OutputDirectory)
+$script:Checks = New-Object 'System.Collections.Generic.List[string]'
+$script:PreviewProcess = $null
+$script:Root = $null
+$script:PreviewHandle = [IntPtr]::Zero
+$script:MainHandle = [IntPtr]::Zero
+$script:Screenshots = New-Object 'System.Collections.Generic.List[string]'
+
+function Assert-Preview([bool]$Condition, [string]$Message) {
+    if (!$Condition) { throw $Message }
+    $script:Checks.Add($Message)
+}
+
+function Stop-Preview {
+    if ($script:PreviewProcess -and !$script:PreviewProcess.HasExited) {
+        Switch-Root $script:MainHandle
+        $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        if (!$script:PreviewProcess.WaitForExit(5000)) { $script:PreviewProcess.Kill() }
+    }
+}
+
+function Start-Preview([string]$Arguments) {
+    Stop-Preview
+    # 无控制台辅助进程；预览窗口需要显示，才能验收真实布局和截取画面。
+    $script:PreviewProcess = Start-Process -FilePath $PreviewExe -ArgumentList $Arguments -PassThru
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 150
+        $script:PreviewProcess.Refresh()
+        if ($script:PreviewProcess.HasExited) { throw "WinUI 预览启动失败：$Arguments" }
+        $script:PreviewHandle = Find-Window 'NAS诊断助手'
+    } while ($script:PreviewHandle -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline)
+    if ($script:PreviewHandle -eq [IntPtr]::Zero) { throw '没有找到 WinUI 预览窗口' }
+    $script:MainHandle = $script:PreviewHandle
+    Switch-Root $script:MainHandle
+    [void][PreviewWindowNative]::SetForegroundWindow($script:PreviewHandle)
+    Start-Sleep -Milliseconds 500
+    $startRect = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$startRect)
+    [void][PreviewWindowNative]::MovePointer($startRect.Left+300,$startRect.Top+24)
+    Start-Sleep -Milliseconds 150
+}
+
+function Find-Id([string]$Id) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),$Id
+    return $script:Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Find-Name([string]$Name) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$Name
+    return $script:Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Get-LogScroll {
+    # 原生 RichEditBox 将内部滚动区放在 Raw 视图，避免重复暴露文本内容。
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $child = $walker.GetFirstChild((Find-Id 'RunLog'))
+    while ($child) {
+        if ($child.Current.AutomationId -eq 'RunLogScroll') {
+            return $child.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        }
+        $child = $walker.GetNextSibling($child)
+    }
+    throw '未找到运行日志的原生滚动区域'
+}
+
+function Invoke-Element($Element) {
+    if (!$Element) { throw '未找到需要操作的控件' }
+    # UIA Invoke 本身不激活窗口；先恢复操作窗口的焦点，才能检查弹窗默认焦点。
+    [void][PreviewWindowNative]::SetForegroundWindow($script:PreviewHandle)
+    if ($Element.Current.IsKeyboardFocusable) { $Element.SetFocus() }
+    $pattern = $Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+    Start-Sleep -Milliseconds 350
+}
+
+function Select-Section([string]$Name) {
+    $element = Find-Name $Name
+    if (!$element) { throw "未找到设置分类：$Name" }
+    $pattern = $element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    Start-Sleep -Milliseconds 350
+}
+
+function Save-Preview([string]$Name) {
+    [void][PreviewWindowNative]::SetForegroundWindow($script:PreviewHandle)
+    # 临时抬高预览窗口，防止前台权限被其他应用占用时截到别的应用。
+    [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr](-1),0,0,0,0,0x13)
+    Start-Sleep -Milliseconds 250
+    $rect = New-Object PreviewWindowNative+Rect
+    if ([PreviewWindowNative]::DwmGetWindowAttribute($script:PreviewHandle,9,[ref]$rect,16) -ne 0) {
+        [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$rect)
+    }
+    $bitmap = New-Object System.Drawing.Bitmap ($rect.Right-$rect.Left),($rect.Bottom-$rect.Top)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size)
+        $path = Join-Path $OutputDirectory "$Name.png"
+        $bitmap.Save($path,[System.Drawing.Imaging.ImageFormat]::Png)
+        $script:Screenshots.Add($path)
+    } finally {
+        $graphics.Dispose(); $bitmap.Dispose()
+        [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr](-2),0,0,0,0,0x13)
+    }
+}
+
+function Find-Window([string]$Prefix) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty),$script:PreviewProcess.Id
+    $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
+    foreach ($window in $windows) {
+        if ($window.Current.Name.StartsWith($Prefix)) { return [IntPtr]$window.Current.NativeWindowHandle }
+        # 已建立 UIA 根节点后创建的 owned window 可能挂在主窗口下。
+        $owned = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+        foreach ($child in $owned) {
+            if ($child.Current.NativeWindowHandle -ne 0 -and $child.Current.Name.StartsWith($Prefix)) {
+                return [IntPtr]$child.Current.NativeWindowHandle
+            }
+        }
+    }
+    return [IntPtr]::Zero
+}
+function Switch-Root([IntPtr]$Handle) {
+    $script:PreviewHandle = $Handle
+    $script:Root = [System.Windows.Automation.AutomationElement]::FromHandle($Handle)
+}
+function Open-Settings {
+    Switch-Root $script:MainHandle
+    Invoke-Element (Find-Id 'OpenSettings')
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        $handle = Find-Window '设置'
+        if ($handle -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
+    } while ($handle -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline)
+    Assert-Preview ($handle -ne [IntPtr]::Zero -and $handle -ne $script:MainHandle) '设置使用独立窗口'
+    Switch-Root $handle
+    $deadline = (Get-Date).AddSeconds(3)
+    do {
+        Start-Sleep -Milliseconds 100
+        $sections = Find-Id 'SettingsSections'
+    } while (!$sections -and (Get-Date) -lt $deadline)
+    Start-Sleep -Milliseconds 250
+    return $handle
+}
+function Close-Settings {
+    $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    Start-Sleep -Milliseconds 250
+    Switch-Root $script:MainHandle
+}
+function Toggle-Element($Element) {
+    if (!$Element) { throw '未找到需要切换的控件' }
+    $isSelectionMode = $Element.Current.AutomationId -eq 'SelectionMode'
+    $wasSelected = $isSelectionMode -and $Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+    $Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    if ($isSelectionMode) {
+        # 等待实际控件与批量栏同时完成切换，固定延时可能采到原生弹窗关闭期间的旧树。
+        $deadline = (Get-Date).AddSeconds(3)
+        do {
+            $mode = Find-Id 'SelectionMode'
+            if ($mode) {
+                $selected = $mode.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+                if ($selected -ne $wasSelected -and [bool](Find-Id 'SelectAllTasks') -eq $selected) { break }
+            }
+            Start-Sleep -Milliseconds 50
+        } while ((Get-Date) -lt $deadline)
+    }
+    Start-Sleep -Milliseconds 250
+}
+function Assert-SettingsFit([string]$Section) {
+    $scroll = Find-Id 'SettingsScroll'
+    $viewport = $scroll.Current.BoundingRectangle
+    $clipped = @($scroll.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {
+        if ($_.Current.ControlType -notin @([System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::ComboBox,[System.Windows.Automation.ControlType]::CheckBox)) { return $false }
+        $bounds = $_.Current.BoundingRectangle
+        return $_.Current.IsOffscreen -or $bounds.Left -lt $viewport.Left-1 -or $bounds.Right -gt $viewport.Right+1 -or $bounds.Top -lt $viewport.Top-1 -or $bounds.Bottom -gt $viewport.Bottom+1
+    })
+    Assert-Preview ($clipped.Count -eq 0) "$Section 设置项完整显示，无裁切：$($clipped.Current.Name -join ',')"
+}
+function Set-LogExpanded([bool]$Expanded) {
+    $pattern = (Find-Id 'RunLogPanel').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($Expanded) { $pattern.Expand() } else { $pattern.Collapse() }
+    Start-Sleep -Milliseconds 350
+}
+function Set-MonitorMenu([bool]$Expanded) {
+    $pattern = (Find-Id 'MonitorStatus').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($Expanded) { $pattern.Expand() } else { $pattern.Collapse() }
+    Start-Sleep -Milliseconds 250
+}
+function Set-CompletionMenu {
+    Set-MonitorMenu $true
+    (Find-Id 'CompletionOptions').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 250
+}
+function Assert-Completion([string]$Id) {
+    $selected = @(@('CompletionNone','CompletionReport','CompletionFolder','CompletionBoth') | Where-Object {
+        (Find-Id $_).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+    })
+    Assert-Preview ($selected.Count -eq 1 -and $selected[0] -eq $Id) "完成后菜单互斥选择：$Id"
+}
+function Set-CompletionSetting([string]$Name) {
+    $pattern = (Find-Id 'CompletionMode').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $pattern.Expand()
+    Select-Section $Name
+    $pattern.Collapse()
+    Start-Sleep -Milliseconds 250
+}
+function Toggle-Monitor {
+    Set-MonitorMenu $true
+    Invoke-Element (Find-Id 'ToggleMonitor')
+}
+function Send-PreviewKey([byte]$Key) {
+    [PreviewWindowNative]::keybd_event($Key,0,0,[UIntPtr]::Zero)
+    [PreviewWindowNative]::keybd_event($Key,0,2,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+}
+function Show-TaskMenu($Task) {
+    [void][PreviewWindowNative]::SetForegroundWindow($script:MainHandle)
+    $Task.SetFocus()
+    [PreviewWindowNative]::keybd_event(0x10,0,0,[UIntPtr]::Zero)
+    Send-PreviewKey 0x79
+    [PreviewWindowNative]::keybd_event(0x10,0,2,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+}
+function Find-Task([string]$Name) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$Name
+    $items = (Find-Id 'TaskList').FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($item in $items) {
+        if ($item.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem -and
+            ($item.Current.Name.StartsWith($Name) -or $item.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition))) { return $item }
+    }
+    throw "未找到任务：$Name"
+}
+function Task-Count {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ListItem)
+    return (Find-Id 'TaskList').FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition).Count
+}
+function Find-TaskPart($Task, [string]$Id) {
+    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),$Id
+    return $Task.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+}
+function Assert-TaskIcon($Task, [string]$Status) {
+    # 连续创建窗口时原生列表可能继承焦点滚动；先让目标行完整进入视口再检查图形。
+    $Task.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 150
+    $icon = Find-TaskPart $Task 'TaskInputIcon'
+    $name = Find-TaskPart $Task 'TaskName'
+    Assert-Preview ($icon -and !$icon.Current.IsOffscreen -and $icon.Current.Name -eq $Status) "文件图标可访问的状态准确：$($Task.Current.Name) / $Status"
+    $bounds = $icon.Current.BoundingRectangle
+    $indicator = Find-TaskPart $Task 'TaskStateIndicator'
+    if ($Status -notin @('已完成','未命中规则','等待分析')) {
+        $statusText = Find-TaskPart $Task 'TaskStatus'
+        Assert-Preview ($indicator -and !$indicator.Current.IsOffscreen -and $indicator.Current.BoundingRectangle.Width -eq 12 -and $indicator.Current.BoundingRectangle.Height -eq 12 -and $indicator.Current.BoundingRectangle.Left -ge $name.Current.BoundingRectangle.Left -and $indicator.Current.BoundingRectangle.Right -lt $statusText.Current.BoundingRectangle.Left -and $indicator.Current.BoundingRectangle.Top -ge $name.Current.BoundingRectangle.Bottom) "状态图形在辅助行文字前，文件图标无覆盖：$Status"
+    } else {
+        Assert-Preview (!$indicator -or $indicator.Current.IsOffscreen) "普通完成或等待项不显示多余状态图形：$Status"
+    }
+    # 文件图标固定 24×24，状态图形在第二行文字前，二者没有重叠。
+    Assert-Preview ($bounds.Width -eq 24 -and $bounds.Height -eq 24 -and $bounds.Right -lt $name.Current.BoundingRectangle.Left) "文件图标完整显示，不遮挡文件名：$($Task.Current.Name)"
+}
+
+function Verify-FailureOverlay([string]$ErrorText, [string]$Screenshot) {
+    $failed = Find-Task 'NAS_003.tgz'
+    $icon = Find-TaskPart $failed 'TaskInputIcon'
+    $action = Find-Name '删除 NAS_003.tgz'
+    (Find-Id 'SelectionMode').SetFocus()
+    $settings = (Find-Id 'OpenSettings').Current.BoundingRectangle
+    [void][PreviewWindowNative]::MovePointer([int]($settings.Left+18),[int]($settings.Top+16))
+    Start-Sleep -Milliseconds 250
+    $reason = Find-TaskPart $failed 'FailureReason'
+    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) '失败原因默认收起，不遮挡文件名'
+    Assert-Preview ([Math]::Abs($failed.Current.BoundingRectangle.Height - (Find-Task 'NAS_001.tgz').Current.BoundingRectangle.Height) -le 1) '失败任务与普通任务等高，不另占错误行'
+    $origin = $failed.Current.BoundingRectangle
+    $bounds = $icon.Current.BoundingRectangle
+    [void][PreviewWindowNative]::MovePointer([int]($bounds.Left+12),[int]($bounds.Top+12))
+    Start-Sleep -Milliseconds 250
+    $reason = Find-TaskPart $failed 'FailureReason'
+    Assert-Preview ($reason -and !$reason.Current.IsOffscreen -and $reason.Current.Name -eq $ErrorText -and $reason.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $ErrorText) '悬停失败任务显示遮罩，保留完整原因及无障碍文本'
+    Assert-Preview ($reason.Current.BoundingRectangle.Height -le 17 -and $reason.Current.BoundingRectangle.Right -lt $action.Current.BoundingRectangle.Left -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled) '原因保持单行，删除按钮始终可见可用'
+    Assert-Preview ($failed.Current.BoundingRectangle.Top -eq $origin.Top -and $failed.Current.BoundingRectangle.Height -eq $origin.Height) '显示遮罩不改变行高和列表位置'
+    Save-Preview $Screenshot
+    [void][PreviewWindowNative]::MovePointer([int]($settings.Left+18),[int]($settings.Top+16))
+    Start-Sleep -Milliseconds 200
+    $reason = Find-TaskPart $failed 'FailureReason'
+    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) '移出失败任务后恢复文件名'
+    $failed.SetFocus()
+    Start-Sleep -Milliseconds 200
+    $reason = Find-TaskPart $failed 'FailureReason'
+    Assert-Preview ($reason -and !$reason.Current.IsOffscreen) '键盘聚焦失败任务也显示原因遮罩'
+    Send-PreviewKey 0x1B
+    Start-Sleep -Milliseconds 200
+    $reason = Find-TaskPart $failed 'FailureReason'
+    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) 'Escape 收起原因遮罩，恢复文件名'
+    (Find-Id 'SelectionMode').SetFocus()
+    Start-Sleep -Milliseconds 150
+}
+
+function Verify-Tooltip($Element, [string]$ExpectedText, [string]$Screenshot) {
+    # 从控件外连续移动进入，验证文件名及失败原因的原生完整内容提示。
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-1),0,0,0,0,0x13)
+    [void][PreviewWindowNative]::SetForegroundWindow($script:MainHandle)
+    $bounds = $Element.Current.BoundingRectangle
+    $hoverX = [int]($bounds.Left + [Math]::Min(180,$bounds.Width - 10))
+    $hoverY = [int]($bounds.Top + $bounds.Height / 2)
+    if (![PreviewWindowNative]::MovePointer($hoverX,$hoverY - 55)) { throw '鼠标移动输入失败，无法验证悬停提示。' }
+    Start-Sleep -Milliseconds 200
+    for ($offset = -35; $offset -lt 0; $offset += 5) {
+        if (![PreviewWindowNative]::MovePointer($hoverX,$hoverY + $offset)) { throw '鼠标移动输入失败，无法验证悬停提示。' }
+        Start-Sleep -Milliseconds 80
+    }
+    if (![PreviewWindowNative]::MovePointer($hoverX,$hoverY)) { throw '鼠标移动输入失败，无法验证悬停提示。' }
+    $tooltipType = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ToolTip)
+    $tooltipName = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$ExpectedText
+    $tooltipCondition = New-Object System.Windows.Automation.AndCondition $tooltipType,$tooltipName
+    $deadline = (Get-Date).AddSeconds(4)
+    do {
+        Start-Sleep -Milliseconds 150
+        $tip = $script:Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$tooltipCondition)
+    } while (!$tip -and (Get-Date) -lt $deadline)
+    Assert-Preview ($tip -and !$tip.Current.IsOffscreen -and $tip.Current.Name -eq $ExpectedText) "原生悬停提示显示完整内容：$Screenshot"
+    Save-Preview $Screenshot
+    # 关闭旧提示，避免自动化菜单操作让它覆盖后续确认弹窗。
+    $mainRect = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$mainRect)
+    [void][PreviewWindowNative]::MovePointer([int](($mainRect.Left + $mainRect.Right) / 2),$mainRect.Top + 24)
+    Send-PreviewKey 0x1B
+    Start-Sleep -Milliseconds 350
+}
+
+try {
+    Start-Preview '--preview-theme light'
+    Assert-Preview ([bool](Find-Id 'TaskList')) '真实 WinUI 任务列表已加载'
+    Assert-Preview ([bool](Find-Name '界面预览 · 示例数据')) '示例数据明确标注'
+    $rect = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$rect)
+    Assert-Preview (($rect.Right-$rect.Left) -eq 600 -and ($rect.Bottom-$rect.Top) -eq 400) '主窗口默认外框为 600×400（100% DPI）'
+    Assert-Preview ((Task-Count) -eq 5) '显示本次 5 个示例任务'
+    Assert-Preview ((Find-Id 'MonitorStatus').Current.Name -eq '自动监控：监控中 · 2 个文件夹') '主窗口状态菜单显示监控已启用'
+    Assert-Preview (!(Find-Id 'SelectAllTasks') -and !(Find-Id 'CleanupSelection')) '普通浏览不显示复选框和批量删除工具栏'
+    $completed = Find-Task 'NAS_001.tgz'
+    $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),'NAS_001.tgz'
+    $name = $completed.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
+    $time = Find-Name '14:20'
+    Assert-Preview ($time.Current.BoundingRectangle.Top -ge $name.Current.BoundingRectangle.Bottom) '任务时间显示在名称下方'
+    $statusCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),'TaskStatus'
+    $status = $completed.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$statusCondition)
+    Assert-Preview (!$status -or $status.Current.IsOffscreen) '普通完成项省略重复的已完成文字'
+    Assert-Preview ([Math]::Abs($time.Current.BoundingRectangle.Left - $name.Current.BoundingRectangle.Left) -le 1) '普通完成项的时间与文件名左对齐，不残留状态段间距'
+    $runningTask = Find-Task 'NAS_002.tgz'
+    $runningName = Find-TaskPart $runningTask 'TaskName'
+    $runningStatus = Find-TaskPart $runningTask 'TaskStatus'
+    $runningTime = Find-TaskPart $runningTask 'TaskTime'
+    Assert-Preview ($runningStatus.Current.Name -eq '正在解压' -and $runningStatus.Current.BoundingRectangle.Top -ge $runningName.Current.BoundingRectangle.Bottom -and [Math]::Abs($runningStatus.Current.BoundingRectangle.Left - $runningName.Current.BoundingRectangle.Left - 20) -le 1 -and $runningTime.Current.BoundingRectangle.Left -gt $runningStatus.Current.BoundingRectangle.Right -and [Math]::Abs($runningTime.Current.BoundingRectangle.Top - $runningStatus.Current.BoundingRectangle.Top) -le 1) '真实阶段与时间位于同一辅助信息行，文件名独占主行'
+    $duration = Find-TaskPart $completed 'TaskDuration'
+    Assert-Preview ($duration.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq '耗时 22.7 秒' -and $duration.Current.Name.Contains('处理次数：1')) '完成耗时文案及精确提示可访问'
+    $runningDuration = Find-TaskPart $runningTask 'TaskDuration'
+    Assert-Preview ($runningDuration.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1).StartsWith('已用 ') -and $runningDuration.Current.BoundingRectangle.Left -gt $runningTime.Current.BoundingRectangle.Right) '处理中已用时间与时间同排且不重叠'
+    $waitingDuration = Find-TaskPart (Find-Task 'NAS_004.tar.gz') 'TaskDuration'
+    Assert-Preview (!$waitingDuration -or $waitingDuration.Current.IsOffscreen) '等待分析隐藏耗时，不计入排队时间'
+    $longStatusWidth = (Find-TaskPart (Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz') 'TaskStatus').Current.BoundingRectangle.Width
+    foreach ($iconCase in @(
+        @{Name='NAS_002.tgz'; Status='正在解压'}, @{Name='NAS_004.tar.gz'; Status='等待分析'},
+        @{Name='NAS_001.tgz'; Status='已完成'}, @{Name='NAS_003.tgz'; Status='分析失败'},
+        @{Name='diag_EC661JJ36230BF38_2609141322.tgz'; Status='未命中规则'}
+    )) { Assert-TaskIcon (Find-Task $iconCase.Name) $iconCase.Status }
+    Assert-Preview ([Math]::Abs((Find-Id 'RunLogPanel').Current.BoundingRectangle.Top - (Find-Id 'TaskList').Current.BoundingRectangle.Bottom - 8) -le 1 -and !(Find-Id 'SelectAllTasks')) '普通模式完全收起批量栏及占用间距'
+    Assert-Preview ((Find-Id 'RunLogPanel').Current.BoundingRectangle.Height -eq 32) '收起日志仅占 32 像素高度，保留紧凑原生入口'
+    $lastTask = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'
+    Assert-Preview (!$lastTask.Current.IsOffscreen -and $lastTask.Current.BoundingRectangle.Height -eq 44 -and $lastTask.Current.BoundingRectangle.Bottom -le (Find-Id 'TaskList').Current.BoundingRectangle.Bottom) '600×400 默认窗口完整显示五个示例任务'
+    Save-Preview 'main-light'
+    $failedTask = Find-Task 'NAS_003.tgz'
+    $commands = Find-Id 'MainCommandBar'
+    # 焦点切换后 UIA 树会异步更新，等待原生分析按钮重新可访问。
+    $deadline = (Get-Date).AddSeconds(2)
+    do {
+        $analyze = Find-Id 'AnalyzeArchives'
+        if (!$analyze -or $analyze.Current.Name -ne '分析…') { Start-Sleep -Milliseconds 100 }
+    } while ((!$analyze -or $analyze.Current.Name -ne '分析…') -and (Get-Date) -lt $deadline)
+    Assert-Preview ($commands -and $analyze.Current.Name -eq '分析…') '原生命令栏提供简洁的分析入口'
+    $monitor = Find-Id 'MonitorStatus'
+    $settings = Find-Id 'OpenSettings'
+    $selectMode = Find-Id 'SelectionMode'
+    Assert-Preview ($analyze.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $selectMode.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) 'Fluent 按钮组提供单一分析按钮与切换按钮'
+    Assert-Preview ($analyze.Current.BoundingRectangle.Height -eq 32 -and $selectMode.Current.BoundingRectangle.Height -eq 32 -and [Math]::Abs($analyze.Current.BoundingRectangle.Top - $selectMode.Current.BoundingRectangle.Top) -le 1 -and [Math]::Abs($selectMode.Current.BoundingRectangle.Left - $analyze.Current.BoundingRectangle.Right - 8) -le 1) '分析与选择等高对齐，按钮间距为 8'
+    Assert-Preview ([Math]::Abs($monitor.Current.BoundingRectangle.Top - $analyze.Current.BoundingRectangle.Top) -le 8 -and $monitor.Current.BoundingRectangle.Right -lt $analyze.Current.BoundingRectangle.Left -and $analyze.Current.BoundingRectangle.Right -le $selectMode.Current.BoundingRectangle.Left) '监控、分析和选择共用一行且不重叠'
+    $selectMode.SetFocus()
+    Send-PreviewKey 0x20
+    Assert-Preview ([bool](Find-Id 'SelectAllTasks') -and $selectMode.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '原生选择按钮支持空格开启多选'
+    Send-PreviewKey 0x20
+    Assert-Preview (!(Find-Id 'SelectAllTasks') -and $selectMode.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) '原生选择按钮支持空格返回普通浏览'
+    Assert-Preview (!$settings.Current.IsOffscreen -and $settings.Current.BoundingRectangle.Bottom -lt $analyze.Current.BoundingRectangle.Top -and $settings.Current.BoundingRectangle.Right -lt $rect.Right) '设置齿轮位于标题栏交互区'
+    $minimize = Find-Id 'Minimize'
+    Assert-Preview ($minimize -and [Math]::Abs($settings.Current.BoundingRectangle.Right - $minimize.Current.BoundingRectangle.Left) -le 1 -and [Math]::Abs($settings.Current.BoundingRectangle.Top + $settings.Current.BoundingRectangle.Height/2 - $minimize.Current.BoundingRectangle.Top - $minimize.Current.BoundingRectangle.Height/2) -le 1) '设置紧邻最小化且与系统按钮垂直对齐'
+    # 实际鼠标拖动标题栏空白区；恢复窗口位置，避免后续截图与布局检查受影响。
+    $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
+    $caption = (Find-Name 'NAS诊断助手').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$textCondition).Current.BoundingRectangle
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-1),0,0,0,0,0x13)
+    [void][PreviewWindowNative]::MovePointer([int]($caption.Right + 32),[int]($caption.Top + $caption.Height/2))
+    Start-Sleep -Milliseconds 100
+    [PreviewWindowNative]::mouse_event(0x02,0,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 100
+    [void][PreviewWindowNative]::MovePointer([int]($caption.Right + 64),[int]($caption.Top + $caption.Height/2 + 24))
+    Start-Sleep -Milliseconds 100
+    [PreviewWindowNative]::mouse_event(0x04,0,0,0,[UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+    $dragged = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$dragged)
+    if ($dragged.Left -le $rect.Left -or $dragged.Top -le $rect.Top -or $dragged.Right-$dragged.Left -ne $rect.Right-$rect.Left -or $dragged.Bottom-$dragged.Top -ne $rect.Bottom-$rect.Top) {
+        Write-Output "标题栏拖动检查：原位置 $($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)；新位置 $($dragged.Left),$($dragged.Top),$($dragged.Right),$($dragged.Bottom)"
+    }
+    Assert-Preview ($dragged.Left -gt $rect.Left -and $dragged.Top -gt $rect.Top -and $dragged.Right-$dragged.Left -eq $rect.Right-$rect.Left -and $dragged.Bottom-$dragged.Top -eq $rect.Bottom-$rect.Top) '标题栏空白区域支持原生拖动且保持窗口尺寸'
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,$rect.Left,$rect.Top,0,0,0x15)
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-2),0,0,0,0,0x13)
+    Start-Sleep -Milliseconds 250
+    Assert-Preview (!(Find-Id 'MoreButton')) '宽度足够时不显示多余的更多按钮'
+    Assert-Preview ($analyze.Current.BoundingRectangle.Top -ge (Find-Name 'NAS诊断助手').Current.BoundingRectangle.Bottom) '分析操作移至标题栏下方'
+    Assert-Preview (!(Find-Id 'AnalyzeDirectory')) '单一分析入口不再拆分文件与文件夹选项'
+    Save-Preview 'analysis-button'
+    Set-MonitorMenu $true
+    Assert-Preview ([bool](Find-Id 'ToggleMonitor') -and [bool](Find-Id 'ScanMonitor') -and [bool](Find-Id 'MonitorSettings')) '监控菜单提供暂停、扫描和文件夹管理'
+    Assert-Preview ((Find-Id 'ToggleMonitor').Current.BoundingRectangle.Top -ge (Find-Id 'MonitorStatus').Current.BoundingRectangle.Bottom -and (Find-Id 'MonitorSettings').Current.BoundingRectangle.Bottom -lt (Find-Id 'TaskList').Current.BoundingRectangle.Bottom) '监控菜单向下展开且完整显示在窗口内'
+    Save-Preview 'monitor-menu'
+    Set-CompletionMenu
+    Assert-Completion 'CompletionReport'
+    Save-Preview 'completion-options'
+    Set-MonitorMenu $false
+    foreach ($completion in @(
+        @{Id='CompletionNone'; Text='不自动打开'}, @{Id='CompletionReport'; Text='打开报告'},
+        @{Id='CompletionFolder'; Text='打开文件夹'}, @{Id='CompletionBoth'; Text='打开报告和文件夹'}
+    )) {
+        Set-CompletionMenu
+        Toggle-Element (Find-Id $completion.Id)
+        Set-MonitorMenu $false
+        $null = Open-Settings
+        $selectedMode = (Find-Id 'CompletionMode').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        Assert-Preview ($selectedMode.Count -eq 1 -and $selectedMode[0].Current.Name -eq $completion.Text) "菜单修改同步到常规设置：$($completion.Text)"
+        Close-Settings
+    }
+    foreach ($completion in @(
+        @{Id='CompletionBoth'; Text='打开报告和文件夹'}, @{Id='CompletionNone'; Text='不自动打开'},
+        @{Id='CompletionFolder'; Text='打开文件夹'}, @{Id='CompletionReport'; Text='打开报告'}
+    )) {
+        $null = Open-Settings
+        Set-CompletionSetting $completion.Text
+        Close-Settings
+        Set-CompletionMenu
+        Assert-Completion $completion.Id
+        Assert-Preview ((Find-Id 'CompletionOptions').Current.Name -eq "完成后：$($completion.Text)") '设置修改同步监控菜单摘要'
+        Set-MonitorMenu $false
+    }
+    Set-MonitorMenu $true
+    Invoke-Element (Find-Id 'ScanMonitor')
+    Assert-Preview ([bool](Find-Name '预览不会扫描或分析文件')) '立即扫描演示不读取实际文件'
+    Set-MonitorMenu $true
+    Invoke-Element (Find-Id 'MonitorSettings')
+    Switch-Root (Find-Window '设置')
+    Assert-Preview ([bool](Find-Id 'AddWatchFolder')) '监控菜单直接打开独立的文件夹设置'
+    Close-Settings
+    $taskList = Find-Id 'TaskList'
+    $listId = $taskList.GetRuntimeId() -join ','
+    $height = $taskList.Current.BoundingRectangle.Height
+    (Find-Task 'NAS_001.tgz').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 200
+    Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '选中任务不展开详情或改变列表高度'
+    Show-TaskMenu (Find-Task 'NAS_001.tgz')
+    Assert-Preview ([bool](Find-Name '打开文件夹') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
+    Save-Preview 'task-menu'
+    Send-PreviewKey 0x1B
+    $completed = Find-Task 'NAS_001.tgz'
+    $buttonCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Button)
+    $buttons = $completed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
+    Assert-Preview ($buttons.Count -eq 1 -and $buttons[0].Current.Name -eq '打开报告') '成功任务只保留打开报告主操作'
+    Assert-Preview ((Find-Id 'RunLogPanel').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) '统一日志默认收起'
+    $logOrigin = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$logOrigin)
+    Set-LogExpanded $true
+    Assert-Preview ([bool](Find-Name '统一运行日志')) '运行日志在底部向下展开'
+    Assert-Preview ((Find-Name '统一运行日志').Current.BoundingRectangle.Top -gt (Find-Id 'TaskList').Current.BoundingRectangle.Bottom) '统一日志位于列表下方'
+    Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '展开日志时保持任务列表高度'
+    Save-Preview 'main-log'
+    $logPattern = (Find-Name '统一运行日志').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+    $logPattern.DocumentRange.Select()
+    Assert-Preview ($logPattern.GetSelection().Count -eq 1 -and $logPattern.GetSelection()[0].GetText(-1).Contains('NAS_003.tgz')) '阅读式日志支持系统文本选择'
+    # 完成选择验收后清除选择，让后续自动跟随检查处于普通阅读状态。
+    $caret = $logPattern.DocumentRange.Clone()
+    $caret.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,$caret,[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
+    $caret.Select()
+    Assert-Preview (!(Find-Id 'CopyLogButton')) '日志面板不提供复制按钮'
+    (Find-Id 'RunLogPanel').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    $logStayedInPlace = $true
+    $collapseSamples = @()
+    $stableSamples = 0
+    foreach ($sample in 1..6) {
+        Start-Sleep -Milliseconds 50
+        $logRect = New-Object PreviewWindowNative+Rect
+        [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$logRect)
+        $listHeight = (Find-Id 'TaskList').Current.BoundingRectangle.Height
+        $afterRect = New-Object PreviewWindowNative+Rect
+        [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$afterRect)
+        $stable = $logRect.Bottom -eq $afterRect.Bottom -and $logRect.Right -eq $afterRect.Right
+        $collapseSamples += [ordered]@{sample=$sample;top=$logRect.Top;left=$logRect.Left;window_height=$logRect.Bottom-$logRect.Top;list_height=$listHeight;expected_list_height=$height;stable_window=$stable}
+        $logStayedInPlace = $logStayedInPlace -and $logRect.Top -eq $logOrigin.Top -and $logRect.Left -eq $logOrigin.Left -and $afterRect.Top -eq $logOrigin.Top -and $afterRect.Left -eq $logOrigin.Left
+        # 窗口和 UIA 分别读取；中途发生原生缩窗时不能把两帧组合成一次布局断言。
+        if ($stable) { $stableSamples++; $logStayedInPlace = $logStayedInPlace -and [Math]::Abs($listHeight - $height) -le 1 }
+    }
+    if (!$logStayedInPlace) { $collapseSamples | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $OutputDirectory 'collapse-failure.json') -Encoding UTF8 }
+    Assert-Preview ($logStayedInPlace -and $stableSamples -ge 3) '收起日志动画期间窗口顶边与任务列表保持原位，不提前压缩列表'
+    [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$rect)
+    Assert-Preview (($rect.Bottom-$rect.Top) -eq 400) '收起日志后恢复窗口高度'
+    foreach ($cycle in 1..3) {
+        Set-LogExpanded $true
+        Set-LogExpanded $false
+        [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$rect)
+        Assert-Preview ($rect.Top -eq $logOrigin.Top -and $rect.Left -eq $logOrigin.Left -and $rect.Bottom -eq $logOrigin.Bottom -and $rect.Right -eq $logOrigin.Right) "连续展开收起日志不产生窗口位置或尺寸漂移：$cycle"
+    }
+    $selectionId = (Find-Task 'NAS_001.tgz').GetRuntimeId() -join ','
+    $settingsHandle = Open-Settings
+    $settingsBounds = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsBounds)
+    Assert-Preview ($settingsBounds.Right-$settingsBounds.Left -eq 580 -and $settingsBounds.Bottom-$settingsBounds.Top -eq 440) '设置窗口紧凑为 580×440（100% DPI）'
+    Assert-Preview ([bool](Find-Name '开机启动')) '常规设置已显示'
+    Assert-SettingsFit '常规'
+    Save-Preview 'settings-general'
+    Invoke-Element (Find-Id 'OpenHelp')
+    Assert-Preview ([bool](Find-Name '使用说明') -and [bool](Find-Name '关闭')) '设置底部提供原生使用说明'
+    Save-Preview 'usage-help'
+    Invoke-Element (Find-Name '关闭')
+    Toggle-Element (Find-Id 'AutostartSwitch')
+    Select-Section '自动监控'
+    Assert-Preview ([bool](Find-Id 'AddWatchFolder')) '文件夹管理位于自动监控设置'
+    Assert-SettingsFit '自动监控'
+    Save-Preview 'settings-monitor'
+    Toggle-Element (Find-Name '启用自动监控')
+    Assert-Preview (!(Find-Id 'AddWatchFolder').Current.IsEnabled) '关闭自动监控后文件夹参数置灰'
+    Switch-Root $script:MainHandle
+    Assert-Preview ((Find-Id 'MonitorStatus').Current.Name -eq '自动监控：已暂停 · 2 个文件夹') '独立设置与主窗口监控状态同步'
+    Set-CompletionMenu
+    Assert-Preview ((Find-Id 'CompletionOptions').Current.IsEnabled -and (Find-Id 'CompletionReport').Current.IsEnabled) '暂停监控仍可设置手动分析的完成后行为'
+    Set-MonitorMenu $false
+    Toggle-Monitor
+    Switch-Root $settingsHandle
+    Assert-Preview ((Find-Name '启用自动监控').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On -and (Find-Id 'AddWatchFolder').Current.IsEnabled) '主窗口菜单同步启用设置和文件夹参数'
+    Switch-Root $script:MainHandle
+    Toggle-Monitor
+    Invoke-Element (Find-Id 'OpenSettings')
+    Assert-Preview ((Find-Window '设置') -eq $settingsHandle) '重复打开设置复用已有窗口'
+    Switch-Root $settingsHandle
+    Select-Section '自动监控'
+    Toggle-Element (Find-Name '启用自动监控')
+    Select-Section '快捷键'
+    Assert-Preview (!(Find-Id 'ShortcutKey').Current.IsEnabled) '关闭快捷键时参数置灰'
+    Assert-SettingsFit '快捷键'
+    Save-Preview 'settings-shortcut'
+    Select-Section '清理'
+    Assert-Preview (!(Find-Id 'RetentionDays').Current.IsEnabled) '关闭自动清理时保留天数置灰'
+    Assert-SettingsFit '清理'
+    Save-Preview 'settings-cleanup'
+    Invoke-Element (Find-Name '立即清理…')
+    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '过期目录清理默认焦点为取消'
+    Save-Preview 'cleanup-confirm'
+    Invoke-Element (Find-Name '取消')
+    Close-Settings
+    Assert-Preview (((Find-Id 'TaskList').GetRuntimeId() -join ',') -eq $listId) '打开关闭设置不重建任务列表'
+    $selection = (Find-Id 'TaskList').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    Assert-Preview ($selection.Count -eq 1 -and ($selection[0].GetRuntimeId() -join ',') -eq $selectionId) '设置往返保留选中任务'
+    $null = Open-Settings
+    Assert-Preview ((Find-Id 'AutostartSwitch').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '重开设置保留本次编辑'
+    Close-Settings
+    $failed = Find-Task 'NAS_003.tgz'
+    $buttonCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Button)
+    $buttons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
+    $splitCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::SplitButton)
+    $deleteButtons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$splitCondition)
+    Assert-Preview ($buttons.Count -eq 1 -and $buttons[0].Current.Name -eq '删除 NAS_003.tgz' -and $deleteButtons.Count -eq 0) '损坏日志包只提供普通删除按钮，没有下拉'
+    $reportButton = (Find-Task 'NAS_001.tgz').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
+    Assert-Preview ($buttons[0].Current.BoundingRectangle.Height -eq 32 -and $reportButton.Current.BoundingRectangle.Height -eq 32 -and $buttons[0].Current.BoundingRectangle.Width -eq 88 -and $reportButton.Current.BoundingRectangle.Width -eq 88 -and [Math]::Abs($buttons[0].Current.BoundingRectangle.Right - $reportButton.Current.BoundingRectangle.Right) -le 1) '删除与打开报告使用统一的尺寸与右侧对齐'
+    Assert-Preview (!(Find-Name '删除 NAS_002.tgz')) '正在处理的任务不显示删除操作'
+    Show-TaskMenu $failed
+    Assert-Preview (!(Find-Name '移除任务') -and !(Find-Name '重试') -and !(Find-Name '删除文件…')) '失败任务不提供其他行菜单操作'
+    Send-PreviewKey 0x1B
+    Invoke-Element (Find-Name '删除 NAS_003.tgz')
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '删除主按钮默认同时删除源日志包和解压文件夹'
+    Assert-Preview ((Find-Id 'DeleteName').Current.Name -eq 'NAS_003.tgz' -and [bool](Find-Name '删除文件？')) '单项删除直接显示真实文件名与简洁标题'
+    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除') '单项删除默认焦点为删除'
+    Save-Preview 'delete-failed'
+    Assert-Preview (!(Find-Name '查看路径') -and !(Find-Id 'DeletePaths').Current.IsOffscreen) '删除路径默认直接可见，无折叠入口'
+    Assert-Preview ((Find-Id 'DeletePaths').Current.Name.Contains('NAS_003.tgz') -and (Find-Id 'DeletePaths').Current.Name.EndsWith('NAS_003')) '两个范围同时显示源包和目录'
+    Save-Preview 'delete-files'
+    Send-PreviewKey 0x1B
+    Assert-Preview ((Task-Count) -eq 5 -and !(Find-Id 'DeleteScope')) 'Escape 取消删除并保留列表'
+    foreach ($range in @(
+        @{Id='DeleteBoth'; Text='删除源日志包、解压文件夹及其中的报告。'; Paths="D:\诊断包\NAS_001.tgz`nD:\诊断包\NAS_001"; Shot='delete-both'},
+        @{Id='DeleteOutput'; Text='删除解压文件夹及其中的报告，保留源日志包。'; Paths='D:\诊断包\NAS_001'; Shot='delete-output'},
+        @{Id='DeleteSource'; Text='仅删除源日志包。'; Paths='D:\诊断包\NAS_001.tgz'; Shot='delete-source'}
+    )) {
+        Show-TaskMenu (Find-Task 'NAS_001.tgz')
+        (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 250
+        Assert-Preview ([bool](Find-Id 'DeleteSource') -and [bool](Find-Id 'DeleteOutput') -and [bool](Find-Id 'DeleteBoth')) '成功任务的删除子菜单提供三种文件范围'
+        Assert-Preview ((Find-Id 'DeleteOutput').Current.BoundingRectangle.Right -le (Find-Id 'Close').Current.BoundingRectangle.Right -and !(Find-Id 'DeleteOutput').Current.IsOffscreen) '删除范围菜单完整显示在窗口内'
+        if ($range.Id -eq 'DeleteBoth') { Save-Preview 'delete-options' }
+        Invoke-Element (Find-Id $range.Id)
+        Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq $range.Text -and [System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除') "下拉范围进入原生确认并默认聚焦删除：$($range.Id)"
+        Assert-Preview (!(Find-Id 'DeletePaths').Current.IsOffscreen) "删除范围路径直接展示：$($range.Id)"
+        Assert-Preview ((Find-Id 'DeletePaths').Current.Name -eq $range.Paths) "确认路径与所选范围一致：$($range.Id)"
+        Save-Preview $range.Shot
+        Invoke-Element (Find-Name '取消')
+    }
+    Invoke-Element (Find-Name '删除 NAS_003.tgz')
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '其他任务选择删除范围不改变损坏日志包删除两者的默认行为'
+    Invoke-Element (Find-Name '取消')
+    Toggle-Element (Find-Id 'SelectionMode')
+    Assert-Preview ([bool](Find-Id 'SelectAllTasks') -and [bool](Find-Id 'CleanupSelection') -and (Find-Id 'SelectionMode').Current.Name -eq '选择' -and (Find-Id 'SelectionMode').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '原生选择切换按钮显示全选和批量操作'
+    Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -lt $height) '批量栏只在多选时占用空间'
+    Toggle-Element (Find-Id 'SelectAllTasks')
+    $selected = (Find-Id 'TaskList').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    Assert-Preview ($selected.Count -eq 5) '全选覆盖本次任务'
+    Save-Preview 'tasks-selected'
+    Invoke-Element (Find-Id 'CleanupSelection')
+    Assert-Preview ([bool](Find-Name '删除 3 项任务的文件？') -and [bool](Find-Name '已跳过 2 项：处理中、等待分析或日志文件夹输入。')) '批量删除显示准确数量，并明确排除活动任务'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '批量删除主按钮也默认删除两者'
+    Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除' -and !(Find-Id 'DeletePaths').Current.IsOffscreen -and !(Find-Name '查看路径')) '批量删除默认聚焦删除并直接显示路径清单'
+    Invoke-Element (Find-Name '取消')
+    (Find-Id 'CleanupSelection').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 200
+    Invoke-Element (Find-Id 'DeleteOutput')
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除解压文件夹及其中的报告，保留源日志包。') '批量删除下拉可单独选择解压文件夹'
+    Invoke-Element (Find-Name '取消')
+    Invoke-Element (Find-Id 'CleanupSelection')
+    Save-Preview 'cleanup-selection'
+    Send-PreviewKey 0x0D
+    Assert-Preview ((Task-Count) -eq 2) '默认删除焦点支持 Enter 确认，仅移除可删除的示例任务'
+    Assert-Preview (!(Find-Id 'CleanupSelection').Current.IsEnabled -and !(Find-Id 'RemoveSelection').Current.IsEnabled) '剩余活动任务无法清理或移除'
+    Toggle-Element (Find-Id 'SelectionMode')
+    Assert-Preview (!(Find-Id 'SelectAllTasks') -and !(Find-Id 'CleanupSelection') -and (Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '退出选择后收起整条批量栏并恢复列表空间'
+    Set-LogExpanded $true
+    $log = (Find-Name '统一运行日志').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    Assert-Preview ($log.Contains('NAS_003.tgz') -and $log.Contains('源日志包和解压文件夹')) '移除任务后统一日志保留记录和范围'
+    $logScroll = Get-LogScroll
+    Assert-Preview ($logScroll.Current.VerticallyScrollable) '新增日志可在阅读面板内滚动'
+    Assert-Preview ((Find-Id 'LogAutoScroll').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '日志默认开启自动滚动，无复制按钮'
+    Toggle-Element (Find-Id 'LogAutoScroll')
+    $logScroll.SetScrollPercent(-1,0)
+    Set-MonitorMenu $true
+    Invoke-Element (Find-Id 'ScanMonitor')
+    Assert-Preview ($logScroll.Current.VerticalScrollPercent -lt 1) '关闭自动滚动后示例日志不抢阅读位置'
+    Set-LogExpanded $false
+    Set-LogExpanded $true
+    Assert-Preview ((Find-Id 'LogAutoScroll').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off -and $logScroll.Current.VerticalScrollPercent -lt 1) '日志折叠保留阅读位置和开关选择'
+    Toggle-Element (Find-Id 'LogAutoScroll')
+    Start-Sleep -Milliseconds 250
+    Assert-Preview ($logScroll.Current.VerticalScrollPercent -gt 99) '重新开启自动滚动定位末尾'
+    Save-Preview 'running-log-auto-scroll'
+    $logScroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,[System.Windows.Automation.ScrollAmount]::LargeIncrement)
+    Start-Preview '--preview-theme light'
+    Toggle-Element (Find-Id 'SelectionMode')
+    Toggle-Element (Find-Id 'SelectAllTasks')
+    Invoke-Element (Find-Id 'RemoveSelection')
+    Assert-Preview ((Task-Count) -eq 3 -and [bool](Find-Task 'NAS_003.tgz')) '移除记录保留活动任务和仅支持删除的失败任务'
+    Set-LogExpanded $true
+    $log = (Find-Name '统一运行日志').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    Assert-Preview ($log.Contains('源日志包、解压文件夹和报告保留') -and !$log.Contains('范围：')) '移除任务与文件删除使用不同操作和日志'
+    Save-Preview 'tasks-removed'
+    (Find-Id 'SelectionMode').SetFocus()
+    Send-PreviewKey 0x1B
+    Assert-Preview (!(Find-Id 'SelectAllTasks') -and (Find-Id 'SelectionMode').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) '选择按钮获得焦点时 Escape 也可退出多选'
+    Start-Preview '--preview-theme light'
+    Verify-FailureOverlay '日志包不完整或已损坏，请重新下载。' 'failure-overlay-light'
+    foreach ($scenario in @(
+        @{ State='error'; Shot='task-error'; Text='分析失败' },
+        @{ State='missing'; Shot='report-missing'; Text='报告不存在，可重新分析。'; Status='报告不存在' },
+        @{ State='updated'; Shot='report-updated'; Text='报告已更新，当前文件不再属于本次任务。'; Status='报告已更新' },
+        @{ State='cleaned'; Shot='report-cleaned'; Text='报告已随解压文件夹清理，可重新分析。'; Status='报告已清理' },
+        @{ State='uncertain'; Shot='report-uncertain'; Text='报告归属无法确认，请重新分析。'; Status='报告需确认' },
+        @{ State='empty'; Shot='first-use'; Text='选择日志包，或设置自动监控' },
+        @{ State='interrupted'; Shot='core-interrupted'; Text='分析服务已停止' }
+    )) {
+        Start-Preview "--preview-theme light --preview-state $($scenario.State)"
+        Assert-Preview ([bool](Find-Name $scenario.Text)) "状态可访问：$($scenario.State)"
+        if ($scenario.Status) { Assert-TaskIcon (Find-Task 'NAS_001.tgz') $scenario.Status }
+        Save-Preview $scenario.Shot
+        if ($scenario.State -eq 'missing') {
+            Invoke-Element (Find-Name '重新分析')
+            Assert-TaskIcon (Find-Task 'NAS_001.tgz') '等待分析'
+            Assert-Preview ((Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskStatus').Current.Name -eq '等待分析') '重新分析后文件图标与真实状态文字同步刷新'
+        }
+        if ($scenario.State -eq 'empty') {
+            Set-MonitorMenu $true
+            Assert-Preview ((Find-Id 'MonitorStatus').Current.Name -eq '自动监控：未配置监控' -and !(Find-Id 'ToggleMonitor').Current.IsEnabled -and !(Find-Id 'ScanMonitor').Current.IsEnabled -and (Find-Id 'MonitorSettings').Current.IsEnabled) '未配置监控时禁用操作并保留设置入口'
+            Set-MonitorMenu $false
+            Set-CompletionMenu
+            Assert-Preview ((Find-Id 'CompletionOptions').Current.IsEnabled -and (Find-Id 'CompletionReport').Current.IsEnabled) '首次使用也可设置完成后行为'
+            Set-MonitorMenu $false
+        }
+        if ($scenario.State -eq 'interrupted') {
+            # 紧凑窗口中原生异常条会占用列表空间，先滚入完整视口再核对图形尺寸。
+            foreach ($taskName in @('NAS_002.tgz','NAS_004.tar.gz')) {
+                $interruptedTask = Find-Task $taskName
+                $interruptedTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+                Start-Sleep -Milliseconds 200
+                Assert-TaskIcon $interruptedTask '已中断'
+            }
+            Set-MonitorMenu $true
+            Assert-Preview (!(Find-Id 'ToggleMonitor').Current.IsEnabled -and [bool](Find-Id 'MonitorError')) '服务中断时禁用监控操作并显示原生异常提示'
+            Set-MonitorMenu $false
+            Invoke-Element (Find-Id 'RecoverService')
+            Assert-Preview ((Find-Id 'MonitorStatus').Current.Name -eq '自动监控：监控中 · 2 个文件夹' -and [bool](Find-Name '已中断')) '恢复服务后保留监控启用设置和中断任务'
+        }
+    }
+    Start-Preview '--preview-theme dark --preview-state error'
+    Assert-TaskIcon (Find-Task 'NAS_003.tgz') '分析失败'
+    Assert-TaskIcon (Find-Task 'NAS_002.tgz') '正在解压'
+    Save-Preview 'main-dark'
+    Verify-FailureOverlay '日志包不完整或已损坏，请重新下载。' 'failure-overlay-dark'
+    Toggle-Element (Find-Id 'SelectionMode')
+    Save-Preview 'tasks-selected-dark'
+    Toggle-Element (Find-Id 'SelectionMode')
+    Set-LogExpanded $true
+    Save-Preview 'main-log-dark'
+    Start-Preview '--preview-theme light --preview-width 600 --preview-height 500'
+    $analyze = Find-Id 'AnalyzeArchives'
+    $settings = Find-Id 'OpenSettings'
+    $monitor = Find-Id 'MonitorStatus'
+    $selectMode = Find-Id 'SelectionMode'
+    Assert-Preview (!$analyze.Current.IsOffscreen -and !$settings.Current.IsOffscreen -and !$monitor.Current.IsOffscreen -and !$selectMode.Current.IsOffscreen -and $monitor.Current.BoundingRectangle.Right -lt $analyze.Current.BoundingRectangle.Left -and $analyze.Current.BoundingRectangle.Right -le $selectMode.Current.BoundingRectangle.Left) '窄窗口标题栏设置及单行工具栏完整显示'
+    Assert-Preview ([Math]::Abs($settings.Current.BoundingRectangle.Right - (Find-Id 'Minimize').Current.BoundingRectangle.Left) -le 1) '窄窗口设置仍紧邻最小化'
+    $failed = Find-Task 'NAS_003.tgz'
+    $delete = Find-Name '删除 NAS_003.tgz'
+    $state = Find-TaskPart $failed 'TaskStatus'
+    $time = Find-TaskPart $failed 'TaskTime'
+    Assert-Preview (!$delete.Current.IsOffscreen -and !$state.Current.IsOffscreen -and !$time.Current.IsOffscreen -and $delete.Current.BoundingRectangle.Right -le $failed.Current.BoundingRectangle.Right -and $time.Current.BoundingRectangle.Right -lt $delete.Current.BoundingRectangle.Left) '窄窗口状态、时间和删除按钮完整显示且不重叠'
+    Save-Preview 'main-small'
+    Toggle-Element (Find-Id 'SelectionMode')
+    $cleanup = Find-Id 'CleanupSelection'
+    $toolbar = Find-Id 'RunLogPanel'
+    Assert-Preview (!$cleanup.Current.IsOffscreen -and $cleanup.Current.BoundingRectangle.Right -le $toolbar.Current.BoundingRectangle.Right) '窄窗口批量操作完整显示在工具栏内'
+    Save-Preview 'selection-small'
+    Toggle-Element (Find-Id 'SelectionMode')
+    Set-LogExpanded $true
+    Save-Preview 'main-log-small'
+    Start-Preview '--preview-theme light --preview-width 600 --preview-height 360'
+    $long = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'
+    $scroll = (Find-Id 'TaskList').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    Assert-Preview ($scroll.Current.VerticallyScrollable) '较低窗口的任务列表使用原生滚动'
+    $long.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),'TaskName'
+    $name = $long.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
+    $status = $long.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$statusCondition)
+    Assert-Preview (!$status.Current.IsOffscreen -and $status.Current.Name -eq '未命中规则' -and $status.Current.BoundingRectangle.Top -ge $name.Current.BoundingRectangle.Bottom -and [Math]::Abs($status.Current.BoundingRectangle.Left - $name.Current.BoundingRectangle.Left) -le 1 -and $status.Current.BoundingRectangle.Right -lt $long.Current.BoundingRectangle.Right - 88) '长名称与未命中规则分行，状态与操作仍完整可见'
+    Assert-Preview ([Math]::Abs($status.Current.BoundingRectangle.Width - $longStatusWidth) -le 1) '窄窗口的状态文字保持完整宽度，避免控件边界被裁剪后误判通过'
+    $offset = $long.Current.BoundingRectangle.Top - (Find-Id 'TaskList').Current.BoundingRectangle.Top
+    $long.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Toggle-Element (Find-Id 'SelectionMode')
+    Assert-Preview ([Math]::Abs($long.Current.BoundingRectangle.Top - (Find-Id 'TaskList').Current.BoundingRectangle.Top - $offset) -le 1) '进入多选保留列表滚动位置'
+    Toggle-Element (Find-Id 'SelectionMode')
+    $selected = (Find-Id 'TaskList').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    Assert-Preview ($selected.Count -eq 1 -and $selected[0].Current.Name -eq $long.Current.Name -and [Math]::Abs($long.Current.BoundingRectangle.Top - (Find-Id 'TaskList').Current.BoundingRectangle.Top - $offset) -le 1) '退出多选保留选择及滚动位置'
+    Save-Preview 'long-name-small'
+    Start-Preview '--preview-theme light --preview-state long-error --preview-width 600'
+    $fullError = '日志包不完整或已损坏，读取归档末尾时失败。请重新下载日志包，并等待文件下载或复制完成后再分析；如果仍然失败，请重新导出日志包。'
+    Verify-FailureOverlay $fullError 'failure-overlay-small'
+    $failedTask = Find-Task 'NAS_003.tgz'
+    $failedTask.SetFocus()
+    Start-Sleep -Milliseconds 200
+    Verify-Tooltip (Find-TaskPart $failedTask 'FailureReason') $fullError 'failure-reason-hover'
+    Start-Preview '--preview-theme light --preview-state names'
+    $standardName = 'diag_EC661JJ36230BF38_2609141322.tgz'
+    $extendedName = 'diag_EC661JJ36230BF38_2609141345_完整诊断日志包.tgz'
+    $standardTask = Find-Task $standardName
+    $standardTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $standardTitle = Find-TaskPart $standardTask 'TaskName'
+    Assert-Preview ($standardTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $standardName) '示例长度的标准日志包完整显示'
+    $maximumNameWidth = $standardTitle.Current.BoundingRectangle.Width
+    $extendedTask = Find-Task $extendedName
+    $extendedTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $extendedTitle = Find-TaskPart $extendedTask 'TaskName'
+    $compactTitle = $extendedTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    Assert-Preview ($compactTitle -eq 'EC661JJ36230BF38_2609141345' -and $extendedTitle.Current.Name -eq $extendedName) '超长标准名称保留完整序列号与时间，无障碍名称仍为完整文件名'
+    Save-Preview 'filenames'
+    Verify-Tooltip $extendedTitle $extendedName 'filename-hover'
+    Show-TaskMenu $extendedTask
+    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 200
+    Invoke-Element (Find-Id 'DeleteBoth')
+    Assert-Preview ((Find-Id 'DeleteName').Current.Name -eq $extendedName) '标题省略后删除确认仍显示真实完整文件名'
+    Save-Preview 'delete-long-name'
+    Invoke-Element (Find-Name '取消')
+    $unknownTask = Find-Task '客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz'
+    $unknownTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $unknownTitle = Find-TaskPart $unknownTask 'TaskName'
+    Assert-Preview ($unknownTitle.Current.BoundingRectangle.Width -le $maximumNameWidth + 1 -and $unknownTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq '客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz') '非标准长名称采用相同宽度上限，不猜测序列号'
+    Start-Preview '--preview-theme light --preview-state names --preview-width 560'
+    Toggle-Element (Find-Id 'SelectionMode')
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,0,0,534,500,0x16)
+    Start-Sleep -Milliseconds 300
+    $generatingTask = Find-Task 'diag_EC661JJ36230BF38_2609141400.tgz'
+    $generatingTitle = Find-TaskPart $generatingTask 'TaskName'
+    $narrowTitle = $generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    Assert-Preview ($narrowTitle -eq 'diag_EC661JJ36230BF38_2609141400.tgz') '窄窗口多选时较长阶段不挤占标题，示例文件名仍完整显示'
+    Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '省略名称后真实处理阶段仍可见'
+    $narrowDuration = Find-TaskPart $generatingTask 'TaskDuration'
+    $narrowTime = Find-TaskPart $generatingTask 'TaskTime'
+    Assert-Preview (!$narrowDuration.Current.IsOffscreen -and $narrowDuration.Current.BoundingRectangle.Left -gt $narrowTime.Current.BoundingRectangle.Right -and $narrowDuration.Current.BoundingRectangle.Right -lt $generatingTask.Current.BoundingRectangle.Right - 88) '窄窗口多选优先省略阶段，保留耗时与操作空间'
+    Save-Preview 'filenames-small'
+    Start-Sleep -Milliseconds 800
+    Assert-Preview ($generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $narrowTitle) '名称保持静态，没有滚动动画'
+    Start-Preview '--preview-theme light --preview-state shortcut-error'
+    $handle = Find-Window '设置'
+    Switch-Root $handle
+    Start-Sleep -Milliseconds 700
+    Save-Preview 'shortcut-conflict'
+    Assert-Preview ([bool](Find-Name 'Ctrl + Alt + F9 已被占用，请换一个组合。')) '快捷键冲突就地提示'
+    Assert-Preview ([bool](Find-Name '当前组合：Ctrl + Alt + O')) '冲突不替换原可用组合'
+    [ordered]@{
+        status='passed'
+        time=(Get-Date).ToString('o'); os=[Environment]::OSVersion.Version.ToString()
+        dpi=[PreviewWindowNative]::GetDpiForWindow($script:MainHandle)
+        checks=$script:Checks.ToArray(); screenshots=$script:Screenshots.ToArray()
+        limits=@('本脚本使用示例数据，不执行真实分析、文件删除或安装；安装后核心另行验证', '本脚本验证 100% DPI；其它缩放及高对比度见 verify_winui_display.ps1，Windows 10 和跨屏仍需实测')
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory '../validation.json') -Encoding UTF8
+    Write-Output "预览验收通过：$($script:Checks.Count) 项；真实截图：$($script:Screenshots.Count) 张。"
+} catch {
+    $failure = $_
+    Write-Output $failure.ScriptStackTrace
+    try { Save-Preview 'validation-failure' } catch { Write-Output '无法截取失败时的界面' }
+    # 失败也覆盖本次记录，避免后续查看者误读上一轮成功的 JSON。
+    [ordered]@{
+        status='failed'; time=(Get-Date).ToString('o'); error=$failure.Exception.Message
+        checks=$script:Checks.ToArray(); screenshots=$script:Screenshots.ToArray()
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory '../validation.json') -Encoding UTF8
+    throw $failure
+} finally { Stop-Preview }

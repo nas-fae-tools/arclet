@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,15 +15,35 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 )
 
-// Event 只传递任务结果，接收方必须在 UI 线程处理窗口及托盘操作。
+// Event 传递任务阶段、日志和结果；Paths 仅携带清理实际删除的文件夹，避免误报。
+// 接收方必须在 UI 线程处理窗口及托盘操作。
 type Event struct {
 	Kind, Message, Path string
+	Paths               []string
+	TaskID              string
 	Result              analyzer.Result
+	Elapsed             time.Duration
+	Attempt             int
+	Started             time.Time
+	Monitor             *MonitorStatus
 }
 type job struct {
 	path, key, output string
+	id                string
 	manual            bool
+	signature         fileSignature
+	directory         bool
+	attempt           int
+	elapsed           time.Duration
+	runs              int
 }
+
+// taskEvent 一并携带本次任务的累计处理时间和实际处理次数，避免失败/写入等待漏计。
+// 重试预算 attempt 与处理次数 runs 分开：文件变化可重置预算，已经花费的时间仍保留。
+func (j job) taskEvent(kind, message string) Event {
+	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs}
+}
+
 type retry struct {
 	job job
 	at  time.Time
@@ -32,29 +52,54 @@ type retry struct {
 // Engine 只有一个分析 worker；扫描与 UI 始终可响应。opMu 把删除和分析互斥，
 // queued 中的输出路径也受保护，防止清理删除尚未开始的任务输入或输出。
 type Engine struct {
-	store          *Store
-	emit           func(Event)
-	ctx            context.Context
-	cancel         context.CancelFunc
-	started        time.Time
-	mu             sync.Mutex
-	queued         map[string]job
-	retries        map[string]retry
-	jobs           []job
-	deleting       string
-	wake, scanWake chan struct{}
-	wg             sync.WaitGroup
-	opMu           sync.Mutex
-	cleanMu        sync.Mutex
-	cleaning       bool
-	lastClean      time.Time
-	analyze        func(context.Context, analyzer.Options) (analyzer.Result, error)
-	timeout        time.Duration
+	store                     *Store
+	emit                      func(Event)
+	ctx                       context.Context
+	cancel                    context.CancelFunc
+	started                   time.Time
+	paused                    bool
+	sequence                  uint64
+	mu                        sync.Mutex
+	queued                    map[string]job
+	retries                   map[string]retry
+	jobs                      []job
+	deleting                  string
+	wake, scanWake            chan struct{}
+	wg                        sync.WaitGroup
+	opMu                      sync.Mutex
+	scanMu                    sync.Mutex
+	roots                     map[string]*watchRoot
+	candidates                map[string]string
+	notices                   chan watchNotice
+	scanResults               chan watchScan
+	notifyWake                chan struct{}
+	watchAsync, watchStopping bool
+	lastCandidateCheck        time.Time
+	lastMonitor               MonitorStatus
+	monitorPublished          bool
+	listen                    func(string, func(watchNotice) bool) (*directoryListener, error)
+	walk                      func(string, filepath.WalkFunc) error
+	observed                  map[string]observation
+	pending                   map[string]pendingFile
+	sourceDirs                map[string]string
+	now                       func() time.Time
+	readable                  func(string) bool
+	cleanMu                   sync.Mutex
+	cleaning                  bool
+	lastClean                 time.Time
+	analyze                   func(context.Context, analyzer.Options) (analyzer.Result, error)
+	timeout                   time.Duration
 }
 
 func NewEngine(s *Store, emit func(Event)) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{store: s, emit: emit, ctx: ctx, cancel: cancel, started: time.Now(), queued: map[string]job{}, retries: map[string]retry{}, wake: make(chan struct{}, 1), scanWake: make(chan struct{}, 1), analyze: analyzer.Analyze, timeout: 30 * time.Minute}
+	e := &Engine{store: s, emit: emit, ctx: ctx, cancel: cancel, started: time.Now(), queued: map[string]job{}, retries: map[string]retry{}, roots: map[string]*watchRoot{}, observed: map[string]observation{}, pending: map[string]pendingFile{}, sourceDirs: map[string]string{}, now: time.Now, readable: fileReadable, wake: make(chan struct{}, 1), scanWake: make(chan struct{}, 1), analyze: analyzer.Analyze, timeout: 30 * time.Minute}
+	e.candidates = map[string]string{}
+	e.notices = make(chan watchNotice, 1024)
+	e.scanResults = make(chan watchScan, 32)
+	e.notifyWake = make(chan struct{}, 1)
+	e.listen, e.walk = newDirectoryListener, filepath.Walk
+	return e
 }
 func (e *Engine) event(ev Event) {
 	if e.emit != nil {
@@ -66,18 +111,32 @@ func (e *Engine) message(msg string) {
 	e.event(Event{Kind: "log", Message: msg})
 }
 func (e *Engine) Start() {
+	e.scanMu.Lock()
+	e.watchAsync = true
+	e.scanMu.Unlock()
+	e.RefreshWatchFolders()
 	e.wg.Add(2)
 	go e.worker()
 	go e.poll()
-	e.message("监控已启动（仅处理 " + e.started.Format("2006-01-02 15:04:05") + " 之后新进入的文件）")
+	e.store.Logger.Print("监控初始化：登记已有日志包，仅分析后续新增或变化的日志包")
 }
 func (e *Engine) Stop() {
 	// 与 Clean 的注册共用锁，取消之后不会再有新的清理任务加入 WaitGroup。
 	e.cleanMu.Lock()
 	e.cancel()
 	e.cleanMu.Unlock()
+	e.scanMu.Lock()
+	e.watchStopping = true
+	for _, root := range e.roots {
+		root.cancel()
+		if root.listener != nil {
+			root.listener.Close()
+		}
+	}
+	e.scanMu.Unlock()
 	e.signal(e.wake)
 	e.signal(e.scanWake)
+	e.signal(e.notifyWake)
 	e.wg.Wait()
 }
 func (e *Engine) signal(ch chan struct{}) {
@@ -87,6 +146,25 @@ func (e *Engine) signal(ch chan struct{}) {
 	}
 }
 func (e *Engine) ScanNow() { e.signal(e.scanWake) }
+
+// SetMonitoring 只控制发现新文件，已经排队的任务及重试继续执行。
+func (e *Engine) SetMonitoring(enabled bool) {
+	e.mu.Lock()
+	wasPaused := e.paused
+	e.paused = !enabled
+	e.mu.Unlock()
+	e.scanMu.Lock()
+	if enabled && wasPaused {
+		for _, root := range e.roots {
+			root.resumePending, root.dirty = true, true
+		}
+	}
+	e.publishMonitor()
+	e.scanMu.Unlock()
+	if enabled {
+		e.ScanNow()
+	}
+}
 func keyFor(path string) string {
 	p, err := filepath.Abs(path)
 	if err != nil {
@@ -115,8 +193,25 @@ func (e *Engine) enqueue(j job) bool {
 		return false
 	}
 	delete(e.retries, j.key)
+	if j.id == "" {
+		e.sequence++
+		j.id = strconv.FormatInt(e.started.UnixNano(), 36) + "-" + strconv.FormatUint(e.sequence, 10)
+	}
+	if j.directory {
+		// 目录输入先写入已有 output_dir 保护信息，避免分析期间退出后被当成解压副本清理。
+		// 不写成功状态或任务历史；保护记录不能保存时不开始可能产生报告的分析。
+		rec := e.store.Records()[j.key]
+		rec.OutputDir = j.path
+		if err := e.store.Record(j.key, rec); err != nil {
+			e.message("无法保存日志文件夹保护信息，请检查用户数据文件夹权限后重试：" + err.Error())
+			return false
+		}
+		e.sourceDirs[j.key] = j.path
+	}
 	e.queued[j.key] = j
 	e.jobs = append(e.jobs, j)
+	// 先通知排队，再唤醒 worker；前端不会先收到开始事件而漏建任务。
+	e.event(j.taskEvent("queued", ""))
 	e.signal(e.wake)
 	return true
 }
@@ -131,10 +226,10 @@ func (e *Engine) EnqueueManual(paths []string) int {
 		if err != nil || (!fi.IsDir() && !IsArchive(p)) {
 			continue
 		}
-		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true}
+		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir()}
 		if e.enqueue(j) {
 			n++
-			e.message("手动排队分析：" + p)
+			e.store.Logger.Print("手动排队分析：" + p)
 		}
 	}
 	if n > 0 {
@@ -146,11 +241,11 @@ func (e *Engine) poll() {
 	defer e.wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	for {
-		if e.ctx.Err() != nil {
-			return
-		}
-		e.scan()
+	force := false
+	for e.ctx.Err() == nil {
+		e.watchTick(force)
+		force = false
+		e.checkPending()
 		e.checkRetries()
 		cfg := e.store.Config()
 		if cfg.CleanEnabled && (e.lastClean.IsZero() || time.Since(e.lastClean) >= 24*time.Hour) {
@@ -161,7 +256,9 @@ func (e *Engine) poll() {
 		case <-e.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-e.notifyWake:
 		case <-e.scanWake:
+			force = true
 		}
 	}
 }
@@ -183,35 +280,11 @@ func walkWatch(ctx context.Context, root string, fn func(string, os.FileInfo)) {
 		return nil
 	})
 }
-func (e *Engine) scan() {
-	records := e.store.Records()
-	for _, root := range e.store.Config().WatchDirs {
-		root, _ = filepath.Abs(root)
-		walkWatch(e.ctx, root, func(p string, fi os.FileInfo) {
-			if !IsTarget(fi.Name()) || fi.Size() < 1024 || !creationTime(fi).After(e.started) {
-				return
-			}
-			k := keyFor(p)
-			if _, ok := records[k]; ok {
-				return
-			}
-			e.mu.Lock()
-			_, retrying := e.retries[k]
-			e.mu.Unlock()
-			if retrying {
-				return
-			}
-			if e.enqueue(job{path: p, key: k, output: analyzer.OutputDirectory(p, "")}) {
-				e.message("发现新文件，排队分析：" + p)
-			}
-		})
-	}
-}
 func (e *Engine) checkRetries() {
 	e.mu.Lock()
 	var due []job
 	for k, r := range e.retries {
-		if !time.Now().Before(r.at) {
+		if !e.now().Before(r.at) {
 			due = append(due, r.job)
 			delete(e.retries, k)
 		}
@@ -219,7 +292,7 @@ func (e *Engine) checkRetries() {
 	e.mu.Unlock()
 	for _, j := range due {
 		if e.enqueue(j) {
-			e.message("重试分析：" + j.path)
+			e.taskMessage(j, "重试分析："+filepath.Base(j.path))
 		}
 	}
 }
@@ -248,34 +321,102 @@ func (e *Engine) worker() {
 	}
 }
 
-type eventWriter struct{ engine *Engine }
+// taskMessage 为界面提供短摘要，文件日志额外保留完整输入路径，便于排查。
+func (e *Engine) taskMessage(j job, msg string) {
+	e.store.Logger.Printf("%s；来源：%s", msg, j.path)
+	e.event(Event{Kind: "log", Message: msg, TaskID: j.id, Path: j.path})
+}
 
-func (w eventWriter) Write(p []byte) (int, error) {
-	w.engine.event(Event{Kind: "log", Message: strings.TrimSpace(string(p))})
-	return len(p), nil
+// 输入消失等分析器之外的失败也走同一摘要入口，避免列表报错而运行日志没有原因。
+func (e *Engine) failTask(j job, reason string) {
+	e.taskMessage(j, filepath.Base(j.path)+"："+reason)
+	e.event(j.taskEvent("failed", reason))
 }
 func (e *Engine) execute(j job) {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
+	keepQueued := false
+	var processingStarted time.Time
+	finishTiming := func() {
+		if !processingStarted.IsZero() {
+			j.elapsed += e.now().Sub(processingStarted)
+			processingStarted = time.Time{}
+		}
+	}
 	defer func() {
 		e.mu.Lock()
-		delete(e.queued, j.key)
+		if current, exists := e.queued[j.key]; exists && current.id == j.id && !keepQueued {
+			delete(e.queued, j.key)
+		}
 		e.mu.Unlock()
 		if p := recover(); p != nil {
-			e.message(fmt.Sprintf("分析任务异常：%s | %v", j.path, p))
-			e.event(Event{Kind: "status", Message: "分析任务异常，已跳过"})
+			finishTiming()
+			e.taskMessage(j, fmt.Sprintf("%s：分析任务异常，请重试；%v", filepath.Base(j.path), p))
+			e.event(j.taskEvent("skipped", "分析任务异常，已跳过，请查看运行日志"))
 		}
 	}()
+	// 手动输入允许立即分析；排队期间发生变化或无法读取时，转为稳定等待。
+	if !j.directory {
+		fi, statErr := os.Stat(j.path)
+		if statErr != nil {
+			if !os.IsNotExist(statErr) {
+				keepQueued = true
+				e.deferFile(j, j.signature)
+				return
+			}
+			e.failTask(j, "源日志包不存在或无法读取，请检查文件后重试")
+			return
+		}
+		if j.signature == (fileSignature{}) {
+			j.signature = signatureOf(fi)
+		}
+		if fi.IsDir() {
+			e.failTask(j, "源日志包已被替换为文件夹，请重新选择输入")
+			return
+		}
+		if signatureOf(fi) != j.signature || !e.readable(j.path) {
+			keepQueued = true
+			e.deferFile(j, signatureOf(fi))
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(e.ctx, e.timeout)
 	defer cancel()
-	logger := newLogger(io.MultiWriter(e.store.writer, eventWriter{e}))
-	e.message("开始分析：" + j.path)
-	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, MaxPerRule: 500, Logger: logger, OnProgress: func(msg string) { e.event(Event{Kind: "status", Message: msg}) }})
+	logger := newLogger(e.store.writer)
+	e.taskMessage(j, "开始分析："+filepath.Base(j.path))
+	// 只在真正开始处理后计时；e.now 默认 time.Now，保留 Go 单调时钟。
+	// 排队、稳定等待、60 秒重试间隔和处理记录写入均不加入分析耗时。
+	processingStarted = e.now()
+	j.runs++
+	startedEvent := j.taskEvent("started", "")
+	startedEvent.Started = processingStarted
+	e.event(startedEvent)
+	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }})
+	finishTiming()
 	if e.ctx.Err() != nil {
+		e.event(j.taskEvent("interrupted", "分析已停止，恢复服务后可重试"))
 		return
+	}
+	if !j.directory {
+		fi, statErr := os.Stat(j.path)
+		if os.IsNotExist(statErr) || statErr == nil && fi.IsDir() {
+			e.failTask(j, "分析期间源日志包被删除或替换，请重新选择输入")
+			return
+		}
+		if statErr != nil {
+			keepQueued = true
+			e.deferFile(j, j.signature)
+			return
+		}
+		if signatureOf(fi) != j.signature {
+			keepQueued = true
+			e.deferFile(j, signatureOf(fi))
+			return
+		}
 	}
 	rec := e.store.Records()[j.key]
 	rec.Time = timestamp()
+	rec.Modified = j.signature.Modified
 	if fi, statErr := os.Stat(j.path); statErr == nil {
 		rec.Size = fi.Size()
 		if fi.IsDir() {
@@ -286,29 +427,46 @@ func (e *Engine) execute(j job) {
 	switch {
 	case errors.Is(err, analyzer.ErrIncompleteArchive):
 		rec.Status = "incomplete"
-		e.message("解包失败：压缩包不完整或已损坏，已跳过：" + j.path)
-		e.event(Event{Kind: "alert", Path: j.path, Message: "解包失败：压缩包不完整或已损坏（可能传输中断），已跳过处理"})
+		e.taskMessage(j, filepath.Base(j.path)+"：日志包不完整或已损坏，请重新下载。")
+		e.event(j.taskEvent("alert", "解压失败：日志包不完整或已损坏，请重新下载后再分析"))
 	case err != nil:
-		rec.Fails++
+		rec.Fails = j.attempt + 1
 		rec.Status = ""
 		if rec.Fails <= 3 {
 			e.mu.Lock()
-			e.retries[j.key] = retry{job: j, at: time.Now().Add(time.Minute)}
+			j.attempt++
+			e.retries[j.key] = retry{job: j, at: e.now().Add(time.Minute)}
 			e.mu.Unlock()
-			e.message(fmt.Sprintf("分析失败（第 %d 次，60 秒后重试）：%s | %v", rec.Fails, j.path, err))
+			e.taskMessage(j, fmt.Sprintf("%s：分析失败，60 秒后重试（第 %d 次）；%v", filepath.Base(j.path), rec.Fails, err))
+			e.event(j.taskEvent("failed", "分析失败，60 秒后重试："+err.Error()))
 		} else {
 			rec.Status = "failed"
-			e.message("分析失败超过 3 次，已放弃：" + j.path)
+			e.taskMessage(j, filepath.Base(j.path)+"：重试后仍无法分析；"+err.Error())
+			e.event(j.taskEvent("failed", "重试后仍无法分析，请查看运行日志："+err.Error()))
 		}
 	default:
 		rec.Status = "ok"
 		rec.Fails = 0
 		rec.OutputDir = result.OutputDir
-		e.event(Event{Kind: "done", Path: j.path, Result: result})
-		e.event(Event{Kind: "status", Message: "空闲，等待新文件…"})
 	}
 	if err := e.store.Record(j.key, rec); err != nil {
 		e.message("保存处理记录失败：" + err.Error())
+	}
+	// 界面收到完成事件后会立即读取最近结果，因此必须先更新处理记录。
+	if err == nil {
+		e.mu.Lock()
+		if current, exists := e.queued[j.key]; exists && current.id == j.id {
+			delete(e.queued, j.key)
+		}
+		e.mu.Unlock()
+		done := j.taskEvent("done", "")
+		done.Result = result
+		summary := fmt.Sprintf("命中 %d 条记录", result.Issues)
+		if result.Issues == 0 {
+			summary = "未命中规则"
+		}
+		e.taskMessage(j, fmt.Sprintf("%s：已完成，%s，耗时 %.1f 秒。", filepath.Base(j.path), summary, j.elapsed.Seconds()))
+		e.event(done)
 	}
 }
 
@@ -381,12 +539,27 @@ func (e *Engine) protectedLocked(path string) bool {
 // 目录分析把 report 写回输入目录；不能把其中的原始日志当成可删除的解压副本。
 // 同时保护它的父目录，避免父目录过期时连带删除源数据。
 func (e *Engine) sourceDirectory(path string) bool {
+	e.mu.Lock()
+	for _, input := range e.sourceDirs {
+		if isWithin(path, input) || isWithin(input, path) {
+			e.mu.Unlock()
+			return true
+		}
+	}
+	e.mu.Unlock()
 	for input, rec := range e.store.Records() {
-		if rec.OutputDir != "" && keyFor(input) == keyFor(rec.OutputDir) && isWithin(path, input) {
+		if rec.OutputDir != "" && keyFor(input) == keyFor(rec.OutputDir) && (isWithin(path, input) || isWithin(input, path)) {
 			return true
 		}
 	}
 	return false
+}
+
+// 核心恢复只登记前端保留的目录输入保护，不恢复其队列或把任务写入处理记录。
+func (e *Engine) ProtectSourceDirectory(path string) {
+	e.mu.Lock()
+	e.sourceDirs[keyFor(path)] = path
+	e.mu.Unlock()
 }
 
 // FindOldOutputs 沿用旧版识别规则；只返回监控根目录内部的输出目录，跳过 Temp 和链接。
@@ -479,7 +652,7 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 		}
 		targets = filtered
 		if len(targets) == 0 {
-			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有发现需要清理的过期解压目录"})
+			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有需要清理的过期解压文件夹"})
 			return
 		}
 		if !auto && (confirm == nil || !confirm(targets)) {
@@ -488,6 +661,7 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 		e.opMu.Lock()
 		defer e.opMu.Unlock()
 		n := 0
+		var removed []string
 		for _, p := range targets {
 			if e.ctx.Err() != nil {
 				return
@@ -502,6 +676,13 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 			if !valid || e.sourceDirectory(p) {
 				continue
 			}
+			// 等待分析结束期间目录可能被替换为链接或变为较新输出，删除前重新核对。
+			fi, statErr := os.Lstat(p)
+			resolved, resolveErr := filepath.EvalSymlinks(p)
+			if statErr != nil || resolveErr != nil || !fi.IsDir() || keyFor(resolved) != keyFor(p) ||
+				!fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) {
+				continue
+			}
 			// 同一锁下检查队列并声明删除路径；删除期间拒绝新入队，封住检查后的竞态。
 			e.mu.Lock()
 			if e.protectedLocked(p) {
@@ -514,13 +695,16 @@ func (e *Engine) Clean(auto bool, confirm func([]string) bool) bool {
 				e.message("清理失败：" + p + " | " + err.Error())
 			} else {
 				n++
-				e.message("已清理过期解压目录：" + p)
+				removed = append(removed, p)
+				e.store.Logger.Print("已清理过期解压文件夹：" + p)
 			}
 			e.mu.Lock()
 			e.deleting = ""
 			e.mu.Unlock()
 		}
-		e.event(Event{Kind: "clean_done", Path: marker, Message: fmt.Sprintf("清理完成：删除 %d 个过期解压目录，源压缩包已保留", n)})
+		summary := fmt.Sprintf("清理完成：删除 %d 个过期解压文件夹，源日志包已保留", n)
+		e.message(summary)
+		e.event(Event{Kind: "clean_done", Path: marker, Paths: removed, Message: summary})
 	}()
 	return true
 }

@@ -1,0 +1,121 @@
+; 当前用户安装：完整部署自包含运行时，不删除安装目录之外的数据。
+; 自启迁移由同一前端的隐藏安装入口执行，复用桌面设置的注册表/快捷方式逻辑。
+#ifndef AppVersion
+  #error AppVersion is required
+#endif
+#ifndef AppSource
+  #error AppSource is required
+#endif
+#ifndef OutputPath
+  #define OutputPath "..\release"
+#endif
+#ifndef VerificationId
+  #define VerificationId ""
+#endif
+
+[Setup]
+#if VerificationId != ""
+AppId=UGREENTest-{#VerificationId}
+AppName=NAS诊断助手（安装验证）
+DefaultDirName={#VerificationRoot}\安装 程序
+DefaultGroupName=UGREEN NAS 验证 {#VerificationId}
+OutputBaseFilename=ugreen-installer-verification
+#else
+AppId={{92F5D547-7D7E-40D1-A724-3FC2D11A97B0}
+AppName=NAS诊断助手
+DefaultDirName={localappdata}\Programs\NasDiag
+DefaultGroupName=NAS诊断助手
+OutputBaseFilename=UGREEN-NasDiag-{#AppVersion}-Setup
+#endif
+AppVersion={#AppVersion}
+AppPublisher=UGREEN FAE Tools
+AppComments=NAS 日志诊断；卸载保留设置、规则和诊断文件。
+UninstallDisplayName=NAS诊断助手
+UninstallDisplayIcon={app}\UGREEN-NasDiag.exe
+VersionInfoDescription=NAS诊断助手安装包
+VersionInfoVersion={#AppVersion}
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19045
+AppMutex=UGREEN-NAS-Diag-Tools
+SetupMutex=UGREEN-NAS-Diag-Tools-Setup
+CloseApplications=no
+RestartApplications=no
+WizardStyle=modern
+DisableProgramGroupPage=yes
+SetupIconFile=..\internal\desktop\assets\normal.ico
+OutputDir={#OutputPath}
+Compression=lzma2/fast
+SolidCompression=yes
+UsePreviousAppDir=yes
+UsePreviousGroup=no
+UsePreviousTasks=yes
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
+[Messages]
+SetupAppRunningError=请先从托盘退出 NAS诊断助手，再继续安装。当前任务不会被强制中断。
+UninstallAppRunningError=请先从托盘退出 NAS诊断助手，再继续卸载。
+FinishedHeadingLabel=安装完成
+FinishedLabel=NAS诊断助手已安装。设置、规则及诊断文件保持原样。
+UninstalledAll=程序已卸载。设置、规则、处理记录及诊断文件已保留。
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+
+[Files]
+Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+#if VerificationId != ""
+Name: "{#VerificationRoot}\programs\NAS诊断助手\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
+Name: "{#VerificationRoot}\desktop\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
+#else
+Name: "{userprograms}\{groupname}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
+#endif
+
+[Run]
+Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InstallerParameters(Action: String): String;
+begin
+  Result := Action;
+#if VerificationId != ""
+  Result := Result + ' --installer-test-root "{#VerificationRoot}"';
+#endif
+end;
+
+function RunStartupAction(Action: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
+    InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+    Log('自启入口处理失败，请检查用户数据目录中的 installer.log。');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    if not RunStartupAction('--installer-migrate') then
+      RaiseException('自启迁移失败。请检查用户数据目录中的 installer.log，修复路径或权限后重新安装。已有数据已保留。');
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  { 先处理本安装拥有的入口。保留其它版本入口及用户数据，不执行递归目录清理。 }
+  if CheckForMutexes('UGREEN-NAS-Diag-Tools') then
+  begin
+    Result := False;
+    SuppressibleMsgBox('请先从托盘退出 NAS诊断助手，再继续卸载。', mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  Result := RunStartupAction('--installer-remove-startup');
+  if not Result then
+    MsgBox('无法移除本安装的自启入口。请检查路径或权限后重试；程序和用户数据已保留。', mbError, MB_OK);
+end;

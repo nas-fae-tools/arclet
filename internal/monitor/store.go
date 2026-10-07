@@ -14,26 +14,27 @@ import (
 
 // Config 字段沿用旧监控器，Extractor 仅为旧版本回退保留，不用于运行程序。
 type Config struct {
-	Extractor     string   `json:"extractor"`
-	WatchDirs     []string `json:"watch_dirs"`
-	Autostart     bool     `json:"autostart"`
-	CloseToTray   bool     `json:"close_to_tray"`
-	OpenMode      string   `json:"open_mode"`
-	HotkeyEnabled bool     `json:"hotkey_enabled"`
-	HotkeyCtrl    bool     `json:"hotkey_ctrl"`
-	HotkeyAlt     bool     `json:"hotkey_alt"`
-	HotkeyShift   bool     `json:"hotkey_shift"`
-	HotkeyWin     bool     `json:"hotkey_win"`
-	HotkeyKey     string   `json:"hotkey_key"`
-	CleanEnabled  bool     `json:"clean_enabled"`
-	CleanDays     int      `json:"clean_days"`
-	HotkeyAction  string   `json:"hotkey_action"`
-	RecentCount   int      `json:"recent_count"`
-	RecentSort    string   `json:"recent_sort"`
+	Extractor      string   `json:"extractor"`
+	WatchDirs      []string `json:"watch_dirs"`
+	MonitorEnabled bool     `json:"monitor_enabled"`
+	Autostart      bool     `json:"autostart"`
+	CloseToTray    bool     `json:"close_to_tray"`
+	OpenMode       string   `json:"open_mode"`
+	HotkeyEnabled  bool     `json:"hotkey_enabled"`
+	HotkeyCtrl     bool     `json:"hotkey_ctrl"`
+	HotkeyAlt      bool     `json:"hotkey_alt"`
+	HotkeyShift    bool     `json:"hotkey_shift"`
+	HotkeyWin      bool     `json:"hotkey_win"`
+	HotkeyKey      string   `json:"hotkey_key"`
+	CleanEnabled   bool     `json:"clean_enabled"`
+	CleanDays      int      `json:"clean_days"`
+	HotkeyAction   string   `json:"hotkey_action"`
+	RecentCount    int      `json:"recent_count"`
+	RecentSort     string   `json:"recent_sort"`
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, HotkeyAction: "open", RecentCount: 5, RecentSort: "old"}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, HotkeyAction: "open", RecentCount: 5, RecentSort: "new"}
 }
 
 type Record struct {
@@ -41,6 +42,8 @@ type Record struct {
 	Time   float64 `json:"time"`
 	Status string  `json:"status,omitempty"`
 	Fails  int     `json:"fails,omitempty"`
+	// 源日志包的修改时间（纳秒）；旧记录缺省为 0，不将处理时间误当成文件修改时间。
+	Modified int64 `json:"mtime_ns,omitempty"`
 	// 旧记录可从压缩包路径推导；新版目录分析需要保存实际结果位置。
 	OutputDir string `json:"output_dir,omitempty"`
 }
@@ -57,7 +60,7 @@ type Store struct {
 
 func NewStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("创建用户数据目录失败：%w", err)
+		return nil, fmt.Errorf("创建用户数据文件夹失败：%w", err)
 	}
 	w, err := newRollingWriter(filepath.Join(dir, "monitor.log"))
 	if err != nil {
@@ -96,8 +99,14 @@ func (s *Store) Config() Config {
 func (s *Store) Update(update func(*Config)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	update(&s.cfg)
-	return saveJSON(filepath.Join(s.Dir, "config.json"), s.cfg)
+	next := s.cfg
+	next.WatchDirs = append([]string{}, s.cfg.WatchDirs...)
+	update(&next)
+	if err := saveJSON(filepath.Join(s.Dir, "config.json"), next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 func (s *Store) Records() map[string]Record {
 	s.mu.Lock()

@@ -1,0 +1,349 @@
+// Package bridge 以 UTF-8 JSON 行连接 WinUI 与 Go。协议输出与运行日志分离，
+// 请求按 ID 返回，任务仅保存在本次核心进程内，不从 processed.json 恢复历史列表。
+package bridge
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+)
+
+// Task 是界面需要的任务快照，路径均由核心根据实际输入生成。
+type Task struct {
+	ID          string              `json:"id"`
+	Source      string              `json:"source"`
+	Output      string              `json:"output"`
+	Directory   bool                `json:"directory"`
+	Time        time.Time           `json:"time"`
+	State       string              `json:"state"`
+	Stage       string              `json:"stage"`
+	Error       string              `json:"error"`
+	Summary     string              `json:"summary"`
+	Log         string              `json:"log"`
+	ReportState string              `json:"report_state"`
+	ReportInfo  *monitor.ReportInfo `json:"report_info"`
+	ElapsedMS   int64               `json:"elapsed_ms"`
+	Attempt     int                 `json:"attempt"`
+	started     time.Time
+}
+
+// snapshot 使用进程内的单调时间补齐当前处理耗时；JSON 只传累计毫秒，不传墙上时钟。
+// 阶段事件和主动快照均重新取样；前端据此校正本地 Stopwatch，不能解析 summary 猜耗时。
+func (t *Task) snapshot() Task {
+	copy := *t
+	if !t.started.IsZero() {
+		copy.ElapsedMS += max(int64(0), time.Since(t.started).Milliseconds())
+	}
+	return copy
+}
+
+type request struct {
+	ID      string          `json:"id"`
+	Method  string          `json:"method"`
+	Paths   []string        `json:"paths"`
+	TaskIDs []string        `json:"task_ids"`
+	Scope   int             `json:"scope"`
+	Enabled bool            `json:"enabled"`
+	Config  json.RawMessage `json:"config"`
+	Task    *Task           `json:"task"`
+}
+type message struct {
+	ID    string `json:"id,omitempty"`
+	Event string `json:"event,omitempty"`
+	Data  any    `json:"data,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// Server 的输出锁防止扫描、分析及请求回复交错成无效 JSON；任务锁不跨引擎调用。
+type Server struct {
+	store       *monitor.Store
+	engine      *monitor.Engine
+	writer      *json.Encoder
+	writeMu, mu sync.Mutex
+	tasks       map[string]*Task
+	initialized bool
+}
+
+func (s *Server) send(m message) { s.writeMu.Lock(); defer s.writeMu.Unlock(); _ = s.writer.Encode(m) }
+func (s *Server) event(ev monitor.Event) {
+	if ev.Kind == "monitor_status" {
+		s.send(message{Event: ev.Kind, Data: ev.Monitor})
+		return
+	}
+	if ev.Kind == "clean_done" {
+		s.refreshReports(ev.Paths)
+	}
+	if ev.Kind == "log" {
+		s.mu.Lock()
+		if t := s.tasks[ev.TaskID]; t != nil {
+			t.Log += ev.Message + "\n"
+		}
+		s.mu.Unlock()
+		s.send(message{Event: "log", Data: map[string]string{"task_id": ev.TaskID, "text": ev.Message}})
+		return
+	}
+	if ev.TaskID == "" {
+		s.send(message{Event: ev.Kind, Data: ev.Message})
+		return
+	}
+	s.mu.Lock()
+	t := s.tasks[ev.TaskID]
+	if t == nil {
+		fi, err := os.Stat(ev.Path)
+		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now()}
+		s.tasks[ev.TaskID] = t
+	}
+	if ev.Kind != "status" {
+		t.started = time.Time{}
+		if ev.Attempt > 0 {
+			t.ElapsedMS, t.Attempt = ev.Elapsed.Milliseconds(), ev.Attempt
+		}
+	}
+	switch ev.Kind {
+	case "queued":
+		t.State, t.Stage, t.Error = "waiting", "", ""
+	case "deferred":
+		t.State, t.Stage, t.Error = "waiting", ev.Message, ""
+	case "started":
+		t.State, t.Stage, t.Error = "running", "正在分析", ""
+		t.started = ev.Started
+		if t.started.IsZero() {
+			t.started = time.Now()
+		}
+		// 写入开始时旧报告暂不可归属；只有新任务成功生成报告后才标记已更新。
+		for _, old := range s.tasks {
+			if old != t && old.State == "succeeded" && contains([]string{old.Output}, t.Output) {
+				old.ReportState = "uncertain"
+				s.send(message{Event: "task", Data: *old})
+			}
+		}
+	case "status":
+		t.Stage = ev.Message
+	case "done":
+		t.State, t.Output, t.Error = "succeeded", ev.Result.OutputDir, ""
+		info, err := monitor.ReadReportInfo(filepath.Join(t.Output, "report", "report.html"))
+		t.ReportState, t.ReportInfo = "available", &info
+		if err != nil {
+			t.ReportState, t.ReportInfo = "uncertain", nil
+		}
+		for _, old := range s.tasks {
+			if old != t && old.State == "succeeded" && contains([]string{old.Output}, t.Output) {
+				old.ReportState = "uncertain"
+				if err == nil {
+					old.ReportState = "updated"
+				}
+				s.send(message{Event: "task", Data: *old})
+			}
+		}
+		t.Summary = fmt.Sprintf("扫描 %d 个文件，命中 %d 条记录，用时 %.1f 秒。", ev.Result.Files, ev.Result.Issues, float64(t.ElapsedMS)/1000)
+		if ev.Result.Issues == 0 {
+			t.Summary = fmt.Sprintf("扫描 %d 个文件，未命中规则，用时 %.1f 秒。", ev.Result.Files, float64(t.ElapsedMS)/1000)
+		}
+	case "failed", "alert", "skipped":
+		t.State, t.Error = "failed", ev.Message
+	case "interrupted":
+		t.State, t.Stage, t.Error = "interrupted", "", ev.Message
+	}
+	copy := t.snapshot()
+	s.mu.Unlock()
+	s.send(message{Event: "task", Data: copy})
+}
+func (s *Server) snapshot() any {
+	s.refreshReports(nil)
+	watchStatus := s.engine.MonitorStatus()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tasks := []Task{}
+	for _, t := range s.tasks {
+		tasks = append(tasks, t.snapshot())
+	}
+	return struct {
+		Config  monitor.Config        `json:"config"`
+		Tasks   []Task                `json:"tasks"`
+		Monitor monitor.MonitorStatus `json:"monitor_status"`
+	}{s.store.Config(), tasks, watchStatus}
+}
+func validate(c, previous monitor.Config) error {
+	if c.OpenMode != "none" && c.OpenMode != "report" && c.OpenMode != "folder" && c.OpenMode != "both" {
+		return fmt.Errorf("完成后选项无效")
+	}
+	if c.CleanDays < 1 || c.CleanDays > 90 {
+		return fmt.Errorf("保留天数需为 1–90 的整数")
+	}
+	for _, p := range c.WatchDirs {
+		// 已有目录可能暂时离线，不应阻止用户修改其它设置；新增目录必须有效。
+		if contains(previous.WatchDirs, p) {
+			continue
+		}
+		if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+			return fmt.Errorf("监控文件夹不存在或无法读取：%s", p)
+		}
+	}
+	return nil
+}
+func (s *Server) handle(r request) (any, error) {
+	switch r.Method {
+	case "initialize":
+		if !s.initialized {
+			s.initialized = true
+			s.engine.SetMonitoring(s.store.Config().MonitorEnabled)
+			s.engine.Start()
+		}
+		return s.snapshot(), nil
+	case "snapshot":
+		return s.snapshot(), nil
+	case "restore":
+		return s.restoreTask(r.Task)
+	case "config":
+		next := s.store.Config()
+		if err := json.Unmarshal(r.Config, &next); err != nil {
+			return nil, fmt.Errorf("设置格式无效：%w", err)
+		}
+		if err := validate(next, s.store.Config()); err != nil {
+			return nil, err
+		}
+		if err := s.store.Update(func(c *monitor.Config) { *c = next }); err != nil {
+			return nil, fmt.Errorf("保存设置失败，请检查用户数据文件夹权限：%w", err)
+		}
+		s.engine.RefreshWatchFolders()
+		s.engine.SetMonitoring(next.MonitorEnabled)
+		return next, nil
+	case "monitor":
+		s.engine.SetMonitoring(r.Enabled)
+		return r.Enabled, nil
+	case "scan":
+		s.engine.ScanNow()
+		return true, nil
+	case "enqueue":
+		for _, p := range r.Paths {
+			if fi, err := os.Stat(p); err != nil || (!fi.IsDir() && !monitor.IsArchive(p)) {
+				return nil, fmt.Errorf("输入不存在或格式不支持：%s", p)
+			}
+		}
+		return s.engine.EnqueueManual(r.Paths), nil
+	case "existing":
+		for _, root := range r.Paths {
+			if !contains(s.store.Config().WatchDirs, root) {
+				return nil, fmt.Errorf("文件夹不在监控清单中：%s", root)
+			}
+		}
+		return archiveInputs(context.Background(), r.Paths)
+	case "cleanup_list":
+		return s.engine.CleanupCandidates()
+	case "cleanup":
+		return s.engine.CleanSelected(r.Paths), nil
+	case "delete":
+		if r.Scope < 0 || r.Scope > 2 {
+			return nil, fmt.Errorf("删除范围无效")
+		}
+		deleted := []string{}
+		for _, id := range r.TaskIDs {
+			s.mu.Lock()
+			t := s.tasks[id]
+			var task Task
+			if t != nil {
+				task = *t
+			}
+			s.mu.Unlock()
+			if t == nil || task.Directory || task.State == "waiting" || task.State == "running" {
+				return deleted, fmt.Errorf("任务不存在、正在处理或属于日志文件夹输入，已保留")
+			}
+			if err := s.engine.DeleteFiles(task.Source, r.Scope != 1, r.Scope != 0); err != nil {
+				return deleted, err
+			}
+			s.mu.Lock()
+			delete(s.tasks, id)
+			s.mu.Unlock()
+			s.send(message{Event: "removed", Data: id})
+			var cleaned []string
+			if r.Scope != 0 {
+				cleaned = []string{task.Output}
+			}
+			s.refreshReports(cleaned)
+			deleted = append(deleted, id)
+		}
+		return deleted, nil
+	case "remove":
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, id := range r.TaskIDs {
+			if t := s.tasks[id]; t != nil && (t.State == "succeeded" || t.State == "interrupted") {
+				delete(s.tasks, id)
+			}
+		}
+		return true, nil
+	default:
+		return nil, fmt.Errorf("未知核心请求：%s", r.Method)
+	}
+}
+func contains(paths []string, path string) bool {
+	for _, p := range paths {
+		if strings.EqualFold(filepath.Clean(p), filepath.Clean(path)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Run 在管道 EOF 或 shutdown 时取消分析并等待 worker，随后释放日志句柄。
+func Run(dir string, input io.Reader, output io.Writer) error {
+	store, err := monitor.NewStore(dir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	s := &Server{store: store, writer: json.NewEncoder(output), tasks: map[string]*Task{}}
+	s.engine = monitor.NewEngine(store, s.event)
+	defer s.engine.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	var scans sync.WaitGroup
+	defer func() { cancel(); scans.Wait() }()
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
+	for scanner.Scan() {
+		var r request
+		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
+			s.send(message{Error: "请求 JSON 无效，请重新启动分析服务"})
+			continue
+		}
+		if r.Method == "shutdown" {
+			s.engine.Stop()
+			s.send(message{ID: r.ID, Data: true})
+			return nil
+		}
+		if r.Method == "archive_inputs" {
+			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
+			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
+			scans.Add(1)
+			go func(r request) {
+				defer scans.Done()
+				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+				defer stop()
+				paths, err := archiveInputs(scanCtx, r.Paths)
+				reply := message{ID: r.ID, Data: paths}
+				if err != nil {
+					reply.Error = err.Error()
+				}
+				s.send(reply)
+			}(r)
+			continue
+		}
+		data, err := s.handle(r)
+		reply := message{ID: r.ID, Data: data}
+		if err != nil {
+			reply.Error = err.Error()
+		}
+		s.send(reply)
+	}
+	return scanner.Err()
+}

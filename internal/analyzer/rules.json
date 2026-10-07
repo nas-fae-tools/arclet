@@ -303,6 +303,14 @@
       "category": "系统日志",
       "keywords": [
         {
+          "term": "\\bmcu_ver\\s*:\\s*([0-9]+)\\b",
+          "result": "MCU版本",
+          "regex": true,
+          "context_lines": 0,
+          "context_direction": "down",
+          "search_direction": "up"
+        },
+        {
           "term": "nvme.*timeout, aborting",
           "result": "NVMe I/O 命令超时中止",
           "regex": true,

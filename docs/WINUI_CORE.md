@@ -1,0 +1,70 @@
+# WinUI 3 第二阶段：核心接入
+
+第二阶段沿用已确认的紧凑主窗口、独立设置窗口、原生 Desktop Acrylic、选择模式和删除确认，接入真实分析及系统功能。HTML 报告和诊断规则保持原实现。第一阶段示例预览仍可独立构建。
+
+主窗口去除“本次任务”和“分析服务已就绪”的常驻底栏文字，无操作反馈时收起底栏。设置窗口默认缩为 580×440，使用紧凑卡片间距；四个分类的控件均按完整显示验证，更多监控文件夹仍可滚动查看。
+
+## 构建与运行
+
+在 Windows x64、.NET 10 SDK、Go 1.27.1+、Python 3 环境中运行统一入口：
+
+```powershell
+python build_release.py --winui --no-deploy
+& .\dev-data\winui\app\UGREEN-NasDiag.exe
+```
+
+构建执行全部 Go 测试、`go vet`、.NET 分析器和隔离自启验证。产物为 `dev-data/winui/app` 整个目录，包含同名前端、`ugreen-diag-core.exe`、.NET 和 Windows App SDK 运行时及界面资源；不要只复制 EXE。默认构建仍交付旧版单 EXE，本阶段未生成安装包，也未发布。
+
+开发可用 `--data-dir <独立目录>` 隔离配置、处理记录及运行日志。普通运行沿用 `%APPDATA%/ugreen-tgz-monitor`。界面参数 `--silent`（兼容 `-silent/-s`）静默驻留托盘；CLI 参数原样传入核心，使用调用者工作目录，保留参数、输出及退出码。`--data-dir` 是窗口测试参数，不与 CLI 分析参数混用。
+
+## 接入行为
+
+- 主按钮统一混选多个日志包和存放日志包的目录，目录经后台递归扫描后按路径去重，每包独立入队；拖入日志包及已解压日志文件夹继续直接入队。真实阶段、错误和日志通过事件更新现有任务对象。当前改名、MCU 与运行日志的验收见 [NAS诊断助手优化记录](NASDIAG_OPTIMIZATION.md)。
+- 本次任务仅存内存，不把 `processed.json` 中的最近结果恢复到列表。完全退出后列表为空，隐藏到托盘和核心中断保留当前窗口任务。
+- 自动监控、立即扫描及“分析已有日志包…”使用核心串行队列；暂停只停止发现，已有队列继续。
+- 设置由核心统一写入。写入失败恢复原值；快捷键候选仅点击“应用”生效，冲突保留旧组合。
+- 完成后四个选项复用 `open_mode=none/report/folder/both`，两个窗口同步，新配置默认 `report`，已有有效设置保持原值。兼容新增可选 `monitor_enabled`，旧配置缺省启用；旧版桌面不使用此新开关。
+- 关闭可隐藏到托盘，托盘提供显示、设置、暂停/启用和完全退出。第二次启动沿用 `127.0.0.1:53217` 的 `HELLO/SHOW` 协议显示原窗口；CLI 不参与单实例限制。
+- 自启复用当前用户 `ugreen-TGZ-Monitor` Run 项；注册表受限制时回退到启动快捷方式。开启/关闭时移除重复入口，启动时不改写旧入口；安装时迁移留待第四阶段。
+- 删除默认源日志包和解压文件夹，继续原生确认。核心只接受已知任务 ID，保护活动任务、日志文件夹输入和涉及链接的路径；分析/清理进行中拒绝删除，不在请求超时之后执行迟来的删除。移除任务保留文件。
+- 手动清理先展示真实目录清单，删除前重新核对保护、过期时间及链接。确认期间范围扩大则取消并要求重新确认，保留源包与目录输入。
+- 核心失联在原窗口内提示，活动项标记中断；恢复创建新核心，未完成项可重试。核心属于 Windows Job Object，正常退出先取消并等待，前端异常退出由系统终止核心及其子进程。
+
+## 管道协议
+
+重定向 stdin/stdout 使用 UTF-8 JSON，每行一条；stderr 只用于核心错误日志。请求 `id` 对应回复 `id`；异步 `task`、`log`、`removed`、`clean_done` 事件与回复可交错，由写锁确保完整 JSON。任务 ID 独立于请求 ID，并在核心重启后避免冲突。
+
+请求包括 `initialize`、`snapshot`、`restore`（第三阶段新增，仅登记当前窗口任务，不恢复队列）、`config`、`monitor`、`scan`、`enqueue`、`archive_inputs`、`existing`、`cleanup_list`、`cleanup`、`delete`、`remove`、`shutdown`。`archive_inputs` 只读展开本次所选路径，不修改监控清单；扫描失败不返回部分批次，成功后由前端复用 `enqueue`。`existing` 保留监控目录限制。配置请求是已有配置的字段补丁；删除请求传任务 ID 和范围 `0=源包/1=解压文件夹/2=两者`，不接受任意文件路径。
+
+## 验证与阶段边界
+
+```powershell
+python scripts/verify_winui_cli.py
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_core.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 `
+  -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe `
+  -OutputDirectory dev-data/winui/preview-regression
+```
+
+核心 UI 验证在独立临时目录执行真实分析和删除，不写用户正式自启入口。自启测试只写独立测试注册表键/快捷方式，验证路径引用、静默参数和入口互斥，不代表已实测 Windows 登录流程或注册表策略拒绝。测试目录保留以便复核。
+
+本机实测环境为 Windows 11 专业版 26200、100% 缩放。实际主窗口、设置、运行日志、损坏包删除、保存失败、快捷键冲突和核心中断截图位于 `dev-data/winui/verification`；逐项记录为 `core-results.json` 和 `cli-results.json`。第一阶段界面回归单独记录在 `dev-data/winui/validation.json` 和 `preview-regression`。Windows 10、150%/200%、跨屏、高对比度、Explorer 重启后的托盘恢复及实际登录自启仍需实机验收。
+
+2026-10-06 本次验证结果：
+
+| 检查 | 结果 |
+|---|---|
+| 统一入口构建 | Go 全部测试、`go vet` 通过；.NET 分析器/编译 0 警告、0 错误 |
+| 真实 WinUI 与核心 | 47 项通过，9 张实际运行截图；包含暂停/恢复、损坏包删除、配置回退、报告丢失、快捷键冲突、静默启动、托盘驻留、单实例和核心清理 |
+| CLI | 6 项通过，原退出码及相对输入路径报告已核对 |
+| 自启适配 | 6 项隔离检查通过，验证 Run 与 Shell 快捷方式及中文/空格路径 |
+| 界面回归 | 224 项通过，44 张实际示例窗口截图；包含 580×440 设置窗口尺寸及四个分类的控件裁切检查 |
+| 删除与清理保护 | 活动队列、目录输入、Windows 目录联接及清理确认范围变化通过测试 |
+
+关键截图：[真实结果](../dev-data/winui/verification/03-main-real-result.png)、[独立设置](../dev-data/winui/verification/02-settings-monitor.png)、[损坏包](../dev-data/winui/verification/05-failure.png)、[删除确认](../dev-data/winui/verification/06-delete-confirm.png)、[核心中断](../dev-data/winui/verification/09-core-interrupted.png)。
+
+以上记录保留第二阶段验收事实。上述后续会话规则已在[第三阶段](WINUI_SESSION.md)完成，当前实现以第三阶段记录为准。第二阶段交付时监控采用旧规则：递归 TGZ/TGZ.TEMP、启动后创建且至少 1KB、2 秒轮询，不处理停机新增包；手动分析也支持 TAR.GZ，后续统一自动发现范围。不能把这一版视为第三阶段会话规则的完整交付。
+
+第四阶段仍需 Inno Setup 安装包、升级与自启迁移、卸载保留数据和目标系统完整验收。
+
+以上为第二阶段交付时的边界；安装包及后续实测已在[第四阶段安装记录](WINUI_INSTALLER.md)交付。

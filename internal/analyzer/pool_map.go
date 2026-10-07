@@ -128,27 +128,33 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for sc.Scan() {
 			line := sc.Text()
-			if m := reDmPoolLabel.FindStringSubmatch(line); m != nil {
-				if _, seen := dm.dmToPool[m[2]]; !seen { // 先出现的优先（开机最早那次）
-					dm.dmToPool[m[2]] = m[1]
-				}
-				dm.dmEvidence = true
-				continue
-			}
-			// 证据链③：EXT4 挂载行 dm-N + fsuuid → 查 storage_db 换 pool
-			if m := reExt4Mount.FindStringSubmatch(line); m != nil {
-				if pool, ok := uuidToPool[m[2]]; ok {
-					if _, seen := dm.dmToPool[m[1]]; !seen {
-						dm.dmToPool[m[1]] = pool
+			if strings.Contains(line, "device label") {
+				if m := reDmPoolLabel.FindStringSubmatch(line); m != nil {
+					if _, seen := dm.dmToPool[m[2]]; !seen { // 先出现的优先（开机最早那次）
+						dm.dmToPool[m[2]] = m[1]
 					}
 					dm.dmEvidence = true
+					continue
 				}
-				continue
+			}
+			// 证据链③：EXT4 挂载行 dm-N + fsuuid → 查 storage_db 换 pool
+			if strings.Contains(line, "EXT4-fs (") {
+				if m := reExt4Mount.FindStringSubmatch(line); m != nil {
+					if pool, ok := uuidToPool[m[2]]; ok {
+						if _, seen := dm.dmToPool[m[1]]; !seen {
+							dm.dmToPool[m[1]] = pool
+						}
+						dm.dmEvidence = true
+					}
+					continue
+				}
 			}
 			// /dev/mapper/ug_xxx_pool1-volume1 → 反向补充（dm 号未知时至少知道 pool 存在）
-			if m := reMapperPath.FindStringSubmatch(line); m != nil {
-				if _, ok := dm.poolInfo[m[2]]; !ok {
-					dm.poolInfo[m[2]] = poolInfo{Pool: m[2], VGName: m[1], LVName: m[3]}
+			if strings.Contains(line, "/dev/mapper/") {
+				if m := reMapperPath.FindStringSubmatch(line); m != nil {
+					if _, ok := dm.poolInfo[m[2]]; !ok {
+						dm.poolInfo[m[2]] = poolInfo{Pool: m[2], VGName: m[1], LVName: m[3]}
+					}
 				}
 			}
 		}

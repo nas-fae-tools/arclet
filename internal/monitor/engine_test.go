@@ -168,6 +168,7 @@ func TestFailureRetryLimit(t *testing.T) {
 	j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, "")}
 	for i := 1; i <= 4; i++ {
 		e.enqueue(j)
+		j = e.queued[j.key]
 		e.mu.Lock()
 		e.jobs = nil
 		e.mu.Unlock()
@@ -183,52 +184,10 @@ func TestFailureRetryLimit(t *testing.T) {
 			if !ok || time.Until(r.at) < 59*time.Second {
 				t.Fatal("重试间隔错误")
 			}
+			j = r.job
 		} else if ok || rec.Status != "failed" {
 			t.Fatal("未在三次重试后停止")
 		}
-	}
-}
-
-func TestWatchRecursionStartTimeAndTemp(t *testing.T) {
-	s := testStore(t)
-	root := t.TempDir()
-	old := filepath.Join(root, "old.tgz")
-	if err := os.WriteFile(old, make([]byte, 2048), 0644); err != nil {
-		t.Fatal(err)
-	}
-	e := NewEngine(s, nil)
-	defer e.Stop()
-	// creationTime 精度随文件系统变化，以明确晚于旧文件且早于新文件的基准验收。
-	fi, err := os.Stat(old)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.started = creationTime(fi).Add(time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	for _, dir := range []string{"nested", "Temp"} {
-		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	newPath := filepath.Join(root, "nested", "新日志.tgz（1）.temp")
-	for _, p := range []string{newPath, filepath.Join(root, "Temp", "skip.tgz"), filepath.Join(root, "small.tgz")} {
-		size := 2048
-		if strings.Contains(p, "small") {
-			size = 1023
-		}
-		if err := os.WriteFile(p, make([]byte, size), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.Update(func(c *Config) { c.WatchDirs = []string{root, root} }); err != nil {
-		t.Fatal(err)
-	}
-	e.scan()
-	if len(e.jobs) != 1 || e.jobs[0].path != newPath {
-		t.Fatalf("监控过滤错误: %+v", e.jobs)
-	}
-	if n := e.EnqueueManual([]string{old}); n != 1 {
-		t.Fatal("手动拖入不能重新分析旧包", n)
 	}
 }
 

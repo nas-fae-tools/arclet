@@ -1,0 +1,410 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Ugreen.Desktop;
+
+/// <summary>
+/// 工作台的真实运行分支。事件在 UI 线程更新现有任务对象，系统功能由前端持有，
+/// 分析、处理记录和配置写入归属核心。预览仍是独立编译模式，不触碰正式用户数据。
+/// </summary>
+public sealed partial class MainWindow
+{
+    public bool IsPreview => App.IsPreview;
+    private CoreClient? _core;
+    private WindowsIntegration? _system;
+    private JsonObject _savedConfig = new();
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private bool _syncSettings, _exiting, _allowClose, _starting;
+    private readonly HashSet<string> _startupCompletions = [];
+    private sealed record RuntimeFolderStatus(string Path, string State, string Mode, string Error);
+    private RuntimeFolderStatus[] _monitorFolders = [];
+    private bool _monitorEnabled, _monitorStatusReceived;
+    public bool RuntimeReady => IsPreview || (!_starting && !_serviceInterrupted && !_exiting && _core != null);
+
+    private void InitializeRuntime()
+    {
+        SessionHint.Visibility = Visibility.Collapsed;
+        FeedbackBar.Visibility = Visibility.Collapsed;
+        Workbench.Margin = new Thickness(16, 0, 16, 12);
+        AppWindow.Closing += RuntimeClosing;
+        WatchFolders.CollectionChanged += (_, _) => { if (!_syncSettings) _ = SaveSettingsSafelyAsync(); };
+        try
+        {
+            _system = new WindowsIntegration(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            _system.Show += ShowRuntimeWindow;
+            _system.Settings += () => { ShowRuntimeWindow(); ShowSettings(); };
+            _system.Pause += () => ToggleMonitor_Click(this, new RoutedEventArgs());
+            _system.Exit += () => _ = ExitRuntimeAsync();
+            _system.Shortcut += () =>
+            {
+                if (Settings.ShortcutAction == 1) ShowRuntimeWindow();
+                else if (Tasks.Where(t => t.State == TaskState.Succeeded).OrderByDescending(t => t.Time).FirstOrDefault() is { } task) OpenTaskFolder(task);
+                else { AppendLog("本次运行还没有可打开的结果。"); ShowRuntimeWindow(); }
+            };
+        }
+        catch (Exception ex) { AppendLog($"系统集成启动失败：{ex.Message}"); Feedback(ex.Message); }
+        _ = StartCoreAsync();
+    }
+    public void ShowRuntimeWindow()
+    {
+        AppWindow.Show();
+        foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
+        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
+        Activate(); WindowsIntegration.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        RequestLogScroll();
+    }
+    private void RuntimeClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowClose) return;
+        args.Cancel = true;
+        if (Settings.CloseMode == 0 && _system != null && !_exiting)
+        { _settingsWindow?.AppWindow.Hide(); AppWindow.Hide(); }
+        else _ = ExitRuntimeAsync();
+    }
+    private async Task ExitRuntimeAsync()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        _settingsWindow?.Close();
+        await _saveGate.WaitAsync(); _saveGate.Release();
+        if (_core != null) await _core.DisposeAsync();
+        _system?.Dispose(); App.Instance?.Dispose();
+        _allowClose = true; Close();
+    }
+    private async Task StartCoreAsync()
+    {
+        if (_starting || _exiting) return;
+        _starting = true;
+        _monitorStatusReceived = false;
+        _monitorFolders = [];
+        UpdateMonitorStatus();
+        try
+        {
+            if (_core != null) await _core.DisposeAsync();
+            _core = new CoreClient();
+            _core.Event += (kind, data) => DispatcherQueue.TryEnqueue(() => ApplyCoreEvent(kind, data));
+            _core.Disconnected += reason => DispatcherQueue.TryEnqueue(() =>
+            {
+                _serviceInterrupted = true;
+                foreach (var task in Tasks.Where(t => t.State is TaskState.Running or TaskState.Waiting))
+                { task.StopTiming(); task.State = TaskState.Interrupted; task.Error = reason; task.Refresh(); }
+                UpdateDurationTimer();
+                foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
+                AppendLog(reason); UpdateMonitorStatus();
+            });
+            var state = await _core.StartAsync(Argument("data-dir"));
+            ApplyCoreConfig(state.GetProperty("config"));
+            if (!_monitorStatusReceived && state.TryGetProperty("monitor_status", out var monitor)) ApplyMonitorStatus(monitor);
+            // 恢复的是当前窗口内存任务的登记，不恢复队列；新核心继续按任务 ID 校验删除。
+            foreach (var retained in Tasks.ToArray())
+            {
+                try
+                {
+                    var restored = await _core.RequestAsync("restore", new { task = new {
+                        id = retained.Id, source = retained.Source, output = retained.Output, directory = retained.IsDirectoryInput,
+                        time = retained.Time.ToUniversalTime(), state = retained.State.ToString().ToLowerInvariant(),
+                        stage = retained.Stage, error = retained.Error, summary = retained.Summary,
+                        elapsed_ms = retained.ElapsedMilliseconds, attempt = retained.Attempt,
+                        report_state = retained.ReportState.ToString().ToLowerInvariant(),
+                        report_info = retained.ReportInfo == null ? null : new {
+                            size = retained.ReportInfo.Size, write_time = retained.ReportInfo.WriteTime, identity = retained.ReportInfo.Identity
+                        }
+                    }});
+                    ApplyCoreTask(restored);
+                }
+                catch (Exception ex) { AppendLog($"任务登记失败，文件已保留：{retained.Name}；{ex.Message}"); }
+            }
+            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
+            foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
+            _serviceInterrupted = false;
+            await _core.RequestAsync("monitor", new { enabled = Settings.MonitorEnabled });
+            UpdateMonitorStatus(); RefreshEmptyState();
+        }
+        catch (Exception ex) { _serviceInterrupted = true; AppendLog($"启动分析服务失败：{ex.Message}"); Feedback(ex.Message); UpdateMonitorStatus(); }
+        finally
+        {
+            // 首次任务事件可能早于 initialize 回复，完成后动作须等真实配置加载完毕，
+            // 不能用界面默认值覆盖已有“不自动打开”选择。恢复失败则不打开任何结果。
+            _starting = false;
+            UpdateMonitorStatus();
+            if (!_serviceInterrupted)
+                foreach (var id in _startupCompletions)
+                    if (Tasks.FirstOrDefault(t => t.Id == id && t.State == TaskState.Succeeded) is { } completed)
+                        OpenCompletedTask(completed);
+            _startupCompletions.Clear();
+        }
+    }
+    private void ApplyCoreEvent(string kind, JsonElement data)
+    {
+        if (_exiting) return;
+        switch (kind)
+        {
+            case "monitor_status": ApplyMonitorStatus(data); break;
+            case "task": ApplyCoreTask(data); break;
+            case "log":
+                var line = data.GetProperty("text").GetString() ?? "";
+                AppendLog(line);
+                var id = data.GetProperty("task_id").GetString();
+                if (Tasks.FirstOrDefault(t => t.Id == id) is { } task) task.Log += line + "\n";
+                break;
+            case "removed":
+                if (Tasks.FirstOrDefault(t => t.Id == data.GetString()) is { } removed) Tasks.Remove(removed);
+                foreach (var result in Tasks.Where(t => t.State == TaskState.Succeeded && t.ReportState == ReportState.Available && !File.Exists(t.Report)))
+                { result.ReportState = ReportState.Missing; result.Refresh(); }
+                RefreshEmptyState(); break;
+            case "clean_done":
+                Feedback(data.GetString() ?? "清理完成");
+                _settingsWindow?.ShowRuntimeFeedback(data.GetString() ?? "清理完成");
+                break;
+        }
+    }
+    private void ApplyMonitorStatus(JsonElement data)
+    {
+        _monitorEnabled = data.GetProperty("enabled").GetBoolean();
+        _monitorFolders = data.GetProperty("folders").EnumerateArray().Select(folder => new RuntimeFolderStatus(
+            folder.GetProperty("path").GetString() ?? "", folder.GetProperty("state").GetString() ?? "initializing",
+            folder.GetProperty("mode").GetString() ?? "polling", folder.GetProperty("error").GetString() ?? "")).ToArray();
+        _monitorStatusReceived = true;
+        UpdateMonitorStatus();
+    }
+    /// <summary>
+    /// 状态仅取核心的已生效快照，不用待保存的目录/开关冒充监控成功。
+    /// 目录错误显示在任务之外的状态提示中，后台变化不会弹窗或抢焦点。
+    /// </summary>
+    private void UpdateRuntimeMonitorStatus()
+    {
+        var count = _monitorFolders.Length;
+        var initializing = _starting || !_monitorStatusReceived || _monitorFolders.Any(f => f.State == "initializing");
+        var faulted = _monitorFolders.Any(f => f.State is "partial" or "unavailable");
+        var active = RuntimeReady && !initializing && !faulted && _monitorEnabled && count > 0;
+        var label = _serviceInterrupted ? "服务已停止" : initializing ? "正在初始化" : count == 0 ? "未配置监控" :
+            !_monitorEnabled ? "已暂停" : faulted ? (_monitorFolders.All(f => f.State == "unavailable") ? "监控不可用" : "部分可用") : "监控中";
+        MonitorStatusText.Text = count > 0 ? $"{label} · {count} 个文件夹" : label;
+        MonitorActiveDot.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        MonitorInactiveDot.Visibility = !active && !_serviceInterrupted && !faulted ? Visibility.Visible : Visibility.Collapsed;
+        MonitorErrorIcon.Visibility = _serviceInterrupted || faulted ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(MonitorButton, $"自动监控：{MonitorStatusText.Text}");
+        ToolTipService.SetToolTip(MonitorButton, count == 0 ? "设置监控文件夹" : string.Join("\n", _monitorFolders.Select(f =>
+            $"{f.Path}\n{(f.Error.Length > 0 ? f.Error : f.State == "initializing" ? "正在登记已有日志包" : f.Mode == "polling" ? "兼容轮询，每 10 秒核对" : "原生事件监听")}")));
+        ToggleMonitor.Text = _monitorEnabled ? "暂停监控" : "启用监控";
+        ToggleMonitor.Icon = new SymbolIcon(_monitorEnabled ? Symbol.Pause : Symbol.Play);
+        ToggleMonitor.IsEnabled = RuntimeReady && count > 0;
+        ScanMonitor.IsEnabled = RuntimeReady && _monitorEnabled && count > 0;
+        CompletionOptions.IsEnabled = RuntimeReady;
+        MonitorError.IsOpen = _serviceInterrupted;
+        MonitorError.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        _settingsWindow?.RefreshRuntimeState();
+    }
+    private void ApplyCoreTask(JsonElement data)
+    {
+        string Text(string key) => data.GetProperty(key).GetString() ?? "";
+        var id = Text("id");
+        var task = Tasks.FirstOrDefault(t => t.Id == id);
+        var isNew = task == null;
+        task ??= new TaskItem { Id = id, Source = Text("source"), Output = Text("output"), IsDirectoryInput = data.GetProperty("directory").GetBoolean(), Time = data.GetProperty("time").GetDateTime().ToLocalTime() };
+        var previous = task.State;
+        task.State = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
+        task.Stage = Text("stage"); task.Error = Text("error"); task.Summary = Text("summary"); task.Output = Text("output");
+        // 兼容缺少计时字段的旧快照；新核心同时提供失败、重试及处理中累计值。
+        task.UpdateTiming(data.TryGetProperty("elapsed_ms", out var elapsed) ? elapsed.GetInt64() : task.ElapsedMilliseconds,
+            data.TryGetProperty("attempt", out var attempt) ? attempt.GetInt32() : task.Attempt);
+        if (isNew || Text("log").Length > 0) task.Log = Text("log");
+        if (data.TryGetProperty("report_info", out var report) && report.ValueKind == JsonValueKind.Object)
+            task.ReportInfo = new ReportInfo(report.GetProperty("size").GetInt64(), report.GetProperty("write_time").GetInt64(), report.GetProperty("identity").GetString()!);
+        task.ReportState = Text("report_state") switch
+        {
+            "updated" => ReportState.Updated, "missing" => ReportState.Missing, "cleaned" => ReportState.Cleaned,
+            "uncertain" => ReportState.Uncertain, "available" => ReportState.Available,
+            _ => task.State == TaskState.Succeeded ? ReportState.Uncertain : ReportState.Available
+        };
+        if (isNew) Tasks.Add(task);
+        if (task.State == TaskState.Running)
+            foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
+            { old.ReportState = ReportState.Uncertain; old.Refresh(); }
+        // 恢复后的核心不持有旧会话任务，前端仍需把保留的旧结果标记为已更新。
+        if (task.State == TaskState.Succeeded && task.ReportState == ReportState.Available && (isNew || previous != TaskState.Succeeded))
+            foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
+            { old.ReportState = ReportState.Updated; old.Refresh(); }
+        task.Refresh(); SortTasks(); RefreshEmptyState();
+        UpdateDurationTimer();
+        if (task.State == TaskState.Succeeded && (isNew || previous != TaskState.Succeeded))
+        {
+            if (_starting) _startupCompletions.Add(task.Id);
+            else OpenCompletedTask(task);
+        }
+    }
+    private void OpenCompletedTask(TaskItem task)
+    {
+        if (Settings.CompletionMode is 1 or 3) OpenTaskReport(task);
+        if (Settings.CompletionMode is 2 or 3) OpenTaskFolder(task);
+    }
+    public async Task<JsonElement> CoreRequestAsync(string method, object? args = null)
+    {
+        if (_core == null) throw new IOException("分析服务尚未就绪，请稍后重试。");
+        return await _core.RequestAsync(method, args);
+    }
+    public async Task RuntimeScanAsync()
+    {
+        try { await CoreRequestAsync("scan"); Feedback("已请求扫描"); }
+        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+    }
+    private async Task EnqueueInputsAsync(string[] paths)
+    {
+        try { var result = await CoreRequestAsync("enqueue", new { paths }); Feedback($"已加入 {result.GetInt32()} 个任务"); }
+        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+    }
+    private void OpenTaskReport(TaskItem task)
+    {
+        if (IsPreview) { Feedback($"示例报告：{task.Report}"); return; }
+        if (!CheckReport(task))
+        {
+            Feedback(task.ReportState switch {
+                ReportState.Updated => "报告已更新，请打开最新任务的报告。",
+                ReportState.Missing => "报告不存在，请重新分析。",
+                ReportState.Cleaned => "报告已清理，请重新分析。",
+                _ => "报告归属无法确认，请重新分析。"
+            });
+            return;
+        }
+        OpenRuntimePath(task.Report);
+    }
+    private static bool CheckReport(TaskItem task)
+    {
+        if (!File.Exists(task.Report))
+        {
+            if (task.ReportState != ReportState.Cleaned) task.ReportState = ReportState.Missing;
+            task.Refresh(); return false;
+        }
+        if (task.ReportState != ReportState.Available) return false;
+        try { if (task.ReportInfo != null && ReportFile.Read(task.Report) == task.ReportInfo) return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        task.ReportState = ReportState.Uncertain; task.Refresh(); return false;
+    }
+    private void OpenTaskFolder(TaskItem task)
+    {
+        if (IsPreview) { Feedback($"示例文件夹：{task.Output}"); return; }
+        if (!Directory.Exists(task.Output)) { Feedback("解压文件夹不存在，请重新分析。"); return; }
+        OpenRuntimePath(task.Output);
+    }
+    private void OpenRuntimePath(string path)
+    {
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) { Feedback($"打开失败：{ex.Message}"); AppendLog($"打开失败：{path}；{ex.Message}"); }
+    }
+    private async Task RemoveTasksAsync(TaskItem[] selected)
+    {
+        var targets = selected.Where(t => t.CanRemove).ToArray();
+        try
+        {
+            await CoreRequestAsync("remove", new { task_ids = targets.Select(t => t.Id).ToArray() });
+            foreach (var task in targets) { Tasks.Remove(task); AppendLog($"已移除任务：{task.Name}，文件保留。"); }
+            RefreshEmptyState();
+        }
+        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+    }
+    private async Task DeleteTasksAsync(TaskItem[] selected, int scope)
+    {
+        try
+        {
+            await CoreRequestAsync("delete", new { task_ids = selected.Where(t => t.CanDelete).Select(t => t.Id).ToArray(), scope });
+            Feedback("删除完成");
+        }
+        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+    }
+
+    private void RuntimeSettingChanged(string? property)
+    {
+        if (_syncSettings || _starting) return;
+        if (property is nameof(PreviewSettings.Ctrl) or nameof(PreviewSettings.Alt) or nameof(PreviewSettings.Shift) or nameof(PreviewSettings.Win) or nameof(PreviewSettings.Key) or nameof(PreviewSettings.AppliedShortcut) or nameof(PreviewSettings.Theme)) return;
+        _ = SaveSettingsSafelyAsync();
+    }
+    private async Task SaveSettingsSafelyAsync()
+    {
+        try { await SaveSettingsAsync(); }
+        catch (Exception ex) { AppendLog($"设置未保存：{ex.Message}"); }
+    }
+    private JsonObject CandidateConfig(bool shortcut)
+    {
+        var next = (JsonObject)_savedConfig.DeepClone();
+        next["watch_dirs"] = JsonSerializer.SerializeToNode(WatchFolders.ToArray());
+        next["monitor_enabled"] = Settings.MonitorEnabled;
+        next["autostart"] = Settings.Autostart; next["close_to_tray"] = Settings.CloseMode == 0;
+        next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
+        next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
+        next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
+        next["hotkey_enabled"] = Settings.ShortcutEnabled; next["hotkey_action"] = Settings.ShortcutAction == 1 ? "list" : "open";
+        if (shortcut)
+        { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
+        return next;
+    }
+    public async Task SaveSettingsAsync(bool shortcut = false)
+    {
+        if (_syncSettings) return;
+        if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
+        await _saveGate.WaitAsync();
+        var previous = (JsonObject)_savedConfig.DeepClone();
+        JsonObject? next = null;
+        try
+        {
+            next = CandidateConfig(shortcut);
+            ApplySystemConfig(next, previous);
+            var saved = await CoreRequestAsync("config", new { config = next });
+            _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (shortcut) Settings.AppliedShortcut = ShortcutLabel(_savedConfig);
+            Feedback("设置已保存");
+            _settingsWindow?.ShowRuntimeFeedback("设置已保存");
+        }
+        catch (Exception ex)
+        {
+            try { if (next != null) ApplySystemConfig(previous, next); } catch (Exception restore) { AppendLog($"恢复系统设置失败：{restore.Message}"); }
+            ApplyCoreConfig(JsonSerializer.SerializeToElement(previous));
+            Feedback($"保存设置失败：{ex.Message}");
+            _settingsWindow?.ShowRuntimeFeedback($"保存设置失败：{ex.Message}");
+            throw;
+        }
+        finally { _saveGate.Release(); }
+    }
+    private void ApplySystemConfig(JsonObject config, JsonObject previous)
+    {
+        bool Flag(string name) => config[name]?.GetValue<bool>() ?? false;
+        _system?.ApplyShortcut(Flag("hotkey_enabled"), Flag("hotkey_ctrl"), Flag("hotkey_alt"), Flag("hotkey_shift"), Flag("hotkey_win"), config["hotkey_key"]?.GetValue<string>() ?? "O");
+        if (config["autostart"]?.GetValue<bool>() != previous["autostart"]?.GetValue<bool>())
+            WindowsIntegration.SetStartup(Flag("autostart"));
+    }
+    private static string ShortcutLabel(JsonObject config)
+    {
+        var parts = new List<string>();
+        foreach (var part in new[] { ("hotkey_ctrl", "Ctrl"), ("hotkey_alt", "Alt"), ("hotkey_shift", "Shift"), ("hotkey_win", "Win") })
+            if (config[part.Item1]?.GetValue<bool>() == true) parts.Add(part.Item2);
+        parts.Add(config["hotkey_key"]?.GetValue<string>() ?? "O");
+        return string.Join(" + ", parts);
+    }
+    private void ApplyCoreConfig(JsonElement config)
+    {
+        _syncSettings = true;
+        try
+        {
+            var c = JsonNode.Parse(config.GetRawText())!.AsObject(); _savedConfig = c;
+            bool Flag(string key) => c[key]?.GetValue<bool>() ?? false;
+            Settings.MonitorEnabled = c["monitor_enabled"]?.GetValue<bool>() ?? true;
+            Settings.Autostart = Flag("autostart"); Settings.CloseMode = Flag("close_to_tray") ? 0 : 1;
+            Settings.CompletionMode = Array.IndexOf(new[] { "none", "report", "folder", "both" }, c["open_mode"]?.GetValue<string>() ?? "report");
+            if (Settings.CompletionMode < 0) Settings.CompletionMode = 1;
+            Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
+            Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
+            Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
+            Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";
+            Settings.AppliedShortcut = ShortcutLabel(c);
+            WatchFolders.Clear(); foreach (var path in c["watch_dirs"]!.AsArray()) WatchFolders.Add(path!.GetValue<string>());
+            try { _system?.ApplyShortcut(Settings.ShortcutEnabled, Settings.Ctrl, Settings.Alt, Settings.Shift, Settings.Win, Settings.Key); }
+            catch (Exception ex) { AppendLog($"快捷键未启用：{ex.Message}"); }
+        }
+        finally { _syncSettings = false; }
+    }
+}

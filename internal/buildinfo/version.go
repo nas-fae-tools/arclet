@@ -4,4 +4,4 @@ package buildinfo
 var Version = "1.0.0"
 var BuildDate = "dev"
 
-const Name = "ugreen-NAS-Diag-Tools"
+const Name = "UGREEN-NasDiag"
