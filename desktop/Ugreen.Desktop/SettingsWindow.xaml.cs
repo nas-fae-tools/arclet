@@ -7,7 +7,7 @@ using Windows.Storage.Pickers;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 独立设置窗口只有四个平级分类，不嵌套设置窗口，也不遮断工作台。
+/// 独立设置窗口使用平级分类，不嵌套设置窗口，也不遮断工作台。
 /// 普通编辑同步到共享内存模型；快捷键编辑是候选组合，点击应用才更新当前组合。
 /// 自动监控页同时管理目录与清理；预览不写配置、不注册快捷键、不联网或删除实际文件。
 /// </summary>
@@ -22,6 +22,8 @@ public sealed partial class SettingsWindow : Window
     private double _lastDays;
     private string _section = "general";
     private readonly MainWindow _owner;
+    private readonly WindowAppearance _appearance;
+    private bool _updatingAppearanceFields;
 
     public SettingsWindow(MainWindow owner, PreviewSettings settings, ObservableCollection<string> folders)
     {
@@ -39,17 +41,19 @@ public sealed partial class SettingsWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
         WindowLayout.Initialize(this, 580, 440, SettingsTitleBar, owner);
-        SettingsShell.RequestedTheme = Settings.Theme;
+        _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, Feedback);
+        _appearance.Changed += UpdateAppearanceFields;
         SettingsShell.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, SettingsShell);
         SettingsRoot.Loaded += (_, _) =>
         {
             WindowLayout.UpdateCaption(this, SettingsShell);
             // SelectorBar 首次加载会选择默认项，再应用调用方请求的分类。
             ShowSection(_section);
+            _ = LoadThemeThumbnailsAsync();
         };
         Settings.PropertyChanged += Settings_Changed;
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; };
+        Closed += (_, _) => { Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; };
         _ready = true;
         UpdateFields();
         UpdateSettingsPanel();
@@ -60,13 +64,14 @@ public sealed partial class SettingsWindow : Window
         SettingsSections.SelectedItem = section switch
         {
             "monitor" or "cleanup" => MonitorSection, "shortcut" => ShortcutSection,
-            "update" => UpdateSection, _ => GeneralSection
+            "appearance" => AppearanceSection, "update" => UpdateSection, _ => GeneralSection
         };
         UpdateSettingsPanel();
     }
     private void UpdateSettingsPanel()
     {
         GeneralPanel.Visibility = SettingsSections.SelectedItem == GeneralSection ? Visibility.Visible : Visibility.Collapsed;
+        AppearancePanel.Visibility = SettingsSections.SelectedItem == AppearanceSection ? Visibility.Visible : Visibility.Collapsed;
         MonitorPanel.Visibility = SettingsSections.SelectedItem == MonitorSection ? Visibility.Visible : Visibility.Collapsed;
         ShortcutPanel.Visibility = SettingsSections.SelectedItem == ShortcutSection ? Visibility.Visible : Visibility.Collapsed;
         UpdatePanel.Visibility = SettingsSections.SelectedItem == UpdateSection ? Visibility.Visible : Visibility.Collapsed;
@@ -76,7 +81,6 @@ public sealed partial class SettingsWindow : Window
     { if (_ready) UpdateSettingsPanel(); }
     private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(PreviewSettings.Theme)) SettingsShell.RequestedTheme = Settings.Theme;
         if (_ready) UpdateFields();
     }
     private void Folders_Changed(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => UpdateFields();
@@ -84,6 +88,8 @@ public sealed partial class SettingsWindow : Window
     {
         var runtimeReady = _owner.RuntimeReady;
         GeneralPanel.IsEnabled = ShortcutPanel.IsEnabled = runtimeReady;
+        AppearancePanel.IsEnabled = runtimeReady && !_owner.AppearanceBusy;
+        UpdateAppearanceFields();
         MonitorPanel.IsEnabled = _owner.FileOperationsReady;
         MonitorEnabled.IsEnabled = runtimeReady;
         ShortcutFields.IsEnabled = Settings.ShortcutEnabled;
@@ -98,6 +104,55 @@ public sealed partial class SettingsWindow : Window
         RefreshUpdateState();
     }
     public void RefreshRuntimeState() => UpdateFields();
+    private void UpdateAppearanceFields()
+    {
+        _updatingAppearanceFields = true;
+        ThemeSystem.IsChecked = Settings.ThemeId == "system";
+        ThemeObsidian.IsChecked = Settings.ThemeId == "obsidian";
+        ThemeSoftlight.IsChecked = Settings.ThemeId == "softlight";
+        ThemeStarry.IsChecked = Settings.ThemeId == "starry";
+        _updatingAppearanceFields = false;
+        ResetBackground.IsEnabled = Settings.Background.Length > 0;
+        BackgroundPreview.Source = _appearance.Background;
+        BackgroundDefaultHint.Visibility = _appearance.Background == null ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" : "系统毛玻璃";
+        BackgroundHint.Text = _appearance.HighContrast ? "高对比度模式使用系统配色；退出后恢复所选外观。" :
+            _appearance.Warning.Length > 0 ? _appearance.Warning :
+            Settings.Background.Length > 0 ? "已使用自定义背景；切换主题会保留图片。" : "支持 PNG、JPG；切换主题会保留自定义图片。";
+    }
+    private async Task LoadThemeThumbnailsAsync()
+    {
+        try
+        {
+            ObsidianThumbnail.Source = await WindowAppearance.LoadBitmapAsync(WindowAppearance.ThemeImage("obsidian"), 480);
+            SoftlightThumbnail.Source = await WindowAppearance.LoadBitmapAsync(WindowAppearance.ThemeImage("softlight"), 480);
+            StarryThumbnail.Source = await WindowAppearance.LoadBitmapAsync(WindowAppearance.ThemeImage("starry"), 480);
+        }
+        catch (Exception ex) { Feedback($"主题预览图无法读取：{ex.Message}"); }
+    }
+    private void ThemeCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _updatingAppearanceFields || sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Tag: string id }) return;
+        Settings.ThemeId = id;
+        UpdateAppearanceFields();
+        if (_owner.IsPreview) Feedback("预览主题已更新");
+    }
+    private async void ChooseBackground_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            foreach (var extension in new[] { ".png", ".jpg", ".jpeg" }) picker.FileTypeFilter.Add(extension);
+            if (await picker.PickSingleFileAsync() is { } file) await _owner.ChangeBackgroundAsync(file.Path);
+        }
+        catch (Exception ex) { Feedback($"无法设置背景图片：{ex.Message}"); }
+    }
+    private async void ResetBackground_Click(object sender, RoutedEventArgs e)
+    {
+        try { await _owner.ChangeBackgroundAsync(null); }
+        catch (Exception ex) { Feedback($"无法恢复主题背景：{ex.Message}"); }
+    }
     private void PreviewSetting_Changed(object sender, RoutedEventArgs e) { if (_ready && _owner.IsPreview) Feedback("预览设置已更新"); }
     private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) { UpdateFields(); if (_owner.IsPreview) Feedback("预览设置已更新"); } }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }

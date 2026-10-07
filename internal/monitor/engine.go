@@ -598,7 +598,9 @@ func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]str
 			continue
 		}
 		root, _ = filepath.Abs(root)
-		err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+		// 先用目录项判断类型，避免对普通日志文件逐个 Lstat：Windows 会归一化
+		// NAS 日志中的末尾点文件名（如 samba/log.），导致文件存在却报找不到。
+		err := filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -608,23 +610,29 @@ func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]str
 				}
 				return nil
 			}
-			if fi == nil {
+			if entry == nil {
 				return nil
 			}
-			if !fi.IsDir() {
+			if !entry.IsDir() {
 				return nil
 			}
-			if fi.Mode()&os.ModeSymlink != 0 {
+			if entry.Type()&os.ModeSymlink != 0 {
 				return filepath.SkipDir
 			}
 			if strings.EqualFold(p, root) {
 				return nil
 			}
-			if strings.EqualFold(filepath.Dir(p), root) && strings.EqualFold(fi.Name(), "Temp") {
+			if strings.EqualFold(filepath.Dir(p), root) && strings.EqualFold(entry.Name(), "Temp") {
 				return filepath.SkipDir
 			}
-			if !isWithin(root, p) || !all && !fi.ModTime().Before(cutoff) {
+			if !isWithin(root, p) {
 				return nil
+			}
+			if !all {
+				fi, statErr := entry.Info()
+				if statErr != nil || !fi.ModTime().Before(cutoff) {
+					return nil
+				}
 			}
 			paired := false
 			entries, _ := os.ReadDir(filepath.Dir(p))

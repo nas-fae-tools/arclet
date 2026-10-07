@@ -32,6 +32,9 @@ type Config struct {
 	HotkeyAction   string   `json:"hotkey_action"`
 	RecentCount    int      `json:"recent_count"`
 	RecentSort     string   `json:"recent_sort"`
+	// WinUI 外观独立于分析配置；背景只保存用户数据目录内的图片相对路径。
+	UITheme      string `json:"ui_theme,omitempty"`
+	UIBackground string `json:"ui_background,omitempty"`
 }
 
 func DefaultConfig() Config {

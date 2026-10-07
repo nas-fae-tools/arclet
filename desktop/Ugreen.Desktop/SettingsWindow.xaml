@@ -7,18 +7,28 @@
                 <Setter Property="MinHeight" Value="60"/>
                 <Setter Property="ColumnSpacing" Value="16"/>
             </Style>
+            <Style x:Key="ThemeCardStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Padding" Value="8"/>
+                <Setter Property="BorderThickness" Value="2"/>
+                <Setter Property="CornerRadius" Value="8"/>
+            </Style>
         </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
+        <Border x:Name="SettingsWallpaper" Grid.RowSpan="2" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+        <Border x:Name="SettingsWallpaperTint" Grid.RowSpan="2" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
         <TitleBar x:Name="SettingsTitleBar" Title="设置">
             <TitleBar.Resources>
                 <!-- 与主窗口统一图标和标题间距，保留原生标题栏与拖动区域。 -->
                 <Thickness x:Key="TitleBarIconMargin">0,0,8,0</Thickness>
             </TitleBar.Resources>
             <TitleBar.IconSource>
-                <FontIconSource Glyph="" Foreground="{ThemeResource SystemControlHighlightAccentBrush}"/>
+                <!-- 标题栏使用软件品牌图标；设置操作本身仍使用原生齿轮。 -->
+                <BitmapIconSource UriSource="ms-appx:///Assets/normal.png" ShowAsMonochrome="False"/>
             </TitleBar.IconSource>
         </TitleBar>
         <Grid x:Name="SettingsRoot" Grid.Row="1" Margin="16,8,16,0" RowSpacing="12">
@@ -30,6 +40,7 @@
             <SelectorBar x:Name="SettingsSections" Grid.Row="0" SelectionChanged="SettingsSections_SelectionChanged" AutomationProperties.AutomationId="SettingsSections">
                 <SelectorBar.Items>
                     <SelectorBarItem x:Name="GeneralSection" Text="常规" IsSelected="True"/>
+                    <SelectorBarItem x:Name="AppearanceSection" Text="外观"/>
                     <SelectorBarItem x:Name="MonitorSection" Text="自动监控"/>
                     <SelectorBarItem x:Name="ShortcutSection" Text="快捷键"/>
                     <SelectorBarItem x:Name="UpdateSection" Text="关于与更新"/>
@@ -37,6 +48,83 @@
             </SelectorBar>
             <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch" Padding="0,0,8,8" AutomationProperties.AutomationId="SettingsScroll">
                 <Grid HorizontalAlignment="Stretch">
+                    <ContentControl x:Name="AppearancePanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="12">
+                            <Grid x:Name="ThemeCards" RowSpacing="8" ColumnSpacing="8">
+                                <Grid.Resources>
+                                    <!-- 选中态保留原生描边与焦点反馈，卡片内容仍使用可读的主题底色。 -->
+                                    <ResourceDictionary>
+                                        <ResourceDictionary.ThemeDictionaries>
+                                            <ResourceDictionary x:Key="Default">
+                                                <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource TextFillColorPrimary}"/>
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource TextFillColorPrimary}"/>
+                                                <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource TextFillColorPrimary}"/>
+                                                <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="AccentFillColorDefaultBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="AccentFillColorDefaultBrush"/>
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="HighContrast">
+                                                <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="SystemColorWindowColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="SystemColorWindowColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="SystemColorWindowColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="SystemColorWindowTextColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="SystemColorWindowTextColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="SystemColorWindowTextColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="SystemColorHighlightColorBrush"/>
+                                                <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="SystemColorHighlightColorBrush"/>
+                                            </ResourceDictionary>
+                                        </ResourceDictionary.ThemeDictionaries>
+                                    </ResourceDictionary>
+                                </Grid.Resources>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="ThemeSystem" Tag="system" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="默认 · 跟随系统" AutomationProperties.AutomationId="ThemeSystem">
+                                    <StackPanel Spacing="4">
+                                        <Border Height="44" CornerRadius="4" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"><FontIcon Glyph="&#xE790;" FontSize="20" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></Border>
+                                        <TextBlock Text="默认" FontSize="14"/>
+                                        <TextBlock Text="跟随系统 · 毛玻璃" Style="{StaticResource Description}"/>
+                                    </StackPanel>
+                                </ToggleButton>
+                                <ToggleButton x:Name="ThemeObsidian" Grid.Column="1" Tag="obsidian" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="曜石" AutomationProperties.AutomationId="ThemeObsidian">
+                                    <StackPanel Spacing="4">
+                                        <Border Height="44" CornerRadius="4"><Image x:Name="ObsidianThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
+                                        <TextBlock Text="曜石" FontSize="14"/>
+                                        <TextBlock Text="深灰 · 电蓝" Style="{StaticResource Description}"/>
+                                    </StackPanel>
+                                </ToggleButton>
+                                <ToggleButton x:Name="ThemeSoftlight" Grid.Row="1" Tag="softlight" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="柔光" AutomationProperties.AutomationId="ThemeSoftlight">
+                                    <StackPanel Spacing="4">
+                                        <Border Height="44" CornerRadius="4"><Image x:Name="SoftlightThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
+                                        <TextBlock Text="柔光" FontSize="14"/>
+                                        <TextBlock Text="暖白 · 玫瑰粉" Style="{StaticResource Description}"/>
+                                    </StackPanel>
+                                </ToggleButton>
+                                <ToggleButton x:Name="ThemeStarry" Grid.Row="1" Grid.Column="1" Tag="starry" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="星绘" AutomationProperties.AutomationId="ThemeStarry">
+                                    <StackPanel Spacing="4">
+                                        <Border Height="44" CornerRadius="4"><Image x:Name="StarryThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
+                                        <TextBlock Text="星绘" FontSize="14"/>
+                                        <TextBlock Text="蓝紫 · 原创星空插画" Style="{StaticResource Description}"/>
+                                    </StackPanel>
+                                </ToggleButton>
+                            </Grid>
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="背景图片" Style="{StaticResource SettingLabel}"/>
+                                <Border Height="72" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <Grid>
+                                        <Image x:Name="BackgroundPreview" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="BackgroundDefaultHint" Text="系统毛玻璃" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Description}"/>
+                                    </Grid>
+                                </Border>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ChooseBackground" Content="选择图片…" Click="ChooseBackground_Click" AutomationProperties.AutomationId="ChooseBackground"/>
+                                    <Button x:Name="ResetBackground" Content="恢复主题背景" Click="ResetBackground_Click" AutomationProperties.AutomationId="ResetBackground"/>
+                                </StackPanel>
+                                <TextBlock x:Name="BackgroundHint" Text="支持 PNG、JPG；切换主题会保留自定义图片。" Style="{StaticResource Description}" AutomationProperties.AutomationId="BackgroundStatus"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </ContentControl>
                     <ContentControl x:Name="GeneralPanel" HorizontalContentAlignment="Stretch">
                     <StackPanel Spacing="4">
                         <Grid Style="{StaticResource CompactSettingRow}">
@@ -237,7 +325,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SettingsFeedback" Text="界面预览 · 设置仅在本次预览中生效" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="SettingsFeedback" Text="界面预览 · 设置仅在本次预览中生效" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SettingsFeedback"/>
                 <HyperlinkButton Grid.Column="1" Content="使用说明" Click="Help_Click" Padding="4,0" AutomationProperties.AutomationId="OpenHelp"/>
             </Grid>
         </Grid>

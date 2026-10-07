@@ -25,6 +25,7 @@ python build_release.py --winui --no-deploy
 - 设置由核心统一写入。写入失败恢复原值；快捷键候选仅点击“应用”生效，冲突保留旧组合。
 - 完成后四个选项复用 `open_mode=none/report/folder/both`，两个窗口同步，新配置默认 `report`，已有有效设置保持原值。兼容新增可选 `monitor_enabled`，旧配置缺省启用；旧版桌面不使用此新开关。
 - 关闭可隐藏到托盘，托盘提供显示、设置、暂停/启用和完全退出。第二次启动沿用 `127.0.0.1:53217` 的 `HELLO/SHOW` 协议显示原窗口；CLI 不参与单实例限制。
+- 仅损坏、不完整日志包触发旧版三路告警：任务栏闪烁 6 次、间隔 600 毫秒，托盘变橙并发送系统气泡；不弹模态窗口、不主动唤起窗口。打开主窗口或经过 120 秒解除提醒，新告警重置计时；Explorer 重建托盘后保留当前颜色。隐藏到托盘时依靠图标和气泡，通知显示遵循 Windows 设置。
 - 自启复用当前用户 `ugreen-TGZ-Monitor` Run 项；注册表受限制时回退到启动快捷方式。开启/关闭时移除重复入口，启动时不改写旧入口；安装时迁移留待第四阶段。
 - 删除默认源日志包和解压文件夹，继续原生确认。核心只接受已知任务 ID，保护活动任务、日志文件夹输入和涉及链接的路径；分析/清理进行中拒绝删除，不在请求超时之后执行迟来的删除。移除任务保留文件。
 - 手动清理先展示真实目录清单，删除前重新核对保护、过期时间及链接。确认期间范围扩大则取消并要求重新确认，保留源包与目录输入。
@@ -32,7 +33,7 @@ python build_release.py --winui --no-deploy
 
 ## 管道协议
 
-重定向 stdin/stdout 使用 UTF-8 JSON，每行一条；stderr 只用于核心错误日志。请求 `id` 对应回复 `id`；异步 `task`、`log`、`removed`、`clean_done` 事件与回复可交错，由写锁确保完整 JSON。任务 ID 独立于请求 ID，并在核心重启后避免冲突。
+重定向 stdin/stdout 使用 UTF-8 JSON，每行一条；stderr 只用于核心错误日志。请求 `id` 对应回复 `id`；异步 `task`、`alert`、`log`、`removed`、`clean_done` 事件与回复可交错，由写锁确保完整 JSON。`alert` 仅在坏包失败任务更新之后发送一次，复用该任务快照的 `source`、`error`，普通失败、快照及恢复不发送提醒。任务 ID 独立于请求 ID，并在核心重启后避免冲突。
 
 请求包括 `initialize`、`snapshot`、`restore`（第三阶段新增，仅登记当前窗口任务，不恢复队列）、`config`、`monitor`、`scan`、`enqueue`、`archive_inputs`、`existing`、`cleanup_list`、`cleanup`、`delete`、`remove`、`shutdown`。`archive_inputs` 只读展开本次所选路径，不修改监控清单；扫描失败不返回部分批次，成功后由前端复用 `enqueue`。`existing` 保留监控目录限制。配置请求是已有配置的字段补丁；删除请求传任务 ID 和范围 `0=源包/1=解压文件夹/2=两者`，不接受任意文件路径。
 

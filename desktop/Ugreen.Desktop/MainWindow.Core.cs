@@ -37,6 +37,7 @@ public sealed partial class MainWindow
         try
         {
             _system = new WindowsIntegration(WinRT.Interop.WindowNative.GetWindowHandle(this));
+            _system.Log += AppendLog;
             _system.Show += ShowRuntimeWindow;
             _system.Settings += () => { ShowRuntimeWindow(); ShowSettings(); };
             _system.Pause += () => ToggleMonitor_Click(this, new RoutedEventArgs());
@@ -53,6 +54,7 @@ public sealed partial class MainWindow
     }
     public void ShowRuntimeWindow()
     {
+        _system?.ClearAlert();
         AppWindow.Show();
         foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
@@ -150,6 +152,9 @@ public sealed partial class MainWindow
         {
             case "monitor_status": ApplyMonitorStatus(data); break;
             case "task": ApplyCoreTask(data); break;
+            case "alert":
+                _system?.NotifyAlert(data.GetProperty("source").GetString() ?? "", data.GetProperty("error").GetString() ?? "");
+                break;
             case "log":
                 var line = data.GetProperty("text").GetString() ?? "";
                 AppendLog(line);
@@ -342,12 +347,13 @@ public sealed partial class MainWindow
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
         next["update_check"] = Settings.UpdateCheck;
+        next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
         next["hotkey_enabled"] = Settings.ShortcutEnabled; next["hotkey_action"] = Settings.ShortcutAction == 1 ? "list" : "open";
         if (shortcut)
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -357,9 +363,19 @@ public sealed partial class MainWindow
         try
         {
             next = CandidateConfig(shortcut);
+            if (background != null) next["ui_background"] = background;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (background != null)
+            {
+                // 在保存队列释放前发布新背景，避免其它设置保存到尚未提交的图片副本。
+                _syncSettings = true;
+                try { Settings.Background = background; }
+                finally { _syncSettings = false; }
+            }
+            if (previous["ui_background"]?.GetValue<string>() is { Length: > 0 } oldBackground &&
+                oldBackground != _savedConfig["ui_background"]?.GetValue<string>()) RemoveBackgroundCopy(oldBackground);
             if (shortcut) Settings.AppliedShortcut = ShortcutLabel(_savedConfig);
             Feedback("设置已保存");
             _settingsWindow?.ShowRuntimeFeedback("设置已保存");
@@ -395,6 +411,8 @@ public sealed partial class MainWindow
         try
         {
             var c = JsonNode.Parse(config.GetRawText())!.AsObject(); _savedConfig = c;
+            Settings.ThemeId = WindowAppearance.NormalizeTheme(c["ui_theme"]?.GetValue<string>());
+            Settings.Background = c["ui_background"]?.GetValue<string>() ?? "";
             bool Flag(string key) => c[key]?.GetValue<bool>() ?? false;
             Settings.MonitorEnabled = c["monitor_enabled"]?.GetValue<bool>() ?? true;
             Settings.Autostart = Flag("autostart"); Settings.CloseMode = Flag("close_to_tray") ? 0 : 1;

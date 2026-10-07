@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 )
 
 // 真实管道和分析器验证请求/事件交错、任务归属及输出路径，不以假分析结果替代集成行为。
@@ -122,6 +124,10 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("broken gzip"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	ordinary := packageFile(t, root, "ordinary.tgz")
+	if err := os.WriteFile(analyzer.OutputDirectory(ordinary, ""), []byte("阻止创建解压文件夹"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	input := filepath.Join(root, "日志文件夹")
 	if err := os.MkdirAll(input, 0755); err != nil {
 		t.Fatal(err)
@@ -136,7 +142,7 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 	if m := c.request(t, "config", map[string]any{"config": map[string]any{"open_mode": "none"}}); m.Error != "" {
 		t.Fatal(m)
 	}
-	if m := c.request(t, "enqueue", map[string]any{"paths": []string{good, bad, input}}); m.Error != "" || string(m.Data) != "3" {
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{good, bad, ordinary, input}}); m.Error != "" || string(m.Data) != "4" {
 		t.Fatal(m)
 	}
 	terminal := map[string]Task{}
@@ -150,12 +156,12 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 				terminal[task.Source] = task
 			}
 		}
-		return len(terminal) == 3
+		return len(terminal) == 4
 	}
 	for _, m := range c.seen {
 		collect(m)
 	}
-	if len(terminal) != 3 {
+	if len(terminal) != 4 {
 		c.wait(t, collect)
 	}
 	for _, p := range []string{good, input} {
@@ -172,6 +178,33 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 	}
 	if task := terminal[bad]; task.State != "failed" || !strings.Contains(task.Error, "重新下载") {
 		t.Fatal(task)
+	}
+	if task := terminal[ordinary]; task.State != "failed" || !strings.Contains(task.Error, "60 秒后重试") {
+		t.Fatal("普通失败没有保留自动重试", task)
+	}
+	// 快照请求同时排空此前的事件：坏包保留失败任务，再单独提醒；普通失败和成功不提醒。
+	c.request(t, "snapshot", nil)
+	alerts, failedSeen := 0, false
+	for _, m := range c.seen {
+		if m.Event != "task" && m.Event != "alert" {
+			continue
+		}
+		var task Task
+		if err := json.Unmarshal(m.Data, &task); err != nil {
+			t.Fatal(err)
+		}
+		if m.Event == "task" && task.ID == terminal[bad].ID && task.State == "failed" {
+			failedSeen = true
+		}
+		if m.Event == "alert" {
+			alerts++
+			if !failedSeen || task.ID != terminal[bad].ID || task.Source != bad || task.Error != terminal[bad].Error {
+				t.Fatal("告警未复用坏包失败任务，或早于任务更新", task)
+			}
+		}
+	}
+	if alerts != 1 {
+		t.Fatalf("损坏包应提醒一次，实际 %d 次", alerts)
 	}
 	for _, task := range terminal {
 		states := []string{}
@@ -210,6 +243,15 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 	next := startClient(t, dir)
 	if m := next.request(t, "initialize", nil); m.Error != "" || !strings.Contains(string(m.Data), `"tasks":[]`) || !strings.Contains(string(m.Data), `"open_mode":"none"`) {
 		t.Fatal(m)
+	}
+	if m := next.request(t, "restore", map[string]any{"task": terminal[bad]}); m.Error != "" {
+		t.Fatal(m)
+	}
+	next.request(t, "snapshot", nil)
+	for _, m := range next.seen {
+		if m.Event == "alert" {
+			t.Fatal("启动、恢复或快照重放了旧告警")
+		}
 	}
 }
 func TestConfigFailureAndOfflineExistingFolder(t *testing.T) {
