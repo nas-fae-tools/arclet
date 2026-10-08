@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 复现旧版 ARM 包：EXT4 挂载不含 UUID，USB 先注册导致 ATA 口与 SCSI host
@@ -103,6 +104,33 @@ func TestStorageContextARMAndLegacyExt4(t *testing.T) {
 	}
 	if got := devGroupLabel("sdb", "Jul 20 12:00:01 host kernel: I/O error, dev sdb, sector 1", "", "arm", 4, dm); !strings.Contains(got, "盘位 ata1") || strings.HasPrefix(got, "采集时 ") {
 		t.Fatalf("journal 应根据包内时间回查历史盘位：%q", got)
+	}
+}
+
+// 分析电脑与 NAS 时区不同，且根目录盘位日志先于内核文件被发现时，
+// 仍须按包内时区回查换盘、换位记录；不能依赖本机恰好使用北京时间。
+func TestStorageContextUsesPackageTimezone(t *testing.T) {
+	previous := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = previous })
+	root := storageContextFixture(t)
+	if err := os.Rename(filepath.Join(root, "appLog", "storage_serv_ugvolume.slog"), filepath.Join(root, "ugvolume.log")); err != nil {
+		t.Fatal(err)
+	}
+	dm := buildDevMap(root, nil)
+	for _, tc := range []struct{ stamp, slot, serial string }{
+		{"2026-07-20T12:00:01+08:00", "ata1", "WW67MZNJ"},
+		{"2026-07-20T21:30:01+08:00", "ata4", "WW67P23G"},
+		{"2026-07-20T21:34:01+08:00", "ata2", "WW67MZNJ"},
+	} {
+		slot, serial, ok := dm.ugSlotAt("sdb", lineTsNano(tc.stamp+" kernel: I/O error, dev sdb"))
+		if !ok || slot != tc.slot || serial != tc.serial {
+			t.Errorf("%s 的历史定位 = %s / %s / %v，期望 %s / %s", tc.stamp, slot, serial, ok, tc.slot, tc.serial)
+		}
+	}
+	journal := devGroupLabel("sdb", "Jul 20 21:30:01 kernel: I/O error, dev sdb", "", "arm", 4, dm)
+	if !strings.Contains(journal, "SN WW67P23G") || !strings.Contains(journal, "pool2") {
+		t.Errorf("journal 未使用包内时区关联历史盘位：%q", journal)
 	}
 }
 
