@@ -87,7 +87,7 @@ try:
     executable, core = installed / 'UGREEN-NasDiag.exe', installed / 'ugreen-diag-core.exe'
     check(executable.is_file() and core.is_file(),'隔离安装部署完整前端、核心及运行时')
     watch = test / '监控 日志'; watch.mkdir()
-    archive = watch / 'before-update.tgz'
+    archive = watch / 'diag_before-update.tgz'
     with tarfile.open(archive,'w:gz') as package:
         body = b'ordinary diagnostic log\n'
         entry = tarfile.TarInfo('var/log/messages'); entry.size=len(body)
@@ -133,7 +133,7 @@ try:
             record=json.loads(processed.read_text(encoding='utf-8')).get(str(archive).lower(),{})
             if record.get('status')=='ok': break
         time.sleep(0.2)
-    check(record.get('status')=='ok' and (watch / 'before-update/report/report.html').exists(),'仅更新后的启动补分析此前未处理包，生成真实报告和处理记录')
+    check(record.get('status')=='ok' and (watch / 'diag_before-update/report/report.html').exists(),'仅更新后的启动补分析此前未处理包，生成真实报告和处理记录')
     current=json.loads((data / 'config.json').read_text(encoding='utf-8'))
     check(current['monitor_enabled'] and current['watch_dirs']==config['watch_dirs'] and current['open_mode']=='none','更新保留监控和完成后偏好')
     status='passed'

@@ -739,7 +739,14 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		}
 		return 1 << 30
 	}
-	sort.Slice(files, func(i, j int) bool { return rotKey(files[i].path) < rotKey(files[j].path) })
+	sort.Slice(files, func(i, j int) bool {
+		// 先读完内核日志取得包内参考时区，再解析无时区的 UGOS 盘位记录。
+		// 文件发现顺序不能决定历史盘位的绝对时间，更不能假定分析电脑与 NAS 同时区。
+		if files[i].ug != files[j].ug {
+			return !files[i].ug
+		}
+		return rotKey(files[i].path) < rotKey(files[j].path)
+	})
 
 	votes := map[int]map[string]int{}
 	lastSeq := map[int]map[string]int{}
@@ -772,10 +779,13 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				if sm := reUgSN.FindStringSubmatch(line); sm != nil {
 					ev.sn = strings.TrimSpace(sm[1])
 				}
-				// v2.3.62：ugvolume 行的时间无时区后缀，须按本机时区（≈NAS 时区）解释——
-				// 若按 UTC 会比带 +08:00 的内核报错时间戳偏移 8 小时，
-				// "报错时刻之前最近一条"的查询就会选错记录（实测 sda 被错标成前一天槽位）
-				if t := parseDiagTSLocal(diagFindTS(line)); !t.IsZero() {
+				// 无时区时间优先使用内核日志提供的 NAS 时区；缺少包内时间证据时
+				// 才沿用旧版的本机时区解析，兼容仅含盘位记录的旧诊断包。
+				t := dm.eventTime(line)
+				if t.IsZero() {
+					t = parseDiagTSLocal(diagFindTS(line))
+				}
+				if !t.IsZero() {
 					ev.ts = t.UnixNano()
 				}
 				dev := strings.ToLower(m[2])
