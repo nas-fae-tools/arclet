@@ -218,6 +218,7 @@ public sealed partial class MainWindow
         task ??= new TaskItem { Id = id, Source = Text("source"), Output = Text("output"), IsDirectoryInput = data.GetProperty("directory").GetBoolean(), Time = data.GetProperty("time").GetDateTime().ToLocalTime() };
         var previous = task.State;
         task.State = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
+        task.CoreCanDelete = data.TryGetProperty("can_delete", out var canDelete) ? canDelete.GetBoolean() : null;
         task.Stage = Text("stage"); task.Error = Text("error"); task.Summary = Text("summary"); task.Output = Text("output");
         // 兼容缺少计时字段的旧快照；新核心同时提供失败、重试及处理中累计值。
         task.UpdateTiming(data.TryGetProperty("elapsed_ms", out var elapsed) ? elapsed.GetInt64() : task.ElapsedMilliseconds,

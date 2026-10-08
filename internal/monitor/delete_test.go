@@ -86,6 +86,13 @@ func TestDeleteRejectsAncestorLink(t *testing.T) {
 	if _, err := os.Stat(input); err != nil {
 		t.Fatal(err)
 	}
+	out := orphanOutput(t, target, "diag_linked")
+	if e.DeleteDirectory(filepath.Join(link, "diag_linked")) == nil {
+		t.Fatal("目录删除的祖先链接未保护")
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal("链接保护失败，实际目录被删除", err)
+	}
 }
 
 func TestConfirmedCleanupDoesNotExpandScope(t *testing.T) {

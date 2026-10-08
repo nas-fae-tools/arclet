@@ -182,6 +182,20 @@ func IsArchive(name string) bool {
 	return IsTarget(name) || strings.HasSuffix(strings.ToLower(name), ".tar.gz")
 }
 
+// IsLogArchive 仅用于目录发现：文件名包含 diag_ 且压缩格式受支持才视为日志包。
+// 只检查文件名，避免父目录标记误放行；兼容 zymmdiag_、备注及大小写，不读取包内容。
+// 显式选择文件及清理仍使用 IsArchive，保留任意名称日志包和已有结果的兼容性。
+func IsLogArchive(path string) bool {
+	name := filepath.Base(path)
+	return IsArchive(name) && strings.Contains(strings.ToLower(name), "diag_")
+}
+
+// IsOutputDirectoryName 按用户选定的名称规则识别解压目录，不依赖源包、报告或处理记录。
+// 这只是候选资格；删除前仍需核对实际类型、链接、活动任务和监控根目录保护。
+func IsOutputDirectoryName(path string) bool {
+	return strings.Contains(strings.ToLower(filepath.Base(filepath.Clean(path))), "diag_")
+}
+
 func (e *Engine) enqueue(j job) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -558,16 +572,28 @@ func (e *Engine) protectedLocked(path string) bool {
 // 目录分析把 report 写回输入目录；不能把其中的原始日志当成可删除的解压副本。
 // 同时保护它的父目录，避免父目录过期时连带删除源数据。
 func (e *Engine) sourceDirectory(path string) bool {
+	return e.sourceDirectoryProtected(path, false)
+}
+
+// 手动操作仅能解除名称符合规则的目标自身保护，父子目录中的其它输入仍然保留。
+// 自动清理始终传 false，不能因目录名称而解除已登记的原始输入保护。
+func (e *Engine) sourceDirectoryProtected(path string, manual bool) bool {
+	protects := func(input string) bool {
+		if manual && IsOutputDirectoryName(path) && keyFor(path) == keyFor(input) {
+			return false
+		}
+		return isWithin(path, input) || isWithin(input, path)
+	}
 	e.mu.Lock()
 	for _, input := range e.sourceDirs {
-		if isWithin(path, input) || isWithin(input, path) {
+		if protects(input) {
 			e.mu.Unlock()
 			return true
 		}
 	}
 	e.mu.Unlock()
 	for input, rec := range e.store.Records() {
-		if rec.OutputDir != "" && keyFor(input) == keyFor(rec.OutputDir) && (isWithin(path, input) || isWithin(input, path)) {
+		if rec.OutputDir != "" && keyFor(input) == keyFor(rec.OutputDir) && protects(input) {
 			return true
 		}
 	}
@@ -581,7 +607,7 @@ func (e *Engine) ProtectSourceDirectory(path string) {
 	e.mu.Unlock()
 }
 
-// FindOldOutputs 沿用旧版识别规则；只返回监控根目录内部的输出目录，跳过 Temp 和链接。
+// FindOldOutputs 返回过期解压候选，兼容旧版源包/报告识别及无源包的 diag_ 目录。
 func FindOldOutputs(ctx context.Context, roots []string, days int) ([]string, error) {
 	return findOutputs(ctx, roots, days, false)
 }
@@ -593,11 +619,23 @@ func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]str
 	}
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	var out []string
+	seen := map[string]bool{}
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
 		root, _ = filepath.Abs(root)
+		// 重叠范围只遍历外层根，防止内层根再次进入已跳过的解压候选。
+		nested := false
+		for _, other := range roots {
+			if strings.TrimSpace(other) != "" && keyFor(other) != keyFor(root) && isWithin(other, root) {
+				nested = true
+				break
+			}
+		}
+		if nested {
+			continue
+		}
 		// 先用目录项判断类型，避免对普通日志文件逐个 Lstat：Windows 会归一化
 		// NAS 日志中的末尾点文件名（如 samba/log.），导致文件存在却报找不到。
 		err := filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
@@ -628,18 +666,14 @@ func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]str
 			if !isWithin(root, p) {
 				return nil
 			}
-			if !all {
-				fi, statErr := entry.Info()
-				if statErr != nil || !fi.ModTime().Before(cutoff) {
-					return nil
-				}
-			}
-			paired := false
-			entries, _ := os.ReadDir(filepath.Dir(p))
-			for _, entry := range entries {
-				if !entry.IsDir() && IsArchive(entry.Name()) && strings.EqualFold(analyzer.OutputDirectory(filepath.Join(filepath.Dir(p), entry.Name()), ""), p) {
-					paired = true
-					break
+			paired := IsOutputDirectoryName(p)
+			if !paired {
+				entries, _ := os.ReadDir(filepath.Dir(p))
+				for _, entry := range entries {
+					if !entry.IsDir() && IsArchive(entry.Name()) && strings.EqualFold(analyzer.OutputDirectory(filepath.Join(filepath.Dir(p), entry.Name()), ""), p) {
+						paired = true
+						break
+					}
 				}
 			}
 			if !paired {
@@ -647,7 +681,17 @@ func findOutputs(ctx context.Context, roots []string, days int, all bool) ([]str
 				paired = err == nil
 			}
 			if paired {
-				out = append(out, p)
+				// 先识别最外层候选再判断年龄，防止新目录中的旧嵌套日志被单独清理。
+				if !all {
+					fi, statErr := entry.Info()
+					if statErr != nil || !fi.ModTime().Before(cutoff) {
+						return filepath.SkipDir
+					}
+				}
+				if !seen[keyFor(p)] {
+					out = append(out, p)
+					seen[keyFor(p)] = true
+				}
 				return filepath.SkipDir
 			}
 			return nil
@@ -696,7 +740,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 		}
 		filtered := targets[:0]
 		for _, p := range targets {
-			if !e.protected(p) && !e.sourceDirectory(p) && !e.watchDirectory(p) {
+			if !e.protected(p) && !e.sourceDirectoryProtected(p, all && !auto) && !e.watchDirectory(p) {
 				filtered = append(filtered, p)
 			}
 		}
@@ -771,7 +815,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 					break
 				}
 			}
-			if !valid || e.sourceDirectory(p) || e.watchDirectory(p) {
+			if !valid || e.sourceDirectoryProtected(p, all && !auto) || e.watchDirectory(p) {
 				continue
 			}
 			// 等待分析结束期间目录可能被替换为链接或变为较新输出，删除前重新核对。
@@ -819,9 +863,9 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			e.deleting = ""
 			e.mu.Unlock()
 		}
-		summary := fmt.Sprintf("清理完成：删除 %d 个解压文件夹，源日志包已保留", n)
+		summary := fmt.Sprintf("清理完成：%d 个解压文件夹", n)
 		if all {
-			summary = fmt.Sprintf("清理完成：删除 %d 个解压文件夹和 %d 个对应源日志包，未分析的日志包保留", n, sourceRemoved)
+			summary = fmt.Sprintf("清理完成：%d 个解压文件夹、%d 个源包", n, sourceRemoved)
 		}
 		if failures > 0 {
 			summary += fmt.Sprintf("；%d 项失败，请查看运行日志", failures)

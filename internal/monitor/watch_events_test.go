@@ -60,7 +60,7 @@ func rootReady(e *Engine) bool {
 
 func TestNativeInitializationAndDelayedNotifications(t *testing.T) {
 	root := t.TempDir()
-	old := filepath.Join(root, "before-start.tgz")
+	old := filepath.Join(root, "diag_before-start.tgz")
 	putArchive(t, old, "old")
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -75,7 +75,7 @@ func TestNativeInitializationAndDelayedNotifications(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("后台清单未启动")
 	}
-	path := filepath.Join(root, "初始化期间新增.tgz")
+	path := filepath.Join(root, "diag_初始化期间新增.tgz")
 	putArchive(t, path, "new")
 	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(path, past, past); err != nil {
@@ -128,7 +128,7 @@ func TestNativeInitializationAndDelayedNotifications(t *testing.T) {
 
 func TestCoalescedInitializationNoticeKeepsDiscovery(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "during-init.tgz")
+	path := filepath.Join(root, "diag_during-init.tgz")
 	putArchive(t, path, "x")
 	e, clock := watchEngine(t, root)
 	r := e.roots[keyFor(root)]
@@ -169,7 +169,7 @@ func TestSlowReconcileDoesNotBlockCandidateChecks(t *testing.T) {
 		}
 	})
 	waitWatch(t, e, func() bool { return rootReady(e) })
-	putArchive(t, filepath.Join(root, "stable.tgz"), "x")
+	putArchive(t, filepath.Join(root, "diag_stable.tgz"), "x")
 	waitWatch(t, e, func() bool { return len(e.candidates) == 1 })
 	slow.Store(true)
 	e.watchTick(true)
@@ -201,7 +201,7 @@ func TestNativeRenameSubtreeWritesAndIdleEfficiency(t *testing.T) {
 	waitWatch(t, e, func() bool { return rootReady(e) })
 	staging := filepath.Join(root, "download.part")
 	putArchive(t, staging, "a")
-	path := filepath.Join(root, "renamed.tgz")
+	path := filepath.Join(root, "diag_renamed.tgz")
 	if err := os.Rename(staging, path); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestNativeRenameSubtreeWritesAndIdleEfficiency(t *testing.T) {
 		t.Fatal("重命名包未稳定入队")
 	}
 	outside := t.TempDir()
-	putArchive(t, filepath.Join(outside, "nested", "moved.tgz"), "moved")
+	putArchive(t, filepath.Join(outside, "nested", "diag_moved.tgz"), "moved")
 	moved := filepath.Join(root, "移入文件夹")
 	if err := os.Rename(outside, moved); err != nil {
 		t.Fatal(err)
@@ -231,8 +231,8 @@ func TestNativeRenameSubtreeWritesAndIdleEfficiency(t *testing.T) {
 	if len(e.jobs) != 2 {
 		t.Fatal("移入子树漏检", e.jobs)
 	}
-	putArchive(t, filepath.Join(root, "Temp", "skip.tgz"), "skip")
-	vanishing := filepath.Join(root, "deleted-before-queue.tgz")
+	putArchive(t, filepath.Join(root, "Temp", "diag_skip.tgz"), "skip")
+	vanishing := filepath.Join(root, "diag_deleted-before-queue.tgz")
 	putArchive(t, vanishing, "x")
 	waitWatch(t, e, func() bool { return len(e.candidates) == 1 })
 	if err := os.Remove(vanishing); err != nil {
@@ -263,7 +263,7 @@ func TestPollingFallbackRecoveryAndRemoval(t *testing.T) {
 	if e.MonitorStatus().Folders[0].Mode != "polling" {
 		t.Fatal("未降级")
 	}
-	path := filepath.Join(root, "fallback.tgz")
+	path := filepath.Join(root, "diag_fallback.tgz")
 	putArchive(t, path, "x")
 	clock.Add(int64(9 * time.Second))
 	e.watchTick(false)
@@ -299,7 +299,7 @@ func TestPollingFallbackRecoveryAndRemoval(t *testing.T) {
 func TestUnreadableSubtreeRecoveryAndPause(t *testing.T) {
 	root := t.TempDir()
 	bad := filepath.Join(root, "blocked")
-	known := filepath.Join(bad, "known.tgz")
+	known := filepath.Join(bad, "diag_known.tgz")
 	putArchive(t, known, "old")
 	var blocked atomic.Bool
 	e, clock := eventEngine(t, root, func(e *Engine) {
@@ -320,9 +320,9 @@ func TestUnreadableSubtreeRecoveryAndPause(t *testing.T) {
 	if !e.observed[keyFor(known)].present {
 		t.Fatal("子目录错误误判已有文件消失")
 	}
-	unknown := filepath.Join(bad, "while-inaccessible.tgz")
+	unknown := filepath.Join(bad, "diag_while-inaccessible.tgz")
 	putArchive(t, unknown, "unknown")
-	healthy := filepath.Join(root, "healthy.tgz")
+	healthy := filepath.Join(root, "diag_healthy.tgz")
 	putArchive(t, healthy, "new")
 	waitWatch(t, e, func() bool { return len(e.candidates) == 1 })
 	e.SetMonitoring(false)
@@ -351,7 +351,7 @@ func TestNotificationOverflowAndListenerShutdown(t *testing.T) {
 	waitWatch(t, e, func() bool { return rootReady(e) })
 	r := e.roots[keyFor(root)]
 	// 模拟通知丢失，但文件确实存在；核对必须补回候选。
-	path := filepath.Join(root, "lost-notice.tgz")
+	path := filepath.Join(root, "diag_lost-notice.tgz")
 	putArchive(t, path, "x")
 	r.listener.lost.Store(true)
 	e.watchTick(false)
@@ -378,7 +378,7 @@ func TestInitializationOverflowReestablishesList(t *testing.T) {
 	r.ready = false
 	r.initialized.Store(false)
 	r.initOverflow = true
-	putArchive(t, filepath.Join(root, "ambiguous.tgz"), "x")
+	putArchive(t, filepath.Join(root, "diag_ambiguous.tgz"), "x")
 	e.scan()
 	if r.ready || r.state != "initializing" || !strings.Contains(r.lastError, "初始化通知") {
 		t.Fatal("初始化溢出仍宣称监控正常")

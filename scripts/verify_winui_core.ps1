@@ -124,32 +124,32 @@ try {
     Set-LogExpanded $false
 
     # 自动监控真实发现、损坏包的唯一操作及确认取消/删除。
-    $bad = Join-Path $watch 'broken.tgz'
+    $bad = Join-Path $watch 'diag_broken.tgz'
     [IO.File]::WriteAllBytes($bad,(New-Object byte[] 2048))
     [IO.File]::SetLastWriteTimeUtc($bad,[datetime]'2000-01-01')
-    Wait-Core { try { $failed = Find-Task 'broken.tgz'; (Find-TaskPart $failed 'TaskStatus').Current.Name -eq '分析失败' } catch { $false } } '自动监控发现新增损坏日志包并展示失败'
-    $failed = Find-Task 'broken.tgz'
-    Assert-Preview ((Find-Name '删除 broken.tgz') -and !(Find-Name '重试 broken.tgz')) '失败任务只提供删除'
+    Wait-Core { try { $failed = Find-Task 'diag_broken.tgz'; (Find-TaskPart $failed 'TaskStatus').Current.Name -eq '分析失败' } catch { $false } } '自动监控发现新增损坏日志包并展示失败'
+    $failed = Find-Task 'diag_broken.tgz'
+    Assert-Preview ((Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败任务只提供删除'
     $failed.SetFocus(); Save-Preview '05-failure'
-    Invoke-Element (Find-Name '删除 broken.tgz')
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '默认删除源日志包及解压文件夹'
+    Invoke-Element (Find-Name '删除 diag_broken.tgz')
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '默认删除源日志包及解压文件夹'
     Assert-Preview ((Find-Id 'DeleteFileList') -and !(Find-Name '仅演示，不删除文件。')) '真实删除确认直接展示路径'
     Save-Preview '06-delete-confirm'
     Invoke-Element (Find-Name '取消')
     Assert-Preview (Test-Path $bad) '取消确认保留真实源文件'
-    Invoke-Element (Find-Name '删除 broken.tgz')
+    Invoke-Element (Find-Name '删除 diag_broken.tgz')
     Invoke-Element (Find-Name '删除')
     Wait-Core { !(Test-Path $bad) -and (Task-Count) -eq 1 } '确认后真实删除坏包并移除任务'
 
     Toggle-Monitor
     Wait-Core { !(Read-Config).monitor_enabled } '暂停监控真实保存'
-    $pausedInput = Join-Path $watch 'paused.tgz'
+    $pausedInput = Join-Path $watch 'diag_paused.tgz'
     [IO.File]::WriteAllBytes($pausedInput,(New-Object byte[] 2048))
     Start-Sleep -Seconds 3
     Assert-Preview ((Task-Count) -eq 1) '暂停时不发现新任务'
     Toggle-Monitor
-    Wait-Core { try { Find-Name '删除 paused.tgz' } catch { $false } } '恢复监控发现暂停期间新包'
-    Invoke-Element (Find-Name '删除 paused.tgz')
+    Wait-Core { try { Find-Name '删除 diag_paused.tgz' } catch { $false } } '恢复监控发现暂停期间新包'
+    Invoke-Element (Find-Name '删除 diag_paused.tgz')
     Invoke-Element (Find-Name '删除')
     Wait-Core { !(Test-Path $pausedInput) -and (Task-Count) -eq 1 } '恢复发现的失败包可受保护删除'
 
@@ -254,7 +254,7 @@ try {
     $core = Core-Process
     $script:PreviewProcess.Kill(); [void]$script:PreviewProcess.WaitForExit(5000)
     Wait-Core { !(Get-Process -Id $core.ProcessId -ErrorAction SilentlyContinue) } '前端异常退出由 Job Object 清理核心'
-    Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination (Join-Path $watch 'downtime.tgz')
+    Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination (Join-Path $watch 'diag_downtime.tgz')
     # UIA 根节点不枚举未显示窗口；静默场景用 HWND 枚举验证，不强行 Activate。
     $script:PreviewProcess = Start-Process -FilePath $PreviewExe -ArgumentList "--silent --data-dir `"$data`"" -PassThru -WindowStyle Hidden
     Wait-Core { Core-Process } '静默启动仍启动分析核心'
@@ -274,7 +274,7 @@ try {
     Close-Settings
 
     # 第三阶段：连续写入、变化包、同输出报告、等待时中断和恢复。只使用隔离源文件。
-    $writing = Join-Path $watch 'session.tar.gz'
+    $writing = Join-Path $watch 'diag_session.tar.gz'
     for ($i=0; $i -lt 4; $i++) {
         [IO.File]::WriteAllBytes($writing,(New-Object byte[] (32 + $i)))
         Start-Sleep -Seconds 2
@@ -283,8 +283,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $writing -Force
     Start-Sleep -Seconds 3
     Assert-Preview ((Task-Count) -eq 0) '最后写入后不足六秒不入队'
-    Wait-Core { try { (Find-TaskPart (Find-Task 'session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '稳定后自动处理 TAR.GZ 日志包'
-    $sessionReport = Join-Path $watch 'session/report/report.html'
+    Wait-Core { try { (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '稳定后自动处理 TAR.GZ 日志包'
+    $sessionReport = Join-Path $watch 'diag_session/report/report.html'
     Assert-Preview (Test-Path $sessionReport) 'TAR.GZ 保留旁边同名解压和报告路径'
     Assert-Preview ((Task-Count) -eq 1) '同一签名只自动入队一次'
     [IO.File]::SetLastWriteTimeUtc($writing,[IO.File]::GetLastWriteTimeUtc($writing).AddSeconds(10))
@@ -292,19 +292,19 @@ try {
     Assert-Preview ((Task-Count) -eq 1) '同大小修改时间变化也重新稳定等待'
     Wait-Core { (Task-Count) -eq 2 -and (Find-Name '报告已更新') } '变化包创建新任务，旧报告标记已更新'
     Save-Preview '10-session-report-updated'
-    $latest = Find-Task 'session.tar.gz'
+    $latest = Find-Task 'diag_session.tar.gz'
     Show-TaskMenu $latest
     Invoke-Element (Find-Name '重新分析')
-    Wait-Core { (Task-Count) -eq 3 -and (Find-TaskPart (Find-Task 'session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '同签名允许手动重新分析'
+    Wait-Core { (Task-Count) -eq 3 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '同签名允许手动重新分析'
 
-    $retainedBroken = Join-Path $watch 'retained-broken.tgz'
+    $retainedBroken = Join-Path $watch 'diag_retained-broken.tgz'
     [IO.File]::WriteAllBytes($retainedBroken,(New-Object byte[] 32))
-    Wait-Core { Find-Name '删除 retained-broken.tgz' } '损坏包形成失败任务供核心恢复后保留'
+    Wait-Core { Find-Name '删除 diag_retained-broken.tgz' } '损坏包形成失败任务供核心恢复后保留'
 
     # 共享锁让手动任务转为等待；中断应保留该任务而非默默丢失。
     $locked = [IO.File]::Open($writing,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
-        $latest = Find-Task 'session.tar.gz'
+        $latest = Find-Task 'diag_session.tar.gz'
         Show-TaskMenu $latest
         Invoke-Element (Find-Name '重新分析')
         Wait-Core { Find-Name '等待文件写入' } '暂不可读的手动任务保留为等待文件写入'
@@ -321,7 +321,7 @@ try {
     Start-Sleep -Seconds 9
     Assert-Preview ((Task-Count) -eq 5 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
     Invoke-Element (Find-Name '重试')
-    Wait-Core { (Task-Count) -eq 6 -and (Find-TaskPart (Find-Task 'session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功'
+    Wait-Core { (Task-Count) -eq 6 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功'
 
     Assert-Preview ([bool](Find-Name '报告已更新')) '新核心成功覆盖报告后，同步前端保留旧任务的报告归属'
 
@@ -338,18 +338,18 @@ try {
     Wait-Core { (Find-Id 'RecoverService') -and (Find-Name '报告需确认') } '相同时间和大小的报告替换无法归属旧任务'
     Invoke-Element (Find-Id 'RecoverService')
     Wait-Core { !(Find-Id 'RecoverService') } '报告归属异常保留至用户重新分析'
-    $uncertain = Find-Task 'session.tar.gz'
+    $uncertain = Find-Task 'diag_session.tar.gz'
     $uncertain.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
     Save-Preview '13-session-report-uncertain'
-    $retainedFailed = Find-Task 'retained-broken.tgz'
+    $retainedFailed = Find-Task 'diag_retained-broken.tgz'
     $retainedFailed.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
-    Invoke-Element (Find-Name '删除 retained-broken.tgz')
+    Invoke-Element (Find-Name '删除 diag_retained-broken.tgz')
     Invoke-Element (Find-Name '删除')
     Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 5 } '恢复后失败任务仍可按原任务编号受保护删除'
     Assert-Preview ((Test-Path $writing) -and (Test-Path $sessionReport)) '恢复任务的删除不影响其它任务源文件和报告'
     Toggle-Monitor
     Wait-Core { !(Read-Config).monitor_enabled } '手动目录管理前暂停监控'
-    $unprocessed = Join-Path $watch 'unprocessed.tgz'
+    $unprocessed = Join-Path $watch 'diag_unprocessed.tgz'
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
     [void](Open-Settings)
     Select-Section '自动监控'
@@ -360,9 +360,9 @@ try {
     Invoke-Element (Find-Name '取消')
     Assert-Preview ((Test-Path $existing) -and (Test-Path $sessionReport)) '取消目录清理保留源包和报告'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
-    Invoke-Element (Find-Name '删除并清理')
+    Invoke-Element (Find-Name '清理')
     Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
-    Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'downtime.tgz'))) '手动清理保留从未分析过的日志包'
+    Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动清理保留从未分析过的日志包'
     Close-Settings
     Wait-Core { Find-Name '报告已清理' } '目录清理后同步保留任务的报告状态'
     [void](Open-Settings)

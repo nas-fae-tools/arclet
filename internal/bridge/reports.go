@@ -3,6 +3,7 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
 )
@@ -19,16 +20,22 @@ func (s *Server) refreshReports(cleaned []string) {
 		path := filepath.Join(task.Output, "report", "report.html")
 		info, err := monitor.ReadReportInfo(path)
 		if os.IsNotExist(err) {
-			if contains(cleaned, task.Output) {
-				task.ReportState = "cleaned"
-			} else if task.ReportState != "cleaned" {
+			if task.ReportState != "cleaned" {
 				task.ReportState = "missing"
+			}
+			// 只清理最外层候选时，它包含的任务报告也随之删除。
+			for _, output := range cleaned {
+				rel, err := filepath.Rel(strings.ToLower(filepath.Clean(output)), strings.ToLower(filepath.Clean(task.Output)))
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					task.ReportState = "cleaned"
+					break
+				}
 			}
 		} else if task.ReportState != "updated" && (err != nil || task.ReportInfo == nil || info != *task.ReportInfo) {
 			task.ReportState = "uncertain"
 		}
 		if previous != task.ReportState {
-			changed = append(changed, *task)
+			changed = append(changed, task.snapshot())
 		}
 	}
 	s.mu.Unlock()

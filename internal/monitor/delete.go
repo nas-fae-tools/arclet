@@ -8,14 +8,26 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 )
 
-// DeleteFiles 只允许删除已知日志包及旁边的解压目录。调用方先按任务 ID 核对资格，
-// 此处再次保护队列、目录输入和链接路径，并与分析/自动清理使用同一操作锁。
+// DeleteFiles 删除已知日志包及旁边的解压目录，源包不存在时仍可独立删除结果。
 func (e *Engine) DeleteFiles(input string, source, output bool) error {
+	return e.deleteFiles(input, source, output, false)
+}
+
+// DeleteDirectory 仅供已知目录任务的手动删除；调用方先按任务 ID 核对资格。
+// 两种输入共享操作锁和路径保护，不通过伪造源包路径绕过目录输入保护。
+func (e *Engine) DeleteDirectory(input string) error {
+	return e.deleteFiles(input, false, true, true)
+}
+
+func (e *Engine) deleteFiles(input string, source, output, directory bool) error {
 	input, err := filepath.Abs(input)
 	if err != nil {
 		return err
 	}
-	if !IsArchive(input) {
+	if directory && !IsOutputDirectoryName(input) {
+		return fmt.Errorf("只允许手动删除名称包含 diag_ 的解压文件夹，其它日志文件夹输入会保留")
+	}
+	if !directory && !IsArchive(input) {
 		return fmt.Errorf("只允许删除源日志包，日志文件夹输入会保留")
 	}
 	if !e.opMu.TryLock() {
@@ -26,6 +38,9 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 		return fmt.Errorf("分析服务已停止，请恢复后重试")
 	}
 	out := analyzer.OutputDirectory(input, "")
+	if directory {
+		out = input
+	}
 	e.mu.Lock()
 	if e.updatePreparing {
 		e.mu.Unlock()
@@ -44,7 +59,10 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 	e.deleting = out
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); e.deleting = ""; e.mu.Unlock() }()
-	if e.sourceDirectory(out) {
+	if e.watchDirectory(out) {
+		return fmt.Errorf("解压文件夹是监控根目录或包含监控根目录，不能删除")
+	}
+	if e.sourceDirectoryProtected(out, true) {
 		return fmt.Errorf("解压文件夹包含日志文件夹输入，不能删除")
 	}
 	targets := []string{}
@@ -54,9 +72,11 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 	if output {
 		targets = append(targets, out)
 	}
+	existing := []string{}
 	for _, p := range targets {
 		fi, statErr := os.Lstat(p)
 		if os.IsNotExist(statErr) {
+			e.store.Logger.Print("待删除路径已不存在：" + p)
 			continue
 		}
 		if statErr != nil {
@@ -65,14 +85,15 @@ func (e *Engine) DeleteFiles(input string, source, output bool) error {
 		if checkPathWithoutLinks(p) != nil {
 			return fmt.Errorf("路径涉及链接，已保留：%s", p)
 		}
-		if p == input && fi.IsDir() {
+		if !directory && p == input && fi.IsDir() {
 			return fmt.Errorf("源路径已变为日志文件夹，已保留：%s", p)
 		}
 		if p == out && !fi.IsDir() {
 			return fmt.Errorf("解压路径已变为文件，已保留：%s", p)
 		}
+		existing = append(existing, p)
 	}
-	for _, p := range targets {
+	for _, p := range existing {
 		if err = os.RemoveAll(p); err != nil {
 			return fmt.Errorf("删除失败：%s；%w", p, err)
 		}
@@ -108,7 +129,7 @@ func (e *Engine) CleanupCandidatesIn(root string, all bool) ([]string, error) {
 	}
 	result := []string{}
 	for _, p := range paths {
-		if !e.protected(p) && !e.sourceDirectory(p) && !e.watchDirectory(p) {
+		if !e.protected(p) && !e.sourceDirectoryProtected(p, all) && !e.watchDirectory(p) {
 			result = append(result, p)
 		}
 	}

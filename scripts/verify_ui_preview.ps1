@@ -646,7 +646,7 @@ try {
     Assert-Preview (!(Find-Name '移除任务') -and !(Find-Name '重试') -and !(Find-Name '删除文件…')) '失败任务不提供其他行菜单操作'
     Send-PreviewKey 0x1B
     Invoke-Element (Find-Name '删除 NAS_003.tgz')
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '删除主按钮默认同时删除源日志包和解压文件夹'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '删除主按钮默认同时删除源日志包和解压文件夹'
     Assert-Preview ((Find-Id 'DeleteName').Current.Name -eq 'NAS_003.tgz' -and [bool](Find-Name '删除文件？')) '单项删除直接显示真实文件名与简洁标题'
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除') '单项删除默认焦点为删除'
     Save-Preview 'delete-failed'
@@ -656,8 +656,8 @@ try {
     Send-PreviewKey 0x1B
     Assert-Preview ((Task-Count) -eq 5 -and !(Find-Id 'DeleteScope')) 'Escape 取消删除并保留列表'
     foreach ($range in @(
-        @{Id='DeleteBoth'; Text='删除源日志包、解压文件夹及其中的报告。'; Paths="D:\诊断包\NAS_001.tgz`nD:\诊断包\NAS_001"; Shot='delete-both'},
-        @{Id='DeleteOutput'; Text='删除解压文件夹及其中的报告，保留源日志包。'; Paths='D:\诊断包\NAS_001'; Shot='delete-output'},
+        @{Id='DeleteBoth'; Text='删除源日志包、解压文件夹及报告。'; Paths="D:\诊断包\NAS_001.tgz`nD:\诊断包\NAS_001"; Shot='delete-both'},
+        @{Id='DeleteOutput'; Text='删除解压文件夹及报告，保留源包。'; Paths='D:\诊断包\NAS_001'; Shot='delete-output'},
         @{Id='DeleteSource'; Text='仅删除源日志包。'; Paths='D:\诊断包\NAS_001.tgz'; Shot='delete-source'}
     )) {
         Show-TaskMenu (Find-Task 'NAS_001.tgz')
@@ -674,7 +674,7 @@ try {
         Invoke-Element (Find-Name '取消')
     }
     Invoke-Element (Find-Name '删除 NAS_003.tgz')
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '其他任务选择删除范围不改变损坏日志包删除两者的默认行为'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '其他任务选择删除范围不改变损坏日志包删除两者的默认行为'
     Invoke-Element (Find-Name '取消')
     Toggle-Element (Find-Id 'SelectionMode')
     Assert-Preview ([bool](Find-Id 'SelectAllTasks') -and [bool](Find-Id 'CleanupSelection') -and (Find-Id 'SelectionMode').Current.Name -eq '选择' -and (Find-Id 'SelectionMode').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '原生选择切换按钮显示全选和批量操作'
@@ -684,14 +684,14 @@ try {
     Assert-Preview ($selected.Count -eq 5) '全选覆盖本次任务'
     Save-Preview 'tasks-selected'
     Invoke-Element (Find-Id 'CleanupSelection')
-    Assert-Preview ([bool](Find-Name '删除 3 项任务的文件？') -and [bool](Find-Name '已跳过 2 项：处理中、等待分析或日志文件夹输入。')) '批量删除显示准确数量，并明确排除活动任务'
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '批量删除主按钮也默认删除两者'
+    Assert-Preview ([bool](Find-Name '删除 3 项任务的文件？') -and [bool](Find-Name '已跳过 2 项。')) '批量删除显示准确数量，并排除活动任务'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '批量删除主按钮也默认删除两者'
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除' -and !(Find-Id 'DeletePaths').Current.IsOffscreen -and !(Find-Name '查看路径')) '批量删除默认聚焦删除并直接显示路径清单'
     Invoke-Element (Find-Name '取消')
     (Find-Id 'CleanupSelection').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 200
     Invoke-Element (Find-Id 'DeleteOutput')
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除解压文件夹及其中的报告，保留源日志包。') '批量删除下拉可单独选择解压文件夹'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除解压文件夹及报告，保留源包。') '批量删除下拉可单独选择解压文件夹'
     Invoke-Element (Find-Name '取消')
     Invoke-Element (Find-Id 'CleanupSelection')
     Save-Preview 'cleanup-selection'

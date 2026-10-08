@@ -240,7 +240,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="自动清理过期结果；目录的“清理”删除全部可清理结果。" Style="{StaticResource Description}"/>
+                                <TextBlock Text="清理过期解压文件夹，保留源包。" Style="{StaticResource Description}"/>
                             </StackPanel>
                             <ToggleSwitch x:Name="CleanupEnabled" Grid.Column="1" IsOn="{x:Bind Settings.CleanupEnabled, Mode=TwoWay}" Toggled="CleanupEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动清理"/>
                         </Grid>
@@ -252,7 +252,6 @@
                             <TextBlock Text="保留天数" Style="{StaticResource SettingLabel}"/>
                             <NumberBox x:Name="RetentionDays" Grid.Column="1" Width="140" Minimum="1" Maximum="90" Value="{x:Bind Settings.RetentionDays, Mode=TwoWay}" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="RetentionDays_Changed" AutomationProperties.Name="保留天数"/>
                         </Grid>
-                        <TextBlock Text="手动清理删除解压结果、报告及对应源包，保留未分析包和原始日志文件夹。自动清理保留源包。" Style="{StaticResource Description}" Margin="0,8,0,12"/>
                     </StackPanel>
                     </ContentControl>
                     <ContentControl x:Name="ShortcutPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">

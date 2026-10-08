@@ -46,16 +46,70 @@ func takeJob(t *testing.T, e *Engine) job {
 }
 func advance(now *time.Time, duration time.Duration) { *now = now.Add(duration) }
 
+// 使用真实文件和候选队列复现普通安装包误入队；父目录的 diag_ 不能代替文件名标记。
+func TestWatchIgnoresOrdinaryArchives(t *testing.T) {
+	for _, discovery := range []string{"tree", "notices"} {
+		t.Run(discovery, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "diag_下载目录")
+			if err := os.Mkdir(root, 0755); err != nil {
+				t.Fatal(err)
+			}
+			e, now := watchEngine(t, root)
+			accepted := []string{"diag_EC661JJ36230BF38_2609141322.tgz", "zymmdiag_EC752JJ41240480D_202610042300.tar.gz", "客户_DIAG_TEST.TGZ（1）.TEMP", "diag_broken.tgz"}
+			ignored := []string{"ugos-heif-fix.tar.gz", "heif_modern_x86_64.tar.gz", "renamed.tgz", "diag_notes.zip", "diag_notes.temp"}
+			for _, name := range append(accepted, ignored...) {
+				path := filepath.Join(root, name)
+				putArchive(t, path, "broken gzip")
+				if discovery == "notices" {
+					for _, action := range []uint32{1, 3, 5} {
+						e.applyNotice(watchNotice{root: e.roots[keyFor(root)], path: path, action: action}, false)
+					}
+				}
+			}
+			if discovery == "tree" {
+				e.scan()
+			}
+			advance(now, stableDuration)
+			e.checkCandidates()
+			if len(e.jobs) != len(accepted) {
+				t.Fatal("日志包漏检或普通压缩包误入队", e.jobs)
+			}
+			for _, name := range accepted {
+				if _, ok := e.queued[keyFor(filepath.Join(root, name))]; !ok {
+					t.Fatal("日志包未入队", name)
+				}
+			}
+			for _, name := range ignored {
+				path := filepath.Join(root, name)
+				if _, ok := e.observed[keyFor(path)]; ok {
+					t.Fatal("普通压缩包进入监控候选", name)
+				}
+				if IsArchive(path) {
+					if _, err := os.Stat(analyzer.OutputDirectory(path, "")); !os.IsNotExist(err) {
+						t.Fatal("普通压缩包产生解压结果", name, err)
+					}
+				}
+			}
+			var alerted bool
+			e.emit = func(ev Event) { alerted = alerted || ev.Kind == "alert" }
+			e.execute(e.queued[keyFor(filepath.Join(root, "diag_broken.tgz"))])
+			if !alerted || len(e.retries) != 0 {
+				t.Fatal("符合名称规则的损坏包未告警或自动重试")
+			}
+		})
+	}
+}
+
 func TestWatchSessionRecursionFormatsAndDeduplication(t *testing.T) {
 	root := t.TempDir()
-	old := filepath.Join(root, "old.tgz")
+	old := filepath.Join(root, "diag_old.tgz")
 	putArchive(t, old, "old")
 	e, now := watchEngine(t, root)
-	paths := []string{filepath.Join(root, "nested", "新日志.tgz（1）.temp"), filepath.Join(root, "small.tgz"), filepath.Join(root, "gzip.tar.gz")}
+	paths := []string{filepath.Join(root, "nested", "diag_新日志.tgz（1）.temp"), filepath.Join(root, "diag_small.tgz"), filepath.Join(root, "diag_gzip.tar.gz")}
 	for _, p := range paths {
 		putArchive(t, p, "x")
 	}
-	putArchive(t, filepath.Join(root, "Temp", "skip.tgz"), "x")
+	putArchive(t, filepath.Join(root, "Temp", "diag_skip.tgz"), "x")
 	e.scan()
 	advance(now, 5*time.Second)
 	e.scan()
@@ -84,7 +138,7 @@ func TestWatchSessionRecursionFormatsAndDeduplication(t *testing.T) {
 func TestWatchWritesReadabilityAndSameSizeChange(t *testing.T) {
 	root := t.TempDir()
 	e, now := watchEngine(t, root)
-	p := filepath.Join(root, "writing.tgz")
+	p := filepath.Join(root, "diag_writing.tgz")
 	putArchive(t, p, "a")
 	e.scan()
 	advance(now, 5*time.Second)
@@ -128,7 +182,7 @@ func TestWatchWritesReadabilityAndSameSizeChange(t *testing.T) {
 func TestAddedAndOfflineFoldersEstablishExistingFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "offline")
 	e, now := watchEngine(t, root)
-	old := filepath.Join(root, "offline-added.tgz")
+	old := filepath.Join(root, "diag_offline-added.tgz")
 	putArchive(t, old, "old")
 	e.scan()
 	advance(now, 8*time.Second)
@@ -137,7 +191,7 @@ func TestAddedAndOfflineFoldersEstablishExistingFiles(t *testing.T) {
 		t.Fatal("离线恢复补扫旧包")
 	}
 	added := t.TempDir()
-	existing := filepath.Join(added, "existing.tgz")
+	existing := filepath.Join(added, "diag_existing.tgz")
 	putArchive(t, existing, "old")
 	e.SetMonitoring(false)
 	if err := e.store.Update(func(c *Config) { c.WatchDirs = append(c.WatchDirs, added) }); err != nil {
@@ -151,7 +205,7 @@ func TestAddedAndOfflineFoldersEstablishExistingFiles(t *testing.T) {
 	if len(e.jobs) != 0 {
 		t.Fatal("添加目录补扫旧包")
 	}
-	putArchive(t, filepath.Join(added, "new.tgz"), "new")
+	putArchive(t, filepath.Join(added, "diag_new.tgz"), "new")
 	e.scan()
 	advance(now, 6*time.Second)
 	e.scan()
@@ -176,7 +230,7 @@ func TestPausedAndRemovedDiscoveryKeepsQueuedPending(t *testing.T) {
 		t.Fatal("等待写入未保护输出")
 	}
 	e.SetMonitoring(false)
-	putArchive(t, filepath.Join(root, "paused.tgz"), "x")
+	putArchive(t, filepath.Join(root, "diag_paused.tgz"), "x")
 	e.scan()
 	if len(e.jobs) != 0 {
 		t.Fatal("暂停仍发现新任务")
@@ -288,7 +342,7 @@ func TestRetryBudgetAndChangedInputReset(t *testing.T) {
 func TestPersistentSignatureAndReappearance(t *testing.T) {
 	root := t.TempDir()
 	e, now := watchEngine(t, root)
-	p := filepath.Join(root, "processed.tgz")
+	p := filepath.Join(root, "diag_processed.tgz")
 	putArchive(t, p, "x")
 	fi, _ := os.Stat(p)
 	e.store.Record(keyFor(p), Record{Size: fi.Size(), Modified: fi.ModTime().UnixNano(), Status: "ok"})
