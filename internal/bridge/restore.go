@@ -44,7 +44,7 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 	}
 	s.refreshReports(nil)
 	s.mu.Lock()
-	copy := *s.tasks[task.ID]
+	copy := s.tasks[task.ID].snapshot()
 	s.mu.Unlock()
 	return &copy, nil
 }

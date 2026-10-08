@@ -11,7 +11,7 @@ public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 /// <summary>
 /// 任务只存于本次进程。状态、报告可用性与删除资格分别表达，
 /// 不把“分析成功”误写成“没有故障”，也不把被覆盖的报告当作旧任务的结果。
-/// 失败任务只提供删除，也排除纯记录移除；活动任务与目录输入的文件始终受保护。
+/// 失败任务只提供删除，也排除纯记录移除；目录删除资格由核心计算，活动任务始终受保护。
 /// </summary>
 public sealed class TaskItem : INotifyPropertyChanged
 {
@@ -39,10 +39,12 @@ public sealed class TaskItem : INotifyPropertyChanged
     internal ReportInfo? ReportInfo { get; set; }
     public TaskState State { get; set; }
     public bool CanRemove => State is not (TaskState.Waiting or TaskState.Running or TaskState.Failed);
-    public bool CanDelete => !IsDirectoryInput && State is not (TaskState.Waiting or TaskState.Running);
-    public Visibility DeleteVisibility => State == TaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
+    // 缺少能力字段的旧核心继续保护目录输入；预览和旧快照沿用日志包的删除资格。
+    public bool? CoreCanDelete { get; set; }
+    public bool CanDelete => (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
+    public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
     public string DeleteName => $"删除 {Name}";
-    public string DeleteHint => IsDirectoryInput ? "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包和解压文件夹";
+    public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包和解压文件夹";
     public string Notice => !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",

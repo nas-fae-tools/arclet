@@ -132,7 +132,7 @@ try {
     Assert-Preview ((Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败任务只提供删除'
     $failed.SetFocus(); Save-Preview '05-failure'
     Invoke-Element (Find-Name '删除 diag_broken.tgz')
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及其中的报告。') '默认删除源日志包及解压文件夹'
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '默认删除源日志包及解压文件夹'
     Assert-Preview ((Find-Id 'DeleteFileList') -and !(Find-Name '仅演示，不删除文件。')) '真实删除确认直接展示路径'
     Save-Preview '06-delete-confirm'
     Invoke-Element (Find-Name '取消')
@@ -360,7 +360,7 @@ try {
     Invoke-Element (Find-Name '取消')
     Assert-Preview ((Test-Path $existing) -and (Test-Path $sessionReport)) '取消目录清理保留源包和报告'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
-    Invoke-Element (Find-Name '删除并清理')
+    Invoke-Element (Find-Name '清理')
     Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
     Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动清理保留从未分析过的日志包'
     Close-Settings

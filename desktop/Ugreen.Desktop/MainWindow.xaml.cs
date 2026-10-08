@@ -518,6 +518,7 @@ public sealed partial class MainWindow : Window
                 var ranges = new[] { "仅源日志包", "仅解压文件夹（含报告）", "源日志包和解压文件夹" };
                 for (var i = 0; i < ranges.Length; i++)
                 {
+                    if (task.IsDirectoryInput && i != 1) continue;
                     var option = new MenuFlyoutItem { Text = ranges[i], Tag = task, CommandParameter = i.ToString() };
                     AutomationProperties.SetAutomationId(option, new[] { "DeleteSource", "DeleteOutput", "DeleteBoth" }[i]);
                     option.Click += DeleteScope_Click;
@@ -572,8 +573,10 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task DeletePreview(TaskItem[] selected, int scopeMode)
     {
-        var targets = selected.Where(t => t.CanDelete).ToArray();
-        if (targets.Length == 0) return;
+        var targets = selected.Where(t => t.CanDelete && (scopeMode != 0 || !t.IsDirectoryInput)).ToArray();
+        if (targets.Length == 0) { Feedback("当前范围没有可删除项。"); return; }
+        var directoryOnly = targets.All(t => t.IsDirectoryInput);
+        if (directoryOnly) scopeMode = 1;
         var source = scopeMode is 0 or 2;
         var output = scopeMode is 1 or 2;
         var scope = scopeMode switch { 0 => "源日志包", 1 => "解压文件夹（含报告）", _ => "源日志包和解压文件夹" };
@@ -594,18 +597,20 @@ public sealed partial class MainWindow : Window
         }
         var range = new TextBlock
         {
-            Text = scopeMode switch
+            Text = directoryOnly ? "删除解压文件夹及报告。" : scopeMode switch
             {
                 0 => "仅删除源日志包。",
-                1 => "删除解压文件夹及其中的报告，保留源日志包。",
-                _ => "删除源日志包、解压文件夹及其中的报告。"
+                1 => "删除解压文件夹及报告，保留源包。",
+                _ => "删除源日志包、解压文件夹及报告。"
             },
             TextWrapping = TextWrapping.Wrap
         };
         AutomationProperties.SetAutomationId(range, "DeleteScope");
         content.Children.Add(range);
         if (selected.Length > targets.Length)
-            content.Children.Add(new TextBlock { Text = $"已跳过 {selected.Length - targets.Length} 项：处理中、等待分析或日志文件夹输入。", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+            content.Children.Add(new TextBlock { Text = $"已跳过 {selected.Length - targets.Length} 项。", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+        if (output && targets.Any(t => t.IsDirectoryInput || !IsPreview && !File.Exists(t.Source)))
+            content.Children.Add(new TextBlock { Text = "无源包时，删除后无法恢复。", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         content.Children.Add(fileList);
         if (IsPreview) content.Children.Add(new TextBlock { Text = "仅演示，不删除文件。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
         var dialog = new ContentDialog
@@ -627,8 +632,9 @@ public sealed partial class MainWindow : Window
             return false;
         }
         paths.Text = string.Join("\n", targets.SelectMany(t =>
-            (source ? new[] { t.Source } : Array.Empty<string>())
-            .Concat(output ? new[] { t.Output } : Array.Empty<string>())).Distinct(StringComparer.OrdinalIgnoreCase));
+            (source && !t.IsDirectoryInput ? new[] { t.Source } : Array.Empty<string>())
+            .Concat(output ? new[] { t.Output } : Array.Empty<string>())).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => !IsPreview && !File.Exists(path) && !Directory.Exists(path) ? path + "（已不存在）" : path));
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         if (!IsPreview) { await DeleteTasksAsync(targets, scopeMode); return; }
         var deleted = 0;

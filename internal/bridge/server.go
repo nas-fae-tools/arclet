@@ -24,6 +24,7 @@ type Task struct {
 	Source      string              `json:"source"`
 	Output      string              `json:"output"`
 	Directory   bool                `json:"directory"`
+	CanDelete   bool                `json:"can_delete"`
 	Time        time.Time           `json:"time"`
 	State       string              `json:"state"`
 	Stage       string              `json:"stage"`
@@ -41,10 +42,17 @@ type Task struct {
 // 阶段事件和主动快照均重新取样；前端据此校正本地 Stopwatch，不能解析 summary 猜耗时。
 func (t *Task) snapshot() Task {
 	copy := *t
+	// 删除资格始终由核心根据实际任务来源计算，恢复时不信任前端传回的能力字段。
+	copy.CanDelete = t.canDelete()
 	if !t.started.IsZero() {
 		copy.ElapsedMS += max(int64(0), time.Since(t.started).Milliseconds())
 	}
 	return copy
+}
+
+func (t *Task) canDelete() bool {
+	return (t.State == "succeeded" || t.State == "failed" || t.State == "interrupted") &&
+		(!t.Directory || monitor.IsOutputDirectoryName(t.Source))
 }
 
 type request struct {
@@ -126,7 +134,7 @@ func (s *Server) event(ev monitor.Event) {
 		for _, old := range s.tasks {
 			if old != t && old.State == "succeeded" && contains([]string{old.Output}, t.Output) {
 				old.ReportState = "uncertain"
-				s.send(message{Event: "task", Data: *old})
+				s.send(message{Event: "task", Data: old.snapshot()})
 			}
 		}
 	case "status":
@@ -144,7 +152,7 @@ func (s *Server) event(ev monitor.Event) {
 				if err == nil {
 					old.ReportState = "updated"
 				}
-				s.send(message{Event: "task", Data: *old})
+				s.send(message{Event: "task", Data: old.snapshot()})
 			}
 		}
 		t.Summary = fmt.Sprintf("扫描 %d 个文件，命中 %d 条记录，用时 %.1f 秒。", ev.Result.Files, ev.Result.Issues, float64(t.ElapsedMS)/1000)
@@ -290,10 +298,19 @@ func (s *Server) handle(r request) (any, error) {
 				task = *t
 			}
 			s.mu.Unlock()
-			if t == nil || task.Directory || task.State == "waiting" || task.State == "running" {
+			if t == nil || !task.canDelete() {
 				return deleted, fmt.Errorf("任务不存在、正在处理或属于日志文件夹输入，已保留")
 			}
-			if err := s.engine.DeleteFiles(task.Source, r.Scope != 1, r.Scope != 0); err != nil {
+			if task.Directory && r.Scope == 0 {
+				return deleted, fmt.Errorf("目录任务没有源日志包，请选择删除解压文件夹")
+			}
+			var err error
+			if task.Directory {
+				err = s.engine.DeleteDirectory(task.Source)
+			} else {
+				err = s.engine.DeleteFiles(task.Source, r.Scope != 1, r.Scope != 0)
+			}
+			if err != nil {
 				return deleted, err
 			}
 			s.mu.Lock()
