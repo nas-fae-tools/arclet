@@ -69,15 +69,17 @@ type Match struct {
 	Time    string // v2.3.81：命中行无时间戳时从同文件上文回溯的时间（dmidecode/sysinfo 等纯文本块）
 }
 
-// MatchGroup 同一规则下"归一化内容 + 日期 + 盘位标识"相同的命中聚合为一组：
+// MatchGroup 同一规则下问题、日期、报错时刻的硬盘/盘位/卷信息全部相同才归并。
 // 展示首次与最后一次原文（同一代码块）和出现次数，避免重复日志刷屏
 type MatchGroup struct {
-	Norm  string // 归一化后的文本（去掉时间戳/数字等易变部分）
-	Date  string // 出现日期（用于区分不同日期）
-	Dev   string // v2.3.29：盘位/设备标识（ata1/ata2/sdd/nvme0n1/md0…），不同盘位不合并
-	Count int
-	First Match // 首次出现（含上下文）
-	Last  Match // 最后一次出现（v2.3.0，无上下文）
+	Norm     string         // 归一化后的文本（去掉时间戳/数字等易变部分）
+	Date     string         // 出现日期（用于区分不同日期）
+	Dev      string         // v2.3.29：盘位/设备标识（ata1/ata2/sdd/nvme0n1/md0…），不同盘位不合并
+	Identity string         // 扫描时确定的定位身份，后续合并和展示不得重新按设备名放宽边界
+	Events   map[string]int // 时间+原消息的出现次数，跨日志来源仅去掉确切重复的事件
+	Count    int
+	First    Match // 首次出现（含上下文）
+	Last     Match // 最后一次出现（v2.3.0，无上下文）
 }
 
 type RuleResult struct {
@@ -255,10 +257,13 @@ func normalizeLine(line string) string {
 // v2.3.69：加 dm-\d+（LVM 设备）——BTRFS 报错只给 "device dm-0"，不提取就分不了组、
 // 也没机会翻译成卷组。注意排在 sd[a-z]+ 之前无所谓（\b 边界已隔开），但要避免
 // 误吃 "dmsda" 之类：\bdm-\d+\b 只认带连字符的数字形式。
-var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|sd[a-z]+|eth\d+|nvme\d+)\b`)
+var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|sd[a-z]+\d*|eth\d+|nvme\d+)\b`)
 
 // rePartSuffix 分区后缀：nvme0n1p2 / mmcblk0p1 → 归到盘级（nvme0n1 / mmcblk0），同盘各分区不拆组
 var rePartSuffix = regexp.MustCompile(`(?i)^(nvme\d+n\d+|mmcblk\d+)p\d+$`)
+
+// SATA 分区报错同样归到物理盘，sdb2 的 SN 与盘位来自 sdb 的历史记录。
+var reSDPartSuffix = regexp.MustCompile(`(?i)^(sd[a-z]+)\d+$`)
 
 // reScsiHostAddr SCSI host 地址：sd 3:0:0:0（host 号才是真正的盘位线索，sdd 只是块设备名）
 var reScsiHostAddr = regexp.MustCompile(`\bsd\s+(\d+):\d+:\d+:\d+`)
@@ -266,6 +271,9 @@ var reScsiHostAddr = regexp.MustCompile(`\bsd\s+(\d+):\d+:\d+:\d+`)
 // reSdhSynthetic 合成 token `sdh<host>`：devKeys 在只有 host 地址无块设备名时生成（sdh5=host5）。
 // 必须要求 sdh 后带数字，否则会误命中真实设备名 sdh（v2.3.64 修复外接盘误标 ATA1）。
 var reSdhSynthetic = regexp.MustCompile(`^sdh(\d+)$`)
+
+// 应用通知使用物理盘位 Hard Drive N；不能当作内核 ataN（ARM 顺序不同）。
+var rePhysicalBay = regexp.MustCompile(`(?i)\bHard Drive\s+(\d+)\b`)
 
 func devKeys(line string) string {
 	var toks []string
@@ -282,10 +290,16 @@ func devKeys(line string) string {
 		if mm := rePartSuffix.FindStringSubmatch(m); mm != nil {
 			m = mm[1]
 		}
+		if mm := reSDPartSuffix.FindStringSubmatch(m); mm != nil {
+			m = mm[1]
+		}
 		if len(m) > 2 && m[:2] == "sd" && m[2] >= 'a' && m[2] <= 'z' {
 			hasBlockSD = true
 		}
 		add(m)
+	}
+	for _, m := range rePhysicalBay.FindAllStringSubmatch(line, -1) {
+		add("bayata" + m[1])
 	}
 	// 行里有 sd H:C:T:L 但没有块设备名（[sdx]）时，用 sdh<host> 兜底，保证不与其他行混组
 	if !hasBlockSD {
@@ -313,37 +327,73 @@ func devKeys(line string) string {
 // ata<N> token 是内核 ATA 口号：x86 直接显示；ARM 编号反转（v2.3.32，ata2→盘位1）；nvme/md 等显示为"设备 xxx"。
 // host 号取不到或盘位数未知时，保守显示块设备名。
 func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
+	labelAt := func(dev, line string) string {
+		label := devIdentityLabel(dev, line, "", arch, bayCount, dm)
+		ts := dm.eventNano(line)
+		if dm != nil {
+			if storage := dm.diskPoolLabel(dev, ts); storage != "" {
+				label += "；" + storage
+			}
+			if ts == 0 && reSysTs.MatchString(line) && label != "" {
+				// journal 的短时间戳没有年份，不能伪装成已定位报错当时的盘位。
+				label = "采集时 " + label
+			}
+		}
+		return label
+	}
+	first := labelAt(dev, firstLine)
+	if lastLine != "" {
+		lastDev := devKeys(lastLine)
+		if lastDev == "" {
+			lastDev = dev
+		}
+		if last := labelAt(lastDev, lastLine); last != first {
+			// 同盘可跨启动重编号，末次必须用末次行的设备名回查，不能套用首次名字。
+			return "首次 " + first + "；末次 " + last
+		}
+	}
+	return first
+}
+
+// devIdentityLabel 保留原有启发式作为兜底；有历史证据时按报错时刻定位物理盘。
+func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
 	d := strings.ToLower(dev)
+	if strings.HasPrefix(d, "bayata") && !strings.Contains(d, "+") {
+		slot := strings.TrimPrefix(d, "bay")
+		if dm != nil {
+			ts := dm.eventNano(firstLine)
+			if block := dm.blockDevAt(d, ts); block != "" {
+				return slotLbl(slot, dm.serialAt(block, ts), block)
+			}
+		}
+		return "盘位 " + strings.ToUpper(slot)
+	}
 	switch {
 	case d == "":
+		if strings.Contains(firstLine, "EXT4-fs error:") && strings.Contains(firstLine, "callbacks suppressed") {
+			return "文件系统汇总（未含设备标识，无法定位卷组/挂载点）"
+		}
 		return ""
 	}
-	// v2.3.58：sysinfo slot 权威映射（sdf→ata4）。ARM 的 sysinfo slot 语义未验证
-	//（DH2300 实测 slot 跟内核 ata 口走），维持反转启发式不启用
-	if dm != nil && arch != "arm" {
-		if lbl, ok := dm.authoritativeLabel(d, firstLine, lastLine); ok {
+	// ARM 的历史 UGOS 槽位记录也可直接使用；快照槽位仍仅用于 x86。
+	if dm != nil {
+		if lbl, ok := dm.authoritativeLabel(d, firstLine, lastLine, arch); ok {
 			return lbl
 		}
 	}
-	// v2.3.83（用户提报 DH4300PLUS，ARM）：盘位徽章不带 SN——x86 走 authoritativeLabel
-	// （ugvolume 时间线/sysinfo 快照均附带 SN），ARM 因上面不启用权威映射、启发式标签
-	// 从不带 SN，用户无法对照报错的是哪块物理盘。此处只补 SN（报错时刻 ugvolume 时间线
-	// 优先，回退 sysinfo 快照），盘位编号仍按 ARM 反转启发式，不受 sysinfo slot 语义影响。
+	// 无历史槽位证据时仍补充已知 SN；ARM 快照槽位不参与物理盘位换算。
 	snOf := func(dev string) string {
 		if dm == nil {
 			return ""
 		}
-		if _, sn, ok := dm.ugSlotAt(dev, lineTsNano(firstLine)); ok && sn != "" {
-			return sn
-		}
-		return dm.serialByDev[dev]
+		return dm.serialAt(dev, dm.eventNano(firstLine))
 	}
 	// v2.3.69：LVM 设备（BTRFS 报错里的 dm-N）→ 翻译成卷组名
 	// 放在权威映射之后、启发式之前：卷组标注只依赖日志证据（dm-N→poolN），
 	// 不涉及 ARM 反转那套盘位推算，所以 ARM 同样适用。
 	if dm != nil {
 		for _, tk := range strings.Split(d, "+") {
-			if lbl := dm.poolLabel(tk); lbl != "" {
+			if lbl := dm.poolLabelAt(tk, dm.eventNano(firstLine)); lbl != "" {
 				return lbl
 			}
 		}
@@ -416,6 +466,9 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 			return fmt.Sprintf("盘位 ATA%d", ata)
 		}
 		if name != "" {
+			if sn := snOf(name); sn != "" {
+				return "块设备 " + name + "（SN " + sn + "）"
+			}
 			return "块设备 " + name
 		}
 		return ""
@@ -443,7 +496,7 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 //  2. 内核日志 "sd H:C:T:L: [sdX]" 同句直接证据建立 host → 设备 映射（多数票），
 //     供行内只有 ata 口号（无 [sdX]）的命中按 ata 口 → host(=N-1) → sd → slot 补全。
 //
-// 仅 x86 启用权威映射：ARM 的 sysinfo slot 语义未验证，维持 v2.3.32 反转启发式。
+// ARM 也使用报错时刻的 UGOS 槽位时间线；sysinfo 快照槽位只用于 x86。
 //
 // v2.3.59（用户提报 DXP8800PRO，SN EF756JJ352508E35）：M.2 NVMe 的控制器编号
 // （nvme0/1/2）由内核按每次开机探测顺序动态分配——该机 20 次开机编号几乎每次重排
@@ -452,8 +505,13 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 // 改为三级锚定：报错行时刻的 nvmeX ↔ PCI（"nvme nvmeX: pci function" 行逐开机记录）
 // → PCI（物理槽位稳定标识）→ sysinfo 快照链（快照开机的设备名 ↔ PCI）换算 UGOS 槽位。
 type devMap struct {
-	slotByDev map[string]string // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
-	sdByHost  map[int]string    // scsi host 号 → 块设备名（内核日志多数票）
+	arch      string
+	bayCount  int
+	logTime   time.Time              // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
+	slotByDev map[string]string      // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
+	sdByHost  map[int]string         // scsi host 号 → 块设备名（内核日志多数票）
+	sdHistory map[int][]sdHostEvent  // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
+	ataHosts  map[int][]ataHostEvent // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
 
 	// v2.3.59：NVMe PCI 锚定
 	nvmePci   map[int][]nvmePciEvent // 控制器号 → 该编号各次开机的 PCI 对应（时间升序）
@@ -478,18 +536,23 @@ type devMap struct {
 	//   ③ v2.3.71：EXT4 卷没有①的证据（device label 是 BTRFS 专属），改用挂载行的 UUID 桥：
 	//      "EXT4-fs (dm-0): mounted filesystem 6744d187-... r/w" → dm-0 的 fsuuid
 	//      → storage_db volume.extra.fsuuid 同值 → volume → pool → 挂载点
-	dmToPool   map[string]string   // dm-N → pool 名（pool1/pool2/pool3…）
-	poolInfo   map[string]poolInfo // pool 名 → 挂载点/vg 名/文件系统
-	dmEvidence bool                // 是否采到任何 dm 证据（无则不启用该维度标注）
+	dmToPool     map[string]string          // dm-N → pool 名（pool1/pool2/pool3…）
+	poolInfo     map[string]poolInfo        // pool 名 → 挂载点/vg 名/文件系统
+	dmEvidence   bool                       // 是否采到任何 dm 证据（无则不启用该维度标注）
+	poolBySerial map[string][]string        // disk.serial → pool.members.disk_id 所属卷组
+	poolVolumes  map[string][]poolInfo      // 一个池可有多个 volume，不能被最后一行覆盖
+	dmVolume     map[string]poolInfo        // dm-N 对应的具体 LV/挂载点，来自 UUID 或 lsblk
+	dmHistory    map[string][]dmVolumeEvent // dm 号会跨启动复用，卷组和 LV 必须按报错时刻回查
 }
 
 // poolInfo 一个卷组的展示信息（来自 storage_db 的 pool / volume 表）
 type poolInfo struct {
-	Pool     string // pool1
-	VGName   string // ug_10833C_1758787940_pool1
-	MntPoint string // /volume1
-	FS       string // btrfs / ext4
-	LVName   string // volume1
+	Pool       string // pool1
+	VGName     string // ug_10833C_1758787940_pool1
+	MntPoint   string // /volume1
+	FS         string // btrfs / ext4
+	LVName     string // volume1
+	VolumeName string // UGOS volume.name；与 LVName 不一定同号
 }
 
 // ugSlotEvent 一条 UGOS 槽位映射记录（slot[ataN] disk[HDD]sdX sn[...]）
@@ -529,7 +592,7 @@ func buildDevMap(root string, disks []DiskRow, runs ...*session) *devMap {
 			dm.serialByDev[name] = sn
 		}
 	}
-	dm.sdByHost, dm.nvmePci, dm.ugSlot = scanDevEvidence(root, task)
+	dm.sdByHost, dm.nvmePci, dm.ugSlot = scanDevEvidence(root, dm, task)
 	dm.scanPoolMapping(root, task)
 	// sysinfo 快照链：快照（最后一次开机）里 设备名 nvmeXnY → 控制器号 X → 当时 PCI
 	// → UGOS slot / 序列号。此后任何开机里同一 PCI 都能换算回这个槽位
@@ -598,8 +661,12 @@ func isUgSlotFile(low string) bool {
 //     按行时间戳升序记录，供报错行按当时刻回查当次开机的对应关系。
 //   - UGOS 槽位时间线（storage_serv_ugvolume / ugvolume.log 的 slot[ataN] disk[..]sdX），
 //     按时间升序记录，供报错行取"报错当时"的权威盘位（v2.3.62）。
-func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]nvmePciEvent, map[string][]ugSlotEvent) {
+func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string, map[int][]nvmePciEvent, map[string][]ugSlotEvent) {
 	task := taskSession(runs)
+	if dm != nil {
+		dm.sdHistory = map[int][]sdHostEvent{}
+		dm.ataHosts = map[int][]ataHostEvent{}
+	}
 
 	dirs := []string{root}
 	for _, name := range []string{"log", "appLog", "log_serv"} {
@@ -717,8 +784,30 @@ func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]n
 			f.Close()
 			continue
 		}
+		var pendingHosts []int
+		lastDev := map[int]string{}
 		for sc.Scan() {
 			line := sc.Text()
+			if dm != nil {
+				if _, t, ok := extractLineTimestamp(line); ok && t.After(dm.logTime) {
+					dm.logTime = t
+				}
+				// 多端口 AHCI 会先注册一组 host，再依次打印 ATA 口，按顺序配对。
+				if strings.Contains(line, "scsi host") {
+					if m := reSATAHost.FindStringSubmatch(line); m != nil {
+						host, _ := strconv.Atoi(m[1])
+						pendingHosts = append(pendingHosts, host)
+					} else {
+						pendingHosts = nil
+					}
+				} else if len(pendingHosts) > 0 && strings.Contains(line, ": SATA max") {
+					if m := reATAPort.FindStringSubmatch(line); m != nil {
+						ata, _ := strconv.Atoi(m[1])
+						dm.ataHosts[ata] = append(dm.ataHosts[ata], ataHostEvent{ts: lineTsNano(line), host: pendingHosts[0]})
+						pendingHosts = pendingHosts[1:]
+					}
+				}
+			}
 			// 廉价预筛：两类证据行各含固定子串，绝大多数日志行两个都不含，避免逐行跑正则
 			hasHctl := strings.Contains(line, ":0:0:0: [")
 			hasPciFn := strings.Contains(line, "pci function")
@@ -750,6 +839,10 @@ func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]n
 			}
 			seq++
 			dev := strings.ToLower(m[2])
+			if dm != nil && (lastDev[h] != dev || strings.Contains(line, "Attached SCSI disk")) {
+				dm.sdHistory[h] = append(dm.sdHistory[h], sdHostEvent{ts: lineTsNano(line), dev: dev})
+				lastDev[h] = dev
+			}
 			if votes[h] == nil {
 				votes[h] = map[string]int{}
 				lastSeq[h] = map[string]int{}
@@ -780,6 +873,16 @@ func scanDevEvidence(root string, runs ...*session) (map[int]string, map[int][]n
 		}
 	}
 	// NVMe 事件按时间升序（稳定排序：文件旧→新、行序即探测序，无时间戳的行排最前仅兜底）
+	if dm != nil {
+		for h, evs := range dm.sdHistory {
+			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+			dm.sdHistory[h] = evs
+		}
+		for ata, evs := range dm.ataHosts {
+			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+			dm.ataHosts[ata] = evs
+		}
+	}
 	for u := range nvmeEvents {
 		if task.ctx.Err() != nil {
 			break
@@ -873,69 +976,29 @@ func (dm *devMap) pciOfRow(d DiskRow) string {
 	return ""
 }
 
-// clusterGroups v2.3.61（用户需求）：把同规则下的命中组按「同一块盘 + 同一日期」聚簇，
-// 供渲染层只完整展示簇内最早/最晚一组、中间组折叠——同盘连续数百条同类报错
-// （如 NVMe I/O 超时，归一化后仅 tag 十六进制字母不同）不再逐组平铺刷屏。
-// 设备归一：nvme token 按报错时刻的 PCI 锚定（控制器编号跨开机漂移，名字不同可能
-// 是同一根盘），ata/sdh 经 host 证据换算 sd 名；无设备标识的组按归一化文本独立成簇。
-// 簇内按行内时间戳升序（最早在前），簇间保持传入顺序（日期降序）。
+// clusterGroups 展示折叠使用与扫描归并相同的边界。SN 相同但盘位、卷组、
+// 挂载点或问题不同仍独立显示；没有扫描身份的旧调用按原文重新核对首末证据。
 func clusterGroups(groups []*MatchGroup, dm *devMap) [][]*MatchGroup {
-	keyOf := func(g *MatchGroup) string {
-		if g.Dev == "" {
-			return "n\x00" + g.Norm + "\x00" + g.Date // 无设备标识：不同内容不互并
-		}
-		if m := reNvmeUnit.FindStringSubmatch(g.Dev); m != nil {
-			if unit, err := strconv.Atoi(m[1]); err == nil {
-				if pci, ok := dm.nvmePciAt(unit, lineTsNano(g.First.Line)); ok {
-					return "pci\x00" + pci + "\x00" + g.Date
-				}
-			}
-		}
-		dev := g.Dev
-		// v2.3.69：LVM 设备（dm-N）按 dm-N→poolN 映射换算成卷组名再归并，
-		// 这样同一池的 BTRFS 报错会聚成一簇（跨开机 dm-N 稳定，与 nvme 按 PCI 同理）
-		if dm != nil {
-			for _, tk := range strings.Split(g.Dev, "+") {
-				if p, ok := dm.dmToPool[strings.ToLower(tk)]; ok && strings.HasPrefix(strings.ToLower(tk), "dm-") {
-					dev = p
-					break
-				}
-			}
-		}
-		if dm != nil {
-			if strings.HasPrefix(g.Dev, "ata") {
-				if n, err := strconv.Atoi(strings.TrimPrefix(g.Dev, "ata")); err == nil {
-					if sd, ok := dm.sdByHost[n-1]; ok {
-						dev = sd
-					}
-				}
-			} else if m := reSdhSynthetic.FindStringSubmatch(g.Dev); m != nil {
-				// 仅合成 token `sdh<host>` 走 host 换算；真实设备名 sdh 直接用自身
-				// （v2.3.64：旧判据 HasPrefix("sdh") 会把真实 sdh 也拉进来，
-				//  Atoi("")=0 → 误换成 sdByHost[0] 的设备，聚簇串到别的盘上）
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					if sd, ok := dm.sdByHost[n]; ok {
-						dev = sd
-					}
-				}
-			}
-		}
-		return "dev\x00" + dev + "\x00" + g.Date
-	}
 	var out [][]*MatchGroup
 	idx := map[string]int{}
 	for _, g := range groups {
-		k := keyOf(g)
-		if i, ok := idx[k]; ok {
-			out[i] = append(out[i], g)
-			continue
+		identity := g.Identity
+		if identity == "" {
+			identity = dm.locationKey(g.Dev, g.First.Line)
+			if g.Last.Line != "" && dm.locationKey(g.Dev, g.Last.Line) != identity {
+				identity += "\x00" + g.First.File + "\x00" + g.First.Line
+			}
 		}
-		idx[k] = len(out)
-		out = append(out, []*MatchGroup{g})
+		key := g.Norm + "\x00" + g.Date + "\x00" + identity
+		if i, ok := idx[key]; ok {
+			out[i] = append(out[i], g)
+		} else {
+			idx[key] = len(out)
+			out = append(out, []*MatchGroup{g})
+		}
 	}
 	for _, cl := range out {
-		gs := cl
-		sort.SliceStable(gs, func(a, b int) bool { return hitTimeKey(gs[a].First.Line) < hitTimeKey(gs[b].First.Line) })
+		sort.SliceStable(cl, func(a, b int) bool { return matchEarlier(cl[a].First, cl[b].First, dm) })
 	}
 	return out
 }
@@ -992,14 +1055,20 @@ func slotLbl(slot, sn, detail string) string {
 // NVMe 附 PCI 稳定锚；时间线与快照都无该设备时走 PCI 链兜底（换盘后设备名对不上快照）。
 // 第二轮：ata 口 / sdh host token → host 证据换 sd 设备 → 槽位。
 // 返回 ok=false 表示证据不足，调用方回退旧启发式。
-func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, bool) {
+func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (string, bool) {
 	if dm == nil || (len(dm.slotByDev) == 0 && len(dm.ugSlot) == 0) {
 		return "", false
 	}
-	ts := lineTsNano(firstLine)
+	ts := dm.eventNano(firstLine)
 	slotOfAt := func(dev string) (slot, sn string, ok bool) {
 		if s, sn, ok := dm.ugSlotAt(dev, ts); ok {
 			return s, sn, true
+		}
+		if ts > 0 && len(dm.ugSlot[dev]) > 0 {
+			return "", "", false // 早于最早历史记录，不能拿当前槽位填回旧错误。
+		}
+		if arch == "arm" {
+			return "", "", false // ARM 快照的 slot 语义不同，证据不足仍走原有启发式。
 		}
 		s, ok := dm.slotByDev[dev]
 		if !ok || s == "" {
@@ -1019,6 +1088,9 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, boo
 		if isBlockSd(tk) || strings.HasPrefix(tk, "nvme") || strings.HasPrefix(tk, "mmcblk") {
 			s, sn, ok := slotOfAt(tk)
 			if !ok {
+				if ts > 0 && len(dm.ugSlot[tk]) > 0 {
+					return "块设备 " + tk + "（未找到该时刻的盘位和 SN）", true
+				}
 				// PCI 链兜底：报错行设备名与快照/时间线对不上（换盘、重编号）时，
 				// 按报错时刻该控制器号的 PCI → sysinfo 快照链换算 UGOS 槽位/序列号
 				if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
@@ -1043,7 +1115,7 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, boo
 				// 此时不能抢在前面改判外接（v2.3.64 的 sdf 回归用例正是这种形态）。
 				// 典型 I/O error 行的 device token 来自 "I/O error, dev sdi"，
 				// 全文无 "sd N:0:0:0:"，因此不满足下面的 hasHostInLine。
-				if isBlockSd(tk) && !hasHostInLine(d, firstLine, lastLine) {
+				if arch != "arm" && isBlockSd(tk) && !hasHostInLine(d, firstLine, lastLine) {
 					return "外接 USB 存储（" + tk + "）", true
 				}
 				continue
@@ -1062,7 +1134,7 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, boo
 	for _, tk := range toks {
 		if strings.HasPrefix(tk, "ata") {
 			if n, err := strconv.Atoi(strings.TrimPrefix(tk, "ata")); err == nil {
-				if sd, ok := dm.sdByHost[n-1]; ok {
+				if sd := dm.sataDevAt(n, ts); sd != "" {
 					if s, sn, ok2 := slotOfAt(sd); ok2 {
 						return slotLbl(s, sn, sd+"，内核 ata"+strconv.Itoa(n)), true
 					}
@@ -1072,7 +1144,7 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine string) (string, boo
 		if m := reSdhSynthetic.FindStringSubmatch(tk); m != nil {
 			// 仅合成 token `sdh<host>`（v2.3.64：真实设备名 sdh 已在上面按块设备名处理）
 			if h, err := strconv.Atoi(m[1]); err == nil {
-				if sd, ok := dm.sdByHost[h]; ok {
+				if sd := dm.sdDevAt(h, ts); sd != "" {
 					if s, sn, ok2 := slotOfAt(sd); ok2 {
 						return slotLbl(s, sn, sd+"，host"+strconv.Itoa(h)), true
 					}
@@ -1489,6 +1561,20 @@ func looksBinary(p string, runs ...*session) bool {
 }
 
 func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryResult, int, error) {
+	si := findSysInfo(root, runs...)
+	var disks []DiskRow
+	if si != nil {
+		disks = buildDiskRows(si)
+	}
+	dm := buildDevMap(root, disks, runs...)
+	if si != nil && (strings.Contains(strings.ToLower(si.Platform), "arm") || strings.Contains(strings.ToLower(si.Platform), "aarch64")) {
+		dm.arch = "arm"
+	}
+	dm.bayCount = bayCountForReport(extractNASModel(root, runs...), disks)
+	return scanWithDevMap(root, cfg, maxPer, dm, runs...)
+}
+
+func scanWithDevMap(root string, cfg *Config, maxPer int, dm *devMap, runs ...*session) ([]*CategoryResult, int, error) {
 	task := taskSession(runs)
 
 	rules, warns := compileRules(cfg)
@@ -1602,7 +1688,7 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 				}
 
 				tf := time.Now()
-				fr := scanFile(j.path, j.rel, j.rules, maxPer, j.big, ignores, task)
+				fr := scanFile(j.path, j.rel, j.rules, maxPer, j.big, ignores, dm, task)
 				if st, err := os.Stat(j.path); err == nil && st.Size() > 8*1024*1024 {
 					task.logger.Printf("扫描 %s (%.0f MB) 耗时 %.1f 秒", j.rel, float64(st.Size())/1048576, time.Since(tf).Seconds())
 				}
@@ -1634,14 +1720,7 @@ func scan(root string, cfg *Config, maxPer int, runs ...*session) ([]*CategoryRe
 								dst.Groups[gk] = g
 								continue
 							}
-							dg.Count += g.Count
-							// v2.3.0：跨文件合并时按行内时间戳保留真正的首次/最后一次
-							if g.Last.Line != "" && (dg.Last.Line == "" || hitTimeKey(g.Last.Line) > hitTimeKey(dg.Last.Line)) {
-								dg.Last = g.Last
-							}
-							if g.First.Line != "" && dg.First.Line != "" && hitTimeKey(g.First.Line) < hitTimeKey(dg.First.Line) {
-								dg.First = g.First
-							}
+							mergeMatchGroup(dg, g, false, dm)
 						}
 						if rr.Exceeded {
 							dst.Exceeded = true
@@ -1694,41 +1773,47 @@ enqueue:
 		out = append(out, catMap[cname])
 	}
 
-	// v2.3.16：跨分类去重——rules.json 把同一批规则在 kern/syslog/journal-5days 等源重复收录，
-	// 且 rsyslog 会把内核消息同时写入 kern.log 与 syslog（物理上是同一行日志），
-	// 导致同一问题在「内核服务/系统日志/5天日志记录」下重复展示。
-	// 策略：按 关键词+说明 全局唯一；重复时保留命中数更多的实例、挂在最先出现的分类下（数据更全），
-	// 其余分类中的重复条目剔除，分类 Total 同步回撤，保证导航计数与实际条目一致。
+	// 同规则集中展示，但只按精确事件去重；较少的来源可能含独有硬盘/卷组，
+	// 不能再整批舍弃。无精确时刻的记录保留各自来源，避免误判为重复。
 	type dedupKey struct{ term, result string }
-	bestCat := map[dedupKey]int{}
-	bestPos := map[dedupKey]int{}
-	for ci, c := range out {
-		if task.ctx.Err() != nil {
-			break
-		}
-
+	seenRules := map[dedupKey]*RuleResult{}
+	for _, c := range out {
 		kept := make([]*RuleResult, 0, len(c.Rules))
 		for _, rr := range c.Rules {
-			if task.ctx.Err() != nil {
-				break
-			}
-
 			k := dedupKey{rr.Term, rr.Result}
-			if bj, ok := bestCat[k]; ok {
-				prev := out[bj].Rules[bestPos[k]]
-				if rr.Total > prev.Total {
-					out[bj].Total += rr.Total - prev.Total
-					out[bj].Rules[bestPos[k]] = rr
-				}
-				c.Total -= rr.Total
+			prev := seenRules[k]
+			if prev == nil {
+				seenRules[k] = rr
+				kept = append(kept, rr)
 				continue
 			}
-			bestCat[k] = ci
-			bestPos[k] = len(kept)
-			kept = append(kept, rr)
+			if strings.Contains(strings.ToLower(rr.Term), "mcu_ver") {
+				recordLatestMCUVersion(prev, rr.Groups[mcuVersionTerm].First)
+				continue
+			}
+			for key, g := range rr.Groups {
+				if old := prev.Groups[key]; old != nil {
+					mergeMatchGroup(old, g, true, dm)
+				} else {
+					prev.Groups[key] = g
+				}
+			}
+			prev.Exceeded = prev.Exceeded || rr.Exceeded
+			prev.Total = 0
+			for _, g := range prev.Groups {
+				prev.Total += g.Count
+			}
 		}
 		c.Rules = kept
 	}
+	// 合并会修改前面的分类，在全部去重完成后统一重算导航计数。
+	for _, c := range out {
+		c.Total = 0
+		for _, rr := range c.Rules {
+			c.Total += rr.Total
+		}
+	}
+
 	return out, filesScanned, nil
 }
 
@@ -1778,7 +1863,7 @@ func matchOne(cr *compiledRule, line, low string) bool {
 
 // scanFile 扫描单个文件，返回 groupKey -> 结果（不修改共享状态，可并行调用）。
 // 命中按"归一化内容 + 日期"聚合：重复日志只累计次数，保留首条原文与上下文
-func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, runs ...*session) map[string]*RuleResult {
+func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, dm *devMap, runs ...*session) map[string]*RuleResult {
 	task := taskSession(runs)
 
 	res := map[string]*RuleResult{}
@@ -1809,9 +1894,18 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		rr := getRR(cr)
 		norm := normalizeLine(line)
 		date := extractDate(line)
-		// v2.3.29：盘位标识拼进分组 key——ata1/ata2、sdd/sde 等不同盘位不合并成组
 		dev := devKeys(line)
-		key := norm + "\x00" + date
+		if isStorageLine(line, dev) {
+			norm = storageProblem(line)
+		}
+		if ts := dm.eventTime(line); !ts.IsZero() {
+			date = ts.Format("2006-01-02")
+		}
+		identity := dm.locationKey(dev, line)
+		// 缺失时刻的设备记录不能用当前快照串盘；无设备的普通信息保持原有归并。
+		if isStorageLine(line, dev) && dm.eventTime(line).IsZero() {
+			identity += fmt.Sprintf("\x00未知时刻:%s:%d", path, lineNo)
+		}
 		matchTime := lookupUpstreamTS(lines, i)
 		isMCU := strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver")
 		if isMCU {
@@ -1819,9 +1913,6 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			if ownTime := hitTimeKey(line); ownTime != "" {
 				matchTime = ownTime
 			}
-		}
-		if dev != "" {
-			key += "\x00" + dev
 		}
 		// v2.3.82：上下文提取提前为 First/Last 共用（Last 也要存块内容供"信息一致"对比）
 		var ctx []string
@@ -1851,25 +1942,32 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			recordLatestMCUVersion(rr, Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx})
 			return
 		}
+		// FAILED Result 本身不含介质/命令错误原因，Sense 上下文不同也是不同问题。
+		// 只读取当前设备的 Sense，不把紧邻的另一块盘的报错带入分组。
+		if isStorageLine(line, dev) {
+			for _, contextLine := range ctx {
+				if devKeys(contextLine) == dev {
+					if sense := reStorageSense.FindString(contextLine); sense != "" {
+						norm += "\x00" + sense
+					}
+				}
+			}
+		}
+		key := norm + "\x00" + date + "\x00" + identity
 		rr.Total++
 		g := rr.Groups[key]
 		if g == nil {
-			// 组数超上限：并入"其他"桶，只计数不展开
+			// 上限只精简上下文，绝不能把不同问题或不同定位塞进一个溢出桶。
 			if len(rr.Groups) >= maxPer {
 				rr.Exceeded = true
-				key = "__overflow__"
-				if g = rr.Groups[key]; g == nil {
-					g = &MatchGroup{Norm: "（其他不同内容的日志，未逐一展开）", Date: ""}
-					rr.Groups[key] = g
-				}
-				g.Count++
-				return
+				ctx = nil
 			}
-			g = &MatchGroup{Norm: norm, Date: date, Dev: dev}
+			g = &MatchGroup{Norm: norm, Date: date, Dev: dev, Identity: identity, Events: map[string]int{}}
 			g.First = Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx}
 			rr.Groups[key] = g
 		}
 		g.Count++
+		g.Events[dm.eventKey(line, path, lineNo, ctx)]++
 		// v2.3.0：记录最后一次出现（组内后命中的不断覆盖）
 		// v2.3.82：Last 也存上下文——"信息完全一致则不显示最后一次"要对比整个命中块
 		//（dmidecode 的命中行是版本行永远相同，内存信息变化体现在后续行里，只比首行判不出来）
@@ -1904,14 +2002,41 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 	}
 
 	if big {
-		// 超大文件：流式（仅计数+分组，不保留上下文）
-		task.warningf("文件过大，跳过上下文（仅计数）: %s", path)
-		for sc.Scan() {
-			line := strings.ReplaceAll(sc.Text(), "\x00", "")
-			if isIgnored(line) {
-				continue
+		// 大日志也需要 Sense 等上下文来区分问题；用有限前后窗口流式读取，
+		// 不能因文件超过 64 MB 就把不同错误原因混到同一组。
+		task.logger.Printf("文件较大，使用流式上下文窗口: %s", path)
+		up, down := 0, 0
+		for _, cr := range rules {
+			if strings.EqualFold(cr.kw.ContextDirection, "up") {
+				up = max(up, cr.kw.ContextLines)
+			} else {
+				down = max(down, cr.kw.ContextLines)
 			}
-			evalLine(line, 0, false, nil, 0)
+		}
+		var window []string
+		i, baseLine := 0, 1
+		ended := false
+		for task.ctx.Err() == nil {
+			for !ended && len(window) <= i+down {
+				if sc.Scan() {
+					window = append(window, strings.ReplaceAll(sc.Text(), "\x00", ""))
+				} else {
+					ended = true
+				}
+			}
+			if i >= len(window) {
+				break
+			}
+			if !isIgnored(window[i]) {
+				evalLine(window[i], baseLine+i, true, window, i)
+			}
+			i++
+			if i > up {
+				shift := i - up
+				window = window[shift:]
+				baseLine += shift
+				i = up
+			}
 		}
 		if err := sc.Err(); err != nil {
 			task.warningf("文件读取失败 %s: %v", path, err)
@@ -2914,16 +3039,11 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 
 			// 组排序：溢出桶最后，其余按日期降序（最新在最上），同日期按次数降序
 			groups := make([]*MatchGroup, 0, len(r.Groups))
-			var overflow *MatchGroup
 			for _, g := range r.Groups {
 				if task.ctx.Err() != nil {
 					break
 				}
 
-				if g.Norm == "（其他不同内容的日志，未逐一展开）" {
-					overflow = g
-					continue
-				}
 				groups = append(groups, g)
 			}
 			sort.Slice(groups, func(a, b int) bool {
@@ -3007,14 +3127,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				// v2.3.29/30：盘位标签——同规则不同盘位各自成组；v2.3.58 起优先按
 				// sysinfo slot 权威映射（sdf→ata4），证据不足再按 host 号推算
-				lbl := devGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
+				lbl := compactDevGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
 				if lbl != "" {
-					b.WriteString(` ｜ <span style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
-				}
-				// v2.3.33：ARM 机器内核盘位编号与实际盘位顺序相反，提示已换算
-				// （仅旧启发式标注「盘位 ATA%d」适用；v2.3.58 权威映射标注为小写 ata%d，无需换算提示）
-				if arch == "arm" && strings.HasPrefix(lbl, "盘位 ATA") {
-					b.WriteString(` <span title="ARM 架构内核的盘位编号顺序与实际盘位相反（如内核 ata2 即物理盘位 1），此处已自动换算为真实盘位" style="color:#92400e;font-size:12px">（ARM 盘序相反，已换算为真实盘位）</span>`)
+					detail := devGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
+					b.WriteString(` ｜ <span title="` + html.EscapeString(detail) + `" style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
 				}
 				b.WriteString(`</div>`)
 				if strings.Contains(strings.ToLower(r.Term), "mcu_ver") {
@@ -3040,10 +3156,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				b.WriteString(`</pre></div>`)
 			}
-			// v2.3.61：同盘同日同类型报错折叠——大量重复报错（如 NVMe I/O 超时同盘连续
-			// 数百条，归一化后仅 tag 十六进制字母不同）逐组平铺会淹没报告。按设备聚簇
-			// （nvme 按报错时刻 PCI 锚定，跨开机编号漂移不分裂；ata/sdh 换算 sd 名），
-			// 每簇只完整展示最早与最晚一组，中间各组收进可展开的折叠区；不同盘各自成簇
+			// 展示折叠不得放宽扫描边界：问题、硬盘、盘位和卷信息必须全部相同。
 			for _, gs := range clusterGroups(groups, in.DevMap) {
 				if task.ctx.Err() != nil {
 					break
@@ -3074,7 +3187,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				if h0, h1 := hhmmssOf(hitTimeKey(mid[0].First.Line)), hhmmssOf(hitTimeKey(mid[len(mid)-1].Last.Line)); h0 != "" && h1 != "" {
 					span = "，时间 " + h0 + " ~ " + h1
 				}
-				b.WriteString(`<details class="fold-mid"><summary>同盘同类型另有 ` + fmt.Sprint(len(mid)) + ` 组（共 ` + fmt.Sprint(midCount) + ` 条` + span + `），点击展开</summary><div class="fold-body">`)
+				b.WriteString(`<details class="fold-mid"><summary>相同问题及定位另有 ` + fmt.Sprint(len(mid)) + ` 组（共 ` + fmt.Sprint(midCount) + ` 条` + span + `），点击展开</summary><div class="fold-body">`)
 				for _, g := range mid {
 					if task.ctx.Err() != nil {
 						break
@@ -3084,8 +3197,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				b.WriteString(`</div></details>`)
 			}
-			if overflow != nil {
-				b.WriteString(`<div class="more">另有 ` + fmt.Sprint(overflow.Count) + ` 条不同内容的日志未逐一展开（超过每组展示上限），建议打开原始日志进一步分析</div>`)
+			if r.Exceeded {
+				b.WriteString(`<div class="more">部分条目的上下文已精简，所有问题和定位仍独立保留。</div>`)
 			}
 			b.WriteString(`</details>`)
 		}

@@ -1,0 +1,399 @@
+package analyzer
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// sdHostEvent 和 ataHostEvent 记录实际枚举关系。USB、重启和热插拔会改变 host
+// 或 sd 字母，必须按错误时刻回查；多数票仅供没有时间线的旧数据兜底。
+type sdHostEvent struct {
+	ts  int64
+	dev string
+}
+
+type ataHostEvent struct {
+	ts   int64
+	host int
+}
+
+var (
+	reSATAHost = regexp.MustCompile(`\bscsi host(\d+): .*?(?:ahci|sata)`)
+	reATAPort  = regexp.MustCompile(`\bata(\d+): SATA max\b`)
+)
+
+func (dm *devMap) sdDevAt(host int, ts int64) string {
+	evs := dm.sdHistory[host]
+	if len(evs) == 0 {
+		return dm.sdByHost[host]
+	}
+	i := len(evs)
+	if ts > 0 {
+		i = sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
+	}
+	if i == 0 {
+		return ""
+	}
+	return evs[i-1].dev
+}
+
+func (dm *devMap) sataDevAt(ata int, ts int64) string {
+	host := ata - 1
+	if evs := dm.ataHosts[ata]; len(evs) > 0 {
+		i := len(evs)
+		if ts > 0 {
+			i = sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
+		}
+		if i == 0 {
+			return ""
+		}
+		host = evs[i-1].host
+	}
+	return dm.sdDevAt(host, ts)
+}
+
+func (dm *devMap) serialAt(dev string, ts int64) string {
+	if _, sn, ok := dm.ugSlotAt(dev, ts); ok {
+		return sn // 历史记录缺 SN 时不能把换盘后的快照 SN 补到旧盘上。
+	}
+	if ts > 0 && len(dm.ugSlot[dev]) > 0 {
+		return ""
+	}
+	if m := reNvmeUnit.FindStringSubmatch(dev); m != nil {
+		unit, _ := strconv.Atoi(m[1])
+		if pci, ok := dm.nvmePciAt(unit, ts); ok && dm.snByPci[pci] != "" {
+			return dm.snByPci[pci]
+		}
+	}
+	return dm.serialByDev[dev]
+}
+
+// diskPoolLabel 只通过实际 SN 查询池成员；不按 sd 字母或 pool/volume 编号猜关联。
+// 掉线盘虽已不在 sysinfo 中，仍可由 UGOS 历史 SN 和 storage_db 成员表定位。
+func (dm *devMap) diskPoolLabel(dev string, ts int64) string {
+	var labels []string
+	seen := map[string]bool{}
+	for _, token := range strings.Split(strings.ToLower(dev), "+") {
+		block := dm.blockDevAt(token, ts)
+		for _, pool := range dm.poolBySerial[dm.serialAt(block, ts)] {
+			if !seen[pool] {
+				seen[pool] = true
+				labels = append(labels, dm.poolStorageLabel(pool, nil, ""))
+			}
+		}
+	}
+	return strings.Join(labels, "；")
+}
+
+func (dm *devMap) blockDevAt(token string, ts int64) string {
+	if strings.HasPrefix(token, "bayata") {
+		// 反查当时最新的物理槽位记录，设备名可能已经被复用或挪到其他槽位。
+		slot := strings.TrimPrefix(token, "bay")
+		best, latest := "", int64(-1)
+		serial, ambiguous := "", false
+		for dev, events := range dm.ugSlot {
+			i := len(events)
+			if ts > 0 {
+				i = sort.Search(len(events), func(i int) bool { return events[i].ts > ts })
+			}
+			if i > 0 && events[i-1].slot == slot && events[i-1].ts > latest {
+				best, latest = dev, events[i-1].ts
+				serial, ambiguous = events[i-1].sn, false
+			} else if i > 0 && events[i-1].slot == slot && events[i-1].ts == latest && events[i-1].sn != serial {
+				ambiguous = true
+			}
+		}
+		if ambiguous {
+			return "" // 同时刻同盘位有冲突 SN，只保留明确的物理盘位。
+		}
+		return best
+	} else if strings.HasPrefix(token, "ata") {
+		if ata, err := strconv.Atoi(strings.TrimPrefix(token, "ata")); err == nil {
+			return dm.sataDevAt(ata, ts)
+		}
+	} else if m := reSdhSynthetic.FindStringSubmatch(token); m != nil {
+		host, _ := strconv.Atoi(m[1])
+		return dm.sdDevAt(host, ts)
+	}
+	return token
+}
+
+// 报告主标签只保留 pool、挂载点、物理盘位、文件系统。原有详细标签仍作为
+// 悬停信息，SN 和内核 ATA 继续参与关联；精简显示不重新推断设备映射。
+var reCompactLocation = regexp.MustCompile(`(?i)卷组 (pool\d+)|挂载点 ([^，）；]+)|盘位 (ata\d+|nvme\d+)|\b(ext4|btrfs|xfs)\b`)
+
+func compactLocation(label string) [4]string {
+	var fields [4]string
+	for _, match := range reCompactLocation.FindAllStringSubmatch(label, -1) {
+		for i := range fields {
+			value := strings.TrimSpace(match[i+1])
+			if i >= 2 {
+				value = strings.ToUpper(value)
+			}
+			if value != "" && !slices.Contains(strings.Split(fields[i], ","), value) {
+				if fields[i] != "" {
+					fields[i] += ","
+				}
+				fields[i] += value
+			}
+		}
+	}
+	return fields
+}
+
+func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
+	first := compactLocation(devGroupLabel(dev, firstLine, "", arch, bayCount, dm))
+	var parts []string
+	for _, value := range first {
+		if value != "" {
+			parts = append(parts, value)
+		}
+	}
+	if len(parts) == 0 {
+		if dev == "" {
+			return ""
+		}
+		return dev // 映射不足只显示实际设备名，不猜填 pool、挂载点或盘位。
+	}
+	return strings.Join(parts, " ")
+}
+
+// eventTime 用包内的完整时间戳推断近五天 journal 的年份和时区，不能用生成报告
+// 的当前日期。无法推断时返回零值，归并会保守保留各条记录而不套用最新盘位。
+func (dm *devMap) eventTime(line string) time.Time {
+	if _, t, ok := extractLineTimestamp(line); ok {
+		return t
+	}
+	if stamp := reAppTimestamp.FindString(line); stamp != "" {
+		zone := time.Local
+		if dm != nil && !dm.logTime.IsZero() {
+			zone = dm.logTime.Location()
+		}
+		if t, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", stamp, zone); err == nil {
+			return t
+		}
+	}
+	if dm != nil && !dm.logTime.IsZero() {
+		if stamp := reSysTs.FindString(line); stamp != "" {
+			t, err := time.ParseInLocation("2006 Jan 2 15:04:05", fmt.Sprintf("%d %s", dm.logTime.Year(), strings.Join(strings.Fields(stamp), " ")), dm.logTime.Location())
+			if err == nil {
+				if t.After(dm.logTime.Add(24 * time.Hour)) {
+					t = t.AddDate(-1, 0, 0)
+				}
+				return t
+			}
+		}
+	}
+	return time.Time{}
+}
+
+func (dm *devMap) eventNano(line string) int64 {
+	if t := dm.eventTime(line); !t.IsZero() {
+		return t.UnixNano()
+	}
+	return 0
+}
+
+var (
+	reAppTimestamp = regexp.MustCompile(`\b20\d\d-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?`)
+	reStorageRef   = regexp.MustCompile(`(?i)\bpool\d+\b|/?\bvolume\d+\b|\bSN\s+[^\s，）;]+|sn\[[^\]]*\]|slot\[[^\]]*\]`)
+	reStorageDev   = regexp.MustCompile(`^(?:bayata|ata|sd|nvme|mmcblk|md|dm-)`)
+	// 只抹去请求序号、地址和计数；操作类型、错误码、状态位等问题特征必须保留。
+	reStorageCounter = regexp.MustCompile(`(?i)\b(sector|logical block|lblock|block|inode|ino|tag|phys_seg|prio class|I/O|QID)(?:\s+#?|#)[0-9]+(?:\s+\([0-9a-f]+\))?`)
+	reCommandAge     = regexp.MustCompile(`\bcmd_age=\d+s\b`)
+	reSuppressed     = regexp.MustCompile(`\b\d+ callbacks suppressed\b`)
+	reScsiAddress    = regexp.MustCompile(`\bsd\s+\d+:\d+:\d+:\d+`)
+	reNvmeNamespace  = regexp.MustCompile(`^nvme\d+(n\d+)(p\d+)?$`)
+	reStorageSense   = regexp.MustCompile(`(?:Sense Key\s*:|Add\. Sense:).*`)
+)
+
+func isStorageLine(line, dev string) bool {
+	for _, token := range strings.Split(dev, "+") {
+		if reStorageDev.MatchString(token) {
+			return true
+		}
+	}
+	return reStorageRef.MatchString(line) || strings.Contains(line, "EXT4-fs") || strings.Contains(line, "BTRFS")
+}
+
+func logMessage(line string) string {
+	if i := strings.Index(line, "insertLog storage_manager "); i >= 0 {
+		line = line[i+len("insertLog storage_manager "):]
+	} else if i := strings.Index(line, "kernel:"); i >= 0 {
+		line = line[i+len("kernel:"):]
+	} else {
+		line = reISO.ReplaceAllString(line, "")
+		line = reSysTs.ReplaceAllString(line, "")
+		line = reAppTimestamp.ReplaceAllString(line, "")
+	}
+	return strings.TrimSpace(reKernel.ReplaceAllString(line, ""))
+}
+
+func storageProblem(line string) string {
+	s := rePid.ReplaceAllString(logMessage(line), "[#]")
+	s = reScsiAddress.ReplaceAllString(s, "sd <HOST>")
+	s = reDevTok.ReplaceAllString(s, "<DEV>")
+	s = rePhysicalBay.ReplaceAllString(s, "<DEV>")
+	s = reStorageCounter.ReplaceAllString(s, "$1 #")
+	s = reCommandAge.ReplaceAllString(s, "cmd_age=#s")
+	s = reSuppressed.ReplaceAllString(s, "# callbacks suppressed")
+	return strings.TrimSpace(s)
+}
+
+// locationKey 每个设备都核对 SN、物理盘位、PCI、卷组和具体卷；多设备日志不能
+// 只取第一块盘。设备名仅在身份不足时兜底，显式 pool/volume/SN 也不能被数字归一化吞掉。
+func (dm *devMap) locationKey(dev, line string) string {
+	var parts []string
+	ts := dm.eventNano(line)
+	for _, token := range strings.Split(dev, "+") {
+		if token == "" {
+			continue
+		}
+		if dm == nil {
+			parts = append(parts, token)
+			continue
+		}
+		block := dm.blockDevAt(token, ts)
+		name := block
+		if name == "" {
+			name = token
+		}
+		if sn := dm.serialAt(block, ts); sn != "" {
+			name = "SN " + sn
+		}
+		fields := compactLocation(devGroupLabel(token, line, "", dm.arch, dm.bayCount, dm))
+		if fields[2] == "" {
+			if host := reScsiHostAddr.FindStringSubmatch(line); host != nil {
+				fields[2] = "host" + host[1]
+			}
+		}
+		pci := ""
+		if m := reNvmeUnit.FindStringSubmatch(block); m != nil {
+			unit, _ := strconv.Atoi(m[1])
+			pci, _ = dm.nvmePciAt(unit, ts)
+		}
+		// 没有历史 SN 时，不能把跨重新枚举的设备当作同一块盘。
+		epoch := int64(0)
+		if _, sn, ok := dm.ugSlotAt(block, ts); !ok || sn == "" {
+			for _, evs := range dm.sdHistory {
+				for _, ev := range evs {
+					if ev.dev == block && ev.ts <= ts && ev.ts > epoch {
+						epoch = ev.ts
+					}
+				}
+			}
+			if m := reNvmeUnit.FindStringSubmatch(block); m != nil {
+				unit, _ := strconv.Atoi(m[1])
+				for _, ev := range dm.nvmePci[unit] {
+					if ev.ts <= ts && ev.ts > epoch {
+						epoch = ev.ts
+					}
+				}
+			}
+		}
+		volume, _ := dm.volumeAt(token, ts)
+		namespace := ""
+		if m := reNvmeNamespace.FindStringSubmatch(token); m != nil {
+			namespace = m[1] + m[2]
+		}
+		parts = append(parts, fmt.Sprintf("%s|%s|%s|%s|%d|%+v", name, strings.Join(fields[:], "|"), pci, namespace, epoch, volume))
+	}
+	parts = append(parts, reStorageRef.FindAllString(line, -1)...)
+	for _, token := range reDevTok.FindAllString(line, -1) {
+		if rePartSuffix.MatchString(token) || reSDPartSuffix.MatchString(token) {
+			parts = append(parts, "partition="+strings.ToLower(token))
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(slices.Compact(parts), "\x00")
+}
+
+// eventKey 保留原消息的所有数值及时间精度，归并问题与跨来源去重是两件事。
+// journal 缺少小数秒，必须保留该来源的出现次数，不能把同秒多次报错压成一次。
+func (dm *devMap) eventKey(line, file string, lineNo int, context []string) string {
+	stamp := hitTimeKey(line)
+	if stamp == "" {
+		stamp = reAppTimestamp.FindString(line)
+	}
+	if stamp == "" {
+		return fmt.Sprintf("%s:%d:%s", file, lineNo, line)
+	}
+	if t := dm.eventTime(line); !t.IsZero() {
+		prefix := "iso:"
+		if !reISO.MatchString(stamp) && !reAppTimestamp.MatchString(line) {
+			prefix = "short:"
+		}
+		stamp = prefix + t.UTC().Format(time.RFC3339Nano)
+	}
+	info := ""
+	if !isStorageLine(line, devKeys(line)) {
+		info = strings.Join(stripTsLines(context), "\n")
+	}
+	return stamp + "\x00" + logMessage(line) + "\x00" + info
+}
+
+func matchEarlier(a, b Match, dm *devMap) bool {
+	ta, tb := dm.eventTime(a.Line), dm.eventTime(b.Line)
+	if !ta.IsZero() && !tb.IsZero() {
+		return ta.Before(tb)
+	}
+	return hitTimeKey(a.Line) < hitTimeKey(b.Line)
+}
+
+// mergedEventCount 精确时间先逐事件去重；journal 按「同秒+完全相同的原消息」
+// 与精确日志对照，取两种精度的最大次数。同秒的多个精确事件仍全部计数，
+// 不同扇区、错误码或原消息也不会被当成重复。没有时间证据的记录各自保留。
+func mergedEventCount(events map[string]int) int {
+	type counts struct{ precise, short int }
+	buckets := map[string]counts{}
+	total := 0
+	for key, count := range events {
+		stamp, body, ok := strings.Cut(key, "\x00")
+		prefix, timestamp, timed := strings.Cut(stamp, ":")
+		if !ok || !timed || (prefix != "iso" && prefix != "short") || len(timestamp) < 19 {
+			total += count
+			continue
+		}
+		bucket := timestamp[:19] + "\x00" + body
+		c := buckets[bucket]
+		if prefix == "short" {
+			c.short += count
+		} else {
+			c.precise += count
+		}
+		buckets[bucket] = c
+	}
+	for _, c := range buckets {
+		total += max(c.precise, c.short)
+	}
+	return total
+}
+
+// mergeMatchGroup 只处理已经核对过问题和定位的组；较少来源中的独有事件
+// 必须保留，跨来源重复按原消息和次数核对，不能直接保留数量最多的一整份。
+func mergeMatchGroup(dst, src *MatchGroup, dedup bool, dm *devMap) {
+	for key, count := range src.Events {
+		if !dedup {
+			dst.Events[key] += count
+		} else if count > dst.Events[key] {
+			dst.Events[key] = count
+		}
+	}
+	if dedup {
+		dst.Count = mergedEventCount(dst.Events)
+	} else {
+		dst.Count += src.Count
+	}
+	if matchEarlier(src.First, dst.First, dm) {
+		dst.First = src.First
+		dst.Dev = src.Dev
+	}
+	if dst.Last.Line == "" || matchEarlier(dst.Last, src.Last, dm) {
+		dst.Last = src.Last
+	}
+}

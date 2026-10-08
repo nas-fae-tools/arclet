@@ -173,8 +173,20 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		return result, fmt.Errorf("规则加载失败：%w", err)
 	}
 	task.logger.Printf("规则库加载完成（来源：%s，%d 个文件分组，%d 条规则）", source, len(cfg.Files), countRules(cfg))
+	// 必须先建立历史映射，再逐条归并；只回查首末记录会吞掉中途换盘、换位的故障。
+	stage("正在定位硬盘和卷组")
+	si := findSysInfo(root, task)
+	var disks []DiskRow
+	if si != nil && len(si.Disk.Devices) > 0 {
+		disks = buildDiskRows(si)
+	}
+	devMap := buildDevMap(root, disks, task)
+	if si != nil && (strings.Contains(strings.ToLower(si.Platform), "arm") || strings.Contains(strings.ToLower(si.Platform), "aarch64")) {
+		devMap.arch = "arm"
+	}
+	devMap.bayCount = bayCountForReport(extractNASModel(root, task), disks)
 	stage("正在扫描日志")
-	cats, files, err := scan(root, cfg, maxPer, task)
+	cats, files, err := scanWithDevMap(root, cfg, maxPer, devMap, task)
 	if err != nil {
 		return result, fmt.Errorf("扫描失败：%w", err)
 	}
@@ -184,11 +196,6 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	task.logger.Printf("扫描阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
 	stage("正在整理诊断信息")
 	phaseStarted = time.Now()
-	si := findSysInfo(root, task)
-	var disks []DiskRow
-	if si != nil && len(si.Disk.Devices) > 0 {
-		disks = buildDiskRows(si)
-	}
 	var raids []RAIDArray
 	var model, basic, appRows, appDesc string
 	var memory *RuleResult
@@ -196,7 +203,6 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	var boots []BootEvent
 	var appMain int
 	var diskDiag []ReportKeyword
-	var devMap *devMap
 	// 信息采集只写各自结果，最多四路并行；设备快照先读取，供盘位映射使用。
 	// 机型与环境信息共用一次采集，最终仍按原顺序组装 HTML，不并行处理日志包。
 	collectors := []struct {
@@ -213,7 +219,6 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		{"开关机记录", func() { boots = extractBootEvents(root, task) }},
 		{"应用版本", func() { appRows, appDesc, _, appMain, _ = buildAppVersionRows(root, cfg, task) }},
 		{"磁盘诊断", func() { diskDiag = buildDiskDiag(root, task) }},
-		{"盘位信息", func() { devMap = buildDevMap(root, disks, task) }},
 	}
 	sem := make(chan struct{}, maxInt(1, minInt(4, runtime.GOMAXPROCS(0))))
 	var collected sync.WaitGroup

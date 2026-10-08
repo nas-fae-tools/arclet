@@ -42,7 +42,7 @@ func run(args []string) int {
 	flags := flag.NewFlagSet(buildinfo.Name, flag.ContinueOnError)
 	target := flags.String("d", "", "日志文件夹或日志包（.tgz/.tgz*.temp/.tar.gz）")
 	output := flags.String("o", "", "报告输出文件夹（默认使用解压文件夹或输入的日志文件夹）")
-	max := flags.Int("n", 500, "每个关键词的最大输出条目数")
+	max := flags.Int("n", 500, "每个关键词保留完整上下文的条目数（其他故障仍独立显示）")
 	clean := flags.Bool("clean-gz", false, "清理本次生成的 .gz 明文副本")
 	open := flags.Bool("open", false, "完成后打开诊断报告")
 	version := flags.Bool("version", false, "显示版本信息")

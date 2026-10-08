@@ -1,0 +1,219 @@
+package analyzer
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// 复现旧版 ARM 包：EXT4 挂载不含 UUID，USB 先注册导致 ATA 口与 SCSI host
+// 不再相差一；sdb 随换位、插拔被另一块盘复用，不能拿当前快照标注历史错误。
+func storageContextFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"log", "cmd", "appLog"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		"cmd/lsblk.log": "NAME MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS\n" +
+			"sdb 8:16 0 3.6T 0 disk\n└─sdb2 8:18 0 3.6T 0 part\n" +
+			"  └─md1 9:1 0 3.6T 0 raid1\n    └─ug_TEST_pool1-volume1 253:0 0 3.6T 0 lvm /home\n /volume1\n" +
+			"    └─ug_TEST_pool2-volume1 253:1 0 3.6T 0 lvm /volume2\n" +
+			"    └─ug_OTHER_pool1-volume1 253:9 0 3.6T 0 lvm /volume9\n",
+		"appLog/storage_serv_ugvolume.slog": "INFO 2026-07-20 10:00:00 slot[ata1]#011disk[HDD]sdb#011sn[WW67MZNJ]\n" +
+			"INFO 2026-07-20 21:30:00 slot[ata4]#011disk[HDD]sdb#011sn[WW67P23G]\n" +
+			"INFO 2026-07-20 21:34:00 slot[ata2]#011disk[HDD]sdb#011sn[WW67MZNJ]\n",
+		"log/kern.log": "2026-07-20T10:00:00+08:00 kernel: scsi host0: usb-storage 4-1:1.0\n" +
+			"2026-07-20T10:00:01+08:00 kernel: scsi host2: ahci-dwc\n" +
+			"2026-07-20T10:00:01+08:00 kernel: ata2: SATA max UDMA/133\n" +
+			"2026-07-20T10:00:02+08:00 kernel: sd 2:0:0:0: [sdb] Attached SCSI disk\n" +
+			"2026-07-20T10:00:03+08:00 kernel: EXT4-fs (dm-0): mounted filesystem with ordered data mode.\n" +
+			"2026-07-20T12:00:00+08:00 kernel: ata2: hard resetting link\n" +
+			"2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 320000008 op 0x1:(WRITE)\n" +
+			"2026-07-20T12:00:02+08:00 kernel: EXT4-fs error (device dm-0): unable to read itable block\n" +
+			"2026-07-20T21:30:01+08:00 kernel: I/O error, dev sdb, sector 320000009 op 0x1:(WRITE)\n" +
+			"2026-07-20T21:34:01+08:00 kernel: I/O error, dev sdb, sector 320000010 op 0x1:(WRITE)\n",
+	}
+	// 默认 I/O 规则属于 syslog 文件分组，与真实诊断包一致。
+	files["log/syslog"] = files["log/kern.log"]
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := sql.Open("sqlite", filepath.Join(root, "storage_db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, query := range []string{
+		`CREATE TABLE pool (id INTEGER PRIMARY KEY, name TEXT, vg_name TEXT, members TEXT)`,
+		`CREATE TABLE volume (pool_id INTEGER, name TEXT, mnt_point TEXT, lv_name TEXT, extra TEXT)`,
+		`CREATE TABLE disk (id INTEGER PRIMARY KEY, serial TEXT)`,
+		`INSERT INTO disk VALUES (7, 'WW67MZNJ'), (6, 'WW67P23G')`,
+		`INSERT INTO pool VALUES (2, 'pool1', 'ug_TEST_pool1', '[{"disk_id":7,"dev_ext":"2"}]'), (3, 'pool2', 'ug_TEST_pool2', '[{"disk_id":6,"dev_ext":"2"}]')`,
+		`INSERT INTO volume VALUES (2, 'volume1', '/volume1', 'volume1', '{"filesystem":"ext4"}'), (3, 'volume2', '/volume2', 'volume1', '{"filesystem":"ext4"}')`,
+	} {
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestStorageContextARMAndLegacyExt4(t *testing.T) {
+	root := storageContextFixture(t)
+	dm := buildDevMap(root, []DiskRow{{Name: "sdb", DevName: "/dev/sdb", Slot: "ata2", Serial: "WW67MZNJ"}})
+	cases := []struct {
+		dev, line string
+		want      []string
+		absent    string
+	}{
+		{"ata2", "2026-07-20T12:00:00+08:00 kernel: ata2: hard resetting link", []string{"盘位 ata1", "SN WW67MZNJ", "内核 ata2"}, "WW67P23G"},
+		{"sdb", "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1", []string{"盘位 ata1", "SN WW67MZNJ", "pool1", "/volume1"}, "pool2"},
+		{"sdb", "2026-07-20T21:30:01+08:00 kernel: I/O error, dev sdb, sector 1", []string{"盘位 ata4", "SN WW67P23G", "pool2", "/volume2"}, "WW67MZNJ"},
+		{"sdb", "2026-07-20T21:34:01+08:00 kernel: I/O error, dev sdb, sector 1", []string{"盘位 ata2", "SN WW67MZNJ", "pool1", "/volume1"}, "WW67P23G"},
+		{"dm-0", "2026-07-20T12:00:02+08:00 kernel: EXT4-fs error (device dm-0)", []string{"pool1", "存储空间1", "/volume1", "ext4", "dm-0"}, "pool2"},
+	}
+	for _, tc := range cases {
+		got := devGroupLabel(tc.dev, tc.line, "", "arm", 4, dm)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s 标签 %q 缺少 %q", tc.line, got, want)
+			}
+		}
+		if strings.Contains(got, tc.absent) {
+			t.Errorf("历史错误关联到另一块盘/卷组：%q", got)
+		}
+	}
+	if got := dm.poolLabel("dm-9"); strings.Contains(got, "卷组 pool1") {
+		t.Fatalf("不同 VG 的 lsblk 行不能关联到当前 pool1：%q", got)
+	}
+	if got := devGroupLabel("sdd", "kernel: I/O error, dev sdd, sector 1", "", "arm", 4, dm); strings.Contains(got, "SN ") || strings.Contains(got, "pool") {
+		t.Fatalf("无证据设备不能猜填 SN 或卷组：%q", got)
+	}
+	if got := devKeys("kernel: I/O error, dev sdb2, sector 1"); got != "sdb" {
+		t.Fatalf("SATA 分区错误不能丢失物理盘关联：%q", got)
+	}
+	if got := devGroupLabel("sdb", "Jul 20 12:00:01 host kernel: I/O error, dev sdb, sector 1", "", "arm", 4, dm); !strings.Contains(got, "盘位 ata1") || strings.HasPrefix(got, "采集时 ") {
+		t.Fatalf("journal 应根据包内时间回查历史盘位：%q", got)
+	}
+}
+
+// 同一池有多个 LV 时，文件系统错误只展示对应 LV；物理盘 I/O 错误则列出
+// 该盘所在池的全部卷，不能把第二个 LV 覆盖到第一个 dm 设备上。
+func TestStorageContextMultipleVolumes(t *testing.T) {
+	root := storageContextFixture(t)
+	db, err := sql.Open("sqlite", filepath.Join(root, "storage_db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO volume VALUES (2, 'volume3', '/volume3', 'volume2', '{"filesystem":"btrfs"}')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	dm := buildDevMap(root, nil)
+	got := dm.poolLabel("dm-0")
+	if !strings.Contains(got, "/volume1") || strings.Contains(got, "/volume3") || strings.Contains(got, "btrfs") {
+		t.Fatalf("dm-0 必须对应其具体 LV：%q", got)
+	}
+	got = devGroupLabel("sdb", "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1", "", "arm", 4, dm)
+	for _, want := range []string{"/volume1", "/volume3"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("同池多卷信息被覆盖：%q", got)
+		}
+	}
+}
+
+// x86 多端口 AHCI 的 host 注册集中在 ATA 描述之前；重启后 host 编号改变，
+// 同一 ATA 口要使用该次开机的对应关系，不能只记最后一个 host 或按全包多数票。
+func TestStorageContextSATAHostTimeline(t *testing.T) {
+	root := t.TempDir()
+	logDir := filepath.Join(root, "log")
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kern := "2026-07-20T10:00:00+08:00 kernel: scsi host2: ahci\n" +
+		"2026-07-20T10:00:00+08:00 kernel: scsi host3: ahci\n" +
+		"2026-07-20T10:00:01+08:00 kernel: ata1: SATA max UDMA/133\n" +
+		"2026-07-20T10:00:01+08:00 kernel: ata2: SATA max UDMA/133\n" +
+		"2026-07-20T10:00:02+08:00 kernel: sd 2:0:0:0: [sdb] Attached SCSI disk\n" +
+		"2026-07-20T10:00:02+08:00 kernel: sd 3:0:0:0: [sdc] Attached SCSI disk\n" +
+		"2026-07-20T20:00:00+08:00 kernel: scsi host0: ahci\n" +
+		"2026-07-20T20:00:01+08:00 kernel: ata1: SATA max UDMA/133\n" +
+		"2026-07-20T20:00:02+08:00 kernel: sd 0:0:0:0: [sdd] Attached SCSI disk\n" +
+		"2026-07-20T20:00:03+08:00 kernel: sd 3:0:0:0: [sde] Attached SCSI disk\n"
+	if err := os.WriteFile(filepath.Join(logDir, "kern.log"), []byte(kern), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dm := buildDevMap(root, nil)
+	before := lineTsNano("2026-07-20T12:00:00+08:00 kernel: ata1: hard resetting link")
+	after := lineTsNano("2026-07-20T21:00:00+08:00 kernel: ata1: hard resetting link")
+	if dm.sataDevAt(1, before) != "sdb" || dm.sataDevAt(2, before) != "sdc" || dm.sataDevAt(1, after) != "sdd" || dm.sdDevAt(3, after) != "sde" {
+		t.Fatalf("ATA/host 历史关系错误：%v / %v", dm.ataHosts, dm.sdHistory)
+	}
+}
+
+// 标签保持简洁；同 SN 换位、同设备名换盘必须分别显示，不能再用箭头合并。
+func TestCompactStorageContext(t *testing.T) {
+	root := storageContextFixture(t)
+	dm := buildDevMap(root, nil)
+	first := "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1"
+	last := "2026-07-20T21:34:01+08:00 kernel: I/O error, dev sdb, sector 2"
+	for _, tc := range []struct{ dev, first, last, want string }{
+		{"sdb", first, "", "pool1 /volume1 ATA1 EXT4"},
+		{"ata2", first, "", "pool1 /volume1 ATA1 EXT4"},
+		{"dm-0", first, "", "pool1 /volume1 EXT4"},
+		{"sdb", last, "", "pool1 /volume1 ATA2 EXT4"},
+		{"sdd", first, "", "sdd"},
+	} {
+		if got := compactDevGroupLabel(tc.dev, tc.first, tc.last, "arm", 4, dm); got != tc.want {
+			t.Errorf("精简标签 = %q，期望 %q", got, tc.want)
+		}
+	}
+	mk := func(dev, line string) *MatchGroup {
+		return &MatchGroup{Dev: dev, Date: "2026-07-20", First: Match{Line: line}, Last: Match{Line: line}, Count: 2}
+	}
+	groups := []*MatchGroup{mk("sdb", first), mk("ata2", first), mk("sdb", last), mk("sdb", "2026-07-20T21:30:01+08:00 kernel: I/O error, dev sdb, sector 3")}
+	clusters := clusterGroups(groups, dm)
+	if len(clusters) != 3 || len(clusters[0]) != 2 || len(clusters[1]) != 1 || len(clusters[2]) != 1 {
+		t.Fatalf("同 SN 换位、sdb 被另一块盘复用都要分开：%v", clusters)
+	}
+}
+
+func TestStorageContextReport(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	root := storageContextFixture(t)
+	if err := os.WriteFile(filepath.Join(root, "sysinfo.json"), []byte(`{"disk":{"devices":[{"disk_info":{"name":"sdb","dev_name":"/dev/sdb","slot":"ata2","serial":"WW67MZNJ","model":"ST4000VN006"}}]}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Analyze(context.Background(), Options{Target: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(result.ReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"SN WW67MZNJ", "pool1 /volume1 EXT4", "pool1 /volume1 ATA1 EXT4", "pool1 /volume1 ATA2 EXT4", "pool2 /volume2 ATA4 EXT4"} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("报告缺少 %q", want)
+		}
+	}
+	if strings.Contains(string(body), "ATA1→ATA2") {
+		t.Fatal("报告仍把换位错误合并成箭头标签")
+	}
+	for _, match := range regexp.MustCompile(`<span title="[^"]*" style="background:#fef3c7[^>]*>([^<]*)</span>`).FindAllStringSubmatch(string(body), -1) {
+		for _, verbose := range []string{"SN ", "卷组", "挂载点", "首次", "末次"} {
+			if strings.Contains(match[1], verbose) {
+				t.Fatalf("主标签仍展示冗余信息：%q", match[1])
+			}
+		}
+	}
+}

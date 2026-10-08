@@ -16,6 +16,11 @@
 //	   → storage_db volume.extra.fsuuid 同值 → volume → pool → 挂载点。
 //	   BTRFS 挂载行不带 uuid，所以两链互补，各自覆盖自家文件系统。
 //
+// ④ 旧版 EXT4 不打印 uuid：cmd/lsblk.log 的完整 VG-LV 与 253:N 提供 dm-N，
+//
+//	再与数据库 VG/LV 交叉核对。pool.members.disk_id → disk.serial 关联成员盘 SN；
+//	具体 dm 错误定位单个 volume，物理盘 I/O 错误则展示该池全部挂载点。
+//
 // 用途/挂载点来自 storage_db 的 pool / volume 表（权威）：
 //
 //	pool1 = /volume1；pool2 = /volume2
@@ -30,6 +35,7 @@ package analyzer
 import (
 	"bufio"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,7 +66,7 @@ var reExt4Mount = regexp.MustCompile(`EXT4-fs \((dm-\d+)\): mounted filesystem (
 
 // scanPoolMapping 采集 dm-N → pool 映射 + pool 的挂载点/文件系统（来自 storage_db）
 //
-// 顺序（v2.3.71 调整）：先读 storage_db 建 uuidToPool，再扫内核日志——
+// 顺序：先读 storage_db 建 UUID/成员盘索引，再读 lsblk 和内核日志——
 // 因为证据链③（EXT4 uuid 桥）需要在扫描时就能查 uuid → pool。
 func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 	task := taskSession(runs)
@@ -68,9 +74,13 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 	dm.dmToPool = map[string]string{}
 	dm.poolInfo = map[string]poolInfo{}
 	dm.dmEvidence = false
+	dm.poolBySerial = map[string][]string{}
+	dm.poolVolumes = map[string][]poolInfo{}
+	dm.dmVolume = map[string]poolInfo{}
+	dm.dmHistory = map[string][]dmVolumeEvent{}
 
 	// ① 先读 storage_db：pool 表（name/vg）+ volume 表（挂载点/LV/文件系统/fsuuid）
-	uuidToPool := map[string]string{} // fsuuid → pool 名（证据链③的查表）
+	uuidToVolume := map[string]poolInfo{} // fsuuid → 具体 volume，不能只定位到池。
 	dbPath := findStorageDB(root, task)
 	if dbPath != "" {
 		if db, err := openStorageDB(dbPath); err == nil {
@@ -99,12 +109,46 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 							pi.Pool = pname
 							pi.MntPoint = mnt.String
 							pi.LVName = lv.String
+							pi.VolumeName = name.String
 							pi.FS = jsonExtraField(extra.String, "filesystem")
 							dm.poolInfo[pname] = pi
+							dm.poolVolumes[pname] = append(dm.poolVolumes[pname], pi)
 							// fsuuid → pool（EXT4 桥的查表依据）
 							if u := jsonExtraField(extra.String, "fsuuid"); u != "" {
-								uuidToPool[u] = pname
+								uuidToVolume[strings.ToLower(u)] = pi
 							}
+						}
+					}
+				}
+				rows.Close()
+			}
+			// pool.members 存 disk_id，先由 disk 表换成物理 SN，才能跨设备名重排关联。
+			serials := map[int64]string{}
+			if rows, err := db.QueryContext(task.ctx, `SELECT id, serial FROM disk`); err == nil {
+				for rows.Next() {
+					var id int64
+					var sn sql.NullString
+					if rows.Scan(&id, &sn) == nil && sn.String != "" {
+						serials[id] = sn.String
+					}
+				}
+				rows.Close()
+			}
+			if rows, err := db.QueryContext(task.ctx, `SELECT name, members FROM pool ORDER BY name`); err == nil {
+				for rows.Next() {
+					var name, members sql.NullString
+					if rows.Scan(&name, &members) != nil {
+						continue
+					}
+					var disks []struct {
+						DiskID int64 `json:"disk_id"`
+					}
+					if json.Unmarshal([]byte(members.String), &disks) != nil {
+						continue
+					}
+					for _, disk := range disks {
+						if sn := serials[disk.DiskID]; sn != "" && name.String != "" {
+							dm.poolBySerial[sn] = append(dm.poolBySerial[sn], name.String)
 						}
 					}
 				}
@@ -113,6 +157,9 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 			db.Close()
 		}
 	}
+	// 旧内核的 EXT4 挂载行不带 UUID。lsblk 的 253:N 直接给出 dm-N，
+	// 用完整 VG/LV 与数据库交叉核对，不把 pool1 的数字当作 dm 号。
+	dm.scanLsblkMapping(filepath.Join(findSubDir(root, "cmd", task), "lsblk.log"), task)
 
 	// ② 扫内核日志建立 dm-N → poolN（BTRFS 直证 + EXT4 uuid 桥）
 	for _, p := range kernelLogFiles(root, task) {
@@ -130,6 +177,11 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 			line := sc.Text()
 			if strings.Contains(line, "device label") {
 				if m := reDmPoolLabel.FindStringSubmatch(line); m != nil {
+					pi := dm.poolInfo[m[1]]
+					pi.Pool = m[1]
+					// label 只定位池，不足以从同池多个 LV 中任选一个挂载点。
+					pi.MntPoint, pi.LVName, pi.VolumeName, pi.FS = "", "", "", ""
+					dm.dmHistory[m[2]] = append(dm.dmHistory[m[2]], dmVolumeEvent{ts: dm.eventNano(line), volume: pi})
 					if _, seen := dm.dmToPool[m[2]]; !seen { // 先出现的优先（开机最早那次）
 						dm.dmToPool[m[2]] = m[1]
 					}
@@ -140,9 +192,11 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 			// 证据链③：EXT4 挂载行 dm-N + fsuuid → 查 storage_db 换 pool
 			if strings.Contains(line, "EXT4-fs (") {
 				if m := reExt4Mount.FindStringSubmatch(line); m != nil {
-					if pool, ok := uuidToPool[m[2]]; ok {
+					if pi, ok := uuidToVolume[strings.ToLower(m[2])]; ok {
+						dm.dmHistory[m[1]] = append(dm.dmHistory[m[1]], dmVolumeEvent{ts: dm.eventNano(line), volume: pi})
 						if _, seen := dm.dmToPool[m[1]]; !seen {
-							dm.dmToPool[m[1]] = pool
+							dm.dmToPool[m[1]] = pi.Pool
+							dm.dmVolume[m[1]] = pi
 						}
 						dm.dmEvidence = true
 					}
@@ -159,8 +213,36 @@ func (dm *devMap) scanPoolMapping(root string, runs ...*session) {
 			}
 		}
 		f.Close()
-		if len(dm.dmToPool) > 0 {
-			break // 证据已足够，不必翻更早的轮转文件
+	}
+	for dev, events := range dm.dmHistory {
+		sort.SliceStable(events, func(i, j int) bool { return events[i].ts < events[j].ts })
+		dm.dmHistory[dev] = events
+	}
+}
+
+// reLsblkVolume 兼容树形符号及乱码树形前缀，只读取实际 LVM 行的设备名和设备号。
+var reLsblkVolume = regexp.MustCompile(`([A-Za-z0-9_]+_(pool\d+))-([A-Za-z0-9_]+)\s+253:(\d+)\s+.*\blvm\b`)
+
+func (dm *devMap) scanLsblkMapping(path string, task *session) {
+	f, err := task.open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		m := reLsblkVolume.FindStringSubmatch(sc.Text())
+		if m == nil {
+			continue
+		}
+		for _, pi := range dm.poolVolumes[m[2]] {
+			if pi.VGName == m[1] && pi.LVName == m[3] {
+				dev := "dm-" + m[4]
+				dm.dmToPool[dev] = pi.Pool
+				dm.dmVolume[dev] = pi
+				dm.dmEvidence = true
+				break
+			}
 		}
 	}
 }
@@ -206,31 +288,88 @@ func jsonExtraField(s, key string) string {
 //
 // 无映射时回退到裸 dm-N（诚实呈现"只知道到 LVM 设备这一层"）
 func (dm *devMap) poolLabel(dev string) string {
+	return dm.poolLabelAt(dev, 0)
+}
+
+// dmVolumeEvent 记录挂载/探测时的实际卷，dm-N 的数字不能作为永久卷标识。
+type dmVolumeEvent struct {
+	ts     int64
+	volume poolInfo
+}
+
+func (dm *devMap) volumeAt(dev string, ts int64) (poolInfo, bool) {
+	if dm == nil {
+		return poolInfo{}, false
+	}
+	if events := dm.dmHistory[dev]; len(events) > 0 && ts > 0 {
+		i := sort.Search(len(events), func(i int) bool { return events[i].ts > ts })
+		if i > 0 {
+			return events[i-1].volume, true
+		}
+		return poolInfo{}, false
+	}
+	if pi, ok := dm.dmVolume[dev]; ok {
+		return pi, true
+	}
+	if pool := dm.dmToPool[dev]; pool != "" {
+		pi := dm.poolInfo[pool]
+		pi.Pool = pool
+		pi.MntPoint, pi.LVName, pi.VolumeName, pi.FS = "", "", "", ""
+		return pi, true
+	}
+	return poolInfo{}, false
+}
+
+func (dm *devMap) poolLabelAt(dev string, ts int64) string {
 	if dm == nil || dev == "" {
 		return ""
 	}
 	if !strings.HasPrefix(strings.ToLower(dev), "dm-") {
 		return ""
 	}
-	pool, ok := dm.dmToPool[dev]
+	volume, ok := dm.volumeAt(dev, ts)
 	if !ok {
 		if dm.dmEvidence {
 			return "LVM 设备 " + dev + "（未找到所属卷组映射）"
 		}
 		return ""
 	}
-	pi := dm.poolInfo[pool]
+	if volume.LVName != "" || volume.MntPoint != "" {
+		return dm.poolStorageLabel(volume.Pool, &volume, dev)
+	}
+	return dm.poolStorageLabel(volume.Pool, nil, dev)
+}
+
+// poolStorageLabel 展示池的全部卷。磁盘扇区错误只定位到成员盘，无法仅凭该行
+// 判断命中池内哪个 LV，故保留所有挂载点，避免覆盖或凭编号推断 volume。
+func (dm *devMap) poolStorageLabel(pool string, selected *poolInfo, dev string) string {
+	volumes := dm.poolVolumes[pool]
+	if selected != nil {
+		volumes = []poolInfo{*selected}
+	} else if len(volumes) == 0 {
+		volumes = []poolInfo{dm.poolInfo[pool]}
+	}
 	var parts []string
-	if pi.MntPoint != "" {
-		parts = append(parts, friendlyVolumeName(pi.MntPoint))
+	for _, pi := range volumes {
+		if pi.MntPoint != "" {
+			if friendly := friendlyVolumeName(pi.MntPoint); friendly != pi.MntPoint {
+				parts = append(parts, friendly)
+			}
+			parts = append(parts, "挂载点 "+pi.MntPoint)
+		} else if pi.VolumeName != "" {
+			parts = append(parts, "volume "+pi.VolumeName)
+		}
+		if pi.FS != "" {
+			parts = append(parts, pi.FS)
+		}
 	}
-	if pi.FS != "" {
-		parts = append(parts, pi.FS)
+	if dev != "" {
+		parts = append(parts, dev)
 	}
-	if len(parts) > 0 {
-		return "卷组 " + pool + "（" + strings.Join(parts, "，") + "，" + dev + "）"
+	if len(parts) == 0 {
+		return "卷组 " + pool
 	}
-	return "卷组 " + pool + "（" + dev + "）"
+	return "卷组 " + pool + "（" + strings.Join(parts, "，") + "）"
 }
 
 // reVolumeMnt UGOS 标准卷挂载点 /volumeN（整行匹配，防 /volume1/sub 误转）

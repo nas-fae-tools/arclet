@@ -97,7 +97,7 @@ func TestScanDevEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sdByHost, nvmePci, ugSlot := scanDevEvidence(dir)
+	sdByHost, nvmePci, ugSlot := scanDevEvidence(dir, nil)
 	if sdByHost[0] != "sda" || sdByHost[1] != "sdc" || sdByHost[5] != "sdf" {
 		t.Errorf("host→设备映射期望 {0:sda 1:sdc 5:sdf}，实际 %v", sdByHost)
 	}
@@ -202,8 +202,7 @@ func TestBuildDevMap(t *testing.T) {
 	}
 }
 
-// v2.3.61：同盘同类型报错聚簇——nvme 编号不同但 PCI 相同（跨开机漂移）应合簇；
-// PCI 不同（不同盘）分簇；无设备标识按归一化文本独立；簇内按时间升序
+// 同 PCI 也必须区分问题内容；不同 PCI、不同日期、无设备的不同内容都独立显示。
 func TestClusterGroups(t *testing.T) {
 	tsOf := func(s string) int64 {
 		tm, ok := parseBootTs(s)
@@ -228,11 +227,11 @@ func TestClusterGroups(t *testing.T) {
 	l4 := "2026-09-29T10:53:00.233728+08:00 X kernel: nvme nvme1: I/O tag 7 (0007) timeout, aborting"
 	// l1/l3 是 nvme2（boot1 时=56:00.0），l2/l4 是 nvme1（boot1 时=57:00.0）→ 按 PCI 分两簇
 	clusters := clusterGroups([]*MatchGroup{mk("nvme2", "n1", l1), mk("nvme1", "n1", l2), mk("nvme2", "n2", l3), mk("nvme1", "n1", l4)}, dm)
-	if len(clusters) != 2 {
-		t.Fatalf("同 PCI 应合簇，期望 2 簇，实际 %d: %v", len(clusters), clusters)
+	if len(clusters) != 3 {
+		t.Fatalf("同 PCI 不同问题应分开，期望 3 簇，实际 %d: %v", len(clusters), clusters)
 	}
 	for _, cl := range clusters {
-		if got := cl[0].First.Line; got != l1 && got != l2 {
+		if got := cl[0].First.Line; got != l1 && got != l2 && got != l3 {
 			t.Errorf("簇内应按时间升序，首组期望最早行，实际 %q", got)
 		}
 	}
@@ -315,14 +314,14 @@ func TestDevGroupLabelUgTimeline(t *testing.T) {
 	if got != "盘位 ata6（sda）" {
 		t.Errorf("换盘后报错期望 盘位 ata6（sda），实际 %q", got)
 	}
-	// 报错早于全部时间线记录：回退 sysinfo 快照
+	// 报错早于全部时间线记录：不能把当前快照槽位填回历史报错
 	dm2 := &devMap{
 		slotByDev: map[string]string{"sdx": "ata2"},
 		ugSlot:    map[string][]ugSlotEvent{"sdx": {{ts: tsOf("2026-09-30T13:03:07+08:00"), slot: "ata9"}}},
 	}
 	got = devGroupLabel("sdx", "2026-09-01T00:00:00.000000+08:00 X kernel: [sdx] failed", "", "x86", 6, dm2)
-	if got != "盘位 ata2（sdx）" {
-		t.Errorf("早于时间线时期望回退快照 盘位 ata2（sdx），实际 %q", got)
+	if got != "块设备 sdx（未找到该时刻的盘位和 SN）" {
+		t.Errorf("早于时间线时应保留设备名并说明缺少历史证据，实际 %q", got)
 	}
 	// 行无时间戳：取时间线最新一条
 	got = devGroupLabel("sda", "kernel: [sda] failed", "", "x86", 6, dm)
@@ -344,7 +343,7 @@ func TestScanDevEvidenceUgSlot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(appDir, "storage_serv_ugvolume.slog"), []byte(ug), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, _, ugSlot := scanDevEvidence(dir)
+	_, _, ugSlot := scanDevEvidence(dir, nil)
 	got := ugSlot["sdf"]
 	if len(got) != 1 || got[0].slot != "ata4" {
 		t.Errorf("sdf 时间线期望 [ata4]，实际 %v", got)
@@ -363,7 +362,7 @@ func TestScanDevEvidenceUgSlot(t *testing.T) {
 // v2.3.69 回归（用户提报 EC671JJ192402DDE，截图里 279 条 BTRFS 报错全标着 "device dm-0"）：
 // BTRFS 报错只给 LVM 设备号 dm-N，不给盘位也不给卷组名，用户无法判断是哪个池。
 // 证据：内核开机打印 "BTRFS: device label pool1 ... /dev/dm-0 scanned by (udev-worker)"。
-// 期望：dm-0 标注成「卷组 pool1（存储空间1，btrfs，dm-0）」。
+// 期望：dm-0 标注成「卷组 pool1（存储空间1，挂载点 /volume1，btrfs，dm-0）」。
 // v2.3.70：挂载点改用 UGOS 界面叫法——/volumeN → 存储空间N（用户提报：存储空间1就是volume1）。
 // v2.3.71：不再带用途描述（用户提报删除「docker及应用」）。
 func TestPoolLabelDmToPool(t *testing.T) {
@@ -379,10 +378,10 @@ func TestPoolLabelDmToPool(t *testing.T) {
 		dmEvidence: true,
 	}
 	cases := []struct{ dev, want string }{
-		{"dm-0", "卷组 pool1（存储空间1，btrfs，dm-0）"},
-		{"dm-1", "卷组 pool2（存储空间2，btrfs，dm-1）"},
-		{"dm-2", "卷组 pool3（存储空间3，btrfs，dm-2）"},
-		{"dm-3", "卷组 pool4（/mnt/usb1，ext4，dm-3）"},
+		{"dm-0", "卷组 pool1（存储空间1，挂载点 /volume1，btrfs，dm-0）"},
+		{"dm-1", "卷组 pool2（存储空间2，挂载点 /volume2，btrfs，dm-1）"},
+		{"dm-2", "卷组 pool3（存储空间3，挂载点 /volume3，btrfs，dm-2）"},
+		{"dm-3", "卷组 pool4（挂载点 /mnt/usb1，ext4，dm-3）"},
 		{"dm-9", "LVM 设备 dm-9（未找到所属卷组映射）"}, // 未知 dm 号：诚实呈现，不编造
 	}
 	for _, c := range cases {
@@ -406,7 +405,7 @@ func TestFriendlyVolumeName(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"/volume1", "存储空间1"},
 		{"/volume2", "存储空间2"},
-		{"/volume12", "存储空间12"},         // 两位数编号
+		{"/volume12", "存储空间12"},          // 两位数编号
 		{"/mnt/usb1", "/mnt/usb1"},       // 非标准挂载点：原样
 		{"/volume1/sub", "/volume1/sub"}, // 子目录：不转
 		{"/volume", "/volume"},           // 无编号：不转
@@ -459,11 +458,11 @@ func TestScanPoolMappingExt4UUIDBridge(t *testing.T) {
 
 	dm := &devMap{}
 	dm.scanPoolMapping(root)
-	if got := dm.poolLabel("dm-0"); got != "卷组 pool1（存储空间1，ext4，dm-0）" {
-		t.Errorf("dm-0 期望 卷组 pool1（存储空间1，ext4，dm-0），实际 %q", got)
+	if got := dm.poolLabel("dm-0"); got != "卷组 pool1（存储空间1，挂载点 /volume1，ext4，dm-0）" {
+		t.Errorf("dm-0 期望 卷组 pool1（存储空间1，挂载点 /volume1，ext4，dm-0），实际 %q", got)
 	}
-	if got := dm.poolLabel("dm-1"); got != "卷组 pool2（存储空间2，ext4，dm-1）" {
-		t.Errorf("dm-1 期望 卷组 pool2（存储空间2，ext4，dm-1），实际 %q", got)
+	if got := dm.poolLabel("dm-1"); got != "卷组 pool2（存储空间2，挂载点 /volume2，ext4，dm-1）" {
+		t.Errorf("dm-1 期望 卷组 pool2（存储空间2，挂载点 /volume2，ext4，dm-1），实际 %q", got)
 	}
 	// EXT4 证据在 → dmEvidence=true，未知 dm 号要诚实呈现而不是沉默
 	if got := dm.poolLabel("dm-9"); got != "LVM 设备 dm-9（未找到所属卷组映射）" {
