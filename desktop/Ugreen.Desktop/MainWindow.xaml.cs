@@ -788,7 +788,7 @@ public sealed partial class MainWindow : Window
             var result = await CoreRequestAsync("archive_inputs", new { paths = inputs });
             var paths = result.EnumerateArray().Select(p => p.GetString()!).ToArray();
             if (_exiting) return;
-            if (paths.Length == 0) { Feedback("所选目录中未找到 TGZ、TGZ.TEMP、TAR.GZ 日志包。"); return; }
+            if (paths.Length == 0) { Feedback("所选目录中未找到文件名包含 diag_ 的日志包。"); return; }
             await EnqueueInputsAsync(paths);
         }
         catch (Exception ex)

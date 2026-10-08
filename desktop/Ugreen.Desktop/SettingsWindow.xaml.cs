@@ -35,7 +35,7 @@ public sealed partial class SettingsWindow : Window
         if (!_owner.IsPreview)
         {
             SettingsFeedback.Text = "设置有效后自动保存";
-            MonitorScopeHint.Text = "只处理监控期间新增或变化的日志包；移除文件夹不会删除文件。";
+            MonitorScopeHint.Text = "只处理监控期间新增或变化、文件名包含 diag_ 的日志包；移除文件夹不会删除文件。";
         }
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
@@ -293,7 +293,7 @@ public sealed partial class SettingsWindow : Window
         Content = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = "点击“分析…”可在系统窗口多选日志包和存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹用于浏览。所选文件夹递归查找日志包，每包分别入队；排除链接和所选根目录下的 Temp。也可直接拖入日志包或已解压的日志文件夹分析。任务仅保留本次运行。\n\n" +
+            Text = "点击“分析…”可在系统窗口多选日志包和存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹用于浏览。目录扫描和自动监控仅发现文件名包含 diag_（不区分大小写）的 TGZ、TGZ.TEMP、TAR.GZ 日志包，每包分别入队；排除链接和所选根目录下的 Temp。改名后的日志包可直接选文件或拖入文件分析，也可直接拖入已解压的日志文件夹。任务仅保留本次运行。\n\n" +
                 "监控菜单提供暂停、扫描和文件夹管理。运行日志显示在主窗口底部，展开后的标题右侧可切换自动滚动。上下拖选可跨屏复制，也可按 Ctrl+A / Ctrl+C；选中文字时暂停自动跟随。\n\n" +
                 "长文件名优先保留完整序列号，悬停可查看完整文件名。\n\n" +
                 "点击“选择”进行批量操作，按 Esc 退出。“移除任务”保留文件；批量删除默认删除源日志包和解压文件夹，点箭头可选择范围，确认后执行。损坏日志包只提供“删除”，默认删除两者。\n\n" +

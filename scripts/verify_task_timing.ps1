@@ -114,13 +114,13 @@ try {
     Toggle-Element (Find-Id 'SelectionMode')
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,0,0,[int](600*$scale),[int](400*$scale),0x16)
 
-    $bad = Join-Path $watch 'broken.tgz'
+    $bad = Join-Path $watch 'diag_broken.tgz'
     [IO.File]::WriteAllBytes($bad,(New-Object byte[] 2048))
-    Wait-Timing { try { (Timing-State (Find-Task 'broken.tgz')) -eq '分析失败' } catch { $false } } '损坏包真实失败并返回耗时'
-    $failed = Find-Task 'broken.tgz'
+    Wait-Timing { try { (Timing-State (Find-Task 'diag_broken.tgz')) -eq '分析失败' } catch { $false } } '损坏包真实失败并返回耗时'
+    $failed = Find-Task 'diag_broken.tgz'
     $failureDuration = (Find-TaskPart $failed 'TaskDuration').Current.Name
     Assert-Preview ((Duration-Text $failed).StartsWith('耗时 ') -and $failureDuration.Contains('处理次数：1') -and
-        (Find-Name '删除 broken.tgz') -and !(Find-Name '重试 broken.tgz')) '失败计时完整且仍只提供删除'
+        (Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败计时完整且仍只提供删除'
     Start-Sleep -Milliseconds 1200
     Assert-Preview ((Find-TaskPart $failed 'TaskDuration').Current.Name -eq $failureDuration) '失败后计时停止增长'
     Save-Preview '05-failed'

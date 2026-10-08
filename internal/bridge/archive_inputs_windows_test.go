@@ -16,8 +16,8 @@ import (
 // 目录联接无需符号链接权限，验证 Windows 实际 reparse point 不会绕过扫描排除。
 func TestArchiveInputsSkipJunctions(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
-	archive := packageFile(t, root, "inside.tgz")
-	outsideArchive := packageFile(t, outside, "outside.tgz")
+	archive := packageFile(t, root, "diag_inside.tgz")
+	outsideArchive := packageFile(t, outside, "diag_outside.tgz")
 	link := filepath.Join(root, "目录联接")
 	command := "New-Item -ItemType Junction -Path '" + strings.ReplaceAll(link, "'", "''") +
 		"' -Value '" + strings.ReplaceAll(outside, "'", "''") + "' -ErrorAction Stop | Out-Null"

@@ -16,7 +16,7 @@ $packages = Join-Path $testRoot '日志 包'
 $fixture = @'
 import io, os, sys, tarfile
 root=sys.argv[1]
-for name in ['single.tgz','another.tgz','日志目录/a.tgz','日志目录/子目录/b.tar.gz','第二个目录/c.tgz.1.temp','日志目录/Temp/excluded.tgz']:
+for name in ['single.tgz','another.tgz','日志目录/diag_a.tgz','日志目录/子目录/zymmdiag_b.tar.gz','第二个目录/DIAG_c.tgz.1.temp','日志目录/Temp/diag_excluded.tgz','日志目录/ugos-heif-fix.tar.gz','日志目录/heif_modern_x86_64.tar.gz','日志目录/diag_下载/ordinary.tgz']:
     path=os.path.join(root,name); os.makedirs(os.path.dirname(path),exist_ok=True)
     with tarfile.open(path,'w:gz') as archive:
         for member,content in [('log/syslog','2026-10-02T18:25:13.446701+08:00 DH4300PLUS-6839 kernel: [    5.664723] mcu_dhx300plus 4-0015: mcu_ver:13\n'),('appLog/discovery_serv.log','{"type":"DH4300 Plus"}\n')]:
@@ -120,7 +120,7 @@ try {
         [PreviewWindowNative]::mouse_event(0x04,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 80
     }
-    Wait-Inputs { [bool](Find-Name 'a.tgz') } '双击目录保留系统浏览行为'
+    Wait-Inputs { [bool](Find-Name 'diag_a.tgz') } '双击目录保留系统浏览行为'
     Set-InputNames @((Join-Path $packages 'single.tgz'),(Join-Path $packages '日志目录'))
     Send-PreviewKey 0x1B
     Switch-Root $script:MainHandle
@@ -131,12 +131,15 @@ try {
     Save-Preview '03-mixed-selection'
     Confirm-Inputs -Mouse
     Wait-Inputs { (Input-TaskCount) -eq 3 } '日志包和目录混选展开为三个独立任务'
-    foreach ($relative in @('single/report/report.html','日志目录/a/report/report.html','日志目录/子目录/b/report/report.html')) {
+    foreach ($relative in @('single/report/report.html','日志目录/diag_a/report/report.html','日志目录/子目录/zymmdiag_b/report/report.html')) {
         $report = Join-Path $packages $relative
         Wait-Inputs { Test-Path -LiteralPath $report } '每个日志包分别生成报告'
         Assert-Preview ([IO.File]::ReadAllText($report).Contains('MCU版本：13；当前最新版本：15。需要升级至15。')) '真实 DH4300 Plus 报告提示升级到15'
     }
-    Assert-Preview (!(Test-Path -LiteralPath (Join-Path $packages '日志目录/Temp/excluded/report/report.html'))) '目录扫描排除根目录 Temp'
+    Assert-Preview (!(Test-Path -LiteralPath (Join-Path $packages '日志目录/Temp/diag_excluded/report/report.html'))) '目录扫描排除根目录 Temp'
+    foreach ($relative in @('日志目录/ugos-heif-fix','日志目录/heif_modern_x86_64','日志目录/diag_下载/ordinary')) {
+        Assert-Preview (!(Test-Path -LiteralPath (Join-Path $packages $relative))) '普通压缩包及父目录含 diag_ 的普通包不产生解压结果或报告'
+    }
     Save-Preview '04-mixed-results'
 
     Open-InputPicker
@@ -158,7 +161,7 @@ try {
     Open-InputPicker
     Set-InputNames @((Join-Path $packages '空目录'))
     Confirm-Inputs
-    Assert-Preview ((Input-TaskCount) -eq 9 -and [bool](Find-Name '所选目录中未找到 TGZ、TGZ.TEMP、TAR.GZ 日志包。')) '空目录明确提示且不创建任务'
+    Assert-Preview ((Input-TaskCount) -eq 9 -and [bool](Find-Name '所选目录中未找到文件名包含 diag_ 的日志包。')) '空目录明确提示名称规则且不创建任务'
     Save-Preview '06-empty-directory'
     Open-InputPicker
     Set-InputNames @((Join-Path $packages 'single.tgz'),$denied)
@@ -175,7 +178,7 @@ try {
     Wait-Inputs { (Input-TaskCount) -eq 10 } '原生文件名输入框支持键盘提交单个日志包'
     Open-InputPicker
     $edit = Find-Id '1148'
-    $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue((Join-Path $packages '日志目录/a.tgz'))
+    $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue((Join-Path $packages '日志目录/diag_a.tgz'))
     $edit.SetFocus()
     Confirm-Inputs -Mouse
     Wait-Inputs { (Input-TaskCount) -eq 11 } '输入完整文件路径后，原生打开按钮支持鼠标确认'

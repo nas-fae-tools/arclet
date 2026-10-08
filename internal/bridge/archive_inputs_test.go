@@ -8,7 +8,81 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
 )
+
+func TestArchiveInputsIgnoresOrdinaryArchives(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "diag_下载目录")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	good := packageFile(t, root, "zymmdiag_EC752JJ41240480D_202610042300.tgz")
+	ignored := []string{}
+	for _, name := range []string{"ugos-heif-fix.tar.gz", "heif_modern_x86_64.tar.gz", "改名日志.tgz"} {
+		ignored = append(ignored, packageFile(t, root, name))
+	}
+	found, err := archiveInputs(context.Background(), []string{root})
+	if err != nil || !reflect.DeepEqual(found, []string{good}) {
+		t.Fatal("目录扫描没有过滤普通压缩包或误用了父目录名称", found, err)
+	}
+	// 直接选择任意名称的日志包仍可分析，不能复用目录发现的名称限制。
+	if found, err := archiveInputs(context.Background(), ignored); err != nil || !reflect.DeepEqual(found, ignored) {
+		t.Fatal("直接选择文件受到名称限制", found, err)
+	}
+}
+
+// 真实桥接、稳定等待和分析器验证扫描统计及副作用，普通压缩包不能留下任务或报告。
+func TestFolderScanIgnoresOrdinaryArchives(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	dir, root := t.TempDir(), t.TempDir()
+	good := packageFile(t, root, "diag_TEST_2610080900.tgz")
+	ignored := []string{}
+	for _, name := range []string{"ugos-heif-fix.tar.gz", "heif_modern_x86_64.tar.gz", "改名日志.tgz"} {
+		ignored = append(ignored, packageFile(t, root, name))
+	}
+	config, err := json.Marshal(map[string]any{"watch_dirs": []string{root}, "monitor_enabled": false, "open_mode": "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := startClient(t, dir)
+	if m := c.request(t, "initialize", nil); m.Error != "" {
+		t.Fatal(m)
+	}
+	var result monitor.ScanResult
+	if m := c.request(t, "scan_folder", map[string]any{"root": root}); m.Error != "" || json.Unmarshal(m.Data, &result) != nil || result != (monitor.ScanResult{Found: 1, Queued: 1}) {
+		t.Fatal("目录扫描统计包含普通压缩包", m)
+	}
+	c.wait(t, func(m wireMessage) bool {
+		var task Task
+		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == good && task.State == "succeeded"
+	})
+	if m := c.request(t, "scan_folder", map[string]any{"root": root}); m.Error != "" || json.Unmarshal(m.Data, &result) != nil || result != (monitor.ScanResult{Found: 1, Skipped: 1}) {
+		t.Fatal("重复扫描统计或去重错误", m)
+	}
+	for _, path := range ignored {
+		for _, m := range c.seen {
+			var task Task
+			if m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == path {
+				t.Fatal("普通压缩包产生任务", task)
+			}
+		}
+		if _, err := os.Stat(analyzer.OutputDirectory(path, "")); !os.IsNotExist(err) {
+			t.Fatal("普通压缩包产生解压结果或报告", path, err)
+		}
+	}
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{ignored[2]}}); m.Error != "" || string(m.Data) != "1" {
+		t.Fatal("任意名称日志包不能手动分析", m)
+	}
+	c.wait(t, func(m wireMessage) bool {
+		var task Task
+		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == ignored[2] && task.State == "succeeded"
+	})
+}
 
 func TestArchiveInputsMixedRecursiveAndReadOnly(t *testing.T) {
 	root := t.TempDir()
@@ -18,14 +92,14 @@ func TestArchiveInputsMixedRecursiveAndReadOnly(t *testing.T) {
 		}
 	}
 	paths := []string{}
-	for _, name := range []string{"独立.TGZ", "日志 目录/a.tgz", "日志 目录/子目录/b.tar.gz", "日志 目录/子目录/c.tgz.1.temp", "日志 目录/子目录/Temp/d.tgz", "第二个目录/e.tgz"} {
+	for _, name := range []string{"独立.TGZ", "日志 目录/diag_a.tgz", "日志 目录/子目录/zymmdiag_b.tar.gz", "日志 目录/子目录/DIAG_c.tgz.1.temp", "日志 目录/子目录/Temp/diag_d.tgz", "第二个目录/diag_e.tgz"} {
 		p := filepath.Join(root, name)
 		if err := os.WriteFile(p, []byte("source"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		paths = append(paths, p)
 	}
-	for _, name := range []string{"日志 目录/Temp/excluded.tgz", "日志 目录/not-a-package.gz", "日志 目录/not-a-package.temp"} {
+	for _, name := range []string{"日志 目录/Temp/diag_excluded.tgz", "日志 目录/not-a-package.gz", "日志 目录/not-a-package.temp"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte("excluded"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -66,8 +140,8 @@ func TestArchiveInputsMixedRecursiveAndReadOnly(t *testing.T) {
 
 func TestArchiveInputsSkipLinks(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
-	path := packageFile(t, outside, "outside.tgz")
-	link := filepath.Join(root, "linked.tgz")
+	path := packageFile(t, outside, "diag_outside.tgz")
+	link := filepath.Join(root, "diag_linked.tgz")
 	if err := os.Symlink(path, link); err != nil {
 		t.Skip("当前账户不能创建测试链接：", err)
 	}
@@ -89,7 +163,7 @@ func TestArchiveInputsSkipLinks(t *testing.T) {
 func TestArchiveInputsProtocolWithoutMonitor(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	root := t.TempDir()
-	a, b := packageFile(t, root, "a.tgz"), packageFile(t, root, "b.tar.gz")
+	a, b := packageFile(t, root, "a.tgz"), packageFile(t, root, "diag_b.tar.gz")
 	c := startClient(t, t.TempDir())
 	if m := c.request(t, "initialize", nil); m.Error != "" {
 		t.Fatal(m)

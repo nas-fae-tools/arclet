@@ -182,6 +182,14 @@ func IsArchive(name string) bool {
 	return IsTarget(name) || strings.HasSuffix(strings.ToLower(name), ".tar.gz")
 }
 
+// IsLogArchive 仅用于目录发现：文件名包含 diag_ 且压缩格式受支持才视为日志包。
+// 只检查文件名，避免父目录标记误放行；兼容 zymmdiag_、备注及大小写，不读取包内容。
+// 显式选择文件及清理仍使用 IsArchive，保留任意名称日志包和已有结果的兼容性。
+func IsLogArchive(path string) bool {
+	name := filepath.Base(path)
+	return IsArchive(name) && strings.Contains(strings.ToLower(name), "diag_")
+}
+
 func (e *Engine) enqueue(j job) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
