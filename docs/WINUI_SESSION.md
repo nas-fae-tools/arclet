@@ -25,12 +25,17 @@
 
 新配置完成后默认打开报告；已有 `none/report/folder/both` 全部保留。选择“不自动打开”时分析与异常更新均不主动打开报告、文件夹或唤起窗口。
 
+WinUI 的报告按钮、双击、Enter 及完成后自动打开共用标签复用流程。报告标题沿用“系统日志分析报告”，不加入日志包或目录名称；先筛选标题，再核对完整文件路径，区分同名的不同报告。已有标签未更新时只激活并保留阅读位置，报告变化或首次接管未知版本时刷新；关闭后可正常重新打开，同一报告的并发请求只执行一次。报告归属核对仍在打开前及实际激活前执行。
+
+继续沿用系统默认 HTML 浏览器，无需内嵌网页运行时。复用取决于浏览器的 Windows UI Automation 支持；无法识别时正常打开，确认标签存在但无法激活或刷新时提示切换浏览器，不新增一份。Edge 最小化时暂时恢复窗口核对，未匹配则还原最小化状态。本机 Edge 已实测后台及最小化标签、阅读位置、同名不同路径、刷新、关闭后重开和旧报告；其他浏览器的实际兼容性尚未验收。
+
 ## 构建与验证
 
 ```powershell
 python build_release.py --winui --no-deploy
 python scripts/verify_winui_cli.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_core.ps1
+dotnet run --project desktop/Ugreen.Desktop.Tests -c Release -- --report-browser
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 `
   -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe `
   -OutputDirectory dev-data/winui/preview-regression
