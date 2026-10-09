@@ -15,6 +15,8 @@ internal sealed class WindowsIntegration : IDisposable
     private readonly SubclassProc _callback;
     private const nuint AlertTimerId = 0x8002;
     private bool _alertActive;
+    public bool AlertActive => _alertActive;
+    public event Action? AlertChanged;
     private int _hotkeyId;
     private uint _modifiers, _key;
     private readonly uint _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -74,6 +76,7 @@ internal sealed class WindowsIntegration : IDisposable
     public void NotifyAlert(string path, string message)
     {
         _alertActive = true;
+        AlertChanged?.Invoke();
         if (_alertIcon == 0) Log?.Invoke("加载橙色托盘图标失败，请检查程序的 Assets/alert.ico 文件。");
         var data = IconData();
         data.Flags |= 0x10; // NIF_INFO：随图标更新发送系统气泡。
@@ -90,11 +93,23 @@ internal sealed class WindowsIntegration : IDisposable
         FlashWindowEx(ref flash);
         if (SetTimer(_window, AlertTimerId, 120000, 0) == 0) Log?.Invoke("设置异常提醒解除计时失败，打开主窗口可清除提醒。");
     }
+    /// <summary>入口失败使用普通信息气泡，不改变坏包告警状态、不闪任务栏、不激活窗口。</summary>
+    public void NotifyInfo(string title, string message)
+    {
+        var data = IconData();
+        data.Flags |= 0x10;
+        data.Title = title;
+        var length = Math.Min(message.Length, 255);
+        if (length > 0 && char.IsHighSurrogate(message[length - 1])) length--;
+        data.Info = message[..length]; data.InfoFlags = 1;
+        if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("发送右键分析提示失败，请从托盘打开主窗口查看日志。");
+    }
     /// <summary>主动唤起或计时到期只解除系统提醒，任务内的失败原因和日志继续保留。</summary>
     public void ClearAlert()
     {
         if (!_alertActive) return;
         _alertActive = false;
+        AlertChanged?.Invoke();
         KillTimer(_window, AlertTimerId);
         var flash = new FlashWindowInfo { Size = (uint)Marshal.SizeOf<FlashWindowInfo>(), Window = _window };
         FlashWindowEx(ref flash);

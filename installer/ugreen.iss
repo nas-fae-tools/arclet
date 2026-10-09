@@ -46,7 +46,7 @@ WizardStyle=modern
 DisableProgramGroupPage=yes
 SetupIconFile=..\internal\desktop\assets\normal.ico
 OutputDir={#OutputPath}
-Compression=lzma2/fast
+Compression=lzma2/max
 SolidCompression=yes
 UsePreviousAppDir=yes
 UsePreviousGroup=no
@@ -64,6 +64,7 @@ UninstalledAll=程序已卸载。设置、规则、处理记录及诊断文件�
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+Name: "contextmenu"; Description: "添加资源管理器右键菜单"
 
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -96,14 +97,23 @@ begin
   Result := Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
     InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
   if not Result then
-    Log('自启入口处理失败，请检查用户数据目录中的 installer.log。');
+    Log('安装入口处理失败，请检查用户数据目录中的 installer.log。');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     if not RunStartupAction('--installer-migrate') then
       RaiseException('自启迁移失败。请检查用户数据目录中的 installer.log，修复路径或权限后重新安装。已有数据已保留。');
+    if WizardIsTaskSelected('contextmenu') then
+    begin
+      if not RunStartupAction('--installer-add-context-menu') then
+        RaiseException('右键菜单注册失败，请检查 installer.log 后重新安装。');
+    end
+    else if not RunStartupAction('--installer-remove-context-menu') then
+      RaiseException('右键菜单移除失败，请检查 installer.log 后重新安装。');
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -115,7 +125,8 @@ begin
     SuppressibleMsgBox('请先从托盘退出 NAS诊断助手，再继续卸载。', mbError, MB_OK, IDOK);
     Exit;
   end;
-  Result := RunStartupAction('--installer-remove-startup');
+  Result := RunStartupAction('--installer-remove-context-menu');
+  if Result then Result := RunStartupAction('--installer-remove-startup');
   if not Result then
-    MsgBox('无法移除本安装的自启入口。请检查路径或权限后重试；程序和用户数据已保留。', mbError, MB_OK);
+    MsgBox('无法移除本安装的自启或右键菜单入口。请检查路径或权限后重试；程序和用户数据已保留。', mbError, MB_OK);
 end;

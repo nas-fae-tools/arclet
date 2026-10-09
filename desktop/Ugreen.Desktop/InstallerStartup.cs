@@ -6,7 +6,7 @@ using Microsoft.Win32;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 安装器只迁移当前用户的自启入口和旧 EXE 旁的规则，不运行分析或改写已有有效设置。
+/// 安装器迁移当前用户自启与旧 EXE 旁规则，并按安装选项注册右键菜单；不运行分析或改写已有有效设置。
 /// 卸载只移除指向本安装目录的入口，保留用户数据及已改指向其它版本的入口。
 /// </summary>
 internal static class InstallerStartup
@@ -19,6 +19,7 @@ internal static class InstallerStartup
         var link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), name + ".lnk");
         var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var classes = @"Software\Classes";
         var logAllowed = !arguments.Contains("--installer-test-root");
         try
         {
@@ -34,13 +35,18 @@ internal static class InstallerStartup
                 data = Path.Combine(root, "data"); key = @"Software\UGREEN-Diagnostic-Installer-Tests\" + folder;
                 name = "test"; link = Path.Combine(root, "startup.lnk");
                 programs = Path.Combine(root, "programs"); desktop = Path.Combine(root, "desktop");
+                classes = key + @"\Classes";
                 logAllowed = true;
             }
             else if (arguments.Length != 1) throw new IOException("安装器参数无效。");
             var executable = Environment.ProcessPath!;
-            var message = arguments[0] == "--installer-migrate"
-                ? Migrate(executable, data, key, name, link)
-                : Remove(executable, key, name, link);
+            var message = arguments[0] switch {
+                "--installer-migrate" => Migrate(executable, data, key, name, link),
+                "--installer-remove-startup" => Remove(executable, key, name, link),
+                "--installer-add-context-menu" => ExplorerContextMenu.Set(true, executable, classes),
+                "--installer-remove-context-menu" => ExplorerContextMenu.Set(false, executable, classes),
+                _ => throw new IOException("安装器操作无效。")
+            };
             if (arguments[0] == "--installer-migrate") MigrateProductNames(executable, programs, desktop);
             Directory.CreateDirectory(data);
             File.AppendAllText(Path.Combine(data, "installer.log"), $"{DateTime.Now:O} {message}\n");

@@ -10,6 +10,7 @@ public partial class App : Application
 {
     private MainWindow? _window;
     private Mutex? _installerMutex;
+    private readonly Queue<string> _pendingShellInputs = new();
     internal static InstanceGate? Instance { get; private set; }
     public static bool IsPreview
     {
@@ -26,7 +27,8 @@ public partial class App : Application
     public App()
     {
         var installerArguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
-        if (installerArguments.FirstOrDefault() is "--installer-migrate" or "--installer-remove-startup")
+        if (!IsPreview && installerArguments.FirstOrDefault() is "--installer-migrate" or "--installer-remove-startup" or
+            "--installer-add-context-menu" or "--installer-remove-context-menu")
         { Environment.Exit(InstallerStartup.Run(installerArguments)); return; }
         if (!IsPreview && (Mutex.TryOpenExisting("UGREEN-NAS-Diag-Tools-Updating", out var updating)))
         { updating.Dispose(); WindowsError.Show("正在安装更新，请等待完成后再打开 NAS诊断助手。"); Environment.Exit(1); return; }
@@ -45,27 +47,45 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        string? shellPath = null;
+        if (!IsPreview)
+        {
+            try { shellPath = ShellAnalysisInput.Parse(arguments); }
+            catch (Exception ex) { WindowsError.Show(ex.Message); Environment.ExitCode = 2; Exit(); return; }
+        }
         var uiArguments = new List<string>();
         for (var i = 0; i < arguments.Length; i++)
         {
             if (arguments[i] is "--data-dir" or "--after-update" && i + 1 < arguments.Length) { i++; continue; }
             uiArguments.Add(arguments[i]);
         }
-        if (!IsPreview && uiArguments.Any(a => a is not ("--silent" or "-silent" or "-s")))
+        if (!IsPreview && shellPath == null && uiArguments.Any(a => a is not ("--silent" or "-silent" or "-s")))
         { Environment.Exit(await CliRunner.RunAsync(arguments)); return; }
         if (!IsPreview)
         {
             try
             {
                 Instance = new InstanceGate();
-                if (!await Instance.ClaimAsync()) { Exit(); return; }
+                var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+                // 在监听建立前绑定接收者，窗口创建期间的请求仍留在 UI 线程内存中。
+                Instance.Analyze += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path));
+                Instance.Log += message => dispatcher.TryEnqueue(() => _window?.ReportShellFailure(message));
+                if (!await Instance.ClaimAsync(shellPath)) { Instance.Dispose(); Exit(); return; }
             }
-            catch (Exception ex) { WindowsError.Show(ex.Message); Exit(); return; }
+            catch (Exception ex) { Instance?.Dispose(); WindowsError.Show(shellPath == null ? ex.Message : $"无法启动或转交右键分析任务：{ex.Message}"); if (shellPath != null) Environment.ExitCode = 1; Exit(); return; }
         }
         WindowAppearance.InitializeResources();
         _window = new MainWindow();
         if (Instance != null) Instance.Show += () => _window.DispatcherQueue.TryEnqueue(_window.ShowRuntimeWindow);
-        if (IsPreview || !arguments.Any(a => a is "--silent" or "-silent" or "-s")) _window.Activate();
+        if (shellPath != null) ReceiveShellInput(shellPath);
+        while (_pendingShellInputs.TryDequeue(out var pending)) _window.QueueShellAnalysis(pending);
+        if (IsPreview || shellPath == null && !arguments.Any(a => a is "--silent" or "-silent" or "-s")) _window.Activate();
+    }
+
+    private void ReceiveShellInput(string path)
+    {
+        if (_window == null) _pendingShellInputs.Enqueue(path);
+        else _window.QueueShellAnalysis(path);
     }
 }
 

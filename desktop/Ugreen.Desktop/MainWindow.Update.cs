@@ -78,6 +78,7 @@ public sealed partial class MainWindow
             }
             if (!RuntimeReady) throw new IOException("分析服务状态无法确认，请先恢复服务再自动更新。安装包已保留。");
             _updateWaiting = true;
+            UpdateFloatingBall();
             _settingsWindow?.RefreshRuntimeState();
             AnalyzeButton.IsEnabled = EmptyAnalyzeButton.IsEnabled = false;
             preparing = true;
@@ -106,6 +107,7 @@ public sealed partial class MainWindow
                 catch (Exception ex) { AppendLog("恢复更新前运行状态失败：" + ex.Message); }
             }
             _updateWaiting = false; _updateCancellation = null;
+            UpdateFloatingBall();
             if (!_exiting) { AnalyzeButton.IsEnabled = EmptyAnalyzeButton.IsEnabled = RuntimeReady; _settingsWindow?.RefreshRuntimeState(); }
         }
     }

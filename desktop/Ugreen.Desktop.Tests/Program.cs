@@ -2,6 +2,12 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is ["--floating-ball-art", var artworkDirectory])
+{
+    FloatingBallTests.GenerateArtwork(Path.GetFullPath(artworkDirectory));
+    return;
+}
+
 // 自启只写隔离的测试注册表键和临时快捷方式，绝不修改真正的 Run/Startup 入口。
 var id = Guid.NewGuid().ToString("N");
 var registryPath = @"Software\UGREEN-Diagnostic-Tests\" + id;
@@ -10,6 +16,7 @@ Directory.CreateDirectory(directory);
 var link = Path.Combine(directory, "startup.lnk");
 var executable = Path.Combine(directory, "诊断 助手.exe");
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
+FloatingBallTests.Run(Check);
 // 模拟单调时间与系统时间分别变化；无需等待一分钟，也不改机器时钟。
 var clock = new TimingClock();
 var timing = new TaskTiming(clock);
@@ -30,6 +37,8 @@ Check(TaskTiming.Format(26730, false) == "耗时 26.7 秒" && TaskTiming.Format(
 Check(new TaskTiming(clock).ElapsedMilliseconds == 0, "手动重新分析的计时与旧任务隔离");
 try
 {
+    await ShellAnalysisTests.RunAsync(directory, registryPath, Check);
+    ShellMenuTests.Run(directory, executable, Check);
     await BackgroundTests.RunAsync(directory);
     await UpdateTests.RunAsync(directory, args.FirstOrDefault());
     File.WriteAllText(executable, "fixture");
