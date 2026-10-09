@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private WindowsIntegration? _system;
     private JsonObject _savedConfig = new();
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly ReportOpener _reportOpener = new();
     private bool _syncSettings, _exiting, _allowClose, _starting;
     private readonly HashSet<string> _startupCompletions = [];
     private sealed record RuntimeFolderStatus(string Path, string State, string Mode, string Error);
@@ -289,7 +290,7 @@ public sealed partial class MainWindow
             if (floatingBall) _floatingBall?.ShowNotice(ex.Message);
         }
     }
-    private void OpenTaskReport(TaskItem task)
+    private async void OpenTaskReport(TaskItem task)
     {
         if (IsPreview) { Feedback($"示例报告：{task.Report}"); return; }
         if (!CheckReport(task))
@@ -302,7 +303,13 @@ public sealed partial class MainWindow
             });
             return;
         }
-        OpenRuntimePath(task.Report);
+        try { await _reportOpener.OpenAsync(task.Report, task.ReportInfo!); }
+        catch (Exception ex)
+        {
+            CheckReport(task);
+            Feedback($"打开报告失败：{ex.Message}");
+            AppendLog($"打开报告失败：{task.Report}；{ex.Message}");
+        }
     }
     private static bool CheckReport(TaskItem task)
     {

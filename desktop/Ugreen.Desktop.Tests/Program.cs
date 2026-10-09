@@ -7,6 +7,11 @@ if (args is ["--floating-ball-art", var artworkDirectory])
     FloatingBallTests.GenerateArtwork(Path.GetFullPath(artworkDirectory));
     return;
 }
+if (args is ["--report-browser"])
+{
+    await ReportBrowserTests.RunAsync();
+    return;
+}
 
 // 自启只写隔离的测试注册表键和临时快捷方式，绝不修改真正的 Run/Startup 入口。
 var id = Guid.NewGuid().ToString("N");
@@ -37,6 +42,7 @@ Check(TaskTiming.Format(26730, false) == "耗时 26.7 秒" && TaskTiming.Format(
 Check(new TaskTiming(clock).ElapsedMilliseconds == 0, "手动重新分析的计时与旧任务隔离");
 try
 {
+    await ReportOpenerTests.RunAsync(directory, Check);
     await ShellAnalysisTests.RunAsync(directory, registryPath, Check);
     ShellMenuTests.Run(directory, executable, Check);
     await BackgroundTests.RunAsync(directory);
