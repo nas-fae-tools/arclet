@@ -26,7 +26,7 @@ public static class CoreTestNative {
         EnumWindows((window, data) => {
             uint id; GetWindowThreadProcessId(window, out id);
             var title = new StringBuilder(256); GetWindowText(window,title,256);
-            if (id == process && title.ToString().StartsWith("NAS诊断助手")) { result = window; return false; }
+            if (id == process && title.ToString() == "NAS诊断助手") { result = window; return false; }
             return true;
         },IntPtr.Zero);
         return result;

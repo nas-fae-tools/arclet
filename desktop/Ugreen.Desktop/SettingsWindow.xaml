@@ -139,6 +139,14 @@
                             <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.Autostart, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="AutostartSwitch" AutomationProperties.Name="开机启动"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="悬浮球" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="隐藏到托盘时显示；点击打开窗口，拖入日志包或已解压日志文件夹分析" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.FloatingBallEnabled, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="FloatingBallSwitch" AutomationProperties.Name="悬浮球"/>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>

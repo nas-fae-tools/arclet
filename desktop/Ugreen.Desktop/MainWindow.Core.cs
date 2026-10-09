@@ -38,6 +38,7 @@ public sealed partial class MainWindow
         {
             _system = new WindowsIntegration(WinRT.Interop.WindowNative.GetWindowHandle(this));
             _system.Log += AppendLog;
+            _system.AlertChanged += UpdateFloatingBall;
             _system.Show += ShowRuntimeWindow;
             _system.Settings += () => { ShowRuntimeWindow(); ShowSettings(); };
             _system.Pause += () => ToggleMonitor_Click(this, new RoutedEventArgs());
@@ -54,8 +55,9 @@ public sealed partial class MainWindow
     }
     public void ShowRuntimeWindow()
     {
-        _system?.ClearAlert();
+        _floatingBall?.SetVisible(false);
         AppWindow.Show();
+        _system?.ClearAlert();
         foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
         Activate(); WindowsIntegration.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
@@ -73,6 +75,7 @@ public sealed partial class MainWindow
     {
         if (_exiting) return;
         _exiting = true;
+        _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
         await _saveGate.WaitAsync(); _saveGate.Release();
         if (_core != null) await _core.DisposeAsync();
@@ -143,6 +146,7 @@ public sealed partial class MainWindow
             _startupCompletions.Clear();
             InitializeUpdates();
             if (!_serviceInterrupted) ResumeAfterUpdate();
+            _ = ProcessShellInputsAsync();
         }
     }
     private void ApplyCoreEvent(string kind, JsonElement data)
@@ -153,7 +157,10 @@ public sealed partial class MainWindow
             case "monitor_status": ApplyMonitorStatus(data); break;
             case "task": ApplyCoreTask(data); break;
             case "alert":
+                // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
+                if (_shellTaskSources.Contains(data.GetProperty("source").GetString() ?? "")) break;
                 _system?.NotifyAlert(data.GetProperty("source").GetString() ?? "", data.GetProperty("error").GetString() ?? "");
+                _floatingBall?.ShowNotice(Path.GetFileName(data.GetProperty("source").GetString()) + "\n" + data.GetProperty("error").GetString());
                 break;
             case "log":
                 var line = data.GetProperty("text").GetString() ?? "";
@@ -208,6 +215,7 @@ public sealed partial class MainWindow
         MonitorError.IsOpen = _serviceInterrupted;
         MonitorError.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
         _settingsWindow?.RefreshRuntimeState();
+        UpdateFloatingBall();
     }
     private void ApplyCoreTask(JsonElement data)
     {
@@ -242,8 +250,11 @@ public sealed partial class MainWindow
             { old.ReportState = ReportState.Updated; old.Refresh(); }
         task.Refresh(); SortTasks(); RefreshEmptyState();
         UpdateDurationTimer();
+        UpdateFloatingBall();
+        if (task.State == TaskState.Failed && previous != TaskState.Failed) ReportShellTaskFailure(task.Source, task.Error);
         if (task.State == TaskState.Succeeded && (isNew || previous != TaskState.Succeeded))
         {
+            _shellTaskSources.Remove(task.Source);
             if (_starting) _startupCompletions.Add(task.Id);
             else OpenCompletedTask(task);
         }
@@ -263,10 +274,20 @@ public sealed partial class MainWindow
         try { await CoreRequestAsync("scan"); Feedback("已请求扫描"); }
         catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
     }
-    private async Task EnqueueInputsAsync(string[] paths)
+    private async Task EnqueueInputsAsync(string[] paths, bool floatingBall = false)
     {
-        try { var result = await CoreRequestAsync("enqueue", new { paths }); Feedback($"已加入 {result.GetInt32()} 个任务"); }
-        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+        try
+        {
+            var result = await CoreRequestAsync("enqueue", new { paths });
+            var message = $"已加入 {result.GetInt32()} 个任务";
+            Feedback(message);
+            if (floatingBall) _floatingBall?.ShowNotice(message);
+        }
+        catch (Exception ex)
+        {
+            Feedback(ex.Message); AppendLog(ex.Message);
+            if (floatingBall) _floatingBall?.ShowNotice(ex.Message);
+        }
     }
     private void OpenTaskReport(TaskItem task)
     {
@@ -336,7 +357,7 @@ public sealed partial class MainWindow
     private async Task SaveSettingsSafelyAsync()
     {
         try { await SaveSettingsAsync(); }
-        catch (Exception ex) { AppendLog($"设置未保存：{ex.Message}"); }
+        catch (Exception ex) { AppendLog($"设置未保存：{ex.Message}"); _floatingBall?.ShowNotice($"设置未保存：{ex.Message}"); }
     }
     private JsonObject CandidateConfig(bool shortcut)
     {
@@ -349,6 +370,8 @@ public sealed partial class MainWindow
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
         next["update_check"] = Settings.UpdateCheck;
         next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
+        next["floating_ball_enabled"] = Settings.FloatingBallEnabled;
+        next["floating_ball_position"] = JsonSerializer.SerializeToNode(Settings.FloatingBallPosition);
         next["hotkey_enabled"] = Settings.ShortcutEnabled; next["hotkey_action"] = Settings.ShortcutAction == 1 ? "list" : "open";
         if (shortcut)
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
@@ -414,6 +437,9 @@ public sealed partial class MainWindow
             var c = JsonNode.Parse(config.GetRawText())!.AsObject(); _savedConfig = c;
             Settings.ThemeId = WindowAppearance.NormalizeTheme(c["ui_theme"]?.GetValue<string>());
             Settings.Background = c["ui_background"]?.GetValue<string>() ?? "";
+            Settings.FloatingBallEnabled = c["floating_ball_enabled"]?.GetValue<bool>() ?? true;
+            var position = c["floating_ball_position"]?.Deserialize<FloatingBallPosition>();
+            Settings.FloatingBallPosition = position is { Monitor.Length: > 0 } && double.IsFinite(position.X) && double.IsFinite(position.Y) ? position : null;
             bool Flag(string key) => c[key]?.GetValue<bool>() ?? false;
             Settings.MonitorEnabled = c["monitor_enabled"]?.GetValue<bool>() ?? true;
             Settings.Autostart = Flag("autostart"); Settings.CloseMode = Flag("close_to_tray") ? 0 : 1;
@@ -430,5 +456,7 @@ public sealed partial class MainWindow
             catch (Exception ex) { AppendLog($"快捷键未启用：{ex.Message}"); }
         }
         finally { _syncSettings = false; }
+        _floatingConfigLoaded = true;
+        UpdateFloatingBall();
     }
 }

@@ -1,0 +1,133 @@
+# WinUI 3 悬浮球
+
+## 使用与场景
+
+悬浮球是主工作台隐藏到托盘后的轻量入口。主窗口显示时收起球体；正常最小化保留原任务栏行为。静默启动可直接显示悬浮球。常规设置默认开启，旧配置缺少字段也开启，显式关闭的偏好保留。
+
+- 单击恢复主窗口；按住拖动改变位置，松开后保存所在显示器及工作区内的相对坐标。
+- 右键提供“打开主窗口”和“关闭悬浮球”；关闭后可在常规设置重新开启。
+- 从 Explorer 拖入一个或多个日志包或已解压日志目录时展开接收舱，松开后进入已有串行任务队列。主窗口继续隐藏，完成后的打开报告/文件夹选项按已有设置执行。实际验收已验证接收形态、松开入队与报告生成。
+- 目录输入指已解压日志目录。存放多个日志包的容器目录仍使用主窗口“分析…”递归扫描。
+- 无效格式、核心未就绪和准备更新时拒绝拖入。异常原因沿用主窗口和核心反馈。
+
+## 悬停状态汇报
+
+鼠标在球体上停留 300ms 后出现只读气泡，以最多四行展示当前业务状态。没有额外标题、寒暄或按钮；单击球体继续打开主窗口。气泡位于球体外侧，朝工作区内侧展开，屏幕边缘自动换侧并调整高度。最大宽度为 288 逻辑像素，字号 13、圆角 12、内边距 12；浅色、深色跟随应用主题，高对比度使用系统色。
+
+| 场景 | 汇报 |
+|---|---|
+| 处理中 | `分析：日志包名`；`当前阶段 · 已用 12 秒 · 排队 2` |
+| 仅有等待任务 | `等待分析 · 2 个任务` |
+| 就绪 | `就绪 · 监控中` 或 `就绪 · 未配置监控` |
+| 自动监控暂停 | `监控已暂停 · 可手动分析` |
+| 初始化／准备更新 | `服务初始化中`／`准备更新 · 暂停接收` |
+| 异常 | `日志包处理异常`、`监控文件夹不可用` 或 `分析服务已停止` |
+
+运行任务只显示文件名；过长时按实际字宽中间省略，保留 `.tgz`、`.tar.gz` 等扩展名，完整文本仍可由系统辅助功能读取。队列数量为零时省略。异常先显示，随后继续汇报运行任务或等待数量；暂停期间的手动任务正常显示，并补充“监控已暂停”。阶段、耗时来自现有任务对象，任务完成后立即切换到最新业务状态，不推算百分比或剩余时间。
+
+气泡以 100ms 淡入淡出，快速反向从当前透明度继续。鼠标离开时取消待显示气泡；按下、拖动、有效或无效拖入、右键菜单和窗口隐藏时立即收起。操作提示优先，六秒提示到期后核对真实鼠标命中，无需再次移动鼠标即可恢复当前状态。关闭系统动画或使用高对比度时直接显隐。气泡实色区域也完全鼠标穿透，不抢焦点，不改变球体的 64 逻辑像素、窗口位置或 OLE 接收区域。
+
+`FloatingBallStatus` 集中组织短文案、Unicode 文本省略及位置绘图；`FloatingBallWindow.Status` 与球体共用 UI 线程和分层绘图管线，单独持有气泡 HWND 与当前位图。任务、监控、告警立即更新；首次展开前取得当前耗时，展开后仅在气泡可见时复用现有一秒计时器刷新，不重播入场动画，不增加核心查询。延迟和渐变计时器在隐藏时停止，退出释放窗口、位图及窗口类。
+
+## 3D 形象与动作
+
+角色独立设计为珍珠陶瓷外壳、深色玻璃面罩、青蓝灯光的球形 NAS 诊断机器人。默认正对用户，两侧对称，立体感由材质、反光和体积阴影表现。五种形态共用正面机位与中心；所有接收口和玻璃核心都有实色中心，避免透明洞口造成拖放命中丢失。
+
+| 业务状态 | 完整形态 | 从机器人展开 | 完成后的动作 |
+|---|---|---|---|
+| 就绪／初始化 | 正面机器人 | 其它序列反向收拢 | 仅就绪随机表情和动作，初始化保留提示 |
+| 排队／处理中 | 外壳展开，露出青蓝玻璃能量球，护甲环绕 | 8 帧，560ms | 排队光轨 4.4 秒一圈，运行 2.2 秒一圈 |
+| 监控暂停 | 面罩闭合，护甲包覆为略扁休眠舱，细蓝状态灯与暂停符号 | 5 帧，320ms | 收拢后静态；仍可手动分析 |
+| 异常提醒 | 四片护甲展开成盾形，橙色警戒核心与叹号 | 6 帧，400ms | 进入时轻微呼吸两次，随后静态告警 |
+| 有效内容拖入 | 上盖和两侧展开为接收舱，青蓝实色接收口与向内箭头 | 4 帧，240ms | 下载箭头每 1.2 秒向内下行、淡出并重新出现；有异常时保留橙色告警标记 |
+
+3D PNG 位于 `desktop/Ugreen.Desktop/Assets/FloatingBall/`。`idle.png` 为四条序列共享首帧，`working-01…07`、`sleeping-01…04`、`warning-01…05`、`receiving-01…03` 为 19 张机械关键帧，另有 `blink.png`、`wink.png` 两张表情，共 22 张素材。发布素材按运行时实际使用尺寸预缩为 256×256，保留完整透明通道，总体积从 32.55 MiB 降至 2.20 MiB；首次加载仍统一为 256 像素并释放文件句柄，运行时按约 30 帧/秒插值播放。
+
+这是 3D 渲染素材驱动的桌面角色，运行时以位图姿态和表情切换表现动作。64 逻辑像素体积及动作幅度适应桌面常驻，不依赖实时 3D 引擎。
+
+- 空闲时随机间隔 5～12 秒触发短暂眨眼、招呼、轻轻漂浮或歪头，结束后归位。不会自行移动桌面位置。
+- 鼠标移入时亮起轮廓，轻微抬起并向鼠标方向倾斜；仅就绪机器人切换招呼表情，移出后平滑归位。
+- 基础形态优先级为异常 → 运行／排队 → 监控暂停 → 就绪。初始化尚未完成时保留机器人与初始化提示，核心提前上报的任务不会抢先变形。任务处理中出现异常立即转警戒；异常解除按最新队列恢复。连续任务之间保持工作形态，运行／排队只改变光轨速度。
+- 有效内容拖到球体上临时展开接收舱；移出、取消或松开后按最新业务状态恢复。无效格式、核心未就绪或准备更新时沿用拒绝规则，不展开。
+- 接收舱保持展开期间，下载箭头在实色舱口中循环下行，缓入移动 5 个逻辑像素并淡出复位。只改变箭头，舱体、透明边缘和橙色告警标记保持稳定；箭头淡出不会改变中心拖放命中。
+- 按下立即缩小反馈，拖动冻结变形进度、光轨和接收箭头；松开继续播放，冻结时间不会补入播放进度。
+- 变形可被立即打断。同一序列沿当前进度反向；非机器人形态之间从当前画面的快照衔接目标序列后半段，不先播放完整机器人。
+- 悬停姿态使用临界阻尼弹簧，保留当前值与速度，操作可随时打断动作。
+- 窗口隐藏时停止计时，重新显示直接呈现当前形态。关闭 Windows 系统动画后直接切换静态形态，保留静态悬停反馈；高对比度使用系统色，并以机器人、圆球、扁舱、盾形、开口舱轮廓和符号区分状态。
+
+## 实现与配置
+
+`FloatingBallWindow` 为 UI 线程持有的 Win32 分层透明窗口，采用 TOOLWINDOW、TOPMOST、NOACTIVATE 样式；只在真实像素上接受鼠标，透明角落可操作下层窗口。状态、拖动和提示不激活主窗口。窗口销毁时释放 OLE 注册、COM 引用、GDI 对象及计时器。
+
+`FloatingBallDropTarget` 通过 OLE 的 CF_HDROP 读取真实文件路径，并及时释放 STGMEDIUM。入队继续调用已有核心命令。实现遵循 [RegisterDragDrop](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-registerdragdrop) 和 [UpdateLayeredWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatelayeredwindow) 的线程及资源要求。
+
+`FloatingBallTransformation` 集中解析目标形态、进度和当前位图，只持有当前画面及一次打断快照。直接混合预乘透明像素，避免普通半透明叠画造成中心变淡及暗边。`FloatingBallMotion` 负责姿态、随机动作、工作光轨、接收箭头和两次告警呼吸；两个循环独立累计相位，移出接收舱不改变工作光轨进度。空闲时仅预约下一次唤醒。窗口统一调度活动动画约 30 帧/秒，不创建后台动画线程。关闭系统动画或使用高对比度时，接收箭头保持静态且不持续唤醒窗口。
+
+`floating_ball_enabled` 默认为 true。`floating_ball_position` 可省略，包含 `monitor`、`x`、`y`，坐标限定在 0～1，并按扣除球体尺寸后的可移动工作区换算。显示器消失时回到主屏可见位置。配置继续使用已有写入事务和失败回滚；存储层深拷贝位置对象，避免无效请求或写入失败改变原配置。
+
+坏包警告共享托盘的 120 秒解除计时，主动唤起主窗口也会清除；核心或监控目录故障保持异常状态直至恢复。
+
+## 验证入口
+
+```powershell
+python -X utf8 build_release.py --winui --no-deploy
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_floating_ball.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_floating_ball.ps1 -Accessibility -Output dev-data/floating-ball/verification-full
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_floating_ball.ps1 -Accessibility -Output dev-data/floating-ball/verification-status
+dotnet run --project desktop/Ugreen.Desktop.Tests -c Release -- --floating-ball-art D:\code\ugreen\dev-data\floating-ball\design
+```
+
+配置测试覆盖旧默认、显式关闭、部分更新、非法坐标和失败回滚；桌面单元测试覆盖位置换算、负坐标显示器、随机动作、交互打断和减少动画。实际窗口脚本使用独立临时配置及日志包，只关闭它自己启动的进程和 Explorer 文件夹。可选的 `-Accessibility` 会临时切换 Windows 系统动画与高对比度，对五种形态分别检查静态画面、系统色和窗口位置，并在 `finally` 中恢复原设置；默认不切换全局设置。
+
+机械形态验收覆盖全部关键帧的透明角落及实色中心、正反向进度、途中告警打断、非机器人形态切换、拖动冻结、减少动画、排队／运行光轨速度和休眠／告警静态。实际窗口脚本还通过已有手动扫描和重新分析入口检查暂停期间的手动任务、文件占用时排队、队列中告警及解除后恢复；这些检查独立于 Explorer 传输链路。`-VisualOnly` 跳过 Explorer，但仍执行真实核心任务和形态检查。
+
+导出目录 `dev-data/floating-ball/design/` 包含五种形态及高对比度图、四条展开／收拢序列 PNG、可切换和暂停的 `mechanical-preview.html`，以及专门展示接收舱箭头循环的 `receiving-arrow-preview.html`。箭头预览复用应用绘图导出每轮 36 帧，同时提供 64px 和 128px、浅色和深色背景。完整验收的实际 64px 浅色／深色窗口截图、减少动画和高对比度截图、`actual-64px.html` 实拍页及结构化结果位于 `dev-data/floating-ball/verification-full/`。实拍页仅引用本次截图，接收舱照片来自真实 Explorer 拖放；球体为 64px，单张照片另留 12px 边距。`verification/` 保留此前不含 Explorer 的局部验收结果。
+
+2026-10-09 悬停气泡执行结果：
+
+- 完整构建、Go 测试和 vet、桌面回归通过，WinUI 为零警告、零错误；日志为 `dev-data/floating-ball/status-bubble-build.log`。123 项悬浮球回归包含 42 项状态文案、中文与 emoji 名称省略、长阶段保留耗时和排队数量、100%／150%／200% 缩放与负坐标布局，以及无效 OLE 拖入也抑制气泡的检查。
+- 完整真实窗口验收通过 154 个不同检查点，取得 43 张截图；结果为 `verification-status/floating-ball-results.json`，日志为 `dev-data/floating-ball/status-bubble-gui.log`。已验证短暂悬停取消、快速反向渐变、按下和拖动冻结提示、菜单优先、前台焦点不变、实色气泡鼠标穿透、屏幕边缘换侧及系统辅助功能的完整文件名。
+- 暂停期间使用真实手动任务和暂时被文件锁阻塞的任务验证汇报组合；约 38 秒的日志扫描验证主窗口隐藏且鼠标静止时耗时继续增长、长中文名称省略、浅深主题同步及任务完成后原位恢复当前队列。异常与排队、解除告警后恢复、通知到期无需移动鼠标即可重新汇报均通过。
+- 最后补充首次展开前的实时耗时刷新；最新构建的独立原生窗口检查通过，真实扫描任务在气泡隐藏 3.2 秒后首次悬停立即显示“已用 3 秒”，无需等待下一秒刷新。结果和截图为 `verification-status-refresh/status-refresh-results.json` 与 `first-hover-current.png`；同一检查已补入完整验收入口。
+- 实际 Explorer 多包、已解压目录、无效格式、坏包和取消拖放链路通过；操作提示期间气泡关闭，松开正常入队并生成报告。对气泡和五种机械形态实际切换减少动画及高对比度，原系统设置已恢复。
+- 气泡实拍页为 `dev-data/floating-ball/verification-status/status-bubble-64px.html`，展示真实 64px 球体搭配就绪、运行、暂停、排队、异常及辅助功能气泡。沿用原有 3D PNG，气泡只通过现有 GDI 绘图生成，不新增素材或依赖。
+
+2026-10-09 此前机械形态与接收箭头执行结果：
+
+- 完整构建 `python -X utf8 build_release.py --winui --no-deploy` 通过全部 Go 测试、vet 和桌面回归；WinUI 构建零警告、零错误，最新箭头动画构建日志为 `dev-data/floating-ball/receiving-arrow-build.log`。
+- 桌面测试的 80 项悬浮球检查通过，包含状态优先级、初始化期间提前上报任务、全部关键帧、光轨速度、两次告警呼吸、接收箭头周期及冻结恢复、减少动画、五种高对比度轮廓，以及 7 项真实 Shell IDataObject 原生 COM 接口检查。新增 9 项箭头回归确认只改变符号区域，保留实色中心、透明边缘和告警标记，且不干扰工作光轨。箭头持续流动检查先复现旧实现停止刷新，再验证修复。初始化回归先复现了任务抢先变形，再验证修复。打断测试使用不同的事件时间，确认切换目标沿用最后已显示的画面，不先补播旧动画。
+- 22 张 PNG 的原始外缘均无被裁切的实色像素，中心 alpha 最低 252/255；结果为 `design/asset-alpha-check.json`。序列首帧共用机器人，全部帧的 256px 加载结果另有透明角落与实色中心测试。
+- `verify_floating_ball.ps1 -VisualOnly` 的 74 项实际窗口验收通过，覆盖隐藏／恢复、真实拖动与位置保存、悬停与随机动作、监控暂停静态、暂停后手动扫描生成报告、文件占用时排队、队列中告警和解除后恢复、正常退出。12 张截图包含就绪、工作、休眠及警戒的真实 64px 浅色／深色照片；此模式跳过 Explorer 传输验收。
+- 103 项真实核心回归通过，覆盖配置保存与失败回滚、报告生成、监控、核心中断恢复和退出清理；结果和 17 张截图归档到 `dev-data/floating-ball/core-regression/`。
+- 完整窗口验收通过 118 个不同检查点，取得 34 张实际截图；重复的画面可见性等待不重复计数。已实际验证接收箭头持续流动而舱体保持稳定、Explorer 多日志包拖入生成两个报告、暂停监控期间拖入已解压目录生成报告、无效格式拒绝、坏包告警、告警期间接收舱保留橙色标记、移出再进入和 Escape 取消后恢复告警。取消不重复入队；任务使用既有分析流程。最新日志为 `dev-data/floating-ball/receiving-arrow-verification.log`。
+- 对五种形态实际关闭系统动画、开启高对比度并恢复原设置，静态画面、系统色与固定位置检查全部通过。完整结果为 `verification-full/floating-ball-results.json`，实拍页同时展示五种普通形态和五种无障碍形态。
+
+此前 Explorer 拖入超时的原因已定位到本机遗留的 `dev-data/native-drop.exe` 诊断进程：系统返回“拖动操作已在进行中”（0x80040103），导致 Explorer 和普通 WinForms 接收窗口都无法开始拖放。确认该进程的测试路径后关闭它，标准拖放和应用完整链路恢复；未为此修改产品的 OLE 接口。验收脚本也增加了拖拽起点所属进程检查，等待系统主题遮罩结束，并将主题恢复后重新置顶的验收背景放回球体下方，避免测试窗口干扰拖放命中。
+
+排查期间发生过一次 Explorer 堆崩溃（0xc0000374）；后续标准接收窗口、原生 COM 接口和应用的多次目录拖入均通过，未复现该崩溃，原因尚未确认。
+
+当前实机环境为 Windows 11、100% DPI；150%/200% 坐标换算有单元测试。实际混合缩放跨屏及 Windows 10 尚未验证。
+
+## 素材生成记录
+
+下载箭头由绘图代码实时叠加位移和透明度，不改动机械形态的 3D PNG 素材。
+
+使用内置 `image_gen` 工具（imagegen 技能），采用 `precise-object-edit` 和透明背景。先以正面 idle 设计四种最终机械形态，再以起始／终态的双参考或单参考分别生成中间帧；每次生成一张。部分中间帧使用 512px 参考图降低网络上传量，参考图按应用相同的绘图缩放方式导出，保留原始素材不变。接收舱第一帧在逐帧检查后调整为部分展开，保留尚未收起的面罩，使前段开盖动作更清楚。原始输出保留在 Codex 生成目录，应用素材复制到项目中。19 张机械素材的实际提示词、参考文件和保存路径记录在 [FLOATING_BALL_IMAGE_PROMPTS.json](FLOATING_BALL_IMAGE_PROMPTS.json)。未使用 CLI 或实时 3D 引擎。
+
+### idle.png
+
+```text
+Use case: precise-object-edit. Edit target: the referenced original 3D floating NAS diagnostic robot. Change the camera to an EXACT STRAIGHT-ON FRONT VIEW. The robot must look directly at the viewer: left and right side pods equal in size and at symmetric positions, symmetric pearl-white shell and glass face visor, centered top sensor, centered lower drive slot, eyes at the same height with equal size. NO three-quarter perspective, NO side face, NO yaw or tilt in this neutral master. Keep the same recognizable robot identity, premium ceramic pearl-white material, black smoky glass visor, mint-cyan LED happy eyes and tiny warm smile, integrated small sensor and side pods, no limbs. Make the visor and LED facial expression a little larger and clearer for a 64px desktop assistant. Use physically believable soft 3D studio light, subtle reflections, coherent bevels and ambient occlusion to convey substantial rounded 3D volume in this frontal pose. The render must look like a real beautifully crafted 3D product, never a flat vector cartoon. ONE centered robot, square canvas, character occupies 84 percent, consistent safe padding, genuinely transparent alpha background. No floor, pedestal, cast shadow on a background, typography, badges, scan rings, watermark or other objects. This will be the new front-facing idle master for aligned facial animation frames.
+```
+
+### blink.png
+
+```text
+Use case: precise-object-edit. Edit target: this new straight-on FRONT FACING 3D diagnostic robot master. Preserve exact frontal view, bilateral symmetry, equal size side pods and eyes, large centered visor, identical silhouette, proportions, camera, scale, pixel alignment, white ceramic shell, dark glass, reflections, studio light, top sensor, drive slot and square canvas. Change ONLY the specified facial LEDs or indicator color. Keep genuinely transparent alpha background. One robot, no typography, badges, rings, props, floor or extra objects. Blink frame: BOTH cyan LED eyes become thin gently curved cyan closed lines, retaining the original tiny warm smiling mouth. A brief cheerful blink, not sleep or sadness. All other lights remain identical.
+```
+
+### wink.png
+
+```text
+Use case: precise-object-edit. Edit target: this new straight-on FRONT FACING 3D diagnostic robot master. Preserve exact frontal view, bilateral symmetry, equal size side pods and eyes, large centered visor, identical silhouette, proportions, camera, scale, pixel alignment, white ceramic shell, dark glass, reflections, studio light, top sensor, drive slot and square canvas. Change ONLY the specified facial LEDs or indicator color. Keep genuinely transparent alpha background. One robot, no typography, badges, rings, props, floor or extra objects. Greeting frame: ONE cyan LED eye becomes a thin curved closed line for a friendly wink; the other remains the original happy cyan eye arch. Keep the original tiny warm smiling mouth, just slightly more cheerful. All other lights remain identical.
+```

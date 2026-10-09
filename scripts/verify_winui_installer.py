@@ -28,6 +28,8 @@ data = test / 'data'
 data.mkdir()
 config = data / 'config.json'
 startup_key = 'Software\\UGREEN-Diagnostic-Installer-Tests\\' + test.name
+context_key = startup_key + '\\Classes'
+context_entries = ['AllFilesystemObjects', 'Directory']
 uninstall_key = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UGREENTest-' + identity + '_is1'
 installer = output / 'ugreen-installer-verification.exe'
 checks, cases = [], []
@@ -49,10 +51,12 @@ def run(command, expected=0, timeout=120):
     return process
 
 
-def install(label, expected=0, directory=None):
+def install(label, expected=0, directory=None, tasks=None):
     command = [installer, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', f'/LOG={test / (label + ".log")}']
     if directory is not None:
         command.append(f'/DIR={directory}')
+    if tasks is not None:
+        command.append(f'/TASKS={tasks}')
     return run(command, expected)
 
 
@@ -94,6 +98,10 @@ try:
     check(read_value(uninstall_key, 'DisplayName') == 'NAS诊断助手', '卸载列表使用短名称')
     check(read_value(uninstall_key, 'InstallLocation').rstrip('\\') == str(installed), '安装目录可包含中文及空格')
     check(read_value(startup_key, 'test') is None and not (test / 'startup.lnk').exists(), '新安装不开启自启')
+    for entry in context_entries:
+        key = context_key + '\\' + entry + '\\shell\\NasDiag.Analyze'
+        check(read_value(key, 'MultiSelectModel') == 'Single' and
+              read_value(key + '\\command', '') == f'"{executable}" --shell-analyze "%1"', '首次安装默认启用单选右键菜单，命令保留中文空格路径')
     check((installed / 'Microsoft.WindowsAppRuntime.dll').exists() and (installed / 'coreclr.dll').exists(), 'Windows App SDK 和 .NET 运行文件完整部署')
     check(not list(installed.rglob('*.pdb')), '安装包不部署调试符号')
     run([executable, '-version'])
@@ -145,6 +153,7 @@ try:
 
     (installed / 'rules.json').write_text('user rule fixture', encoding='utf-8')
     install('reinstall')
+    check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze\\command', '') == f'"{executable}" --shell-analyze "%1"', '升级保留启用右键菜单的安装选择')
     check((installed / 'rules.json').read_text(encoding='utf-8') == 'user rule fixture', '重复安装保留现有外部规则')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateMutexW.restype = ctypes.c_void_p
@@ -162,6 +171,8 @@ try:
     check(not executable.exists() and not core.exists(), '卸载移除程序组件')
     check(read_value(uninstall_key, 'DisplayVersion') is None, '卸载移除当前用户程序登记')
     check(read_value(startup_key, 'test') is None, '卸载移除本安装拥有的自启入口')
+    check(all(read_value(context_key + '\\' + entry + '\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None
+              for entry in context_entries), '卸载移除本安装拥有的所有右键菜单')
     check(config.read_text(encoding='utf-8') == config_text and (data / 'processed.json').exists(), '卸载保留配置与处理记录')
     check((installed / 'rules.json').read_text(encoding='utf-8') == 'user rule fixture' and (old / 'rules.json').exists(), '卸载保留外部规则和旧目录')
 
@@ -178,6 +189,21 @@ try:
     check(read_value(startup_key, 'test') is None, '已有关闭偏好清除陈旧自启，不自动启用')
     # 保留最终安装，供真实 UI 与 CLI 验证使用；仅占用隔离测试 AppId。
     check(config.read_text(encoding='utf-8') == '{"autostart":false,"open_mode":"none"}', '禁用偏好升级不改写配置')
+    install('context-menu-off', tasks='')
+    check(all(read_value(context_key + '\\' + entry + '\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None
+              for entry in context_entries), '安装时取消勾选移除本安装菜单')
+    install('context-menu-off-upgrade')
+    check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None, '升级保留关闭菜单的安装选择')
+    install('context-menu-on', tasks='contextmenu')
+    installed = test / '迁移后的 安装目录'
+    install('context-menu-relocated', directory=installed)
+    executable = installed / 'UGREEN-NasDiag.exe'
+    check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze\\command', '') == f'"{executable}" --shell-analyze "%1"', '安装目录变化后菜单更新为新 EXE 路径')
+    foreign_menu = context_key + '\\Directory\\shell\\NasDiag.Analyze\\command'
+    write_value(foreign_menu, '', f'"{foreign}" --shell-analyze "%1"')
+    uninstall('context-menu-foreign-uninstall')
+    check(read_value(foreign_menu, '') == f'"{foreign}" --shell-analyze "%1"', '卸载保留已改指向其它程序的同名菜单')
+    install('context-menu-final-install', directory=installed, tasks='contextmenu')
     completed = True
 finally:
     record = dict(checks=checks, cases=cases, test_directory=str(test), executable=str(installed / 'UGREEN-NasDiag.exe'),

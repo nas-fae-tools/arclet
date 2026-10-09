@@ -188,6 +188,9 @@ func (s *Server) snapshot() any {
 	}{s.store.Config(), tasks, watchStatus}
 }
 func validate(c, previous monitor.Config) error {
+	if p := c.FloatingBallPosition; p != nil && (strings.TrimSpace(p.Monitor) == "" || !(p.X >= 0 && p.X <= 1) || !(p.Y >= 0 && p.Y <= 1)) {
+		return fmt.Errorf("悬浮球位置需包含显示器名称，坐标比例需在 0–1 之间")
+	}
 	if c.UITheme != "" && c.UITheme != "system" && c.UITheme != "obsidian" && c.UITheme != "softlight" && c.UITheme != "starry" {
 		return fmt.Errorf("主题选项无效")
 	}

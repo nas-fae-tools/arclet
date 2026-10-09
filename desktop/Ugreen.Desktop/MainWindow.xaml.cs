@@ -62,15 +62,22 @@ public sealed partial class MainWindow : Window
         Settings.Background = Argument("preview-background") ?? "";
         _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, ReportAppearanceIssue);
         ShellRoot.Loaded += ShellRoot_Loaded;
-        ShellRoot.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, ShellRoot);
+        ShellRoot.ActualThemeChanged += (_, _) =>
+        {
+            WindowLayout.UpdateCaption(this, ShellRoot);
+            if (_ready) UpdateFloatingBall();
+        };
         Settings.PropertyChanged += Settings_Changed;
+        AppWindow.Changed += (_, args) => { if (args.DidVisibilityChange) UpdateFloatingBall(); };
         _durationTimer.Tick += (_, _) =>
         {
             if (AppWindow.IsVisible)
                 foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
+            // 复用已有耗时节拍；隐藏气泡无需刷新，也不增加核心轮询或后台计时器。
+            if (_floatingBall?.StatusVisible == true) UpdateFloatingBall();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
+        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
     }
 
@@ -106,6 +113,7 @@ public sealed partial class MainWindow : Window
         if (e.PropertyName == nameof(PreviewSettings.MonitorEnabled)) UpdateMonitorStatus();
         if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();
         if (e.PropertyName == nameof(PreviewSettings.SortOrder)) SortTasks();
+        if (e.PropertyName is nameof(PreviewSettings.FloatingBallEnabled) or nameof(PreviewSettings.FloatingBallPosition)) UpdateFloatingBall();
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
     }
     /// <summary>

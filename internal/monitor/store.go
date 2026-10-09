@@ -35,10 +35,20 @@ type Config struct {
 	// WinUI 外观独立于分析配置；背景只保存用户数据目录内的图片相对路径。
 	UITheme      string `json:"ui_theme,omitempty"`
 	UIBackground string `json:"ui_background,omitempty"`
+	// 悬浮球属于 WinUI 入口；缺省启用，位置按显示器工作区比例保存以兼容缩放变化。
+	FloatingBallEnabled  bool                  `json:"floating_ball_enabled"`
+	FloatingBallPosition *FloatingBallPosition `json:"floating_ball_position,omitempty"`
+}
+
+// FloatingBallPosition 的坐标表示球体左上角在可移动范围中的比例，不保存绝对屏幕像素。
+type FloatingBallPosition struct {
+	Monitor string  `json:"monitor"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new"}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true}
 }
 
 type Record struct {
@@ -98,6 +108,10 @@ func (s *Store) Config() Config {
 	defer s.mu.Unlock()
 	c := s.cfg
 	c.WatchDirs = append([]string{}, c.WatchDirs...)
+	if c.FloatingBallPosition != nil {
+		position := *c.FloatingBallPosition
+		c.FloatingBallPosition = &position
+	}
 	return c
 }
 func (s *Store) Update(update func(*Config)) error {
@@ -105,6 +119,10 @@ func (s *Store) Update(update func(*Config)) error {
 	defer s.mu.Unlock()
 	next := s.cfg
 	next.WatchDirs = append([]string{}, s.cfg.WatchDirs...)
+	if next.FloatingBallPosition != nil {
+		position := *next.FloatingBallPosition
+		next.FloatingBallPosition = &position
+	}
 	update(&next)
 	if err := saveJSON(filepath.Join(s.Dir, "config.json"), next); err != nil {
 		return err

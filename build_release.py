@@ -88,6 +88,13 @@ def build():
         if not dotnet:
             raise RuntimeError('缺少 .NET 10 SDK，无法构建 WinUI 界面')
         output = ROOT / ('dev-data/winui-preview/app' if options.ui_preview else 'dev-data/winui/app')
+        if options.installer and output.exists():
+            # 正式安装包必须来自全新构建目录；部分 SDK 原生 DLL 不在 MSBuild 清理清单内。
+            # 此路径固定在 dev-data 下，只存放可重建的程序产物，不是用户配置或诊断目录。
+            try:
+                shutil.rmtree(output)
+            except PermissionError as error:
+                raise RuntimeError('无法清理安装包构建目录，请先退出该目录中运行的程序后重试') from error
         output.mkdir(parents=True, exist_ok=True)
         if options.winui:
             go = os.environ.get('GO') or shutil.which('go')

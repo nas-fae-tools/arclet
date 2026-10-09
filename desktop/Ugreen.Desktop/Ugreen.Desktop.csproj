@@ -18,7 +18,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AnalysisLevel>latest</AnalysisLevel>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>NAS诊断助手</Description>
     <Product>NAS诊断助手</Product>
@@ -26,11 +26,14 @@
     <DefineConstants Condition="'$(DesktopPreview)'=='true'">$(DefineConstants);UI_PREVIEW</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.5.1" />
+    <!-- 仅引用 WinUI 所需组件，保留自包含部署，避免引入未使用的 AI、ML、搜索及 Widgets。 -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.11" />
     <Content Include="../../internal/desktop/assets/normal.ico" Link="Assets/normal.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../internal/desktop/assets/alert.ico" Link="Assets/alert.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../internal/desktop/assets/normal.png" Link="Assets/normal.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Themes/*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/FloatingBall/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
