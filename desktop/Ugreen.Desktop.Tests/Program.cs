@@ -50,6 +50,7 @@ try
     await BackgroundTests.RunAsync(directory);
     await UpdateTests.RunAsync(directory, args.FirstOrDefault());
     File.WriteAllText(executable, "fixture");
+    Check(StartupCodePage.GetACP() == 65001, "快捷方式验收使用 UTF-8 代码页，不依赖 Windows 系统语言");
     StartupEntry.CreateLink(link, executable);
     Check(File.Exists(link), "Shell 启动快捷方式可创建");
     object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
@@ -166,4 +167,9 @@ sealed class TimingClock : TimeProvider
     public override long TimestampFrequency => 1000;
     public override long GetTimestamp() => Ticks;
     public override DateTimeOffset GetUtcNow() => WallTime;
+}
+
+static class StartupCodePage
+{
+    [DllImport("kernel32.dll")] internal static extern uint GetACP();
 }
