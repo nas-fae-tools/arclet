@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows x64 / Go 1.27
+    name: Windows x64 / Go 1.27 / .NET 10
     runs-on: windows-latest
     defaults:
       run:
@@ -31,6 +31,12 @@ jobs:
         with:
           python-version: '3.12'
 
+      # WinUI 前端需要 .NET 10 SDK；windows-latest 已带 VS 与 Windows SDK。
+      - name: 准备 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: 安装 Windows 版本资源工具
         run: |
           $env:GOBIN = Join-Path $env:RUNNER_TEMP 'ugreen-build-tools'
@@ -43,3 +49,33 @@ jobs:
         run: |
           python build_release.py --no-deploy
           if ($LASTEXITCODE -ne 0) { throw 'Windows 检查或构建失败，请查看上方输出。' }
+
+      # 第二遍的 Go 测试命中缓存，成本可忽略；产出完整自包含的 WinUI 程序目录。
+      - name: 构建 WinUI 程序目录
+        run: |
+          python build_release.py --winui --no-deploy
+          if ($LASTEXITCODE -ne 0) { throw 'WinUI 构建失败，请查看上方输出。' }
+
+      # 冒烟：核心能加载并输出统一版本（构建脚本已单独校验过 Windows 版本资源）。
+      - name: 校验 WinUI 产物可执行
+        run: |
+          $core = 'dev-data/winui/app/ugreen-diag-core.exe'
+          if (-not (Test-Path $core)) { throw "缺少 Go 核心：$core" }
+          $stdout = Join-Path $env:RUNNER_TEMP 'core-version.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'core-version.err'
+          $proc = Start-Process -FilePath $core -ArgumentList '-version' -Wait -PassThru -NoNewWindow `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          if ($proc.ExitCode -ne 0) {
+            throw "Go 核心 -version 退出码 $($proc.ExitCode)：$(Get-Content $stderr -Raw)"
+          }
+          $text = Get-Content $stdout -Raw
+          if ($text -notmatch 'v\d+\.\d+\.\d+') { throw "Go 核心版本输出异常：$text" }
+          Write-Output $text
+
+      - name: 上传 WinUI 程序目录
+        uses: actions/upload-artifact@v4
+        with:
+          name: UGREEN-NasDiag-winui
+          path: dev-data/winui/app
+          if-no-files-found: error
+          retention-days: 14
