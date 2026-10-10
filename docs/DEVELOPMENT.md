@@ -218,4 +218,6 @@ try {
 ## 共同维护与自动检查
 
 任务分支、PR 审查、代码约定及发布分工见 [共同维护指南](../CONTRIBUTING.md)。
-针对 `main` 的 PR 和推送会执行 Windows 旧版兼容/WinUI 构建、.NET 检查及 CLI 烟测，并在 Linux/macOS 原生执行分析器测试和静态检查。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
+`Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
+
+完整检查包括 Windows 旧版兼容/WinUI 构建、.NET 检查及 CLI 烟测，以及 Linux/macOS 分析器原生测试和静态检查。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
