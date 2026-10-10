@@ -454,7 +454,7 @@ try {
     Assert-Preview ($minimize -and [Math]::Abs($settings.Current.BoundingRectangle.Right - $minimize.Current.BoundingRectangle.Left) -le 1 -and [Math]::Abs($settings.Current.BoundingRectangle.Top + $settings.Current.BoundingRectangle.Height/2 - $minimize.Current.BoundingRectangle.Top - $minimize.Current.BoundingRectangle.Height/2) -le 1) '设置紧邻最小化且与系统按钮垂直对齐'
     # 实际鼠标拖动标题栏空白区；恢复窗口位置，避免后续截图与布局检查受影响。
     $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
-    $caption = (Find-Name 'NAS诊断助手').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$textCondition).Current.BoundingRectangle
+    $caption = (Find-Id 'MainTitleBar').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$textCondition).Current.BoundingRectangle
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-1),0,0,0,0,0x13)
     [void][PreviewWindowNative]::MovePointer([int]($caption.Right + 32),[int]($caption.Top + $caption.Height/2))
     Start-Sleep -Milliseconds 100
@@ -474,7 +474,7 @@ try {
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-2),0,0,0,0,0x13)
     Start-Sleep -Milliseconds 250
     Assert-Preview (!(Find-Id 'MoreButton')) '宽度足够时不显示多余的更多按钮'
-    Assert-Preview ($analyze.Current.BoundingRectangle.Top -ge (Find-Name 'NAS诊断助手').Current.BoundingRectangle.Bottom) '分析操作移至标题栏下方'
+    Assert-Preview ($analyze.Current.BoundingRectangle.Top -ge (Find-Id 'MainTitleBar').Current.BoundingRectangle.Bottom) '分析操作移至标题栏下方'
     Assert-Preview (!(Find-Id 'AnalyzeDirectory')) '单一分析入口不再拆分文件与文件夹选项'
     Save-Preview 'analysis-button'
     Set-MonitorMenu $true
@@ -524,7 +524,7 @@ try {
     Start-Sleep -Milliseconds 200
     Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '选中任务不展开详情或改变列表高度'
     Show-TaskMenu (Find-Task 'NAS_001.tgz')
-    Assert-Preview ([bool](Find-Name '打开文件夹') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
+    Assert-Preview ([bool](Find-Name '打开解压目录') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
     Save-Preview 'task-menu'
     Send-PreviewKey 0x1B
     $completed = Find-Task 'NAS_001.tgz'

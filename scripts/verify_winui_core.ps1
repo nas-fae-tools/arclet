@@ -26,7 +26,7 @@ public static class CoreTestNative {
         EnumWindows((window, data) => {
             uint id; GetWindowThreadProcessId(window, out id);
             var title = new StringBuilder(256); GetWindowText(window,title,256);
-            if (id == process && title.ToString() == "NAS诊断助手") { result = window; return false; }
+            if (id == process && title.ToString().StartsWith("NAS诊断助手 v", StringComparison.Ordinal)) { result = window; return false; }
             return true;
         },IntPtr.Zero);
         return result;
@@ -63,6 +63,10 @@ function Core-Process {
     Get-CimInstance Win32_Process -Filter "Name='ugreen-diag-core.exe'" | Where-Object { $_.ParentProcessId -eq $script:PreviewProcess.Id }
 }
 function Read-Config { Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+function Read-Processed([string]$Source) {
+    $records = Get-Content -LiteralPath (Join-Path $data 'processed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    return ($records.PSObject.Properties | Where-Object { $_.Name -ieq $Source } | Select-Object -First 1).Value
+}
 function Find-Combo([string]$Name) {
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$Name
     $typeCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ComboBox)
@@ -92,7 +96,7 @@ try {
     Wait-Core { Core-Process } '前端启动隐藏 Go 核心'
     Wait-Core { (Find-Id 'MonitorStatus').Current.Name -eq '自动监控：监控中 · 1 个文件夹' } '前端按核心就绪状态显示监控'
     Assert-Preview (!(Find-Name '本次任务') -and !(Find-Name '分析服务已就绪')) '主窗口移除常驻底栏提示'
-    Assert-Preview ((Task-Count) -eq 0) '启动不展示处理记录且已有日志包未自动分析'
+    Assert-Preview ((Task-Count) -eq 0) '没有历史结果时列表为空，已有日志包未自动分析'
     Save-Preview '01-empty'
     $settingsHandle = Open-Settings
     Select-Section '自动监控'
@@ -219,7 +223,7 @@ try {
     Toggle-Element (Find-Name '启用快捷键')
     Close-Settings
 
-    # 核心中断和恢复；任务保留，但监控新核心不恢复往次记录。
+    # 核心中断和恢复；已有任务与处理记录合并展示，不重复恢复或自动入队。
     $core = Core-Process
     Stop-Process -Id $core.ProcessId
     Wait-Core { Find-Id 'RecoverService' } '核心中断显示原窗口内恢复入口'
@@ -265,7 +269,7 @@ try {
     Wait-Core { [CoreTestNative]::IsWindowVisible($script:MainHandle) } '静默启动可被第二次启动显示'
     Switch-Root $script:MainHandle
     Start-Sleep -Seconds 9
-    Assert-Preview ((Task-Count) -eq 0) '完全退出后重启任务列表为空，停机新增包不补扫'
+    Assert-Preview ((Task-Count) -eq 1) '完全退出后恢复仍存在的解压目录，停机新增包不补扫'
     [void](Open-Settings)
     $pattern = (Find-Combo '关闭窗口时').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $pattern.Expand(); Select-Section '退出软件'; $pattern.Collapse()
@@ -278,24 +282,26 @@ try {
     for ($i=0; $i -lt 4; $i++) {
         [IO.File]::WriteAllBytes($writing,(New-Object byte[] (32 + $i)))
         Start-Sleep -Seconds 2
-        Assert-Preview ((Task-Count) -eq 0) ('连续写入不提前分析：第 ' + ($i+1) + ' 次')
+        Assert-Preview ((Task-Count) -eq 1) ('连续写入不提前分析：第 ' + ($i+1) + ' 次')
     }
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $writing -Force
     Start-Sleep -Seconds 3
-    Assert-Preview ((Task-Count) -eq 0) '最后写入后不足六秒不入队'
+    Assert-Preview ((Task-Count) -eq 1) '最后写入后不足六秒不入队'
     Wait-Core { try { (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '稳定后自动处理 TAR.GZ 日志包'
     $sessionReport = Join-Path $watch 'diag_session/report/report.html'
     Assert-Preview (Test-Path $sessionReport) 'TAR.GZ 保留旁边同名解压和报告路径'
-    Assert-Preview ((Task-Count) -eq 1) '同一签名只自动入队一次'
+    Assert-Preview ((Task-Count) -eq 2) '同一签名只自动入队一次，历史结果继续保留'
+    $previousProcessedTime = (Read-Processed $writing).time
     [IO.File]::SetLastWriteTimeUtc($writing,[IO.File]::GetLastWriteTimeUtc($writing).AddSeconds(10))
     Start-Sleep -Seconds 3
-    Assert-Preview ((Task-Count) -eq 1) '同大小修改时间变化也重新稳定等待'
-    Wait-Core { (Task-Count) -eq 2 -and (Find-Name '报告已更新') } '变化包创建新任务，旧报告标记已更新'
+    Assert-Preview ((Task-Count) -eq 2) '同大小修改时间变化也重新稳定等待'
+    Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 2 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '变化包成功后同目录仅保留最新结果'
     Save-Preview '10-session-report-updated'
     $latest = Find-Task 'diag_session.tar.gz'
+    $previousProcessedTime = (Read-Processed $writing).time
     Show-TaskMenu $latest
     Invoke-Element (Find-Name '重新分析')
-    Wait-Core { (Task-Count) -eq 3 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '同签名允许手动重新分析'
+    Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 2 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '同签名允许手动重新分析，最新结果替换旧记录'
 
     $retainedBroken = Join-Path $watch 'diag_retained-broken.tgz'
     [IO.File]::WriteAllBytes($retainedBroken,(New-Object byte[] 32))
@@ -312,18 +318,19 @@ try {
         $core = Core-Process
         Stop-Process -Id $core.ProcessId
         Wait-Core { (Find-Id 'RecoverService') -and (Find-Name '已中断') } '核心中断将等待任务标记已中断'
-        Assert-Preview ((Task-Count) -eq 5) '核心中断保留所有本次任务'
+        Assert-Preview ((Task-Count) -eq 4) '核心中断保留结果、失败和中断任务'
         Assert-Preview ([bool](Find-Name '未命中规则')) 'Go 与 .NET 报告文件信息一致，中断核对后成功报告仍可用'
         Save-Preview '12-session-interrupted'
     } finally { $locked.Dispose() }
     Invoke-Element (Find-Id 'RecoverService')
     Wait-Core { !(Find-Id 'RecoverService') } '恢复核心重新初始化监控'
     Start-Sleep -Seconds 9
-    Assert-Preview ((Task-Count) -eq 5 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
+    Assert-Preview ((Task-Count) -eq 4 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
+    $previousProcessedTime = (Read-Processed $writing).time
     Invoke-Element (Find-Name '重试')
-    Wait-Core { (Task-Count) -eq 6 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功'
+    Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 4 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功，替换同目录旧结果'
 
-    Assert-Preview ([bool](Find-Name '报告已更新')) '新核心成功覆盖报告后，同步前端保留旧任务的报告归属'
+    Assert-Preview ((Task-Count) -eq 4) '新核心成功覆盖报告后，旧成功结果不再重复展示'
 
     # 原子替换即使保持时间及大小，前端在核心中断核对时仍需阻止旧任务打开。
     $replacement = $sessionReport + '.replacement'
@@ -345,7 +352,7 @@ try {
     $retainedFailed.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
     Invoke-Element (Find-Name '删除 diag_retained-broken.tgz')
     Invoke-Element (Find-Name '删除')
-    Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 5 } '恢复后失败任务仍可按原任务编号受保护删除'
+    Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 3 } '恢复后失败任务仍可按原任务编号受保护删除'
     Assert-Preview ((Test-Path $writing) -and (Test-Path $sessionReport)) '恢复任务的删除不影响其它任务源文件和报告'
     Toggle-Monitor
     Wait-Core { !(Read-Config).monitor_enabled } '手动目录管理前暂停监控'
@@ -364,7 +371,7 @@ try {
     Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
     Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动清理保留从未分析过的日志包'
     Close-Settings
-    Wait-Core { Find-Name '报告已清理' } '目录清理后同步保留任务的报告状态'
+    Wait-Core { (Task-Count) -eq 1 -and (Find-Name '已中断') } '目录清理后移除缺失结果，保留本次中断任务'
     [void](Open-Settings)
     Select-Section '自动监控'
     Invoke-Element (Find-Id 'RemoveWatchFolder')

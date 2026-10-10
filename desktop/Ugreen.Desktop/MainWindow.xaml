@@ -26,7 +26,7 @@
         </Grid.RowDefinitions>
         <Border x:Name="MainWallpaper" Grid.RowSpan="4" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
         <Border x:Name="MainWallpaperTint" Grid.RowSpan="4" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
-        <TitleBar x:Name="MainTitleBar" Title="NAS诊断助手">
+        <TitleBar x:Name="MainTitleBar" Title="NAS诊断助手" AutomationProperties.AutomationId="MainTitleBar">
             <TitleBar.Resources>
                 <!-- 图标与短软件名使用 8 像素间距，保持系统标题栏模板及拖动行为。 -->
                 <Thickness x:Key="TitleBarIconMargin">0,0,8,0</Thickness>
@@ -100,6 +100,7 @@
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <InfoBar x:Name="MonitorError" Margin="0,0,0,8" IsOpen="False" IsClosable="False" Visibility="Collapsed" Severity="Error" Title="分析服务已停止" Message="恢复服务后可继续监控，中断任务可手动重试。" AutomationProperties.AutomationId="MonitorError">
                 <InfoBar.ActionButton>
@@ -108,7 +109,7 @@
             </InfoBar>
             <!-- 沿用原生列表的选择、悬停和焦点样式；时间放在名称下方，不绘制表头或外层卡片。 -->
             <Grid Grid.Row="1">
-                <ListView x:Name="TaskList" Margin="-12,0,-12,0" Background="Transparent" SelectionMode="Single" IsMultiSelectCheckBoxEnabled="False" ItemsSource="{x:Bind Tasks}" SelectionChanged="TaskList_SelectionChanged" GotFocus="TaskList_FocusChanged" LostFocus="TaskList_FocusChanged" DoubleTapped="TaskList_DoubleTapped" KeyDown="TaskList_KeyDown" ContextRequested="TaskList_ContextRequested" AutomationProperties.Name="本次任务" AutomationProperties.AutomationId="TaskList">
+                <ListView x:Name="TaskList" Margin="-12,0,-12,0" Background="Transparent" SelectionMode="Single" IsMultiSelectCheckBoxEnabled="False" ItemsSource="{x:Bind VisibleTasks}" SelectionChanged="TaskList_SelectionChanged" GotFocus="TaskList_FocusChanged" LostFocus="TaskList_FocusChanged" DoubleTapped="TaskList_DoubleTapped" KeyDown="TaskList_KeyDown" ContextRequested="TaskList_ContextRequested" AutomationProperties.Name="任务记录" AutomationProperties.AutomationId="TaskList">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -130,7 +131,7 @@
                                     <ColumnDefinition Width="88"/>
                                 </Grid.ColumnDefinitions>
                                 <!-- 文件图标完整保留，状态图形放在第二行状态文字前，避免遮挡或增加图标列宽。 -->
-                                <Grid Width="24" Height="24" VerticalAlignment="Center" Background="Transparent" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.AutomationId="TaskInputIcon">
+                                <Grid Width="24" Height="24" VerticalAlignment="Center" Background="Transparent" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Description, Mode=OneWay}" AutomationProperties.AutomationId="TaskInputIcon">
                                     <Image Source="{x:Bind InputIcon}" Width="24" Height="24" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
@@ -152,7 +153,7 @@
                                             <TextBlock x:Name="TaskStageText" Text="{x:Bind StatusText, Mode=OneWay}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind StatusText, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskStatus"/>
                                             <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="TaskTimeLabel" Grid.Column="1" Text="{x:Bind TimeText}" FontSize="12" ToolTipService.ToolTip="{x:Bind TimeDetail}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskTime"/>
+                                        <TextBlock x:Name="TaskTimeLabel" Grid.Column="1" Text="{x:Bind TimeText, Mode=OneWay}" FontSize="12" ToolTipService.ToolTip="{x:Bind TimeDetail, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind TimeDetail, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskTime"/>
                                         <StackPanel x:Name="TaskDuration" Grid.Column="2" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0" Visibility="{x:Bind DurationVisibility, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DurationHint, Mode=OneWay}">
                                             <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock Text="{x:Bind DurationText, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="{x:Bind DurationHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskDuration"/>
@@ -194,11 +195,12 @@
                 </Border>
             </Grid>
             <!-- 整条批量栏及其间距只在选择模式出现，普通浏览不预留空行。 -->
-            <Grid x:Name="TaskToolbar" Grid.Row="2" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="TaskToolbar">
+            <HyperlinkButton x:Name="HistoryToggle" Grid.Row="2" Content="查看全部记录" Click="HistoryToggle_Click" Visibility="Collapsed" HorizontalAlignment="Left" Padding="0" MinHeight="24" Margin="0,4,0,0" FontSize="12" AutomationProperties.AutomationId="HistoryToggle"/>
+            <Grid x:Name="TaskToolbar" Grid.Row="3" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="TaskToolbar">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <CheckBox x:Name="SelectAll" Content="全选" MinWidth="0" IsThreeState="True" Click="SelectAll_Click" AutomationProperties.Name="全选任务" AutomationProperties.AutomationId="SelectAllTasks"/>
                     <TextBlock x:Name="SelectionText" Style="{StaticResource Description}" VerticalAlignment="Center" Margin="4,0"/>
-                    <Button x:Name="RemoveSelection" Content="移除任务" Click="RemoveSelection_Click" IsEnabled="False" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="仅移除已结束且未失败的任务记录，保留文件" AutomationProperties.AutomationId="RemoveSelection"/>
+                    <Button x:Name="RemoveSelection" Content="移除任务" Click="RemoveSelection_Click" IsEnabled="False" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="隐藏历史或已结束的成功、中断任务，保留文件" AutomationProperties.AutomationId="RemoveSelection"/>
                     <SplitButton x:Name="CleanupSelection" Content="删除文件…" Click="CleanupSelection_Click" IsEnabled="False" ToolTipService.ToolTip="删除源日志包和解压文件夹" AutomationProperties.AutomationId="CleanupSelection">
                         <SplitButton.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedLeft" ShouldConstrainToRootBounds="True">
@@ -211,7 +213,7 @@
                 </StackPanel>
             </Grid>
             <!-- 收起时只保留轻量文字入口；展开内容仍使用原生面板与文本选择，高对比度保留系统边界。 -->
-            <Expander x:Name="RunLogPanel" Grid.Row="3" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
+            <Expander x:Name="RunLogPanel" Grid.Row="4" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
                 <Expander.Header>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>

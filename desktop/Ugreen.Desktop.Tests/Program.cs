@@ -42,6 +42,8 @@ Check(TaskTiming.Format(26730, false) == "耗时 26.7 秒" && TaskTiming.Format(
 Check(new TaskTiming(clock).ElapsedMilliseconds == 0, "手动重新分析的计时与旧任务隔离");
 try
 {
+    DiagnosticLogExportTests.Run(directory, Check);
+    DesktopDiagnosticsTests.Run(directory, Check);
     await ReportOpenerTests.RunAsync(directory, Check);
     await ShellAnalysisTests.RunAsync(directory, registryPath, Check);
     ShellMenuTests.Run(directory, executable, Check);

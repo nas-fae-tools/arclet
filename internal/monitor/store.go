@@ -60,6 +60,11 @@ type Record struct {
 	Modified int64 `json:"mtime_ns,omitempty"`
 	// 旧记录可从压缩包路径推导；新版目录分析需要保存实际结果位置。
 	OutputDir string `json:"output_dir,omitempty"`
+	// 解压完成时间独立于处理时间；目录分析沿用已有值，旧记录的零值表示未知。
+	ExtractedAt float64 `json:"extracted_at,omitempty"`
+	Hidden      bool    `json:"hidden,omitempty"`
+	// 保存原有文件身份信息，使重启后的报告仍经过归属核对，不增加内容 hash。
+	ReportInfo *ReportInfo `json:"report_info,omitempty"`
 }
 
 // Store 对配置和处理记录加锁；写入临时文件后替换，避免中断时丢失整个 JSON。
@@ -99,6 +104,9 @@ func NewStore(dir string) (*Store, error) {
 	}
 	if s.records == nil {
 		s.records = map[string]Record{}
+	}
+	if s.cfg.RecentCount < 1 || s.cfg.RecentCount > 20 {
+		s.cfg.RecentCount = 5
 	}
 	return s, nil
 }
@@ -140,10 +148,24 @@ func (s *Store) Records() map[string]Record {
 	return m
 }
 func (s *Store) Record(key string, rec Record) error {
+	return s.UpdateRecords(func(records map[string]Record) { records[key] = rec })
+}
+
+// UpdateRecords 在同一把锁内合并并保存修改，避免分析与隐藏操作互相覆盖。
+// 只有磁盘保存成功才发布新记录；写入失败时列表与去重信息继续使用原值。
+func (s *Store) UpdateRecords(update func(map[string]Record)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.records[key] = rec
-	return saveJSON(filepath.Join(s.Dir, "processed.json"), s.records)
+	next := make(map[string]Record, len(s.records))
+	for key, rec := range s.records {
+		next[key] = rec
+	}
+	update(next)
+	if err := saveJSON(filepath.Join(s.Dir, "processed.json"), next); err != nil {
+		return err
+	}
+	s.records = next
+	return nil
 }
 func saveJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")

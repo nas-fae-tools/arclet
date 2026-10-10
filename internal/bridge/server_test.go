@@ -239,9 +239,9 @@ func TestProtocolRealAnalysisAndSession(t *testing.T) {
 	if m := c.request(t, "shutdown", nil); m.Error != "" {
 		t.Fatal(m)
 	}
-	// processed.json 保留，下一进程仍为空列表。
+	// 下一进程恢复仍存在的目录结果；手动隐藏和已经删除的结果不再出现。
 	next := startClient(t, dir)
-	if m := next.request(t, "initialize", nil); m.Error != "" || !strings.Contains(string(m.Data), `"tasks":[]`) || !strings.Contains(string(m.Data), `"open_mode":"none"`) {
+	if m := next.request(t, "initialize", nil); m.Error != "" || !strings.Contains(string(m.Data), `"historical":true`) || !strings.Contains(string(m.Data), `"open_mode":"none"`) {
 		t.Fatal(m)
 	}
 	if m := next.request(t, "restore", map[string]any{"task": terminal[bad]}); m.Error != "" {

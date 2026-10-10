@@ -16,7 +16,7 @@ WinUI 已完成[界面预览](docs/WINUI_PREVIEW.md)、[核心接入](docs/WINUI
 - 拖入日志包或日志文件夹可手动重复分析，不受启动时间和已处理记录限制。改名后不含 `diag_` 的日志包可直接选文件或拖入文件分析；命令行分析也支持任意文件名。
 - 在“设置 → 自动监控”中添加或移除监控文件夹。启动及新增监控文件夹先建立监听并登记已有日志包，随后递归处理新增或变化、文件名包含 `diag_`（不区分大小写）的 `.tgz`、`.tgz*.temp`、`.tar.gz`，排除根目录下的 `Temp` 和链接。Windows 原生事件发现文件，每 2 秒仅检查候选包，连续至少 6 秒大小和修改时间不变且可读取后入队。正常监听每 60 秒核对；监听不可用时每 10 秒兼容轮询，并定期恢复。停机新增包不补扫，移除不删除文件，已有文件可手动分析。
 - 分析任务串行执行；普通失败间隔 60 秒重试，最多重试 3 次。损坏、不完整包告警后跳过，不重试。
-- 主窗口显示实际监控状态和本次任务，完全退出后清空列表；隐藏到托盘保留任务。成功任务点击“打开报告”、双击或按 Enter 打开，行菜单可打开文件夹或重新分析。运行日志位于底部，默认收起，只显示开始、完成摘要、失败、重试及重要状态变化。“自动滚动”放在展开后的日志标题右侧，每次启动默认开启。日志支持上下跨屏拖选及 Ctrl+A / Ctrl+C；选中文字时暂缓跟随，关闭开关后保留阅读位置，详细信息仍写入 `monitor.log`。
+- 主窗口标题显示当前程序版本，列表合并本次任务与仍存在的解压结果；重启只恢复展示，不自动分析、打开报告或重放告警。结果按解压时间排序，旧记录使用处理时间并在悬停信息中标明；默认显示最近 5 条，可在“常规”设置为 1–20 条，并展开全部记录。行菜单提供“打开解压目录”和重新分析，源包已删除仍可打开目录；“移除任务”持久隐藏，重新分析后恢复。运行日志位于底部，默认收起，只显示开始、完成摘要、失败、重试及重要状态变化。“自动滚动”放在展开后的日志标题右侧，每次启动默认开启。日志支持上下跨屏拖选及 Ctrl+A / Ctrl+C；选中文字时暂缓跟随，关闭开关后保留阅读位置，详细信息仍写入 `monitor.log`。
 - “选择”开启多选，提供全选、移除任务和删除文件。移除任务保留文件；日志包任务删除默认源日志包和解压文件夹，下拉可选择范围，源包不存在时仍可删除解压结果。名称包含 `diag_`（不区分大小写）的目录任务仅可删除解压文件夹，混选“仅源包”时跳过目录任务。确认时直接列出路径并标明已不存在的目标；无源包目录可能是唯一日志副本。失败项仅提供“删除”；活动任务、其它目录输入及包含它们的父目录继续受保护。
 - 设置使用“常规 / 外观 / 自动监控 / 快捷键 / 关于与更新”导航，普通有效设置自动保存；快捷键组合编辑后点击“应用”，冲突时保留原组合。
 - 隐藏到托盘时默认显示正面 3D 悬浮球：就绪机器人、工作能量球、监控暂停休眠舱、异常警戒盾和拖入接收舱共五种机械形态。就绪时随机眨眼、漂浮和歪头，悬停有姿态反馈，并通过简短气泡实时汇报任务、阶段、耗时与排队数量；拖动冻结变形，关闭系统动画后直接显示静态形态。单击打开主窗口，拖动记住位置；Explorer 拖入日志包或已解压目录后加入分析队列，暂停自动监控后仍可手动分析。右键可关闭，在“设置 → 常规”重新开启。设计及实机验收详见[悬浮球设计与交互](docs/WINUI_FLOATING_BALL.md)。
@@ -67,7 +67,7 @@ $diagProgram = "$env:LOCALAPPDATA\Programs\NasDiag\UGREEN-NasDiag.exe"
 
 继续使用 `%APPDATA%\ugreen-tgz-monitor\` 的 `config.json`、`processed.json` 和 UTF-8 轮转日志 `monitor.log`（2 MB、3 份备份）。
 保留旧配置字段及成功/失败处理记录；`extractor` 可读取、保存，但不执行其指定程序。
-目录分析记录增加 `output_dir`，以便最近结果打开实际目录；源日志包记录增加可选 `mtime_ns`，配合大小去重。旧记录仍可读取，原 `time` 继续表示处理时间。本次任务与报告归属信息不写入处理记录。
+处理记录保存实际 `output_dir`，优先按它恢复历史，旧包记录仍可推导同名目录。可选 `extracted_at` 记录真实解压完成时间，`hidden` 按解压路径隐藏展示，`report_info` 保存原有报告文件身份；源日志包的 `mtime_ns` 配合大小去重。旧记录仍可读取，原 `time` 继续表示处理时间；缺少报告身份的旧结果提示需确认。目录缺失或变为文件时移出列表，记录继续用于去重；断盘、网络或权限错误保留并提示“暂不可访问”。仅删除源包保留解压结果，删除目录后移除结果。
 
 外部 `rules.json` 优先级：**EXE 同目录 → `%APPDATA%\ugreen-Log-Analyzer\` → 内置规则**。规则库、蓝色/橙色图标和 DPI manifest 编译进 EXE。
 
@@ -78,22 +78,24 @@ $diagProgram = "$env:LOCALAPPDATA\Programs\NasDiag\UGREEN-NasDiag.exe"
 
 ## 开发与构建
 
-需要 Go **1.27.1+**、Windows x64、`goversioninfo` 和 Python 3（只用标准库编排构建；EXE 运行不依赖 Python）。
+AI 开发从根目录 [AGENTS.md](AGENTS.md) 开始，按任务读取对应源码和文档；架构、接口、开发命令或行为改动必须同步更新仓库知识。完整安装、启动、验证和故障处理步骤集中在 [开发指南](docs/DEVELOPMENT.md)，新环境无需个人记忆或本机虚拟环境。
+
+完整桌面开发支持 Windows 10/11 x64，工具链和全部项目依赖使用最新稳定版。本次基于 Go **1.27.2+**、Python **3.15.0+**、.NET SDK **10.0.401**；Windows SDK 构建工具由 NuGet 恢复，`goversioninfo` 由 setup 安装，Inno Setup **7.1.0+** 仅用于安装器。Linux/macOS 支持 Go 分析器开发与测试，范围使用 `analyzer`，无需安装桌面工具。版本来源与后续升级规则见开发指南。
 项目工具链版本以根目录 `go.mod` 为准；开启默认 `GOTOOLCHAIN=auto` 的 Go 启动器会按需获取对应工具链。
+.NET SDK 由 `global.json` 选择稳定 10.0 系列，允许功能带升级。Python 只使用标准库编排构建与环境准备，产品运行不依赖 Python。
 
 ```powershell
-go mod download
-New-Item -ItemType Directory -Force envs\tools
-$env:GOBIN = "$PWD\envs\tools"
-go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
-python build_release.py --no-deploy
+# 新检出缺少 goversioninfo 时，setup 会安装到项目 envs/tools。
+python scripts/dev.py setup --profile desktop
+python scripts/dev.py doctor --profile desktop
+python build_release.py --winui --no-deploy
 ```
 
-构建脚本按 `GO` / `GOVERSIONINFO` 环境变量、PATH、项目 `envs\tools` 查找工具；仅当前构建进程设置 Windows x64 和 `CGO_ENABLED=0`。
+环境与构建共用工具查找逻辑：显式参数（支持的验收入口）、`GO` / `DOTNET` / `GOVERSIONINFO` / `ISCC` 环境变量、PATH、项目工具目录、Windows 标准安装目录。显式错误路径直接报错；仅当前构建进程设置 Windows x64 和 `CGO_ENABLED=0`。
 构建会执行 `go test ./...`、`go vet ./...`，生成并校验 Windows 版本资源和命令行版本后替换 `release\UGREEN-NasDiag.exe`。
 按数字版本归档到 `release\backup`，保留最近 8 个版本。默认只在项目内构建，不部署、推送或发布。
 
-WinUI 构建还需要 .NET 10 SDK 和 Windows SDK；安装包还需要 Inno Setup 6.5+。使用同一入口：
+WinUI 和安装包继续使用同一入口；构建安装包前按开发指南准备 `installer` 范围：
 
 ```powershell
 python build_release.py --winui --no-deploy
@@ -104,17 +106,15 @@ python build_release.py --installer --no-deploy
 
 `--installer` 会先清空并重建专用产物目录 `dev-data\winui\app`，避免旧依赖残留进安装包；构建前退出从该目录运行的程序，配置、规则及诊断文件应放在独立数据目录。WinUI 按需引用组件，安装包采用 LZMA2 最大压缩，仍包含完整所需运行时，可离线运行。体积对比与后续方案见[安装包体积优化](docs/WINUI_PACKAGE_SIZE.md)。
 
-统一版本在 [internal/buildinfo/version.go](internal/buildinfo/version.go) 维护。源码启动与检查：
+统一版本在 [internal/buildinfo/version.go](internal/buildinfo/version.go) 维护，发布时同步 WinUI 项目版本。隔离开发启动与检查：
 
 ```powershell
-go run ./cmd/diag-tools
-go run ./cmd/diag-tools -d "D:\测试 日志"
+& .\dev-data\winui\app\UGREEN-NasDiag.exe --data-dir "$PWD\dev-data\monitor-dev"
 go test ./...
 go vet ./...
 ```
 
-`go run` 使用 Windows 默认界面资源；交付 EXE 必须使用统一构建入口以包含版本、图标和 PerMonitorV2 manifest。
-验证时为测试进程单独设置 `APPDATA`，监控、清理和自启测试使用独立目录/测试注册表键，避免影响实际用户数据。
+旧版源码启动、CLI 测试和外部规则隔离按开发指南为测试进程单独设置 `APPDATA`；监控、清理和自启测试使用独立目录/测试注册表键。交付 EXE 必须使用统一构建入口以包含版本、图标和 PerMonitorV2 manifest。
 
 ## 代码结构
 
@@ -134,4 +134,4 @@ build_release.py     唯一维护的构建入口
 统一使用根目录的 Go 模块和构建入口。原 Python 监控器及两个工具的独立构建入口已退出维护，旧源码由 Git 历史保留。
 旧版 tag 及 Release 不变；后续正式发布统一使用 `vX.Y.Z`，正式发布需另行授权。
 开发与验收说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。实际鼠标拖入及真实诊断包分析已由使用者实机确认通过；实际跨显示器 DPI 切换仍待验证。
-共同维护流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。针对 `main` 的 PR 和 `main` 推送会运行 Windows 自动测试、静态检查、构建及版本校验。
+共同维护流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。针对 `main` 的 PR 和 `main` 推送会运行环境脚本回归、Windows 旧版兼容/WinUI 构建及 CLI 烟测，以及 Linux/macOS 分析器原生测试与静态检查。真实桌面交互按需单独验收。

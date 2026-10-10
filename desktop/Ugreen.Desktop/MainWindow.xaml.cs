@@ -21,6 +21,7 @@ namespace Ugreen.Desktop;
 public sealed partial class MainWindow : Window
 {
     public ObservableCollection<TaskItem> Tasks { get; } = [];
+    public ObservableCollection<TaskItem> VisibleTasks { get; } = [];
     public ObservableCollection<string> WatchFolders { get; } = [];
     public PreviewSettings Settings { get; } = new();
     private SettingsWindow? _settingsWindow;
@@ -35,6 +36,7 @@ public sealed partial class MainWindow : Window
     private const string NameWidthExample = "diag_EC661JJ36230BF38_2609141322.tgz";
     private const int MinimumWindowHeight = 360;
     private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private bool _showAllRecords;
 
     public MainWindow()
     {
@@ -51,7 +53,9 @@ public sealed partial class MainWindow : Window
             _selectingLog = e.GetCurrentPoint(RunLog).Properties.IsLeftButtonPressed), true);
         RunLog.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(LogPointerReleased), true);
         RunLog.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(LogPointerReleased), true);
-        Title = IsPreview ? "NAS诊断助手 · 界面预览" : "NAS诊断助手";
+        var programTitle = $"NAS诊断助手 v{UpdateClient.CurrentVersion}";
+        Title = IsPreview ? programTitle + " · 界面预览" : programTitle;
+        MainTitleBar.Title = programTitle;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(MainTitleBar);
         // RightHeader 使原生 TitleBar 使用 48 像素展开高度，系统窗口按钮必须同步。
@@ -68,6 +72,11 @@ public sealed partial class MainWindow : Window
             if (_ready) UpdateFloatingBall();
         };
         Settings.PropertyChanged += Settings_Changed;
+        Tasks.CollectionChanged += (_, _) => SortTasks();
+        Activated += (_, args) =>
+        {
+            if (!IsPreview && args.WindowActivationState != WindowActivationState.Deactivated) _ = RefreshRuntimeHistoryAsync();
+        };
         AppWindow.Changed += (_, args) => { if (args.DidVisibilityChange) UpdateFloatingBall(); };
         _durationTimer.Tick += (_, _) =>
         {
@@ -87,7 +96,7 @@ public sealed partial class MainWindow : Window
     };
     private static int Dimension(string name, int fallback, int minimum) =>
         int.TryParse(Argument(name), out var value) ? Math.Max(minimum, value) : fallback;
-    private static string? Argument(string name)
+    internal static string? Argument(string name)
     {
         var args = Environment.GetCommandLineArgs();
         for (var i = 1; i < args.Length; i++)
@@ -112,7 +121,7 @@ public sealed partial class MainWindow : Window
         if (!_ready) return;
         if (e.PropertyName == nameof(PreviewSettings.MonitorEnabled)) UpdateMonitorStatus();
         if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();
-        if (e.PropertyName == nameof(PreviewSettings.SortOrder)) SortTasks();
+        if (e.PropertyName is nameof(PreviewSettings.SortOrder) or nameof(PreviewSettings.RecentCount)) SortTasks();
         if (e.PropertyName is nameof(PreviewSettings.FloatingBallEnabled) or nameof(PreviewSettings.FloatingBallPosition)) UpdateFloatingBall();
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
     }
@@ -294,22 +303,37 @@ public sealed partial class MainWindow : Window
     {
         if (!_ready) return;
         var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
-        var ordered = Tasks.OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
-            .ThenBy(t => Settings.SortOrder == 1 ? t.Time.Ticks : -t.Time.Ticks).ToArray();
+        // 数量只约束最新结果；先选最近 N 个，再应用显示顺序，活动和本次失败项始终可见。
+        var results = Tasks.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
+        var recent = results.Take(Settings.RecentCount).ToHashSet();
+        var ordered = Tasks.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
+            .OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
+            .ThenBy(t => Settings.SortOrder == 1 ? t.SortTime.Ticks : -t.SortTime.Ticks)
+            .ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
         _updatingSelection = true;
+        foreach (var removed in VisibleTasks.Where(t => !ordered.Contains(t)).ToArray()) VisibleTasks.Remove(removed);
         for (var i = 0; i < ordered.Length; i++)
         {
-            var current = Tasks.IndexOf(ordered[i]);
-            if (current != i) Tasks.Move(current, i);
+            var current = VisibleTasks.IndexOf(ordered[i]);
+            if (current < 0) VisibleTasks.Insert(i, ordered[i]);
+            else if (current != i) VisibleTasks.Move(current, i);
         }
         if (_selectionMode)
         {
             foreach (var task in selected)
-                if (Tasks.Contains(task) && !TaskList.SelectedItems.Contains(task)) TaskList.SelectedItems.Add(task);
+                if (VisibleTasks.Contains(task) && !TaskList.SelectedItems.Contains(task)) TaskList.SelectedItems.Add(task);
         }
-        else TaskList.SelectedItem = selected.FirstOrDefault(Tasks.Contains);
+        else TaskList.SelectedItem = selected.FirstOrDefault(VisibleTasks.Contains);
         _updatingSelection = false;
-        UpdateSelection();
+        HistoryToggle.Visibility = !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
+        HistoryToggle.Content = _showAllRecords ? $"只显示最近 {Settings.RecentCount} 条" : $"查看全部记录（共 {results.Length} 条）";
+        RefreshEmptyState();
+    }
+    private void HistoryToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _showAllRecords = !_showAllRecords;
+        SortTasks();
+        if (!IsPreview) _ = RefreshRuntimeHistoryAsync();
     }
     private void RefreshEmptyState()
     {
@@ -409,9 +433,9 @@ public sealed partial class MainWindow : Window
     {
         if (!_ready) return;
         var count = TaskList.SelectedItems.Count;
-        SelectAll.IsChecked = count == 0 ? false : count == Tasks.Count ? true : null;
-        SelectAll.IsEnabled = Tasks.Count > 0;
-        SelectionText.Text = count == 0 ? $"{Tasks.Count} 项" : $"已选 {count} 项";
+        SelectAll.IsChecked = count == 0 ? false : count == VisibleTasks.Count ? true : null;
+        SelectAll.IsEnabled = VisibleTasks.Count > 0;
+        SelectionText.Text = count == 0 ? $"{VisibleTasks.Count} 项" : $"已选 {count} 项";
         RemoveSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanRemove);
         CleanupSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanDelete);
     }
@@ -461,7 +485,7 @@ public sealed partial class MainWindow : Window
     private void SelectAll_Click(object sender, RoutedEventArgs e)
     {
         if (!_selectionMode) return;
-        var clear = TaskList.SelectedItems.Count == Tasks.Count;
+        var clear = TaskList.SelectedItems.Count == VisibleTasks.Count;
         _updatingSelection = true;
         TaskList.SelectedItems.Clear();
         if (!clear) TaskList.SelectAll();
@@ -476,7 +500,7 @@ public sealed partial class MainWindow : Window
     }
     private void QueuePreview(TaskItem task)
     {
-        if (!IsPreview) { _ = EnqueueInputsAsync([task.Source]); return; }
+        if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source]); return; }
         task.State = TaskState.Waiting;
         task.Error = "";
         task.Summary = "已加入预览队列，未执行分析。";
@@ -505,10 +529,10 @@ public sealed partial class MainWindow : Window
         while (element != null && element is not ListViewItem) element = VisualTreeHelper.GetParent(element);
         if (element is not ListViewItem { Content: TaskItem task } container) return;
         e.Handled = true;
-        // 失败项严格只保留删除按钮；选择模式通过批量工具栏操作，不再弹出行菜单。
-        if (_selectionMode || task.State == TaskState.Failed) return;
+        // 本次失败项只提供删除；历史保留打开目录和隐藏入口，选择模式使用批量工具栏。
+        if (_selectionMode || task.State == TaskState.Failed && !task.Historical) return;
         var menu = new MenuFlyout();
-        var folder = new MenuFlyoutItem { Text = "打开文件夹", Icon = new SymbolIcon(Symbol.Folder) };
+        var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = new SymbolIcon(Symbol.Folder) };
         folder.Click += (_, _) => OpenTaskFolder(task);
         menu.Items.Add(folder);
         if (task.CanRemove)

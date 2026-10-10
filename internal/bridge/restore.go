@@ -10,7 +10,7 @@ import (
 )
 
 // 新核心只接收当前前端内存中的任务，重新登记受保护的输入和删除资格。
-// 输出必须由源路径推导；活动任务降为中断，不恢复队列，也不从磁盘恢复历史。
+// 输出继续核对来源；活动任务降为中断，不恢复队列，按目录合并初始化恢复的历史。
 func (s *Server) restoreTask(previous *Task) (*Task, error) {
 	if !s.initialized || previous == nil || previous.ID == "" || !filepath.IsAbs(previous.Source) ||
 		(!previous.Directory && !monitor.IsArchive(previous.Source)) {
@@ -18,9 +18,15 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 	}
 	task := *previous
 	task.started = time.Time{}
+	task.retained = true
 	expected := task.Source
 	if !task.Directory {
-		expected = analyzer.OutputDirectory(task.Source, "")
+		expected = analyzer.ArchiveOutputDirectory(task.Source)
+	}
+	if task.Historical {
+		if rec, exists := s.store.Records()[outputKey(task.Source)]; exists {
+			expected = monitor.RecordOutput(task.Source, rec)
+		}
 	}
 	if !contains([]string{expected}, task.Output) {
 		return nil, fmt.Errorf("恢复任务的输出路径不匹配，已保留文件")
@@ -38,7 +44,17 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 		return nil, fmt.Errorf("恢复任务编号重复")
 	}
 	s.tasks[task.ID] = &task
+	var replaced []string
+	for id, existing := range s.tasks {
+		if existing != &task && existing.Historical && !existing.retained && contains([]string{task.Output}, existing.Output) {
+			delete(s.tasks, id)
+			replaced = append(replaced, id)
+		}
+	}
 	s.mu.Unlock()
+	for _, id := range replaced {
+		s.send(message{Event: "removed", Data: id})
+	}
 	if task.Directory {
 		s.engine.ProtectSourceDirectory(task.Source)
 	}

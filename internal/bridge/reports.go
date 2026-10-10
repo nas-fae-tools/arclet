@@ -8,12 +8,12 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
 )
 
-// 报告信息只在本次任务成功时记录。清理/外部替换不会让旧任务重新取得归属。
+// 报告信息只在分析成功时捕获，并随历史保存。清理/外部替换不会让旧任务重新取得归属。
 func (s *Server) refreshReports(cleaned []string) {
 	var changed []Task
 	s.mu.Lock()
 	for _, task := range s.tasks {
-		if task.State != "succeeded" {
+		if task.State != "succeeded" || task.OutputState == "unavailable" {
 			continue
 		}
 		previous := task.ReportState

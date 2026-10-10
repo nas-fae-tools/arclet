@@ -29,15 +29,18 @@ type Options struct {
 	Logger     *log.Logger
 	OnProgress func(string)
 	OnWarning  func(string) // 可恢复的问题单独通知界面；详细日志仍完整写入 Logger。
+	// 只在外层日志包完整解压后调用；保存失败立即返回，避免重启后误认旧结果。
+	OnExtracted func(string, time.Time) error
 }
 
 // Result 使用实际路径通知调用方，避免打开前一次任务留下的报告。
 type Result struct {
-	OutputDir  string
-	ReportPath string
-	Files      int
-	Issues     int
-	Elapsed    time.Duration
+	OutputDir   string
+	ReportPath  string
+	Files       int
+	Issues      int
+	Elapsed     time.Duration
+	ExtractedAt time.Time
 }
 
 // session 的所有可变数据属于一次分析。内部并行扫描、解压共享此状态，
@@ -72,6 +75,11 @@ func OutputDirectory(target, output string) string {
 	if fi, err := os.Stat(target); err == nil && fi.IsDir() {
 		return target
 	}
+	return ArchiveOutputDirectory(target)
+}
+
+// ArchiveOutputDirectory 只按日志包名称推导输出位置，源包缺失或被替换时也不会改变历史路径。
+func ArchiveOutputDirectory(target string) string {
 	base := filepath.Base(target)
 	for _, suffix := range []string{".temp", ".tgz", ".tar.gz"} {
 		if strings.HasSuffix(strings.ToLower(base), suffix) {
@@ -160,6 +168,12 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		}
 		if incomplete {
 			return result, ErrIncompleteArchive
+		}
+		result.ExtractedAt = time.Now()
+		if opts.OnExtracted != nil {
+			if err = opts.OnExtracted(root, result.ExtractedAt); err != nil {
+				return result, fmt.Errorf("保存解压记录失败：%w", err)
+			}
 		}
 	}
 	decompressGzInDir(root, task)

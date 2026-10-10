@@ -184,6 +184,14 @@
                                 <ComboBoxItem Content="最新在后"/>
                             </ComboBox>
                         </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="最近记录数量" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="1–20 条，可在主窗口查看全部记录" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <NumberBox x:Name="RecentCount" Grid.Column="1" Width="100" Value="{x:Bind Settings.RecentCount, Mode=OneWay}" ValueChanged="RecentCount_Changed" SmallChange="1" SpinButtonPlacementMode="Compact" AutomationProperties.Name="最近记录数量" AutomationProperties.AutomationId="RecentCount"/>
+                        </Grid>
                     </StackPanel>
                     </ContentControl>
                     <ContentControl x:Name="MonitorPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
@@ -324,6 +332,17 @@
                             <Button x:Name="InstallUpdate" Content="更新并重启" Click="InstallUpdate_Click" Visibility="Collapsed" AutomationProperties.AutomationId="InstallUpdate"/>
                             <Button x:Name="CancelUpdate" Content="取消更新" Click="CancelUpdate_Click" Visibility="Collapsed" AutomationProperties.AutomationId="CancelUpdate"/>
                         </StackPanel>
+                        <Grid Style="{StaticResource CompactSettingRow}" Margin="0,12,0,0" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Spacing="4">
+                                <TextBlock Text="诊断日志" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="包含日志、配置和错误记录，含本机路径。" TextWrapping="Wrap" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <Button x:Name="ExportDiagnostics" Grid.Column="1" Content="导出日志…" Click="ExportDiagnostics_Click" VerticalAlignment="Center" AutomationProperties.AutomationId="ExportDiagnostics"/>
+                        </Grid>
                     </StackPanel>
                 </Grid>
             </ScrollViewer>

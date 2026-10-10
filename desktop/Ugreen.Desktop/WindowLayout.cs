@@ -32,11 +32,16 @@ internal static class WindowLayout
         // 保留原生按钮、交互区域和拖动；缩放变化后重新换算，避免布局更新循环。
         void UpdateTitleBarInsets()
         {
-            if (titleBar.XamlRoot == null || VisualTreeHelper.GetChildrenCount(titleBar) == 0 ||
+            // 最小化时 WinUI 的 RightInset 可暂时为 -8，不能作为 GridLength 写入。
+            // 保留上次有效边距，恢复窗口后由现有尺寸/位置事件重新校正。
+            if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } ||
+                titleBar.XamlRoot == null || VisualTreeHelper.GetChildrenCount(titleBar) == 0 ||
                 VisualTreeHelper.GetChild(titleBar, 0) is not FrameworkElement template) return;
             var captionScale = titleBar.XamlRoot.RasterizationScale;
+            if (!double.IsFinite(captionScale) || captionScale <= 0) return;
             var rightInset = window.AppWindow.TitleBar.RightInset / captionScale;
             var leftInset = window.AppWindow.TitleBar.LeftInset / captionScale;
+            if (!double.IsFinite(rightInset) || !double.IsFinite(leftInset) || rightInset < 0 || leftInset < 0) return;
             if (template.FindName("RightPaddingColumn") is ColumnDefinition right && right.Width.Value != rightInset)
                 right.Width = new GridLength(rightInset);
             if (template.FindName("LeftPaddingColumn") is ColumnDefinition left && left.Width.Value != leftInset)

@@ -11,13 +11,16 @@ import tempfile
 import uuid
 import winreg
 
+from dev import resolve_tool
+
 sys.stdout.reconfigure(encoding='utf-8')
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--iscc', default=str(root / 'envs/inno/ISCC.exe'))
+parser.add_argument('--iscc', help='Inno 编译器路径；默认按 ISCC、PATH、仓库和标准安装目录查找')
 parser.add_argument('--payload', default=str(root / 'dev-data/winui/app'))
 parser.add_argument('--output', default=str(root / 'dev-data/winui/installation'))
 options = parser.parse_args()
+options.iscc = resolve_tool('ISCC', options.iscc)
 payload, output = Path(options.payload).resolve(), Path(options.output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 identity = uuid.uuid4().hex
