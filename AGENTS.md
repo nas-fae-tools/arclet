@@ -16,7 +16,7 @@
 
 | 修改范围 | 源码与必读文档 | 验证 |
 | --- | --- | --- |
-| 分析器、规则、HTML 报告 | `internal/analyzer/`；README 的诊断行为与外部规则优先级 | 分析器测试和 `go vet`；Windows 完整构建验证接入 |
+| 分析器、规则、HTML 报告 | `internal/analyzer/`；[使用指南中的报告、诊断与外部规则](docs/USAGE.md#报告与诊断) | 分析器测试和 `go vet`；Windows 完整构建验证接入 |
 | 监控、队列、历史、清理及管道 | `internal/monitor/`、`internal/bridge/`；`docs/WINUI_CORE.md`、`docs/WINUI_MONITORING.md`、`docs/WINUI_SESSION.md` | Windows 全部 Go 测试、静态检查及相关隔离验收 |
 | 桌面交互与系统集成 | `desktop/`；`docs/WINUI_CORE.md` 及对应外观、悬浮球、右键菜单文档 | WinUI 构建、.NET 检查；按影响执行真实桌面验收 |
 | 安装、更新及发布 | `installer/`、`internal/updater/`；`docs/WINUI_INSTALLER.md`、`docs/WINUI_UPDATES.md` | 安装器范围环境检查、隔离安装/更新验证及发布流程 |
