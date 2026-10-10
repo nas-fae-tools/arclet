@@ -26,6 +26,7 @@ type Event struct {
 	Started             time.Time
 	ExtractedAt         time.Time
 	Monitor             *MonitorStatus
+	SuppressAutoOpen    bool
 }
 type job struct {
 	path, key, output string
@@ -38,12 +39,13 @@ type job struct {
 	elapsed           time.Duration
 	runs              int
 	extractedAt       time.Time
+	suppressAutoOpen  bool // 仅多包扫描批次使用；不改变用户配置，随稳定等待和重试传递。
 }
 
 // taskEvent 一并携带本次任务的累计处理时间和实际处理次数，避免失败/写入等待漏计。
 // 重试预算 attempt 与处理次数 runs 分开：文件变化可重置预算，已经花费的时间仍保留。
 func (j job) taskEvent(kind, message string) Event {
-	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt}
+	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt, SuppressAutoOpen: j.suppressAutoOpen}
 }
 
 type retry struct {

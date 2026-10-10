@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     private const int MinimumWindowHeight = 360;
     private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool _showAllRecords;
+    private bool _taskRefreshPending;
 
     public MainWindow()
     {
@@ -72,7 +73,7 @@ public sealed partial class MainWindow : Window
             if (_ready) UpdateFloatingBall();
         };
         Settings.PropertyChanged += Settings_Changed;
-        Tasks.CollectionChanged += (_, _) => SortTasks();
+        Tasks.CollectionChanged += (_, _) => RequestTaskRefresh();
         Activated += (_, args) =>
         {
             if (!IsPreview && args.WindowActivationState != WindowActivationState.Deactivated) _ = RefreshRuntimeHistoryAsync();
@@ -311,23 +312,40 @@ public sealed partial class MainWindow : Window
             .ThenBy(t => Settings.SortOrder == 1 ? t.SortTime.Ticks : -t.SortTime.Ticks)
             .ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
         _updatingSelection = true;
-        foreach (var removed in VisibleTasks.Where(t => !ordered.Contains(t)).ToArray()) VisibleTasks.Remove(removed);
+        var desired = ordered.ToHashSet();
+        foreach (var removed in VisibleTasks.Where(t => !desired.Contains(t)).ToArray()) VisibleTasks.Remove(removed);
+        var visible = VisibleTasks.ToHashSet();
         for (var i = 0; i < ordered.Length; i++)
         {
-            var current = VisibleTasks.IndexOf(ordered[i]);
-            if (current < 0) VisibleTasks.Insert(i, ordered[i]);
-            else if (current != i) VisibleTasks.Move(current, i);
+            if (visible.Add(ordered[i])) VisibleTasks.Insert(i, ordered[i]);
+            else if (VisibleTasks[i] != ordered[i]) VisibleTasks.Move(VisibleTasks.IndexOf(ordered[i]), i);
         }
         if (_selectionMode)
         {
+            var existingSelection = TaskList.SelectedItems.Cast<TaskItem>().ToHashSet();
             foreach (var task in selected)
-                if (VisibleTasks.Contains(task) && !TaskList.SelectedItems.Contains(task)) TaskList.SelectedItems.Add(task);
+                if (visible.Contains(task) && existingSelection.Add(task)) TaskList.SelectedItems.Add(task);
         }
-        else TaskList.SelectedItem = selected.FirstOrDefault(VisibleTasks.Contains);
+        else TaskList.SelectedItem = selected.FirstOrDefault(visible.Contains);
         _updatingSelection = false;
         HistoryToggle.Visibility = !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
         HistoryToggle.Content = _showAllRecords ? $"只显示最近 {Settings.RecentCount} 条" : $"查看全部记录（共 {results.Length} 条）";
         RefreshEmptyState();
+    }
+
+    /// <summary>
+    /// 核心事件仍按顺序更新行和执行完成动作，仅合并重复的全列表投影、统计、计时及悬浮球刷新。
+    /// 一个低优先级回调吸收同一波新增任务，避免 CollectionChanged 和每条 task 事件重复排序。
+    /// </summary>
+    private void RequestTaskRefresh()
+    {
+        if (!_ready || _taskRefreshPending || _exiting) return;
+        _taskRefreshPending = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _taskRefreshPending = false;
+            if (_exiting) return;
+            SortTasks(); UpdateDurationTimer(); UpdateFloatingBall();
+        });
     }
     private void HistoryToggle_Click(object sender, RoutedEventArgs e)
     {

@@ -183,6 +183,11 @@ try {
     [void](Open-Settings)
     foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-high-contrast'
+    Invoke-Element (Find-Id 'OpenHelp')
+    Assert-Preview ([bool](Find-Id 'CloseUsageHelp') -and !(Find-Id 'CloseUsageHelp').Current.IsOffscreen) '高对比度使用说明及关闭按钮可访问'
+    Save-Preview 'usage-help-high-contrast'
+    Invoke-Element (Find-Id 'CloseUsageHelp')
+    Assert-Preview ((Find-Id 'OpenHelp').Current.HasKeyboardFocus) '高对比度关闭说明后焦点返回入口'
     Close-Settings
     $completed = $true
 } catch {

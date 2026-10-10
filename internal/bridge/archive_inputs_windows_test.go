@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,20 @@ func TestArchiveInputsSkipJunctions(t *testing.T) {
 	}
 	if _, err := os.Stat(outsideArchive); err != nil {
 		t.Fatal("扫描不应改变联接目标：", err)
+	}
+	// selected 直接接收文件路径，必须重新检查祖先联接，不能依赖先前的只读目录遍历。
+	dir := t.TempDir()
+	config, _ := json.Marshal(map[string]any{"watch_dirs": []string{root}, "monitor_enabled": false})
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := startClient(t, dir)
+	c.request(t, "initialize", nil)
+	if m := c.request(t, "scan_folder", map[string]any{"root": root, "mode": "selected", "paths": []string{archive, filepath.Join(link, filepath.Base(outsideArchive))}}); m.Error == "" {
+		t.Fatal("所选日志包通过祖先联接绕过范围限制", m)
+	}
+	if m := c.request(t, "snapshot", nil); !strings.Contains(string(m.Data), `"tasks":[]`) {
+		t.Fatal("联接批次失败却留下部分任务", m)
 	}
 }
 

@@ -37,7 +37,9 @@ python build_release.py --winui --no-deploy
 
 重定向 stdin/stdout 使用 UTF-8 JSON，每行一条；stderr 只用于核心错误日志。请求 `id` 对应回复 `id`；异步 `task`、`alert`、`log`、`removed`、`clean_done` 事件与回复可交错，由写锁确保完整 JSON。`alert` 仅在坏包失败任务更新之后发送一次，复用该任务快照的 `source`、`error`，普通失败、快照及恢复不发送提醒。任务 ID 独立于请求 ID，并在核心重启后避免冲突。
 
-请求包括 `initialize`、`snapshot`、`restore`（第三阶段新增，仅登记当前窗口任务，不恢复队列）、`config`、`monitor`、`scan`、`enqueue`、`archive_inputs`、`existing`、`cleanup_list`、`cleanup`、`delete`、`remove`、`shutdown`。`archive_inputs` 只读展开本次所选路径，不修改监控清单；扫描失败不返回部分批次，成功后由前端复用 `enqueue`。`existing` 保留监控目录限制。配置请求是已有配置的字段补丁；删除请求传任务 ID 和范围 `0=源包/1=解压文件夹/2=两者`，不接受任意文件路径。
+请求包括 `initialize`、`snapshot`、`restore`（第三阶段新增，仅登记当前窗口任务，不恢复队列）、`config`、`monitor`、`scan`、`enqueue`、`archive_inputs`、`existing`、`scan_candidates`、`scan_folder`、`cleanup_list`、`cleanup`、`delete`、`remove`、`shutdown`。`archive_inputs` 只读展开本次所选路径，不修改监控清单；扫描失败不返回部分批次，成功后由前端复用 `enqueue`。`existing` 保留监控目录限制。配置请求是已有配置的字段补丁；删除请求传任务 ID 和范围 `0=源包/1=解压文件夹/2=两者`，不接受任意文件路径。
+
+`scan_candidates(root)` 只读返回 `found/skipped/candidates`，每项包含 `path/size/mtime_ns`，按修改时间从新到旧排列。`scan_folder(root, mode="selected", paths=[...])` 只提交明确选择的包；空选择、无效模式、越界、链接、Temp 或文件信息无法读取时拒绝整批，提交时重新核对监控清单及成功/活动记录。两者在后台执行，25 秒扫描超时不提交任务。原 `scan_folder(root)` 保留更新后补扫调用。选择或补扫多个不同包时任务增加可选 `suppress_auto_open=true`，稳定等待、重试、事件和快照保留此标记，WinUI 只更新列表；单包及缺少字段的旧快照继续沿用完成后设置。该标记不写入用户配置或处理记录，也不影响手动打开结果及坏包提醒。本次实测见[按需扫描与轻量说明](WINUI_MONITORING.md#按需扫描与轻量说明2026-10-11)。
 
 `initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。`recent_count` 控制 WinUI 最近结果展示（默认 5，1–20），核心仍返回全部有效历史；`remove` 保存按输出路径生效的隐藏标记。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
 
@@ -45,6 +47,7 @@ python build_release.py --winui --no-deploy
 
 ```powershell
 python scripts/verify_winui_cli.py
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_scan_selection.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_core.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 `
   -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe `
