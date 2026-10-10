@@ -162,14 +162,19 @@ var (
 	reChipPCI   = regexp.MustCompile(`\bPCI ([0-9a-fA-F:.]+)`)
 	reChipBlock = regexp.MustCompile(`(?:块设备 |设备 |外接 USB 存储（|盘位 (?:ata|nvme)\d+（)(sd[a-z]+|nvme\d+n?\d*|mmcblk\d+)`)
 	reChipNvme  = regexp.MustCompile(`\bnvme\d+`)
+	// v2.3.85：外接 USB 存储不属于任何内部盘位，详细标签给出「外接 USB 存储（sdX）」。
+	// 主标签必须保留这段原文，否则精简后只剩裸设备名，丢掉「外接」这个关键结论
+	// （用户提报 DXP6800 Ultra 六盘位机型，sd 6:0:0:0 的 sdg 只显示成 "sdg"）。
+	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（[^）]*）)?`)
 )
 
 // chipIdentity 主标签需要的物理身份字段。
 type chipIdentity struct {
-	block string // 块设备名（sda/nvme0n1）；映射不足时为空
-	sn    string // 序列号；首次与末次换盘时并列给出
-	pci   string // NVMe 控制器 PCI（短格式，如 05:00.0）
-	nvme  bool   // 命中是否涉及 NVMe——控制器编号每次开机重排，必须附 PCI
+	block    string // 块设备名（sda/nvme0n1）；映射不足时为空
+	sn       string // 序列号；首次与末次换盘时并列给出
+	pci      string // NVMe 控制器 PCI（短格式，如 05:00.0）
+	nvme     bool   // 命中是否涉及 NVMe——控制器编号每次开机重排，必须附 PCI
+	external string // 「外接 USB 存储（sdX）」原文；非外接为空
 }
 
 func chipIdentityOf(label string) chipIdentity {
@@ -181,6 +186,7 @@ func chipIdentityOf(label string) chipIdentity {
 	id.pci = joinChipValues(reChipPCI.FindAllStringSubmatch(label, -1))
 	// PCI 只出现在 NVMe 标注里（SATA 盘经 UGOS 槽位已稳定映射），命中任一即视为 NVMe。
 	id.nvme = id.pci != "" || reChipNvme.MatchString(label)
+	id.external = reChipExternal.FindString(label)
 	return id
 }
 
@@ -208,10 +214,15 @@ func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, d
 	identity := chipIdentityOf(detail)
 
 	var parts []string
-	if style == labelStyleSATA {
+	switch {
+	case identity.external != "":
+		// 外接 USB 存储不属于任何内部盘位：详细标签已判定「外接 USB 存储（sdX）」，
+		// 精简后若只剩裸设备名就把这个结论丢了，直接沿用原文。
+		parts = append(parts, identity.external)
+	case style == labelStyleSATA:
 		// SATA 链路/连接类：掉盘时卷组归属不可靠，只给盘位与块设备。
 		parts = appendChipFields(parts, location[2], identity.block)
-	} else {
+	default:
 		// 默认与 pool 样式都以卷组、挂载点、盘位、文件系统为底，差别只在 SN（见下）。
 		parts = appendChipFields(parts, location[0], location[1], location[2], location[3])
 	}

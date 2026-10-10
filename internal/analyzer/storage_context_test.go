@@ -307,6 +307,30 @@ func TestCompactStorageLabelNvmePCIAndSN(t *testing.T) {
 	}
 }
 
+// v2.3.85（用户提报 DXP6800 Ultra 六盘位机型）：行内带 host 直证的外接盘，
+// 详细标签已判为「外接 USB 存储（sdg）」，主标签必须保留这个结论，
+// 不能精简成裸设备名 "sdg"。
+func TestCompactStorageLabelExternalUSBWithHost(t *testing.T) {
+	line := "2026-09-30T23:16:16.749915+08:00 Chengxiao-Nas kernel: [15100.662471] sd 6:0:0:0: [sdg] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s"
+	// 六盘位：host 6 起为外接；dm 里没有 sdg 的槽位记录。
+	dm := &devMap{arch: "x86", bayCount: 6}
+	if got := devGroupLabel("sdg", line, "", "x86", 6, dm); got != "外接 USB 存储（sdg）" {
+		t.Fatalf("详细标签 = %q，测试前提不成立", got)
+	}
+	for _, style := range []string{labelStyleDefault, labelStyleSATA, labelStylePool} {
+		if got := compactDevGroupLabel("sdg", line, "", "x86", 6, dm, style); got != "外接 USB 存储（sdg）" {
+			t.Errorf("样式 %q 的外接标签 = %q，期望 外接 USB 存储（sdg）", style, got)
+		}
+	}
+	// 合成 host token（sdh6）取不到设备名，仍要保留「外接 USB 存储」而不是退化成空标签。
+	if got := devGroupLabel("sdh6", line, "", "x86", 6, dm); got != "外接 USB 存储" {
+		t.Fatalf("无设备名的详细标签 = %q，测试前提不成立", got)
+	}
+	if got := compactDevGroupLabel("sdh6", line, "", "x86", 6, dm, labelStyleSATA); got != "外接 USB 存储" {
+		t.Errorf("无设备名的外接标签 = %q，期望 外接 USB 存储", got)
+	}
+}
+
 // 换过盘时首次/末次 SN 都要保留，不能只显示一个。
 func TestCompactStorageLabelKeepsBothSerials(t *testing.T) {
 	ts := func(s string) int64 { return lineTsNano(s) }
