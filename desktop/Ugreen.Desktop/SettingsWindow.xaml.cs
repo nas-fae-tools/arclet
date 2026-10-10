@@ -157,6 +157,18 @@ public sealed partial class SettingsWindow : Window
     private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) { UpdateFields(); if (_owner.IsPreview) Feedback("预览设置已更新"); } }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void CleanupEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
+    private void RecentCount_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (!_ready) return;
+        if (!double.IsFinite(sender.Value) || sender.Value < 1 || sender.Value > 20 || sender.Value != Math.Truncate(sender.Value))
+        {
+            sender.Value = Settings.RecentCount;
+            Feedback("最近记录数量需为 1–20 的整数");
+            return;
+        }
+        Settings.RecentCount = (int)sender.Value;
+        if (_owner.IsPreview) Feedback("预览设置已更新");
+    }
     private void RetentionDays_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (!_ready) return;
@@ -293,7 +305,7 @@ public sealed partial class SettingsWindow : Window
         Content = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = "点击“分析…”可在系统窗口多选日志包和存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹用于浏览。目录扫描和自动监控仅发现文件名包含 diag_（不区分大小写）的 TGZ、TGZ.TEMP、TAR.GZ 日志包，每包分别入队；排除链接和所选根目录下的 Temp。改名后的日志包可直接选文件或拖入文件分析，也可直接拖入已解压的日志文件夹。任务仅保留本次运行。\n\n" +
+            Text = "点击“分析…”可在系统窗口多选日志包和存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹用于浏览。目录扫描和自动监控仅发现文件名包含 diag_（不区分大小写）的 TGZ、TGZ.TEMP、TAR.GZ 日志包，每包分别入队；排除链接和所选根目录下的 Temp。改名后的日志包可直接选文件或拖入文件分析，也可直接拖入已解压的日志文件夹。重启恢复仍存在的解压结果，默认显示最近 5 条，可在常规设置中调整为 1–20 条或在主窗口查看全部。行菜单可打开解压目录；移除任务后持续隐藏，再次分析后恢复。\n\n" +
                 "监控菜单提供暂停、扫描和文件夹管理。运行日志显示在主窗口底部，展开后的标题右侧可切换自动滚动。上下拖选可跨屏复制，也可按 Ctrl+A / Ctrl+C；选中文字时暂停自动跟随。\n\n" +
                 "长文件名优先保留完整序列号，悬停可查看完整文件名。\n\n" +
                 "点击“选择”进行批量操作，按 Esc 退出。“移除任务”保留文件；“删除”确认后删除文件，批量可选范围。目录任务仅支持解压文件夹，损坏包仅支持删除。\n\n" +

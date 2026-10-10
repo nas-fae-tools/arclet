@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 
+from scripts.dev import resolve_tool
+
 sys.stdout.reconfigure(encoding='utf-8')
 sys.stderr.reconfigure(encoding='utf-8')
 
@@ -23,12 +25,7 @@ MODULE = 'github.com/ugreen-nas-wqt/ugreen-nas-diag-tools'
 
 def generate_windows_resources(executable_name, env):
     """两种 Go 产物都重新生成版本资源，避免沿用上次构建的版本或 EXE 名称。"""
-    gvi = os.environ.get('GOVERSIONINFO') or shutil.which('goversioninfo')
-    if not gvi:
-        local = ROOT / 'envs/tools/goversioninfo.exe'
-        gvi = str(local) if local.is_file() else None
-    if not gvi:
-        raise RuntimeError('缺少 goversioninfo，请查看 README 的构建说明')
+    gvi = resolve_tool('goversioninfo')
     cmd = ROOT / 'cmd/diag-tools'
     numbers = [int(part) for part in VERSION.split('.')]
     info = {
@@ -74,19 +71,12 @@ def build():
     if options.installer:
         if options.ui_preview: raise RuntimeError('界面预览不能打包为正式安装包')
         options.winui = True
-        iscc = os.environ.get('ISCC') or shutil.which('ISCC')
-        if not iscc:
-            candidates = [ROOT/'envs/inno/ISCC.exe', Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)'))/'Inno Setup 6/ISCC.exe',
-                          Path(os.environ.get('ProgramFiles', 'C:/Program Files'))/'Inno Setup 6/ISCC.exe']
-            iscc = next((str(p) for p in candidates if p.is_file()), None)
-        if not iscc: raise RuntimeError('缺少 Inno Setup 6.5+，请安装编译器或设置 ISCC 路径')
+        iscc = resolve_tool('ISCC')
     if options.ui_preview or options.winui:
         if options.ui_preview and options.winui:
             raise RuntimeError('--ui-preview 与 --winui 不能同时使用')
         # 第一阶段和正式构建共用入口，但产物完全隔离，避免把示例界面当成可分析的正式版。
-        dotnet = shutil.which('dotnet')
-        if not dotnet:
-            raise RuntimeError('缺少 .NET 10 SDK，无法构建 WinUI 界面')
+        dotnet = resolve_tool('dotnet')
         output = ROOT / ('dev-data/winui-preview/app' if options.ui_preview else 'dev-data/winui/app')
         if options.installer and output.exists():
             # 正式安装包必须来自全新构建目录；部分 SDK 原生 DLL 不在 MSBuild 清理清单内。
@@ -97,8 +87,7 @@ def build():
                 raise RuntimeError('无法清理安装包构建目录，请先退出该目录中运行的程序后重试') from error
         output.mkdir(parents=True, exist_ok=True)
         if options.winui:
-            go = os.environ.get('GO') or shutil.which('go')
-            if not go: raise RuntimeError('缺少 Go，无法构建分析核心')
+            go = resolve_tool('go')
             env = dict(os.environ, CGO_ENABLED='0', GOOS='windows', GOARCH='amd64')
             for args in [(go, 'test', './...'), (go, 'vet', './...')]:
                 subprocess.run(args, cwd=ROOT, env=env, check=True)
@@ -140,9 +129,7 @@ def build():
             print(f'已生成安装包：{package}\n更新清单：{ROOT / "release/latest.json"}\n仅本地构建，未发布。')
         print(f'已构建：{output / (NAME + ".exe")}\n' + ('仅示例数据，未接入分析核心。' if options.ui_preview else 'WinUI 前端与 Go 核心已生成，请保留整个 app 目录。'))
         return
-    go = os.environ.get('GO') or shutil.which('go')
-    if not go:
-        raise RuntimeError('缺少 Go，请查看 README 的构建说明')
+    go = resolve_tool('go')
     env = dict(os.environ, CGO_ENABLED='0', GOOS='windows', GOARCH='amd64')
     def run(*args):
         proc = subprocess.run(args, cwd=ROOT, env=env, capture_output=True)

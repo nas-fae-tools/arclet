@@ -35,6 +35,8 @@ UninstallDisplayIcon={app}\UGREEN-NasDiag.exe
 VersionInfoDescription=NAS诊断助手安装包
 VersionInfoVersion={#AppVersion}
 PrivilegesRequired=lowest
+; Inno 7 原生 x64 安装器与应用架构一致，并启用高熵 ASLR；沿用原 AppId 和安装模式。
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045

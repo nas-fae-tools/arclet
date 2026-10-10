@@ -12,6 +12,7 @@ public partial class App : Application
     private Mutex? _installerMutex;
     private readonly Queue<string> _pendingShellInputs = new();
     internal static InstanceGate? Instance { get; private set; }
+    internal static DesktopDiagnostics? Diagnostics { get; private set; }
     public static bool IsPreview
     {
         get
@@ -34,10 +35,14 @@ public partial class App : Application
         { updating.Dispose(); WindowsError.Show("正在安装更新，请等待完成后再打开 NAS诊断助手。"); Environment.Exit(1); return; }
         // GUI、托盘驻留和 CLI 的整个前端生命周期都阻止覆盖安装，安装内部入口除外。
         _installerMutex = new Mutex(false, "UGREEN-NAS-Diag-Tools");
+        if (!IsPreview)
+            Diagnostics = new DesktopDiagnostics(MainWindow.Argument("data-dir") ??
+                Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ugreen-tgz-monitor"));
         InitializeComponent();
         UnhandledException += (_, e) =>
         {
             // 启动或绘制失败时保留中文上下文，不把异常吞掉后继续展示损坏的窗口。
+            if (Diagnostics != null) { Diagnostics.Write("WinUI 未处理异常", e.Exception); return; }
             try { File.AppendAllText(Path.Combine(AppContext.BaseDirectory, IsPreview ? "preview-error.log" : "app-error.log"),
                 $"{DateTime.Now:O} 界面异常，请重新启动程序：{e.Message}\n{e.Exception}\n"); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

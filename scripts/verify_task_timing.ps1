@@ -161,9 +161,10 @@ try {
     $record | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'timing-results.json') -Encoding UTF8
     Write-Output "计时验收通过：$($script:Checks.Count) 项；$($script:Screenshots.Count) 张真实截图。"
 } catch {
-    Save-Preview 'failed-check'
-    @{status='failed';error=$_.Exception.Message;checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray()} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'timing-results.json') -Encoding UTF8
-    throw
+    $failure = $_
+    try { Save-Preview 'failed-check' } catch { Write-Output '窗口尚未显示，无法截取失败画面' }
+    @{status='failed';error=$failure.Exception.Message;checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray()} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'timing-results.json') -Encoding UTF8
+    throw $failure
 } finally {
     if ($script:PreviewProcess -and !$script:PreviewProcess.HasExited) { $script:PreviewProcess.Kill(); [void]$script:PreviewProcess.WaitForExit(5000) }
     Write-Output "隔离验证数据：$testRoot"

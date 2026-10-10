@@ -52,7 +52,7 @@ public static class BallTestNative {
             uint id; GetWindowThreadProcessId(window,out id);
             if(id!=process)return true;
             var cls=new StringBuilder(256);GetClassNameW(window,cls,256);
-            if(ball ? cls.ToString().StartsWith("NasDiagFloatingBall_") : Title(window)=="NAS诊断助手") { result=window;return false; }
+            if(ball ? cls.ToString().StartsWith("NasDiagFloatingBall_") : Title(window).StartsWith("NAS诊断助手 v",StringComparison.Ordinal)) { result=window;return false; }
             return true;
         },IntPtr.Zero);
         return result;

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +24,7 @@ type Event struct {
 	Elapsed             time.Duration
 	Attempt             int
 	Started             time.Time
+	ExtractedAt         time.Time
 	Monitor             *MonitorStatus
 }
 type job struct {
@@ -37,12 +37,13 @@ type job struct {
 	attempt           int
 	elapsed           time.Duration
 	runs              int
+	extractedAt       time.Time
 }
 
 // taskEvent 一并携带本次任务的累计处理时间和实际处理次数，避免失败/写入等待漏计。
 // 重试预算 attempt 与处理次数 runs 分开：文件变化可重置预算，已经花费的时间仍保留。
 func (j job) taskEvent(kind, message string) Event {
-	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs}
+	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt}
 }
 
 type retry struct {
@@ -415,6 +416,30 @@ func (e *Engine) execute(j job) {
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, e.timeout)
 	defer cancel()
+	// 在改写输出之前持久化旧报告失效状态；崩溃或取消后不能把残留报告恢复为可用。
+	var knownExtraction float64
+	if err := e.store.UpdateRecords(func(records map[string]Record) {
+		for source, rec := range records {
+			if keyFor(RecordOutput(source, rec)) == keyFor(j.output) {
+				knownExtraction = max(knownExtraction, rec.ExtractedAt)
+				rec.Hidden, rec.ReportInfo = false, nil
+				records[source] = rec
+			}
+		}
+		rec := records[j.key]
+		rec.Time, rec.Status, rec.OutputDir = timestamp(), "running", j.output
+		rec.Size, rec.Modified = j.signature.Size, j.signature.Modified
+		if j.directory {
+			rec.ExtractedAt = knownExtraction
+		}
+		records[j.key] = rec
+	}); err != nil {
+		e.failTask(j, "无法保存任务记录，已停止分析，请检查用户数据文件夹权限："+err.Error())
+		return
+	}
+	if j.directory && knownExtraction > 0 {
+		j.extractedAt = time.Unix(0, int64(knownExtraction*1e9))
+	}
 	logger := newLogger(e.store.writer)
 	e.taskMessage(j, "开始分析："+filepath.Base(j.path))
 	// 只在真正开始处理后计时；e.now 默认 time.Now，保留 Go 单调时钟。
@@ -424,7 +449,18 @@ func (e *Engine) execute(j job) {
 	startedEvent := j.taskEvent("started", "")
 	startedEvent.Started = processingStarted
 	e.event(startedEvent)
-	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }})
+	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
+		j.extractedAt = at
+		err := e.store.UpdateRecords(func(records map[string]Record) {
+			rec := records[j.key]
+			rec.OutputDir, rec.ExtractedAt = output, float64(at.UnixNano())/1e9
+			records[j.key] = rec
+		})
+		if err == nil {
+			e.event(j.taskEvent("extracted", ""))
+		}
+		return err
+	}})
 	finishTiming()
 	if e.ctx.Err() != nil {
 		e.event(j.taskEvent("interrupted", "分析已停止，恢复服务后可重试"))
@@ -457,11 +493,12 @@ func (e *Engine) execute(j job) {
 			rec.OutputDir = j.path
 		}
 	}
+	var terminal Event
 	switch {
 	case errors.Is(err, analyzer.ErrIncompleteArchive):
 		rec.Status = "incomplete"
 		e.taskMessage(j, filepath.Base(j.path)+"：日志包不完整或已损坏，请重新下载。")
-		e.event(j.taskEvent("alert", "解压失败：日志包不完整或已损坏，请重新下载后再分析"))
+		terminal = j.taskEvent("alert", "解压失败：日志包不完整或已损坏，请重新下载后再分析")
 	case err != nil:
 		rec.Fails = j.attempt + 1
 		rec.Status = ""
@@ -471,19 +508,31 @@ func (e *Engine) execute(j job) {
 			e.retries[j.key] = retry{job: j, at: e.now().Add(time.Minute)}
 			e.mu.Unlock()
 			e.taskMessage(j, fmt.Sprintf("%s：分析失败，60 秒后重试（第 %d 次）；%v", filepath.Base(j.path), rec.Fails, err))
-			e.event(j.taskEvent("failed", "分析失败，60 秒后重试："+err.Error()))
+			terminal = j.taskEvent("failed", "分析失败，60 秒后重试："+err.Error())
 		} else {
 			rec.Status = "failed"
 			e.taskMessage(j, filepath.Base(j.path)+"：重试后仍无法分析；"+err.Error())
-			e.event(j.taskEvent("failed", "重试后仍无法分析，请查看运行日志："+err.Error()))
+			terminal = j.taskEvent("failed", "重试后仍无法分析，请查看运行日志："+err.Error())
 		}
 	default:
 		rec.Status = "ok"
 		rec.Fails = 0
-		rec.OutputDir = result.OutputDir
+		if result.OutputDir != "" {
+			rec.OutputDir = result.OutputDir
+		}
+		if !result.ExtractedAt.IsZero() {
+			rec.ExtractedAt = float64(result.ExtractedAt.UnixNano()) / 1e9
+			j.extractedAt = result.ExtractedAt
+		}
+		if info, infoErr := ReadReportInfo(filepath.Join(rec.OutputDir, "report", "report.html")); infoErr == nil {
+			rec.ReportInfo = &info
+		}
 	}
 	if err := e.store.Record(j.key, rec); err != nil {
 		e.message("保存处理记录失败：" + err.Error())
+	}
+	if terminal.Kind != "" {
+		e.event(terminal)
 	}
 	// 界面收到完成事件后会立即读取最近结果，因此必须先更新处理记录。
 	if err == nil {
@@ -510,26 +559,9 @@ type Recent struct {
 
 func (e *Engine) Recent() []Recent {
 	var items []Recent
-	for key, rec := range e.store.Records() {
-		if rec.Status != "ok" {
-			continue
-		}
-		out := rec.OutputDir
-		if out == "" {
-			out = analyzer.OutputDirectory(key, "")
-		}
-		if fi, err := os.Stat(out); err == nil && fi.IsDir() {
-			items = append(items, Recent{Time: rec.Time, Path: out, Archive: filepath.Base(key)})
-		}
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Time > items[j].Time })
-	seen := map[string]bool{}
-	var unique []Recent
-	for _, item := range items {
-		k := keyFor(item.Path)
-		if !seen[k] {
-			seen[k] = true
-			unique = append(unique, item)
+	for _, item := range e.History() {
+		if item.Record.Status == "ok" && !item.Record.Hidden && item.OutputState == "available" {
+			items = append(items, Recent{Time: item.SortTime(), Path: item.Output, Archive: filepath.Base(item.Source)})
 		}
 	}
 	n := e.store.Config().RecentCount
@@ -539,10 +571,10 @@ func (e *Engine) Recent() []Recent {
 	if n > 20 {
 		n = 20
 	}
-	if len(unique) > n {
-		unique = unique[:n]
+	if len(items) > n {
+		items = items[:n]
 	}
-	return unique
+	return items
 }
 
 func isWithin(parent, child string) bool {

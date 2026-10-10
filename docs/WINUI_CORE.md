@@ -4,13 +4,15 @@
 
 主窗口去除“本次任务”和“分析服务已就绪”的常驻底栏文字，无操作反馈时收起底栏。设置窗口默认缩为 580×440，使用紧凑卡片间距；四个分类的控件均按完整显示验证，更多监控文件夹仍可滚动查看。
 
+设置窗口依附主窗口，不单独占用任务栏。点击设置的最小化按钮会隐藏设置并将主窗口最小化到任务栏，恢复主窗口后重新显示设置；两者各自的最大化状态及编辑内容保留，桌面左下角不出现独立的最小化标题条。真实窗口回归使用 `scripts/verify_settings_minimize.ps1`。
+
 ## 构建与运行
 
-在 Windows x64、.NET 10 SDK、Go 1.27.1+、Python 3 环境中运行统一入口：
+按 [开发指南](DEVELOPMENT.md) 准备 Windows x64 的 `desktop` 范围后运行统一入口：
 
 ```powershell
 python build_release.py --winui --no-deploy
-& .\dev-data\winui\app\UGREEN-NasDiag.exe
+& .\dev-data\winui\app\UGREEN-NasDiag.exe --data-dir "$PWD\dev-data\monitor-dev"
 ```
 
 构建执行全部 Go 测试、`go vet`、.NET 分析器和隔离自启验证。产物为 `dev-data/winui/app` 整个目录，包含同名前端、`ugreen-diag-core.exe`、.NET 和 Windows App SDK 运行时及界面资源；不要只复制 EXE。默认构建仍交付旧版单 EXE，本阶段未生成安装包，也未发布。
@@ -20,7 +22,7 @@ python build_release.py --winui --no-deploy
 ## 接入行为
 
 - 主按钮统一混选多个日志包和存放日志包的目录，目录经后台递归扫描后按路径去重，每包独立入队；拖入日志包及已解压日志文件夹继续直接入队。真实阶段、错误和日志通过事件更新现有任务对象。当前改名、MCU 与运行日志的验收见 [NAS诊断助手优化记录](NASDIAG_OPTIMIZATION.md)。
-- 本次任务仅存内存，不把 `processed.json` 中的最近结果恢复到列表。完全退出后列表为空，隐藏到托盘和核心中断保留当前窗口任务。
+- 主列表合并本次任务与 `processed.json` 对应的历史目录，默认显示最近 5 条，可调整数量或展开全部。重启只恢复展示；隐藏到托盘和核心中断保留当前窗口任务。
 - 自动监控、立即扫描及“分析已有日志包…”使用核心串行队列；暂停只停止发现，已有队列继续。
 - 设置由核心统一写入。写入失败恢复原值；快捷键候选仅点击“应用”生效，冲突保留旧组合。
 - 完成后四个选项复用 `open_mode=none/report/folder/both`，两个窗口同步，新配置默认 `report`，已有有效设置保持原值。兼容新增可选 `monitor_enabled`，旧配置缺省启用；旧版桌面不使用此新开关。
@@ -36,6 +38,8 @@ python build_release.py --winui --no-deploy
 重定向 stdin/stdout 使用 UTF-8 JSON，每行一条；stderr 只用于核心错误日志。请求 `id` 对应回复 `id`；异步 `task`、`alert`、`log`、`removed`、`clean_done` 事件与回复可交错，由写锁确保完整 JSON。`alert` 仅在坏包失败任务更新之后发送一次，复用该任务快照的 `source`、`error`，普通失败、快照及恢复不发送提醒。任务 ID 独立于请求 ID，并在核心重启后避免冲突。
 
 请求包括 `initialize`、`snapshot`、`restore`（第三阶段新增，仅登记当前窗口任务，不恢复队列）、`config`、`monitor`、`scan`、`enqueue`、`archive_inputs`、`existing`、`cleanup_list`、`cleanup`、`delete`、`remove`、`shutdown`。`archive_inputs` 只读展开本次所选路径，不修改监控清单；扫描失败不返回部分批次，成功后由前端复用 `enqueue`。`existing` 保留监控目录限制。配置请求是已有配置的字段补丁；删除请求传任务 ID 和范围 `0=源包/1=解压文件夹/2=两者`，不接受任意文件路径。
+
+`initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。`recent_count` 控制 WinUI 最近结果展示（默认 5，1–20），核心仍返回全部有效历史；`remove` 保存按输出路径生效的隐藏标记。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
 
 ## 验证与阶段边界
 

@@ -1,0 +1,101 @@
+package bridge
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+)
+
+func outputKey(path string) string { return strings.ToLower(filepath.Clean(path)) }
+
+// refreshHistory 合并已登记结果与本次任务，只移除确认缺失或被隐藏的历史结果。
+// 失败、等待和处理中任务保持独立；新增历史事件带来源标记，不触发完成后的自动打开。
+func (s *Server) refreshHistory() {
+	if !s.initialized {
+		return
+	}
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	items := s.engine.History()
+	byOutput := make(map[string]monitor.HistoryItem, len(items))
+	states := map[string]string{}
+	for _, item := range items {
+		key := outputKey(item.Output)
+		byOutput[key], states[key] = item, item.OutputState
+	}
+	s.mu.Lock()
+	outputs := []string{}
+	for _, task := range s.tasks {
+		if _, known := states[outputKey(task.Output)]; !known && (task.Historical || task.State == "succeeded") {
+			outputs = append(outputs, task.Output)
+		}
+	}
+	s.mu.Unlock()
+	for _, output := range outputs {
+		states[outputKey(output)] = monitor.OutputState(output)
+	}
+	var removed []string
+	var changed []Task
+	s.mu.Lock()
+	latest := map[string]*Task{}
+	for _, task := range s.tasks {
+		if task.State != "succeeded" {
+			continue
+		}
+		key := outputKey(task.Output)
+		previous := latest[key]
+		if previous == nil || task.Time.After(previous.Time) || task.Time.Equal(previous.Time) && task.ID > previous.ID {
+			latest[key] = task
+		}
+	}
+	represented := map[string]bool{}
+	for id, task := range s.tasks {
+		key := outputKey(task.Output)
+		item := byOutput[key]
+		result := task.Historical || task.State == "succeeded"
+		if result && (states[key] == "missing" || item.Record.Hidden || task.State == "succeeded" && latest[key] != task) {
+			delete(s.tasks, id)
+			removed = append(removed, id)
+			continue
+		}
+		represented[key] = true
+		if state := states[key]; state != "" && state != task.OutputState {
+			task.OutputState = state
+			changed = append(changed, task.snapshot())
+		}
+	}
+	for _, item := range items {
+		if represented[outputKey(item.Output)] || item.Record.Hidden || item.OutputState == "missing" {
+			continue
+		}
+		s.historySeq++
+		task := &Task{ID: fmt.Sprintf("history-%d-%d", time.Now().UnixNano(), s.historySeq), Source: item.Source,
+			Output: item.Output, Directory: item.Directory, Historical: true, OutputState: item.OutputState,
+			Time: time.Unix(0, int64(item.Record.Time*1e9)), State: "succeeded", ReportState: "uncertain", ReportInfo: item.Record.ReportInfo}
+		if item.Record.ExtractedAt > 0 {
+			at := time.Unix(0, int64(item.Record.ExtractedAt*1e9))
+			task.ExtractedAt = &at
+		}
+		if item.Record.Status == "ok" {
+			if task.ReportInfo != nil {
+				task.ReportState = "available"
+			}
+		} else if item.Record.Status == "running" {
+			task.State, task.Error = "interrupted", "此前分析未完成，可重新分析。"
+		} else {
+			task.State, task.Error = "failed", "此前分析失败，详细原因请查看运行日志。"
+		}
+		s.tasks[task.ID] = task
+		changed = append(changed, task.snapshot())
+	}
+	s.mu.Unlock()
+	for _, id := range removed {
+		s.send(message{Event: "removed", Data: id})
+	}
+	for _, task := range changed {
+		s.send(message{Event: "task", Data: task})
+	}
+}

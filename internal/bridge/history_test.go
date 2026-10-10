@@ -1,0 +1,233 @@
+package bridge
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
+	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
+)
+
+func historyTasks(t *testing.T, m wireMessage) []Task {
+	t.Helper()
+	if m.Error != "" {
+		t.Fatal(m.Error)
+	}
+	var state struct {
+		Tasks []Task `json:"tasks"`
+	}
+	if err := json.Unmarshal(m.Data, &state); err != nil {
+		t.Fatal(err)
+	}
+	return state.Tasks
+}
+
+func seedHistory(t *testing.T) (string, string) {
+	t.Helper()
+	data, root := t.TempDir(), t.TempDir()
+	source := packageFile(t, root, "diag_previous.tgz")
+	output := analyzer.ArchiveOutputDirectory(source)
+	report := filepath.Join(output, "report", "report.html")
+	if err := os.MkdirAll(filepath.Dir(report), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(report, []byte("first report"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := monitor.ReadReportInfo(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Update(func(c *monitor.Config) { c.MonitorEnabled = false; c.OpenMode = "none" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record(outputKey(source), monitor.Record{Time: 1700000020, ExtractedAt: 1700000000, Status: "ok", OutputDir: output, ReportInfo: &info}); err != nil {
+		t.Fatal(err)
+	}
+	return data, source
+}
+
+func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
+	data, source := seedHistory(t)
+	c := startClient(t, data)
+	tasks := historyTasks(t, c.request(t, "initialize", nil))
+	if len(tasks) != 1 || !tasks[0].Historical || tasks[0].ExtractedAt == nil || tasks[0].ExtractedAt.Unix() != 1700000000 || tasks[0].ReportState != "available" {
+		t.Fatal(tasks)
+	}
+	id := tasks[0].ID
+	if m := c.request(t, "delete", map[string]any{"task_ids": []string{id}, "scope": 0}); m.Error != "" {
+		t.Fatal(m)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatal("仅源包没有删除", err)
+	}
+	tasks = historyTasks(t, c.request(t, "snapshot", nil))
+	if len(tasks) != 1 || tasks[0].ID != id || tasks[0].ReportState != "available" {
+		t.Fatal("源包缺失时目录结果消失", tasks)
+	}
+	if m := c.request(t, "delete", map[string]any{"task_ids": []string{id}, "scope": 1}); m.Error != "" {
+		t.Fatal(m)
+	}
+	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
+		t.Fatal(tasks)
+	}
+	var records map[string]monitor.Record
+	bytes, err := os.ReadFile(filepath.Join(data, "processed.json"))
+	if err != nil || json.Unmarshal(bytes, &records) != nil || records[outputKey(source)].Status != "ok" {
+		t.Fatal("目录删除丢失了去重记录", err)
+	}
+	for _, m := range c.seen {
+		if m.Event == "alert" {
+			t.Fatal("历史恢复重放了告警")
+		}
+	}
+}
+
+func TestManualHideSurvivesRestartAndNewAnalysisUnhides(t *testing.T) {
+	data, source := seedHistory(t)
+	c := startClient(t, data)
+	previous := historyTasks(t, c.request(t, "initialize", nil))[0]
+	if m := c.request(t, "remove", map[string]any{"task_ids": []string{previous.ID}}); m.Error != "" {
+		t.Fatal(m)
+	}
+	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
+		t.Fatal(tasks)
+	}
+	c.request(t, "shutdown", nil)
+	next := startClient(t, data)
+	if tasks := historyTasks(t, next.request(t, "initialize", nil)); len(tasks) != 0 {
+		t.Fatal("重启恢复了隐藏结果", tasks)
+	}
+	next.request(t, "enqueue", map[string]any{"paths": []string{source}})
+	next.wait(t, func(m wireMessage) bool {
+		var task Task
+		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.State == "succeeded" && !task.Historical
+	})
+	tasks := historyTasks(t, next.request(t, "snapshot", nil))
+	if len(tasks) != 1 || tasks[0].Historical || tasks[0].ReportInfo == nil || tasks[0].ExtractedAt == nil || tasks[0].ExtractedAt.Unix() <= 1700000000 {
+		t.Fatal(tasks)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal("隐藏误删文件", err)
+	}
+}
+
+func TestFailedHistoryCanBeHiddenWithoutDeletingFiles(t *testing.T) {
+	data, source := seedHistory(t)
+	store, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := store.Records()[outputKey(source)]
+	rec.Status, rec.ReportInfo = "failed", nil
+	if err := store.Record(outputKey(source), rec); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	c := startClient(t, data)
+	tasks := historyTasks(t, c.request(t, "initialize", nil))
+	if len(tasks) != 1 || tasks[0].State != "failed" || !tasks[0].Historical {
+		t.Fatal(tasks)
+	}
+	if m := c.request(t, "remove", map[string]any{"task_ids": []string{tasks[0].ID}}); m.Error != "" {
+		t.Fatal(m)
+	}
+	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
+		t.Fatal(tasks)
+	}
+	if _, err := os.Stat(analyzer.ArchiveOutputDirectory(source)); err != nil {
+		t.Fatal("隐藏历史删除了日志目录", err)
+	}
+	for _, m := range c.seen {
+		if m.Event == "alert" {
+			t.Fatal("恢复失败历史重放了告警")
+		}
+	}
+}
+
+func TestCoreRestoreMergesHistoryAndReportReplacementRemainsUncertain(t *testing.T) {
+	data, source := seedHistory(t)
+	c := startClient(t, data)
+	previous := historyTasks(t, c.request(t, "initialize", nil))[0]
+	previous.ID, previous.Historical = "retained-memory-task", false
+	if m := c.request(t, "restore", map[string]any{"task": previous}); m.Error != "" {
+		t.Fatal(m)
+	}
+	tasks := historyTasks(t, c.request(t, "snapshot", nil))
+	if len(tasks) != 1 || tasks[0].ID != previous.ID {
+		t.Fatal("恢复产生重复目录", tasks)
+	}
+	report := filepath.Join(analyzer.ArchiveOutputDirectory(source), "report", "report.html")
+	info, err := os.Stat(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := report + ".replacement"
+	if err := os.WriteFile(replacement, []byte("other report"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, time.Now(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, report); err != nil {
+		t.Fatal(err)
+	}
+	tasks = historyTasks(t, c.request(t, "snapshot", nil))
+	if len(tasks) != 1 || tasks[0].ReportState != "uncertain" {
+		t.Fatal("历史报告同时间同大小替换仍可打开", tasks)
+	}
+	for _, count := range []int{0, 21} {
+		if m := c.request(t, "config", map[string]any{"config": map[string]any{"recent_count": count}}); m.Error == "" {
+			t.Fatal("接受无效记录数量", count)
+		}
+	}
+	if m := c.request(t, "config", map[string]any{"config": map[string]any{"recent_count": 3}}); m.Error != "" {
+		t.Fatal(m)
+	}
+}
+
+func TestRestoreRetainsHistoricalResultAlongsideCurrentFailure(t *testing.T) {
+	data, source := seedHistory(t)
+	first := startClient(t, data)
+	historical := historyTasks(t, first.request(t, "initialize", nil))[0]
+	first.request(t, "shutdown", nil)
+	historical.ID = "retained-historical-result"
+	historical.ReportState = "uncertain"
+	store, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := store.Records()[outputKey(source)]
+	rec.Time, rec.Status, rec.ReportInfo = float64(time.Now().Unix()), "failed", nil
+	if err := store.Record(outputKey(source), rec); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	next := startClient(t, data)
+	next.request(t, "initialize", nil)
+	failed := Task{ID: "retained-current-failure", Source: source, Output: historical.Output, Time: time.Now(), State: "failed"}
+	for _, task := range []Task{historical, failed} {
+		if m := next.request(t, "restore", map[string]any{"task": task}); m.Error != "" {
+			t.Fatal(m)
+		}
+	}
+	tasks := historyTasks(t, next.request(t, "snapshot", nil))
+	if len(tasks) != 2 {
+		t.Fatal("核心恢复丢失了历史结果或重复加载处理记录", tasks)
+	}
+	seen := map[string]bool{}
+	for _, task := range tasks {
+		seen[task.ID] = true
+	}
+	if !seen[historical.ID] || !seen[failed.ID] {
+		t.Fatal(tasks)
+	}
+}

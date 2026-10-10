@@ -6,7 +6,7 @@
 
 ## 构建与安装
 
-在 Windows x64 上准备 Go 1.27.1+、.NET 10 SDK、Windows SDK、Python 3、goversioninfo 和 Inno Setup 6.5+，运行统一入口：
+按 [开发指南](DEVELOPMENT.md) 准备 Windows x64 的 `installer` 范围后运行统一入口；工具链与全部项目依赖采用已核对的最新稳定版：
 
 ```powershell
 python build_release.py --installer --no-deploy
@@ -18,7 +18,11 @@ python build_release.py --installer --no-deploy
 
 `--installer` 隐含 `--winui`；`--ui-preview` 不能与安装包构建组合。Go 核心每次构建都重新生成并核对 Windows 版本资源，避免沿用旧版本和原单 EXE 名称。默认不带参数的构建仍生成旧版单 EXE，不被 WinUI 产物覆盖。
 
-Inno 编译器按 `ISCC` 环境变量、PATH、`envs/inno/ISCC.exe` 及标准安装目录查找。开发机本次使用 Inno Setup 6.7.3。运行安装后的软件不依赖开发工具，也无需额外安装应用运行时。
+Inno 编译器按 `ISCC` 环境变量、PATH、`envs/inno/ISCC.exe` 及标准安装目录查找。历史安装验收使用 Inno Setup 6.7.3（2026-10-06）；当前环境版本以开发指南为准。运行安装后的软件不依赖开发工具，也无需额外安装应用运行时。
+
+2026-10-10 起使用 Inno Setup 7.1 稳定版和 `SetupArchitecture=x64`，生成原生 x64 安装器并启用高熵 ASLR；AppId、当前用户安装、64 位登记方式及升级/卸载数据保护沿用原实现。此架构调整需用隔离安装和升级验收确认，不改向导操作流程。
+
+2026-10-10 已通过新工具链构建、40 项隔离生命周期检查，以及从真实 Inno 6 x86 安装器向 x64 安装器覆盖升级和卸载的专项验证；用户配置与处理记录保持原字节。具体环境与未验证范围见 [本次迁移记录](DEVELOPMENT.md#本次环境迁移验证2026-10-10)。
 
 ## 升级、自启与卸载
 

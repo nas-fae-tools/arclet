@@ -36,7 +36,7 @@ public static class ShellTestNative {
         EnumWindows((window,data)=> {
             uint id;GetWindowThreadProcessId(window,out id);var text=new StringBuilder(256);GetWindowTextW(window,text,256);
             var name=new StringBuilder(256);GetClassNameW(window,name,256);
-            if(id==process && text.ToString()=="NAS诊断助手" && name.ToString()!="#32770") { found=window;return false; } return true;
+            if(id==process && text.ToString().StartsWith("NAS诊断助手 v",StringComparison.Ordinal) && name.ToString()!="#32770") { found=window;return false; } return true;
         },IntPtr.Zero);return found;
     }
     public static IntPtr[] MenuWindows(IntPtr explorer) {
@@ -87,7 +87,7 @@ os.makedirs(os.path.join(root,'另一个目录'))
 with tarfile.open(os.path.join(root,'子目录','diag_递归日志.tgz'),'w:gz') as archive:
     content=b'ordinary diagnostic log\n';info=tarfile.TarInfo('logs/messages');info.size=len(content);archive.addfile(info,io.BytesIO(content))
 '@
-& "$PSScriptRoot/../envs/tgz-build/Scripts/python.exe" -c $fixture $packages
+python -X utf8 -c $fixture $packages
 if ($LASTEXITCODE -ne 0) { throw '创建右键验收日志包失败。' }
 $shell = New-Object -ComObject Shell.Application
 $explorer = $null

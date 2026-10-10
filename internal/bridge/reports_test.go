@@ -150,17 +150,15 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 	if err := json.Unmarshal(m.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	for _, task := range snapshot.Tasks {
-		if task.ID == old.ID && task.ReportState != "updated" {
-			t.Fatal(task)
-		}
+	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != next.ID || snapshot.Tasks[0].ReportState != "available" {
+		t.Fatal("同目录没有保留最新成功结果", string(m.Data))
 	}
 	if m := c.request(t, "delete", map[string]any{"task_ids": []string{next.ID}, "scope": 1}); m.Error != "" {
 		t.Fatal(m)
 	}
 	m = c.request(t, "snapshot", nil)
 	json.Unmarshal(m.Data, &snapshot)
-	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ReportState != "cleaned" {
+	if len(snapshot.Tasks) != 0 {
 		t.Fatal(string(m.Data))
 	}
 	if _, err := os.Stat(p); err != nil {

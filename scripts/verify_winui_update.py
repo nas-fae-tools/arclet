@@ -17,12 +17,16 @@ import time
 import uuid
 import winreg
 
+from dev import resolve_tool
+
 sys.stdout.reconfigure(encoding='utf-8')
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
+parser.add_argument('--iscc', help='Inno 编译器路径；默认按 ISCC、PATH、仓库和标准安装目录查找')
 parser.add_argument('--payload', default=str(root / 'dev-data/winui/app'))
 parser.add_argument('--output', default=str(root / 'dev-data/monitor-update/installation-update'))
 options = parser.parse_args()
+iscc = resolve_tool('ISCC', options.iscc)
 payload, output = Path(options.payload).resolve(), Path(options.output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 identity = uuid.uuid4().hex
@@ -70,7 +74,7 @@ def installed_window():
                 if kernel.QueryFullProcessImageNameW(handle,0,name,ctypes.byref(size)) and os.path.normcase(name.value) == os.path.normcase(str(installed / 'UGREEN-NasDiag.exe')):
                     title = ctypes.create_unicode_buffer(256)
                     user.GetWindowTextW(window,title,256)
-                    if title.value == 'NAS诊断助手': result.append(window)
+                    if title.value == 'NAS诊断助手' or title.value.startswith('NAS诊断助手 v'): result.append(window)
             finally: kernel.CloseHandle(handle)
         return True
     user.EnumWindows(callback_type(visit),0)
@@ -80,7 +84,7 @@ try:
     with socket.socket() as gate:
         gate.bind(('127.0.0.1',53217))
     version = json.loads((root / 'release/latest.json').read_text(encoding='utf-8'))['version']
-    run([root / 'envs/inno/ISCC.exe','/Q',f'/DAppVersion={version}',f'/DAppSource={payload}',f'/DOutputPath={packages}',
+    run([iscc,'/Q',f'/DAppVersion={version}',f'/DAppSource={payload}',f'/DOutputPath={packages}',
          f'/DVerificationId={identity}',f'/DVerificationRoot={test}',root / 'installer/ugreen.iss'])
     installer = packages / 'ugreen-installer-verification.exe'
     run([installer,'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',f'/DIR={installed}'])
