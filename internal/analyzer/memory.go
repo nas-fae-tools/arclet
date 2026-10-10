@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -39,14 +41,22 @@ func replaceLegacyMemoryRule(cfg *Config) {
 
 var memoryHandle = regexp.MustCompile(`^Handle\s+[^,]+,\s*DMI type (\d+),`)
 
-// memoryBlocks 以 DMI Handle 为边界保留 type 16/17 原文，不猜容量、不截断 DIMM，
+// memoryBlocks 以 DMI Handle 为边界保留配置类型的原文，不猜容量、不截断 DIMM，
 // 也不从 syslog 回溯时间。每块保存实际行号，复用原报告的来源及原文展示。
-func memoryBlocks(text, source string) *RuleResult {
+func memoryBlocks(text, source string, rule *MemoryRule) *RuleResult {
+	if rule == nil {
+		return nil
+	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	r := &RuleResult{Term: "dmidecode", Result: "内存信息", Groups: map[string]*MatchGroup{}}
+	term := strings.TrimSuffix(filepath.Base(rule.Source), filepath.Ext(rule.Source))
+	r := &RuleResult{Term: term, Result: rule.Result, Groups: map[string]*MatchGroup{}}
 	for i := 0; i < len(lines); i++ {
 		m := memoryHandle.FindStringSubmatch(strings.TrimSpace(lines[i]))
-		if len(m) == 0 || m[1] != "16" && m[1] != "17" {
+		if len(m) == 0 {
+			continue
+		}
+		dmiType, err := strconv.Atoi(m[1])
+		if err != nil || !slices.Contains(rule.DMITypes, dmiType) {
 			continue
 		}
 		end := i + 1
@@ -71,8 +81,13 @@ func memoryBlocks(text, source string) *RuleResult {
 	return r
 }
 
-func collectMemoryInfo(root string, s *session) *RuleResult {
-	result := &RuleResult{Term: "dmidecode", Result: "内存信息", Groups: map[string]*MatchGroup{}}
+func collectMemoryInfo(root string, rule *MemoryRule, s *session) *RuleResult {
+	if rule == nil {
+		return nil
+	}
+	term := strings.TrimSuffix(filepath.Base(rule.Source), filepath.Ext(rule.Source))
+	result := &RuleResult{Term: term, Result: rule.Result, Groups: map[string]*MatchGroup{}}
+	sourceName := filepath.Base(rule.Source)
 	found := false
 	readFailure := ""
 	_ = s.walk(root, func(path string, fi os.FileInfo, err error) error {
@@ -82,7 +97,16 @@ func collectMemoryInfo(root string, s *session) *RuleResult {
 		if fi.IsDir() && strings.EqualFold(fi.Name(), "report") {
 			return filepath.SkipDir
 		}
-		if !fi.Mode().IsRegular() || !strings.EqualFold(fi.Name(), "dmidecode.log") || !strings.EqualFold(filepath.Base(filepath.Dir(path)), "cmd") {
+		if !fi.Mode().IsRegular() || !strings.EqualFold(fi.Name(), sourceName) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		source := filepath.ToSlash(rel)
+		// 兼容包内嵌套的采集目录，但只匹配完整路径分量，不能读出日志根目录。
+		if !(strings.EqualFold(source, rule.Source) || strings.HasSuffix(strings.ToLower(source), "/"+strings.ToLower(rule.Source))) {
 			return nil
 		}
 		found = true
@@ -93,8 +117,7 @@ func collectMemoryInfo(root string, s *session) *RuleResult {
 			}
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
-		if blocks := memoryBlocks(string(data), filepath.ToSlash(rel)); blocks != nil {
+		if blocks := memoryBlocks(string(data), source, rule); blocks != nil {
 			result.Total += blocks.Total
 			for key, group := range blocks.Groups {
 				result.Groups[key] = group
@@ -112,25 +135,11 @@ func collectMemoryInfo(root string, s *session) *RuleResult {
 		if readFailure != "" {
 			return nil
 		} else if !found {
-			s.warningf("未提供 cmd/dmidecode.log，内存信息未生成。")
+			s.warningf("未提供 %s，%s未生成。", rule.Source, rule.Result)
 		} else {
-			s.warningf("cmd/dmidecode.log 未包含有效内存信息，已省略该项。")
+			s.warningf("%s 未包含有效%s，已省略该项。", rule.Source, rule.Result)
 		}
 		return nil
 	}
 	return result
-}
-
-func addMemoryInfo(cats []*CategoryResult, memory *RuleResult) []*CategoryResult {
-	if memory == nil {
-		return cats
-	}
-	for _, cat := range cats {
-		if cat.Category == "系统日志" {
-			cat.Rules = append(cat.Rules, memory)
-			cat.Total += memory.Total
-			return cats
-		}
-	}
-	return append(cats, &CategoryResult{Category: "系统日志", Rules: []*RuleResult{memory}, Total: memory.Total})
 }

@@ -29,7 +29,8 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &Config{}
-	ensureMCUVersionRule(cfg)
+	defaults := builtinRulesForTest(t)
+	ensureMCUVersionRule(cfg, defaults)
 	cats, _, err := scan(root, cfg, 500)
 	if err != nil || len(cats) != 1 || cats[0].Category != "系统日志" || len(cats[0].Rules) != 1 {
 		t.Fatal("MCU 分类识别失败", cats, err)
@@ -44,6 +45,7 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 		}
 	}
 	report := filepath.Join(root, "report.html")
+	applyMCUVersionAdvice(cats, "DH4300 Plus", defaults.diagnostics.MCU)
 	if err := generateReport(report, reportHTMLInput{Version: "1.0.0", Input: root, Root: root, Cats: cats, NASModel: "DH4300 Plus"}); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +62,7 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 		t.Fatal("报告仍重复展示 MCU 历史记录或首末时间")
 	}
 	for _, model := range []string{"DXP4800", "DH2300", "DH4300", ""} {
+		applyMCUVersionAdvice(cats, model, defaults.diagnostics.MCU)
 		if err := generateReport(report, reportHTMLInput{Version: "1.0.0", Input: root, Root: root, Cats: cats, NASModel: model}); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +149,7 @@ func TestMCUVersionLatestByTime(t *testing.T) {
 				}
 			}
 			cfg := &Config{}
-			ensureMCUVersionRule(cfg)
+			ensureMCUVersionRule(cfg, builtinRulesForTest(t))
 			// 上限为 1 时也必须比较全部命中，不能让较新的版本落进溢出桶。
 			cats, _, err := scan(root, cfg, 1)
 			if err != nil || len(cats) != 1 || len(cats[0].Rules) != 1 {
@@ -166,6 +169,7 @@ func TestMCUVersionLatestByTime(t *testing.T) {
 }
 
 func TestMCUVersionAdvice(t *testing.T) {
+	rule := builtinRulesForTest(t).diagnostics.MCU
 	for _, tc := range []struct {
 		line string
 		want string
@@ -175,7 +179,7 @@ func TestMCUVersionAdvice(t *testing.T) {
 		{"mcu_ver:15", "已是最新版本。"},
 		{"MCU_VER:16", "日志版本高于当前已知最新版本"},
 	} {
-		if advice := mcuVersionAdvice("DH4300 Plus", tc.line); !strings.Contains(advice, tc.want) {
+		if advice := mcuVersionAdvice("DH4300 Plus", tc.line, rule); !strings.Contains(advice, tc.want) {
 			t.Fatalf("%s 的升级提示错误：%s", tc.line, advice)
 		}
 	}
@@ -202,7 +206,7 @@ func TestMCURuleUpgradePreservesExternalFileAndCustomRule(t *testing.T) {
 			if err != nil || source != file || len(loaded.Files[0].Keywords) != 2 {
 				t.Fatal("规则未补齐或重复", loaded, source, err)
 			}
-			ensureMCUVersionRule(loaded)
+			ensureMCUVersionRule(loaded, builtinRulesForTest(t))
 			if len(loaded.Files[0].Keywords) != 2 {
 				t.Fatal("重复加载产生重复规则")
 			}

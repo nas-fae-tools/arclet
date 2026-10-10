@@ -16,6 +16,7 @@ func sataSnapshot(ts, devices string) string {
 }
 
 func TestSATAControllerMissingAndRecovery(t *testing.T) {
+	rule := builtinRulesForTest(t).diagnostics.SATAController
 	oldMissing := sataSnapshot("20261005151347", sataPCIHost)
 	newMissing := sataSnapshot("20261007151353", sataPCIHost)
 	oldPresent := sataSnapshot("20261005151347", sataPCIHost+"\n"+sataPCIController)
@@ -60,7 +61,7 @@ func TestSATAControllerMissingAndRecovery(t *testing.T) {
 					}
 				}
 			}
-			result := collectSATAControllerInfo(root, tc.model, taskSession(nil))
+			result := collectSATAControllerInfo(root, tc.model, rule, taskSession(nil))
 			if (result != nil) != tc.want {
 				t.Fatalf("缺失告警 = %+v，期望告警 = %v", result, tc.want)
 			}
@@ -82,7 +83,7 @@ func TestSATAControllerSnapshotUsesLogTime(t *testing.T) {
 	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result := collectSATAControllerInfo(root, "DXP4800 Plus", taskSession(nil))
+	result := collectSATAControllerInfo(root, "DXP4800 Plus", builtinRulesForTest(t).diagnostics.SATAController, taskSession(nil))
 	if result == nil || result.Groups["lspci"].First.LineNo != 2 || result.Groups["lspci"].First.Time != "2026-10-07T07:15:00+00:00" {
 		t.Fatalf("没有按实际时刻选择最新快照: %+v", result)
 	}
