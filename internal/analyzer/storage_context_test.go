@@ -201,7 +201,7 @@ func TestCompactStorageContext(t *testing.T) {
 		{"sdb", last, "", "pool1 /volume1 ATA2 EXT4"},
 		{"sdd", first, "", "sdd"},
 	} {
-		if got := compactDevGroupLabel(tc.dev, tc.first, tc.last, "arm", 4, dm); got != tc.want {
+		if got := compactDevGroupLabel(tc.dev, tc.first, tc.last, "arm", 4, dm, labelStyleDefault); got != tc.want {
 			t.Errorf("精简标签 = %q，期望 %q", got, tc.want)
 		}
 	}
@@ -237,11 +237,93 @@ func TestStorageContextReport(t *testing.T) {
 	if strings.Contains(string(body), "ATA1→ATA2") {
 		t.Fatal("报告仍把换位错误合并成箭头标签")
 	}
+	// v2.3.84：SN 按规则样式展示（I/O 错误与文件系统错误需要），卷组/挂载点等详细
+	// 措辞与首次/末次并列仍只能出现在悬停信息里。
 	for _, match := range regexp.MustCompile(`<span title="[^"]*" style="background:#fef3c7[^>]*>([^<]*)</span>`).FindAllStringSubmatch(string(body), -1) {
-		for _, verbose := range []string{"SN ", "卷组", "挂载点", "首次", "末次"} {
+		for _, verbose := range []string{"卷组", "挂载点", "首次", "末次"} {
 			if strings.Contains(match[1], verbose) {
 				t.Fatalf("主标签仍展示冗余信息：%q", match[1])
 			}
 		}
+	}
+}
+
+// v2.3.84（用户定规则，2026-10-10）：主标签按规则样式展示字段。
+// SATA 链路/连接类只给盘位、块设备、SN；I/O 与文件系统错误给卷组、挂载点、
+// 盘位、文件系统再加 SN；默认样式保持原有精简标签不变。
+func TestCompactStorageLabelStyles(t *testing.T) {
+	root := storageContextFixture(t)
+	dm := buildDevMap(root, nil)
+	first := "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1"
+	for _, tc := range []struct{ dev, style, want string }{
+		{"sdb", labelStyleDefault, "pool1 /volume1 ATA1 EXT4"},
+		{"sdb", labelStylePool, "pool1 /volume1 ATA1 EXT4 SN WW67MZNJ"},
+		{"sdb", labelStyleSATA, "ATA1 sdb SN WW67MZNJ"},
+		{"ata2", labelStyleSATA, "ATA1 sdb SN WW67MZNJ"},
+		{"dm-0", labelStylePool, "pool1 /volume1 EXT4"},
+		{"sdd", labelStyleDefault, "sdd"},
+		{"sdd", labelStyleSATA, "sdd"},
+		{"sdd", labelStylePool, "sdd"},
+	} {
+		if got := compactDevGroupLabel(tc.dev, first, "", "arm", 4, dm, tc.style); got != tc.want {
+			t.Errorf("样式 %q 的 %s 标签 = %q，期望 %q", tc.style, tc.dev, got, tc.want)
+		}
+	}
+}
+
+// NVMe 命中无论哪种样式都要带 PCI 稳定锚与 SN（用户提报：报告里看不到 NVMe 的 PCI 和 SN）。
+func TestCompactStorageLabelNvmePCIAndSN(t *testing.T) {
+	ts := func(s string) int64 { return lineTsNano(s) }
+	line := "2026-07-20T12:00:01+08:00 kernel: nvme nvme2: I/O 6 QID 0 timeout, reset controller"
+	dm := &devMap{
+		ugSlot: map[string][]ugSlotEvent{
+			"nvme2": {{ts: ts("2026-07-20T10:00:00+08:00"), slot: "nvme2", sn: "A0059T"}},
+		},
+		nvmePci: map[int][]nvmePciEvent{
+			2: {{ts: ts("2026-07-20T10:00:00+08:00"), pci: "0000:05:00.0"}},
+		},
+	}
+	if got := devGroupLabel("nvme2", line, "", "x86", 4, dm); got != "盘位 nvme2（PCI 05:00.0，SN A0059T）" {
+		t.Fatalf("NVMe 详细标签 = %q，测试前提不成立", got)
+	}
+	for _, style := range []string{labelStyleDefault, labelStylePool, labelStyleSATA} {
+		if got := compactDevGroupLabel("nvme2", line, "", "x86", 4, dm, style); got != "NVME2 PCI 05:00.0 SN A0059T" {
+			t.Errorf("样式 %q 的 NVMe 标签 = %q，期望 NVME2 PCI 05:00.0 SN A0059T", style, got)
+		}
+	}
+	// 只拿到 PCI 链兜底（无法换算 UGOS 槽位，详细标签为「M.2（PCI …）」）时，
+	// 设备名与 PCI 都要保留，不能只剩一个裸设备名。
+	bare := &devMap{
+		slotByDev: map[string]string{"nvme0n1": "nvme1"},
+		nvmePci: map[int][]nvmePciEvent{
+			2: {{ts: ts("2026-07-20T10:00:00+08:00"), pci: "0000:57:00.0"}},
+		},
+	}
+	if got := devGroupLabel("nvme2", line, "", "x86", 4, bare); got != "M.2（PCI 57:00.0）" {
+		t.Fatalf("PCI 兜底详细标签 = %q，测试前提不成立", got)
+	}
+	if got := compactDevGroupLabel("nvme2", line, "", "x86", 4, bare, labelStyleDefault); got != "nvme2 PCI 57:00.0" {
+		t.Errorf("PCI 兜底标签 = %q，期望 nvme2 PCI 57:00.0", got)
+	}
+}
+
+// 换过盘时首次/末次 SN 都要保留，不能只显示一个。
+func TestCompactStorageLabelKeepsBothSerials(t *testing.T) {
+	ts := func(s string) int64 { return lineTsNano(s) }
+	dm := &devMap{ugSlot: map[string][]ugSlotEvent{
+		"sdb": {
+			{ts: ts("2026-07-20T10:00:00+08:00"), slot: "ata1", sn: "OLD111"},
+			{ts: ts("2026-07-20T20:00:00+08:00"), slot: "ata1", sn: "NEW222"},
+		},
+	}}
+	first := "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1"
+	last := "2026-07-20T21:00:01+08:00 kernel: I/O error, dev sdb, sector 2"
+	// 主标签只按首次定位，末次在悬停信息里；主标签不能把两个 SN 混成一个。
+	if got := compactDevGroupLabel("sdb", first, last, "x86", 4, dm, labelStyleSATA); got != "ATA1 sdb SN OLD111" {
+		t.Errorf("换盘后主标签 = %q，期望 ATA1 sdb SN OLD111", got)
+	}
+	detail := devGroupLabel("sdb", first, last, "x86", 4, dm)
+	if !strings.Contains(detail, "SN OLD111") || !strings.Contains(detail, "SN NEW222") {
+		t.Fatalf("悬停信息丢了换盘证据：%q", detail)
 	}
 }

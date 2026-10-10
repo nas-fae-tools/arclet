@@ -130,7 +130,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "nvme.*I/O.*timeout.*reset controller",
@@ -175,7 +176,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "ata.*failed.*INIT_DEV_PARAMS",
@@ -184,7 +186,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
@@ -193,7 +196,8 @@
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "BUG: kernel NULL pointer dereference",
@@ -236,7 +240,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "BTRFS error",
@@ -245,7 +250,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "i915.*timed out",
@@ -294,7 +300,8 @@
           "context_lines": 1,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         }
       ]
     },
@@ -378,7 +385,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "Read-only file system",
@@ -387,7 +395,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "SQUASHFS error",
@@ -413,7 +422,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "nvme.*I/O.*timeout.*reset controller",
@@ -449,7 +459,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "ata.*failed.*INIT_DEV_PARAMS",
@@ -458,7 +469,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "ata.*hard resetting link",
@@ -467,7 +479,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
@@ -476,7 +489,8 @@
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "BUG: kernel NULL pointer dereference",
@@ -519,7 +533,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "postgres.*No space left on device",
@@ -576,7 +591,8 @@
           "context_lines": 1,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         }
       ]
     },
@@ -599,7 +615,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "filemgr_serv.*ug_acl_del_ace malloc fail",
@@ -616,7 +633,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "nvme.*I/O.*timeout.*reset controller",
@@ -652,7 +670,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "ata.*failed.*INIT_DEV_PARAMS",
@@ -661,7 +680,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "ata.*hard resetting link",
@@ -670,7 +690,8 @@
           "context_lines": 2,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
@@ -679,7 +700,8 @@
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "segfault at.*sp.*error",
@@ -704,7 +726,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "BTRFS error",
@@ -713,7 +736,8 @@
           "context_lines": 0,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "pool"
         },
         {
           "term": "postgres.*No space left on device",
@@ -746,7 +770,8 @@
           "context_lines": 1,
           "context_direction": "down",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         }
       ]
     },
@@ -1028,7 +1053,8 @@
           "regex": true,
           "context_lines": 1,
           "context_direction": "down",
-          "search_direction": "up"
+          "search_direction": "up",
+          "label": "pool"
         }
       ]
     },
@@ -1086,7 +1112,8 @@
           "regex": true,
           "context_lines": 1,
           "context_direction": "down",
-          "search_direction": "up"
+          "search_direction": "up",
+          "label": "pool"
         },
         {
           "term": "lookup localhost.*no such host",
