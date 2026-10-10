@@ -17,10 +17,6 @@ jobs:
   windows:
     name: Windows x64 / Go 1.27
     runs-on: windows-latest
-    env:
-      # Shell 快捷方式检查使用 runner 的正常临时路径，避免用户 TEMP 的 8.3 别名。
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     defaults:
       run:
         shell: pwsh
@@ -49,6 +45,12 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+
+      - name: 规范测试临时目录
+        run: |
+          # Shell 快捷方式检查使用 runner 的正常临时路径，避免用户 TEMP 的 8.3 别名。
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: 环境脚本回归
         run: python -m unittest discover -s scripts -p test_dev.py
