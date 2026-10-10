@@ -30,10 +30,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 准备 Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.15'
+      # setup-python 尚未收录 3.15 稳定包，直接使用 Python 官方安装器。
+      - name: 准备 Python 3.15 稳定版
+        run: |
+          $ciPythonInstaller = Join-Path $env:RUNNER_TEMP 'python-3.15.0-amd64.exe'
+          $ciPythonDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-python'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.15.0/python-3.15.0-amd64.exe' -OutFile $ciPythonInstaller
+          $ciPythonProcess = Start-Process -FilePath $ciPythonInstaller -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 PrependPath=0 TargetDir=`"$ciPythonDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($ciPythonProcess.ExitCode -ne 0) { throw 'Python 官方稳定版安装失败。' }
+          $ciPythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $ciPythonDirectory 'python.exe') --version
 
       - name: 准备 .NET SDK
         uses: actions/setup-dotnet@v6
@@ -84,10 +90,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 准备 Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.15'
+      # Python 官方源码支持两个原生平台；不退回旧版或采用预发行。
+      - name: 准备 Python 3.15 稳定版
+        shell: bash
+        run: |
+          curl --fail --location 'https://www.python.org/ftp/python/3.15.0/Python-3.15.0.tgz' --output "$RUNNER_TEMP/Python-3.15.0.tgz"
+          tar -xzf "$RUNNER_TEMP/Python-3.15.0.tgz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/Python-3.15.0"
+          ./configure --prefix="$RUNNER_TEMP/ugreen-python" --with-ensurepip=no
+          make -j 3
+          make install
+          echo "$RUNNER_TEMP/ugreen-python/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ugreen-python/bin/python3.15" --version
+          ln -s python3.15 "$RUNNER_TEMP/ugreen-python/bin/python"
 
       - name: 环境脚本回归
         run: python -m unittest discover -s scripts -p test_dev.py

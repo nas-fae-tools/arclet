@@ -128,6 +128,7 @@ try {
 - 队列只有一个分析 worker；坏包告警跳过，普通失败按原规则重试。清理与分析共享操作保护，不删除源数据、活动任务或无法确认归属的文件。
 - WinUI/C# 管理 UI、COM、托盘及系统集成，通过 JSON 行管道调用隐藏核心；CLI 参数透传核心并保留调用者目录。监控细节见 [监控说明](WINUI_MONITORING.md)，历史恢复与操作资格见 [会话规则](WINUI_SESSION.md)。
 - Windows CI 保留旧版兼容构建，增加环境回归、WinUI/.NET 检查及 CLI 烟测；Linux/macOS CI 原生执行分析器测试和静态检查。CI 环境准备后检查已跟踪文件无变化。
+- `actions/setup-python` 尚未收录 Python 3.15 稳定包时，CI 从 Python 官方 HTTPS 地址准备 3.15.0：Windows 使用安装器，Linux/macOS 编译源码到 runner 临时目录，不降级或采用预发行。
 - 真实窗口、鼠标拖放、托盘、通知、高对比度及跨显示器 DPI 按影响单独验收。交叉编译和模拟 DPI 消息不能替代原生平台或实际显示器验证；记录日期及覆盖范围。
 
 ## 新版能力采用（2026-10-10）
