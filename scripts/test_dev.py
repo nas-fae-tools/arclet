@@ -18,7 +18,8 @@ class DevelopmentEnvironmentTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='ugreen-dev-')
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name) / '源码 中文 空格'
+        # Windows runner 的 TEMP 可能使用 8.3 短路径；与工具解析结果统一为真实绝对路径。
+        self.root = (Path(directory.name) / '源码 中文 空格').resolve()
         self.root.mkdir()
         (self.root / 'go.mod').write_text('module example\n\ngo 1.27.2\n', encoding='utf-8')
         (self.root / 'global.json').write_text(json.dumps({'sdk': {'version': '10.0.401'}}), encoding='utf-8')
