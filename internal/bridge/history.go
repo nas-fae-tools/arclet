@@ -74,7 +74,7 @@ func (s *Server) refreshHistory() {
 		s.historySeq++
 		task := &Task{ID: fmt.Sprintf("history-%d-%d", time.Now().UnixNano(), s.historySeq), Source: item.Source,
 			Output: item.Output, Directory: item.Directory, Historical: true, OutputState: item.OutputState,
-			Time: time.Unix(0, int64(item.Record.Time*1e9)), State: "succeeded", ReportState: "uncertain", ReportInfo: item.Record.ReportInfo}
+			Time: time.Unix(0, int64(item.Record.Time*1e9)), State: "succeeded", ReportState: "uncertain", ReportInfo: item.Record.ReportInfo, store: s.store}
 		if item.Record.ExtractedAt > 0 {
 			at := time.Unix(0, int64(item.Record.ExtractedAt*1e9))
 			task.ExtractedAt = &at

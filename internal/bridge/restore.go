@@ -17,11 +17,18 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 		return nil, fmt.Errorf("恢复任务信息无效，请重新选择输入")
 	}
 	task := *previous
+	task.store = s.store
+	task.waitingRetry, task.archiveBlocked = false, false
+	task.ArchiveState, task.ArchiveHint, task.CanArchive = "", "", false
 	task.started = time.Time{}
 	task.retained = true
 	expected := task.Source
 	if !task.Directory {
 		expected = analyzer.ArchiveOutputDirectory(task.Source)
+		if current, rec, ok := s.store.ArchiveRecord(task.Source); ok {
+			task.Source = current
+			expected = monitor.RecordOutput(current, rec)
+		}
 	}
 	if task.Historical {
 		if rec, exists := s.store.Records()[outputKey(task.Source)]; exists {

@@ -66,6 +66,7 @@ public sealed partial class MainWindow : Window
         Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
         Settings.Background = Argument("preview-background") ?? "";
         _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, ReportAppearanceIssue);
+        _appearance.Changed += UpdateEmptyIllustration;
         ShellRoot.Loaded += ShellRoot_Loaded;
         ShellRoot.ActualThemeChanged += (_, _) =>
         {
@@ -87,7 +88,7 @@ public sealed partial class MainWindow : Window
             if (_floatingBall?.StatusVisible == true) UpdateFloatingBall();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _settingsWindow?.Close(); };
+        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
     }
 
@@ -109,6 +110,7 @@ public sealed partial class MainWindow : Window
     }
     private void ShellRoot_Loaded(object sender, RoutedEventArgs e)
     {
+        _ = ProcessShellInputsAsync();
         if (_ready) return;
         _ready = true;
         if (IsPreview) ShowPreviewState(Argument("preview-state") ?? "tasks");
@@ -224,13 +226,15 @@ public sealed partial class MainWindow : Window
     private static TaskItem Example(string name, TaskState state, int minute, string summary = "", string error = "") => new()
     {
         Source = $@"D:\诊断包\{name}", Output = $@"D:\诊断包\{ArchiveStem(name)}",
-        Time = DateTime.Today.AddHours(14).AddMinutes(minute), State = state, Summary = summary, Error = error,
+        Time = DateTime.Today.AddHours(14).AddMinutes(minute), State = state, Summary = summary, Error = error, CoreCanArchive = state is TaskState.Succeeded or TaskState.Failed or TaskState.Interrupted,
+        ArchiveHint = state is TaskState.Waiting or TaskState.Running ? "任务结束后才能归档原包。" : "仅归档原包，解压目录和报告保留原位置",
         Log = $"14:{minute:00}:00  {name}：" + (state == TaskState.Failed ? error : summary)
     };
     private void ShowPreviewState(string state)
     {
         Tasks.Clear();
         WatchFolders.Clear();
+        Settings.ArchiveDirectory = state == "empty" ? "" : @"D:\归档";
         _serviceInterrupted = state == "interrupted";
         if (state != "empty")
         {
@@ -279,6 +283,24 @@ public sealed partial class MainWindow : Window
                 task.Error = "分析服务已停止，恢复后可重试。";
                 task.Refresh();
             }
+        if (state == "archive")
+        {
+            // 只构造归档视觉状态，不执行文件操作；核对全局互斥时只有当前复制包显示进度环。
+            foreach (var task in Tasks)
+            {
+                task.ArchiveBusy = true;
+                if (task.CoreCanArchive) task.ArchiveHint = "其他原包正在归档，请稍候。";
+            }
+            var archived = Tasks.First(t => t.Name == "NAS_001.tgz");
+            archived.ArchiveState = "completed";
+            archived.CoreCanArchive = false;
+            archived.ArchiveHint = $@"归档位置：D:\归档\DEVICE001_{DateTime.Now:yyyyMMdd_HHmmss}\{archived.Name}";
+            var copying = Tasks.First(t => t.Name == "NAS_003.tgz");
+            copying.ArchiveState = "copying";
+            copying.CoreCanArchive = false;
+            copying.ArchiveHint = "正在复制原包，请稍候。";
+            foreach (var task in Tasks) task.Refresh();
+        }
         Settings.MonitorEnabled = true;
         foreach (var task in Tasks)
             task.UpdateTiming(task.State switch { TaskState.Running => 12000, TaskState.Succeeded => 22700,
@@ -355,12 +377,19 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshEmptyState()
     {
+        UpdateEmptyIllustration();
         EmptyState.Visibility = Tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         TaskList.Visibility = Tasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         SelectionModeButton.IsEnabled = Tasks.Count > 0;
         TaskToolbar.Visibility = _selectionMode && Tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (Tasks.Count == 0) SetSelectionMode(false);
         UpdateSelection();
+    }
+    // 复用外观的 UI 线程通知；高对比度以系统字形代替装饰，不改变空状态的操作入口。
+    private void UpdateEmptyIllustration()
+    {
+        EmptyIllustration.Visibility = _appearance.HighContrast ? Visibility.Collapsed : Visibility.Visible;
+        EmptyStateIcon.Visibility = _appearance.HighContrast ? Visibility.Visible : Visibility.Collapsed;
     }
     private void UpdateMonitorStatus()
     {
@@ -456,6 +485,7 @@ public sealed partial class MainWindow : Window
         SelectionText.Text = count == 0 ? $"{VisibleTasks.Count} 项" : $"已选 {count} 项";
         RemoveSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanRemove);
         CleanupSelection.IsEnabled = TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanDelete);
+        ArchiveSelection.IsEnabled = !_archiveBusy && TaskList.SelectedItems.Cast<TaskItem>().Any(t => t.CanArchive);
     }
     private void SelectionMode_Changed(object sender, RoutedEventArgs e)
     {
@@ -547,9 +577,14 @@ public sealed partial class MainWindow : Window
         while (element != null && element is not ListViewItem) element = VisualTreeHelper.GetParent(element);
         if (element is not ListViewItem { Content: TaskItem task } container) return;
         e.Handled = true;
-        // 本次失败项只提供删除；历史保留打开目录和隐藏入口，选择模式使用批量工具栏。
-        if (_selectionMode || task.State == TaskState.Failed && !task.Historical) return;
+        // 所有任务提供原包归档入口；历史保留原有目录和隐藏操作，选择模式使用批量工具栏。
+        if (_selectionMode) return;
         var menu = new MenuFlyout();
+        var archive = new MenuFlyoutItem { Text = task.ArchiveText, IsEnabled = task.CanArchive };
+        ToolTipService.SetToolTip(archive, task.ArchiveHint);
+        archive.Click += async (_, _) => await ArchiveTasksAsync([task]);
+        menu.Items.Add(archive);
+        if (task.State == TaskState.Failed && !task.Historical) { menu.ShowAt(container); return; }
         var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = new SymbolIcon(Symbol.Folder) };
         folder.Click += (_, _) => OpenTaskFolder(task);
         menu.Items.Add(folder);

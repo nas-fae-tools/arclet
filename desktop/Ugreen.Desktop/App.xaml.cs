@@ -10,7 +10,7 @@ public partial class App : Application
 {
     private MainWindow? _window;
     private Mutex? _installerMutex;
-    private readonly Queue<string> _pendingShellInputs = new();
+    private readonly Queue<(string Path, bool Archive)> _pendingShellInputs = new();
     internal static InstanceGate? Instance { get; private set; }
     internal static DesktopDiagnostics? Diagnostics { get; private set; }
     public static bool IsPreview
@@ -53,9 +53,10 @@ public partial class App : Application
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
         string? shellPath = null;
+        var shellArchive = false;
         if (!IsPreview)
         {
-            try { shellPath = ShellAnalysisInput.Parse(arguments); }
+            try { shellPath = ShellAnalysisInput.Parse(arguments, ShellAnalysisInput.ArchiveOption); shellArchive = shellPath != null; shellPath ??= ShellAnalysisInput.Parse(arguments); }
             catch (Exception ex) { WindowsError.Show(ex.Message); Environment.ExitCode = 2; Exit(); return; }
         }
         var uiArguments = new List<string>();
@@ -73,23 +74,25 @@ public partial class App : Application
                 Instance = new InstanceGate();
                 var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
                 // 在监听建立前绑定接收者，窗口创建期间的请求仍留在 UI 线程内存中。
-                Instance.Analyze += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path));
+                Instance.Analyze += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path, false));
+                Instance.Archive += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path, true));
                 Instance.Log += message => dispatcher.TryEnqueue(() => _window?.ReportShellFailure(message));
-                if (!await Instance.ClaimAsync(shellPath)) { Instance.Dispose(); Exit(); return; }
+                if (!await Instance.ClaimAsync(shellPath, shellArchive)) { await Instance.DisposeAsync(); Exit(); return; }
             }
-            catch (Exception ex) { Instance?.Dispose(); WindowsError.Show(shellPath == null ? ex.Message : $"无法启动或转交右键分析任务：{ex.Message}"); if (shellPath != null) Environment.ExitCode = 1; Exit(); return; }
+            catch (Exception ex) { if (Instance != null) await Instance.DisposeAsync(); WindowsError.Show(shellPath == null ? ex.Message : $"无法启动或转交右键任务：{ex.Message}"); if (shellPath != null) Environment.ExitCode = 1; Exit(); return; }
         }
         WindowAppearance.InitializeResources();
         _window = new MainWindow();
         if (Instance != null) Instance.Show += () => _window.DispatcherQueue.TryEnqueue(_window.ShowRuntimeWindow);
-        if (shellPath != null) ReceiveShellInput(shellPath);
-        while (_pendingShellInputs.TryDequeue(out var pending)) _window.QueueShellAnalysis(pending);
-        if (IsPreview || shellPath == null && !arguments.Any(a => a is "--silent" or "-silent" or "-s")) _window.Activate();
+        if (shellPath != null) ReceiveShellInput(shellPath, shellArchive);
+        while (_pendingShellInputs.TryDequeue(out var pending)) ReceiveShellInput(pending.Path, pending.Archive);
+        if (IsPreview || shellArchive || shellPath == null && !arguments.Any(a => a is "--silent" or "-silent" or "-s")) _window.Activate();
     }
 
-    private void ReceiveShellInput(string path)
+    private void ReceiveShellInput(string path, bool archive)
     {
-        if (_window == null) _pendingShellInputs.Enqueue(path);
+        if (_window == null) _pendingShellInputs.Enqueue((path, archive));
+        else if (archive) _window.QueueShellArchive(path);
         else _window.QueueShellAnalysis(path);
     }
 }

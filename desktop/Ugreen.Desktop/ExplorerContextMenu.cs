@@ -14,24 +14,34 @@ internal static class ExplorerContextMenu
 {
     internal const string Verb = "NasDiag.Analyze";
     internal const string Text = "用 NAS诊断助手分析";
+    internal const string ArchiveVerb = "NasDiag.Archive";
+    internal const string ArchiveText = "用 NAS诊断助手归档";
     internal const string ArchiveFilter = "System.FileName:~>\".tgz\" OR System.FileName:~>\".tar.gz\" OR (System.FileName:~=\".tgz\" AND System.FileName:~>\".temp\")";
     internal static readonly (string Class, string? Filter)[] Entries = [
         ("AllFilesystemObjects", ArchiveFilter),
         ("Directory", null)
     ];
 
-    internal static string Command(string executable) => $"\"{Path.GetFullPath(executable)}\" {ShellAnalysisInput.Option} \"%1\"";
+    internal static string Command(string executable, bool archive = false) => $"\"{Path.GetFullPath(executable)}\" {(archive ? ShellAnalysisInput.ArchiveOption : ShellAnalysisInput.Option)} \"%1\"";
 
     internal static string Set(bool enabled, string executable, string classesRoot = @"Software\Classes", string verb = Verb)
     {
-        var command = Command(executable);
+        SetVerb(enabled, executable, classesRoot, verb, false);
+        SetVerb(enabled, executable, classesRoot, verb == Verb ? ArchiveVerb : verb + ".Archive", true);
+        if (classesRoot == @"Software\Classes") SHChangeNotify(0x08000000, 0, 0, 0);
+        return enabled ? "资源管理器单选分析与归档菜单已启用。" : "本安装的资源管理器右键菜单已移除，其它版本入口已保留。";
+    }
+
+    private static void SetVerb(bool enabled, string executable, string classesRoot, string verb, bool archive)
+    {
+        var command = Command(executable, archive);
         foreach (var entry in Entries)
         {
             var path = $@"{classesRoot}\{entry.Class}\shell\{verb}";
             if (enabled)
             {
                 using var key = Registry.CurrentUser.CreateSubKey(path, true);
-                key.SetValue("", Text);
+                key.SetValue("", archive ? ArchiveText : Text);
                 key.SetValue("Icon", $"\"{Path.GetFullPath(executable)}\",0");
                 key.SetValue("MultiSelectModel", "Single");
                 if (entry.Filter != null) key.SetValue("AppliesTo", entry.Filter);
@@ -45,8 +55,6 @@ internal static class ExplorerContextMenu
                 Registry.CurrentUser.DeleteSubKeyTree(path, false);
             }
         }
-        if (classesRoot == @"Software\Classes") SHChangeNotify(0x08000000, 0, 0, 0); // SHCNE_ASSOCCHANGED
-        return enabled ? "资源管理器单选右键菜单已启用。" : "本安装的资源管理器右键菜单已移除，其它版本入口已保留。";
     }
 
     [DllImport("shell32.dll")] private static extern void SHChangeNotify(uint eventId, uint flags, nint first, nint second);

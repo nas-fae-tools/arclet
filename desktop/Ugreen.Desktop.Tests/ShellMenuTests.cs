@@ -15,6 +15,7 @@ internal static class ShellMenuTests
     {
         var verb = "NasDiag.Test." + Guid.NewGuid().ToString("N");
         var label = ExplorerContextMenu.Text + "（隔离验收）";
+        var archiveLabel = ExplorerContextMenu.ArchiveText + "（隔离验收）";
         try
         {
             ExplorerContextMenu.Set(true, executable, verb: verb);
@@ -22,6 +23,8 @@ internal static class ShellMenuTests
             {
                 using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{entry.Class}\shell\{verb}", true);
                 key!.SetValue("", label);
+                using var archiveKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{entry.Class}\shell\{verb}.Archive", true);
+                archiveKey!.SetValue("", archiveLabel);
             }
             foreach (var name in new[] { "日志 空格.tgz", "日志.TGZ", "日志.tar.gz", "日志.TAR.GZ", "日志.tgz.download.temp", "日志.TGZ.TEMP" })
             {
@@ -32,13 +35,17 @@ internal static class ShellMenuTests
                 using (var content = new MemoryStream(Encoding.UTF8.GetBytes("ordinary diagnostic log\n")))
                     tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "logs/messages") { DataStream = content });
                 check(MenuContains([path], label), "真实 Shell 菜单显示受支持日志包：" + name);
+                check(MenuContains([path], archiveLabel), "真实 Shell 菜单显示原包归档入口：" + name);
             }
             foreach (var name in new[] { "普通.gz", "普通.temp", "普通.txt", "日志.tar.gz.bak", "日志.tgz.temp.bak" })
             {
                 var path = Path.Combine(directory, name); File.WriteAllText(path, "fixture");
                 check(!MenuContains([path], label), "真实 Shell 菜单隐藏不支持格式：" + name);
+                check(!MenuContains([path], archiveLabel), "真实 Shell 归档菜单隐藏不支持格式：" + name);
             }
             check(MenuContains([directory], label), "真实 Shell 菜单显示单个文件夹分析入口");
+            check(MenuContains([directory], archiveLabel), "真实 Shell 菜单显示单个结果目录归档入口");
+            check(!MenuContains([Path.Combine(directory, "日志 空格.tgz"), Path.Combine(directory, "日志.TGZ")], archiveLabel), "真实 Shell 隐藏多选归档入口");
             check(!MenuContains([Path.Combine(directory, "日志 空格.tgz"), Path.Combine(directory, "日志.TGZ")], label), "真实 Shell 菜单隐藏多选日志包入口");
             var folder = Path.Combine(directory, "日志 文件夹"); Directory.CreateDirectory(folder);
             check(!MenuContains([Path.Combine(directory, "日志.tar.gz"), folder], label), "真实 Shell 菜单隐藏日志包与文件夹混选入口");

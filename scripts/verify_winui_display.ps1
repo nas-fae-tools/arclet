@@ -107,7 +107,7 @@ function Assert-DurationFit([string]$Context) {
         $time = Find-TaskPart $task 'TaskTime'
         $stage = Find-TaskPart $task 'TaskStatus'
         Assert-Preview (!$duration.Current.IsOffscreen -and $duration.Current.BoundingRectangle.Left -gt $time.Current.BoundingRectangle.Right -and
-            $duration.Current.BoundingRectangle.Right -le $task.Current.BoundingRectangle.Right - 88*[PreviewWindowNative]::GetDpiForWindow($script:MainHandle)/96 -and
+            $duration.Current.BoundingRectangle.Right -le (Find-TaskPart $task 'ArchiveTask').Current.BoundingRectangle.Left -and
             (!$stage -or $stage.Current.IsOffscreen -or $stage.Current.BoundingRectangle.Right -lt $time.Current.BoundingRectangle.Left)) "$Context 时间、阶段及耗时不重叠：$name"
     }
 }
@@ -129,7 +129,7 @@ try {
         Set-LogExpanded $false
         Click-CaptionSettings "$percent%"
         [void](Open-Settings)
-        foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+        foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
         Save-Preview "settings-$percent"
         Close-Settings
         Stop-Preview
@@ -149,12 +149,12 @@ try {
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
     Assert-Preview ([PreviewWindowNative]::GetDpiForWindow($settingsHandle) -eq 144 -and $settingsRect.Right-$settingsRect.Left -eq 870 -and $settingsRect.Bottom-$settingsRect.Top -eq 660) '已有设置窗口重开只换算一次逻辑尺寸'
-    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-live-150'
     $settingsPattern = $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     $settingsPattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Start-Sleep -Milliseconds 350
-    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Select-Section '常规'
     $viewport = (Find-Id 'SettingsScroll').Current.BoundingRectangle
     Assert-Preview ((Find-Name '开机启动').Current.BoundingRectangle.Left - $viewport.Left -lt 24) '设置扩大后内容仍从视口左边起始，消除居中偏移'
@@ -181,7 +181,7 @@ try {
     Save-Preview 'main-high-contrast'
     Click-CaptionSettings '高对比度'
     [void](Open-Settings)
-    foreach ($section in @('常规','自动监控','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+    foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-high-contrast'
     Invoke-Element (Find-Id 'OpenHelp')
     Assert-Preview ([bool](Find-Id 'CloseUsageHelp') -and !(Find-Id 'CloseUsageHelp').Current.IsOffscreen) '高对比度使用说明及关闭按钮可访问'

@@ -114,7 +114,7 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 	c := startClient(t, t.TempDir())
 	p := packageFile(t, t.TempDir(), "repeat.tgz")
 	c.request(t, "initialize", nil)
-	complete := func() Task {
+	complete := func(previousID string) Task {
 		start := len(c.seen)
 		c.request(t, "enqueue", map[string]any{"paths": []string{p}})
 		var done Task
@@ -124,7 +124,8 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 			}
 			var task Task
 			json.Unmarshal(m.Data, &task)
-			if task.Source == p && task.State == "succeeded" && task.ReportState == "available" {
+			// 旧行也会收到归档资格刷新；只把新任务的成功事件当作本次重做完成。
+			if task.ID != previousID && task.Source == p && task.State == "succeeded" && task.ReportState == "available" {
 				done = task
 				return true
 			}
@@ -138,8 +139,8 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 		c.wait(t, match)
 		return done
 	}
-	old := complete()
-	next := complete()
+	old := complete("")
+	next := complete(old.ID)
 	if next.ID == old.ID || next.ReportInfo == nil {
 		t.Fatal("手动重做未生成新会话任务/报告信息")
 	}

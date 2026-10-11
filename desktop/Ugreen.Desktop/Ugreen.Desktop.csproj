@@ -40,6 +40,8 @@
     <Content Include="../../internal/desktop/assets/alert.ico" Link="Assets/alert.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../internal/desktop/assets/normal.png" Link="Assets/normal.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Themes/*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/Illustrations/*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets/Icons/NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/FloatingBall/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
