@@ -272,8 +272,11 @@ func validate(c, previous monitor.Config) error {
 	if p := c.FloatingBallPosition; p != nil && (strings.TrimSpace(p.Monitor) == "" || !(p.X >= 0 && p.X <= 1) || !(p.Y >= 0 && p.Y <= 1)) {
 		return fmt.Errorf("悬浮球位置需包含显示器名称，坐标比例需在 0–1 之间")
 	}
-	if c.UITheme != "" && c.UITheme != "system" && c.UITheme != "obsidian" && c.UITheme != "softlight" && c.UITheme != "starry" {
+	if c.UITheme != "" && c.UITheme != "system" && c.UITheme != "obsidian" && c.UITheme != "softlight" && c.UITheme != "starry" && !validPackageTheme(c.UITheme) {
 		return fmt.Errorf("主题选项无效")
+	}
+	if c.UIBackgroundTransparency < 0 || c.UIBackgroundTransparency > 100 {
+		return fmt.Errorf("背景透明度需为 0–100 的整数")
 	}
 	// 图片是否可读由前端处理；缺失背景不能阻止修改其它设置。
 	if c.UIBackground != "" {
@@ -303,6 +306,20 @@ func validate(c, previous monitor.Config) error {
 	}
 	return nil
 }
+
+// 导入主题只保存程序生成的 ID，不把包内路径交给核心；素材读取失败由前端回退。
+func validPackageTheme(id string) bool {
+	if !strings.HasPrefix(id, "package:") || len(id) != len("package:")+32 {
+		return false
+	}
+	for _, ch := range id[len("package:"):] {
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handle(r request) (any, error) {
 	switch r.Method {
 	case "initialize":

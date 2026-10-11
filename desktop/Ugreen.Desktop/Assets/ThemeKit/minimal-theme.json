@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "sample-softlight-minimal",
+  "name": "柔光入门示例",
+  "mode": "light",
+  "colors": {
+    "accent": "#C84476",
+    "background": "#FCF7F8"
+  },
+  "background": "assets/background.png"
+}

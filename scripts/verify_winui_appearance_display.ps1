@@ -33,7 +33,7 @@ function Assert-AppearanceFit([string]$Context) {
 function Wait-Contrast([bool]$Enabled) {
     $deadline = (Get-Date).AddSeconds(15)
     do {
-        $active = (Find-Id 'BackgroundStatus').Current.Name -like '*高对比度模式*'
+        $active = (Find-Id 'BackgroundStatus').Current.Name -like '*高对比度*'
         if ($active -eq $Enabled) { Assert-Preview $true "现有窗口响应高对比度：$Enabled"; return }
         Start-Sleep -Milliseconds 150
     } while ((Get-Date) -lt $deadline)

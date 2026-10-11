@@ -23,11 +23,11 @@ function Scroll-Appearance([bool]$Bottom) {
     $scroll = (Find-Id 'SettingsScroll').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
     if ($scroll.Current.VerticallyScrollable) { $scroll.SetScrollPercent(-1, $(if ($Bottom) {100} else {0})); Start-Sleep -Milliseconds 200 }
 }
-function Select-BackgroundFile([string]$Path) {
-    Scroll-Appearance $true
+function Select-BackgroundFile([string]$Path, [string]$Button = 'ChooseBackground') {
+    Scroll-Appearance ($Button -eq 'ChooseBackground')
     $settingsHandle = $script:PreviewHandle
     [void][PreviewWindowNative]::SetForegroundWindow($settingsHandle)
-    (Find-Id 'ChooseBackground').SetFocus()
+    (Find-Id $Button).SetFocus()
     Send-PreviewKey 0x20
     $dialog = $null
     $deadline = (Get-Date).AddSeconds(10)
@@ -37,9 +37,13 @@ function Select-BackgroundFile([string]$Path) {
         # 系统选择器可能作为 owned window 挂在设置窗口下，不能只查桌面顶层。
         $windows = @($roots | ForEach-Object { $_; $_.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) })
         foreach ($window in $windows) {
-            if ($window.Current.Name -in @('打开','Open') -or $window.Current.ClassName -eq '#32770') {
+            if ($window.Current.Name -in @('打开','Open','保存','Save As') -or $window.Current.ClassName -eq '#32770') {
                 $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),'1148'
                 $filename = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+                if (!$filename) {
+                    $saveCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),'1001'
+                    $filename = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$saveCondition)
+                }
                 if ($filename) { $dialog = $window; break }
             }
         }
@@ -122,7 +126,7 @@ function Test-RuntimeAppearance {
         Select-Section '外观'
         Wait-Appearance { (Find-Id 'ThemeStarry').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On } '重启恢复已保存主题'
         Scroll-Appearance $true
-        Wait-Appearance { (Find-Id 'BackgroundStatus').Current.Name -like '*已使用自定义背景*' } '移走原图后重启仍使用背景副本'
+        Wait-Appearance { (Find-Id 'BackgroundStatus').Current.Name -like '*自定义背景*' } '移走原图后重启仍使用背景副本'
         Save-Preview 'runtime-restored'
         Invoke-Element (Find-Id 'ResetBackground')
         Wait-Appearance { ![bool](Read-AppearanceConfig).ui_background } '恢复主题背景真实保存'

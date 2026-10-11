@@ -1,0 +1,59 @@
+请制作 NAS诊断助手的离线主题包。
+
+先使用我填写的信息：
+主题名称：[填写名称]
+视觉风格：[填写配色、材质、氛围或参考图]
+明暗模式：[light 或 dark]
+
+入门目标：背景与配色。进阶素材仅在我明确要求且你能生成真实 PNG 时添加。
+先给出配色和制作方案，再生成文件。保持文字区域干净，强调色在所选明暗模式中清晰可读；不改变应用的操作与状态含义。没有生成图片的能力时，只提供配色清单，省略 background，说明省略原因，不伪造图片文件。
+
+清单：根目录 theme.json，UTF-8，严格 JSON，不含注释、重复字段或省略号。
+最小示例（请替换名称、稳定 ID 和颜色；有背景文件才填写 background）：
+{
+  "schema_version": 1,
+  "id": "my-mint-theme",
+  "name": "雨后薄荷",
+  "mode": "light",
+  "colors": {"accent": "#167D74", "background": "#F2F8F5"},
+  "background": "assets/background.png"
+}
+id 和 name 为非空字符串，各最多 128 字符。id 由作者指定，同一主题更新沿用此 ID，用于导入替换；程序另行生成安装 ID。mode 仅为 light/dark。颜色仅为 #RRGGBB。
+
+可选字段（不提供对应文件时省略字段，不填写空字符串或 null）：
+"illustrations": {"empty-analysis": "assets/empty-analysis.png", "empty-monitor": "assets/empty-monitor.png"}
+"icons": {"settings": "assets/icons/settings.png", "analyze": "assets/icons/analyze.png"}
+"floating_ball": "assets/floating-ball"
+
+素材规格：
+- 背景：PNG/JPG/JPEG，建议 1920×1080，画面中心留白，无文字、水印。单张不超过 6400 万像素。透明度在应用中调节，默认 80%，0% 完整显示，100% 隐藏。
+- 插画：透明 PNG，empty-analysis 建议 512×512，empty-monitor 建议 256×256；实际显示 96/64 逻辑像素，无诊断成功、健康勾号或故障结论。两张可分别省略。
+- 操作图标：透明 PNG，建议 128×128；window-logo 建议 256×256。保持一致的线条、留白和重心，16px 仍能识别。可逐个省略。
+- icons 仅支持以下键：window-logo、settings、analyze、select、archive、archived、open-report、retry、delete、remove、folder、open-folder、add-folder、change-folder、scan-folder、info、close。不要替换系统窗口按钮、诊断状态符号、进度和告警反馈。
+- 悬浮球：严格 256×256 透明 PNG，22 张整套提供或整套省略。统一正面机位、光照、角色大小和重心；四角透明，中心像素 alpha 至少 250/255，避免点击与拖放穿透。状态符号由程序叠加，图片不要画箭头、暂停符号或感叹号。
+- 悬浮球文件：idle.png、blink.png、wink.png；working-01.png 至 working-07.png；sleeping-01.png 至 sleeping-04.png；warning-01.png 至 warning-05.png；receiving-01.png 至 receiving-03.png。
+- 各序列由 idle 逐步展开到工作、休眠、警戒、接收形态。共用 idle 参考图，逐帧生成和检查；不要一次生成拼图、雪碧图或 GIF。保留已有播放顺序和节奏。
+
+目录示例（只保留实际生成的文件）：
+theme.json
+assets/
+  background.png
+  empty-analysis.png
+  empty-monitor.png
+  icons/settings.png
+  icons/analyze.png
+  floating-ball/idle.png
+  floating-ball/blink.png
+  floating-ball/wink.png
+  floating-ball/working-01.png ... working-07.png
+  floating-ball/sleeping-01.png ... sleeping-04.png
+  floating-ball/warning-01.png ... warning-05.png
+  floating-ball/receiving-01.png ... receiving-03.png
+
+打包要求：
+1. theme.json 在 ZIP 根目录；清单中的每个路径必须对应实际图片，路径大小写保持一致。
+2. 使用正斜杠相对路径；不含绝对路径、..、反斜杠、冒号、链接、Windows 保留名称、尾随空格/点或重名条目。
+3. 包不超过 128 MiB，解包总量不超过 256 MiB，最多 256 个条目。只打包清单和必要素材。
+4. 输出 ZIP 下载文件，可命名为“主题名.ugtheme”或“主题名.zip”。不要给 ZIP 套一层父目录，不把文字或 SVG 改扩展名冒充 PNG，不加入脚本或可执行文件。
+5. 能输出 ZIP 时直接提供成品和文件清单；不能输出 ZIP 时提供可保存的 theme.json 和真实素材下载，指导我在 Windows 同时选择 theme.json 与 assets → 压缩为 ZIP。
+6. 交付前检查 JSON、图片真实格式、文件名、22 帧完整性和大小；列出省略的素材。导入只添加主题卡片，点击卡片才应用。

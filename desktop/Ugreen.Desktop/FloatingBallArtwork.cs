@@ -27,9 +27,9 @@ internal static class FloatingBallArtwork
     public static void EnsureAssets() { foreach (var sequence in Sequences) _ = sequence.Value; _ = Blink.Value; _ = Wink.Value; }
     private static Bitmap[] Sequence(string prefix, int count) => [Idle.Value, .. Enumerable.Range(1, count).Select(i => Load($"{prefix}-{i:00}"))];
     internal static int FrameCount(FloatingBallForm form) => Sequences[(int)form].Value.Length;
-    internal static Bitmap Frame(FloatingBallForm form, float cursor)
+    internal static Bitmap Frame(FloatingBallForm form, float cursor, ThemeBallArtwork? theme = null)
     {
-        var frames = Sequences[(int)form].Value;
+        var frames = theme?.Sequence(form) ?? Sequences[(int)form].Value;
         var index = Math.Clamp(cursor, 0, 1) * (frames.Length - 1);
         var first = (int)index; var second = Math.Min(first + 1, frames.Length - 1);
         return first == second ? (Bitmap)frames[first].Clone() : Mix(frames[first], frames[second], index - first);
@@ -62,7 +62,7 @@ internal static class FloatingBallArtwork
     }
 
     public static Bitmap Render(int size, FloatingBallState state, bool highContrast = false, float phase = 0,
-        FloatingBallPose? pose = null, Image? body = null, bool transforming = false, bool warning = false)
+        FloatingBallPose? pose = null, Image? body = null, bool transforming = false, bool warning = false, ThemeBallArtwork? theme = null)
     {
         var bitmap = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bitmap);
@@ -88,8 +88,8 @@ internal static class FloatingBallArtwork
         {
             if (form == FloatingBallForm.Working) DrawOrbit(g, phase + .5f, Color.FromArgb(75, accent));
             var expression = state == FloatingBallState.Idle && !transforming ? visual.Expression : FloatingBallExpression.Normal;
-            using var fallback = body == null ? Frame(form, 1) : null;
-            var image = expression == FloatingBallExpression.Blink ? Blink.Value : expression == FloatingBallExpression.Wink ? Wink.Value : body ?? fallback!;
+            using var fallback = body == null ? Frame(form, 1, theme) : null;
+            var image = expression == FloatingBallExpression.Blink ? theme?.Image("blink") ?? Blink.Value : expression == FloatingBallExpression.Wink ? theme?.Image("wink") ?? Wink.Value : body ?? fallback!;
             g.DrawImage(image, new Rectangle(3, 3, 58, 58));
             if (form == FloatingBallForm.Working) DrawOrbit(g, phase, accent);
         }

@@ -5,21 +5,22 @@ namespace Ugreen.Desktop;
 
 /// <summary>
 /// 状态气泡与球体共用 UI 线程和绘图管线，独立的只读 HWND 完全鼠标穿透，不覆盖拖放目标。
-/// 延迟、渐变与操作提示集中调度：拖入（包括无效内容）、拖动、菜单和通知优先，
-/// 通知结束后重新检查真实鼠标命中，避免旧悬停标记导致气泡在别处弹出。
+/// 有运行或等待任务时自动常驻，空闲时才使用悬停延迟；任务资格独立于机器人的告警形态。
+/// 通知复用同一个气泡，暂时覆盖工作状态；拖入（包括无效内容）、拖动和菜单期间一起收起。
+/// 通知结束后按任务或真实鼠标命中恢复，不重复发送系统通知或重播内容更新动画。
 /// </summary>
 internal sealed partial class FloatingBallWindow
 {
     private readonly string _statusClassName = "NasDiagStatusBubble_" + Environment.ProcessId;
     private nint _statusWindow;
-    private bool _statusRegistered, _statusPending, _statusDirty = true, _darkTheme, _dropInside, _menuOpen;
+    private bool _statusRegistered, _statusPending, _statusDirty = true, _darkTheme, _dropInside, _menuOpen, _hasWork;
     private string _statusText = "服务初始化中";
     private Bitmap? _statusImage;
     private FloatingBallStatusLayout _statusLayout;
     private float _statusOpacity, _statusFrom, _statusTarget;
     private long _statusFadeStart;
     public bool StatusVisible => _statusTarget > 0 && _statusWindow != 0;
-    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_notice && !_menuOpen;
+    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen;
     private bool AnimateStatus => _ui.AnimationsEnabled && !_accessibility.HighContrast;
 
     private void CreateStatusWindow(nint instance)
@@ -48,9 +49,22 @@ internal sealed partial class FloatingBallWindow
         if (!CanShowStatus || _statusWindow == 0 || !PointerOverBall()) return;
         var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = _window };
         TrackMouseEvent(ref track);
+        if (_hasWork || _notice) { ShowStatus(); return; }
         if (_statusTarget > 0 || _statusPending) return;
-        if (_statusOpacity > 0) { FadeStatus(1); return; }
+        if (_statusOpacity > 0) { ShowStatus(); return; }
         _statusPending = true; SetTimer(_window, 3, 300, 0);
+    }
+
+    private void ShowStatus()
+    {
+        if (!CanShowStatus || _statusWindow == 0 || _statusTarget > 0) return;
+        _statusPending = false; KillTimer(_window, 3);
+        // 先标记展开目标再取得当前耗时：回调会更新任务资格，不能递归展开或先画出旧秒数。
+        _statusTarget = 1;
+        StatusOpening?.Invoke();
+        if (!CanShowStatus || !_notice && !_hasWork && !PointerOverBall()) { HideStatus(); return; }
+        _statusDirty = true;
+        FadeStatus(1);
     }
 
     private void HideStatus(bool immediate = true)
@@ -82,11 +96,7 @@ internal sealed partial class FloatingBallWindow
             if (!_statusPending) return;
             _statusPending = false;
             if (!CanShowStatus || !PointerOverBall()) return;
-            // 隐藏期间没有耗时刷新，首次展开前从主窗口取得当前值，避免先显示旧秒数再跳变。
-            StatusOpening?.Invoke();
-            if (!CanShowStatus) return;
-            _statusDirty = true;
-            FadeStatus(1);
+            ShowStatus();
         }
         else if (id == 4)
         {
@@ -100,16 +110,19 @@ internal sealed partial class FloatingBallWindow
     private void PaintStatus()
     {
         if (_statusWindow == 0) return;
+        // 原生菜单仍会分发任务及计时消息，重画前复核交互状态，避免旧消息重新显示气泡。
+        if (!CanShowStatus) { HideStatus(); return; }
         if (_statusOpacity <= 0) { ShowWindow(_statusWindow, 0); return; }
         if (_statusDirty || _statusImage == null)
         {
             GetWindowRect(_window, out var ball);
-            var layout = FloatingBallStatus.Layout(_statusText, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi);
+            var text = _notice ? _noticeText : _statusText;
+            var layout = FloatingBallStatus.Layout(text, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi);
             if (layout.Bounds.IsEmpty) { HideStatus(); return; }
-            var image = FloatingBallStatus.Render(_statusText, layout, _dpi, _darkTheme, _accessibility.HighContrast, _state == FloatingBallState.Warning);
+            var image = FloatingBallStatus.Render(text, layout, _dpi, _darkTheme, _accessibility.HighContrast, _state == FloatingBallState.Warning);
             _statusImage?.Dispose(); _statusImage = image; _statusLayout = layout; _statusDirty = false;
             // 保留完整文件名与状态供系统辅助功能读取，视觉省略只影响位图。
-            SetWindowTextW(_statusWindow, "NAS诊断助手 · 状态汇报 — " + _statusText);
+            SetWindowTextW(_statusWindow, (_notice ? "NAS诊断助手 · 通知 — " : "NAS诊断助手 · 状态汇报 — ") + text);
         }
         DrawLayeredBitmap(_statusWindow, _statusImage, _statusLayout.Bounds.Location, (byte)Math.Round(_statusOpacity * 255));
         ShowWindow(_statusWindow, 4);
@@ -124,8 +137,11 @@ internal sealed partial class FloatingBallWindow
 
     private void ResumeStatus()
     {
-        // OLE 结束或通知消失时 WM_MOUSEMOVE 不一定再次到来，主动核对命中后恢复。
-        if (CanShowStatus && PointerOverBall()) { _hovering = true; ScheduleStatus(); }
+        if (!CanShowStatus) return;
+        // 有任务时不依赖鼠标再次移动；空闲仍核对真实命中，避免恢复旧悬停标记。
+        if (_hasWork || _notice) ShowStatus();
+        else if (PointerOverBall()) { _hovering = true; ScheduleStatus(); }
+        else HideStatus(false);
     }
 
     private void RefreshStatusAppearance()
