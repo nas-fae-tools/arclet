@@ -2999,7 +2999,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	}
 
 	if totalIssues == 0 {
-		b.WriteString(`<p class="empty">未发现任何关键词命中，日志看起来一切正常 ✅</p>`)
+		// 规则命中数量不覆盖 SMART 等独立诊断，不能据此判断设备没有故障。
+		b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
 	}
 	b.WriteString(`<div class="toc">`)
 	if len(in.Disks) > 0 {

@@ -99,14 +99,14 @@ try {
     Assert-Preview ((Task-Count) -eq 0) '没有历史结果时列表为空，已有日志包未自动分析'
     Save-Preview '01-empty'
     $settingsHandle = Open-Settings
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Assert-Preview (!(Find-Name '界面预览 · 设置仅在本次预览中生效') -and (Find-Name '设置有效后自动保存')) '正式设置不显示预览提示'
     Save-Preview '02-settings-monitor'
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
     [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](440*$testedDpi/96),0x16)
     Start-Sleep -Milliseconds 300
-    Assert-SettingsFit '自动监控'
+    Assert-SettingsFit '目录管理'
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$watch
     $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
     $folderPath = (Find-Id 'WatchFolderList').FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.AndCondition $nameCondition,$textCondition))
@@ -137,7 +137,7 @@ try {
     [IO.File]::SetLastWriteTimeUtc($bad,[datetime]'2000-01-01')
     Wait-Core { try { $failed = Find-Task 'diag_broken.tgz'; (Find-TaskPart $failed 'TaskStatus').Current.Name -eq '分析失败' } catch { $false } } '自动监控发现新增损坏日志包并展示失败'
     $failed = Find-Task 'diag_broken.tgz'
-    Assert-Preview ((Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败任务只提供删除'
+    Assert-Preview ((Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败任务保留普通删除且不提供分析重试'
     $failed.SetFocus(); Save-Preview '05-failure'
     Invoke-Element (Find-Name '删除 diag_broken.tgz')
     Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '默认删除源日志包及解压文件夹'
@@ -256,7 +256,7 @@ try {
     $report = Join-Path $watch 'diag_EC661JJ36230BF38_2609141322/report/report.html'
     Move-Item -LiteralPath $report -Destination ($report + '.saved')
     $task = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'
-    Invoke-Element (Find-Name '打开报告')
+    Invoke-Element (Find-TaskPart $task 'TaskAction')
     Wait-Core { (Find-TaskPart $task 'TaskStatus').Current.Name -eq '报告不存在' } '打开前检查缺失报告并提供重新分析'
     Move-Item -LiteralPath ($report + '.saved') -Destination $report
     $core = Core-Process
@@ -331,7 +331,8 @@ try {
     Start-Sleep -Seconds 9
     Assert-Preview ((Task-Count) -eq 4 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
     $previousProcessedTime = (Read-Processed $writing).time
-    Invoke-Element (Find-Name '重试')
+    Assert-IconButton (Find-Name '重试 diag_session.tar.gz') '重试 diag_session.tar.gz'
+    Invoke-Element (Find-Name '重试 diag_session.tar.gz')
     Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 4 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功，替换同目录旧结果'
 
     Assert-Preview ((Task-Count) -eq 4) '新核心成功覆盖报告后，旧成功结果不再重复展示'
@@ -363,7 +364,7 @@ try {
     $unprocessed = Join-Path $watch 'diag_unprocessed.tgz'
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Assert-Preview ((Find-Id 'ScanWatchFolder').Current.IsEnabled -and (Find-Id 'CleanupWatchFolder').Current.IsEnabled -and (Find-Id 'RemoveWatchFolder').Current.IsEnabled) '暂停后目录扫描、清理和移除仍可使用'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '真实目录清理默认取消'
@@ -377,7 +378,7 @@ try {
     Close-Settings
     Wait-Core { (Task-Count) -eq 1 -and (Find-Name '已中断') } '目录清理后移除缺失结果，保留本次中断任务'
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Invoke-Element (Find-Id 'RemoveWatchFolder')
     Wait-Core { (Read-Config).watch_dirs.Count -eq 0 } '行内移除真实保存监控目录配置'
     Assert-Preview ((Test-Path $watch) -and (Test-Path $unprocessed)) '移除目录保留现有源文件'

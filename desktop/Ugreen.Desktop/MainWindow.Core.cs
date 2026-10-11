@@ -105,6 +105,7 @@ public sealed partial class MainWindow
             {
                 _serviceInterrupted = true;
                 App.Diagnostics?.Write($"分析服务中断：{reason}");
+                SetArchiveBusy(false);
                 _settingsWindow?.CompleteCleanup("分析服务已停止，请恢复服务后重新核对清理结果。");
                 foreach (var task in Tasks.Where(t => t.State is TaskState.Running or TaskState.Waiting))
                 { task.StopTiming(); task.State = TaskState.Interrupted; task.Error = reason; task.Refresh(); }
@@ -168,6 +169,9 @@ public sealed partial class MainWindow
         {
             case "monitor_status": ApplyMonitorStatus(data); break;
             case "task": ApplyCoreTask(data); break;
+            case "archive_progress": ApplyArchiveProgress(data); break;
+            case "archive_done": ApplyArchiveDone(data); break;
+            case "archive_batch_done": SetArchiveBusy(false); break;
             case "alert":
                 // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
                 if (_shellTaskSources.Contains(data.GetProperty("source").GetString() ?? "")) break;
@@ -206,6 +210,11 @@ public sealed partial class MainWindow
     /// </summary>
     private void UpdateRuntimeMonitorStatus()
     {
+        foreach (var task in Tasks)
+        {
+            var busy = _archiveBusy || !RuntimeReady;
+            if (task.ArchiveBusy != busy) { task.ArchiveBusy = busy; task.Refresh(); }
+        }
         var count = _monitorFolders.Length;
         var initializing = _starting || !_monitorStatusReceived || _monitorFolders.Any(f => f.State == "initializing");
         var faulted = _monitorFolders.Any(f => f.State is "partial" or "unavailable");
@@ -238,6 +247,11 @@ public sealed partial class MainWindow
         task ??= new TaskItem { Id = id, Source = Text("source"), Output = Text("output"), IsDirectoryInput = data.GetProperty("directory").GetBoolean(), Time = data.GetProperty("time").GetDateTime().ToLocalTime() };
         var previous = task.State;
         task.State = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
+        task.Source = Text("source");
+        task.CoreCanArchive = data.TryGetProperty("can_archive", out var canArchive) && canArchive.GetBoolean();
+        task.ArchiveState = data.TryGetProperty("archive_state", out var archiveState) ? archiveState.GetString() ?? "" : "";
+        task.ArchiveHint = data.TryGetProperty("archive_hint", out var archiveHint) ? archiveHint.GetString() ?? "" : "归档服务尚未就绪";
+        task.ArchiveBusy = _archiveBusy || !RuntimeReady;
         task.CoreCanDelete = data.TryGetProperty("can_delete", out var canDelete) ? canDelete.GetBoolean() : null;
         task.Time = data.GetProperty("time").GetDateTime().ToLocalTime();
         task.ExtractedAt = data.TryGetProperty("extracted_at", out var extracted) && extracted.ValueKind == JsonValueKind.String ? extracted.GetDateTime().ToLocalTime() : null;
@@ -407,6 +421,7 @@ public sealed partial class MainWindow
         var next = (JsonObject)_savedConfig.DeepClone();
         next["watch_dirs"] = JsonSerializer.SerializeToNode(WatchFolders.ToArray());
         next["monitor_enabled"] = Settings.MonitorEnabled;
+        next["archive_dir"] = Settings.ArchiveDirectory;
         next["autostart"] = Settings.Autostart; next["close_to_tray"] = Settings.CloseMode == 0;
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
@@ -482,6 +497,7 @@ public sealed partial class MainWindow
             var c = JsonNode.Parse(config.GetRawText())!.AsObject(); _savedConfig = c;
             Settings.ThemeId = WindowAppearance.NormalizeTheme(c["ui_theme"]?.GetValue<string>());
             Settings.Background = c["ui_background"]?.GetValue<string>() ?? "";
+            Settings.ArchiveDirectory = c["archive_dir"]?.GetValue<string>() ?? "";
             Settings.FloatingBallEnabled = c["floating_ball_enabled"]?.GetValue<bool>() ?? true;
             var position = c["floating_ball_position"]?.Deserialize<FloatingBallPosition>();
             Settings.FloatingBallPosition = position is { Monitor.Length: > 0 } && double.IsFinite(position.X) && double.IsFinite(position.Y) ? position : null;

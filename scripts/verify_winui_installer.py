@@ -105,6 +105,10 @@ try:
         key = context_key + '\\' + entry + '\\shell\\NasDiag.Analyze'
         check(read_value(key, 'MultiSelectModel') == 'Single' and
               read_value(key + '\\command', '') == f'"{executable}" --shell-analyze "%1"', '首次安装默认启用单选右键菜单，命令保留中文空格路径')
+    for entry in context_entries:
+        archive_key = context_key + '\\' + entry + '\\shell\\NasDiag.Archive'
+        check(read_value(archive_key, 'MultiSelectModel') == 'Single' and
+              read_value(archive_key + '\\command', '') == f'"{executable}" --shell-archive "%1"', '首次安装同时启用单选归档菜单')
     check((installed / 'Microsoft.WindowsAppRuntime.dll').exists() and (installed / 'coreclr.dll').exists(), 'Windows App SDK 和 .NET 运行文件完整部署')
     check(not list(installed.rglob('*.pdb')), '安装包不部署调试符号')
     run([executable, '-version'])
@@ -174,8 +178,8 @@ try:
     check(not executable.exists() and not core.exists(), '卸载移除程序组件')
     check(read_value(uninstall_key, 'DisplayVersion') is None, '卸载移除当前用户程序登记')
     check(read_value(startup_key, 'test') is None, '卸载移除本安装拥有的自启入口')
-    check(all(read_value(context_key + '\\' + entry + '\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None
-              for entry in context_entries), '卸载移除本安装拥有的所有右键菜单')
+    check(all(read_value(context_key + '\\' + entry + '\\shell\\' + verb, 'MultiSelectModel') is None
+              for entry in context_entries for verb in ('NasDiag.Analyze', 'NasDiag.Archive')), '卸载移除本安装拥有的所有右键菜单')
     check(config.read_text(encoding='utf-8') == config_text and (data / 'processed.json').exists(), '卸载保留配置与处理记录')
     check((installed / 'rules.json').read_text(encoding='utf-8') == 'user rule fixture' and (old / 'rules.json').exists(), '卸载保留外部规则和旧目录')
 
@@ -193,19 +197,24 @@ try:
     # 保留最终安装，供真实 UI 与 CLI 验证使用；仅占用隔离测试 AppId。
     check(config.read_text(encoding='utf-8') == '{"autostart":false,"open_mode":"none"}', '禁用偏好升级不改写配置')
     install('context-menu-off', tasks='')
-    check(all(read_value(context_key + '\\' + entry + '\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None
-              for entry in context_entries), '安装时取消勾选移除本安装菜单')
+    check(all(read_value(context_key + '\\' + entry + '\\shell\\' + verb, 'MultiSelectModel') is None
+              for entry in context_entries for verb in ('NasDiag.Analyze', 'NasDiag.Archive')), '安装时取消勾选移除本安装菜单')
     install('context-menu-off-upgrade')
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None, '升级保留关闭菜单的安装选择')
+    check(read_value(context_key + '\\Directory\\shell\\NasDiag.Archive', 'MultiSelectModel') is None, '关闭菜单的安装选择同时移除归档入口')
     install('context-menu-on', tasks='contextmenu')
     installed = test / '迁移后的 安装目录'
     install('context-menu-relocated', directory=installed)
     executable = installed / 'UGREEN-NasDiag.exe'
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze\\command', '') == f'"{executable}" --shell-analyze "%1"', '安装目录变化后菜单更新为新 EXE 路径')
+    check(read_value(context_key + '\\Directory\\shell\\NasDiag.Archive\\command', '') == f'"{executable}" --shell-archive "%1"', '安装目录变化后归档菜单更新 EXE 路径')
     foreign_menu = context_key + '\\Directory\\shell\\NasDiag.Analyze\\command'
+    foreign_archive_menu = context_key + '\\Directory\\shell\\NasDiag.Archive\\command'
     write_value(foreign_menu, '', f'"{foreign}" --shell-analyze "%1"')
+    write_value(foreign_archive_menu, '', f'"{foreign}" --shell-archive "%1"')
     uninstall('context-menu-foreign-uninstall')
     check(read_value(foreign_menu, '') == f'"{foreign}" --shell-analyze "%1"', '卸载保留已改指向其它程序的同名菜单')
+    check(read_value(foreign_archive_menu, '') == f'"{foreign}" --shell-archive "%1"', '卸载保留已改指向其它安装的归档菜单')
     install('context-menu-final-install', directory=installed, tasks='contextmenu')
     completed = True
 finally:

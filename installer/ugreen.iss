@@ -45,6 +45,10 @@ SetupMutex=UGREEN-NAS-Diag-Tools-Setup
 CloseApplications=no
 RestartApplications=no
 WizardStyle=modern
+; 保留原有安装步骤，大图只用于完成页，其余页面复用桌面品牌图标。
+DisableWelcomePage=yes
+WizardImageFile=assets\wizard.png
+WizardSmallImageFile=..\internal\desktop\assets\normal.png
 DisableProgramGroupPage=yes
 SetupIconFile=..\internal\desktop\assets\normal.ico
 OutputDir={#OutputPath}
@@ -66,7 +70,7 @@ UninstalledAll=程序已卸载。设置、规则、处理记录及诊断文件�
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
-Name: "contextmenu"; Description: "添加资源管理器右键菜单"
+Name: "contextmenu"; Description: "添加资源管理器右键分析与归档菜单"
 
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -81,9 +85,21 @@ Name: "{userdesktop}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tas
 #endif
 
 [Run]
+#if VerificationId != ""
+; 原生完成页也限定测试数据目录，勾选启动时不会访问正式用户配置。
+Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"""; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
+#else
 Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
+#endif
 
 [Code]
+procedure InitializeWizard;
+begin
+  { 原生标题默认比说明左移；统一所有步骤的文字基线，并沿用 DPI 缩放后的控件尺寸。 }
+  WizardForm.PageNameLabel.Left := WizardForm.PageDescriptionLabel.Left;
+  WizardForm.PageNameLabel.Width := WizardForm.PageDescriptionLabel.Width;
+end;
+
 function InstallerParameters(Action: String): String;
 begin
   Result := Action;

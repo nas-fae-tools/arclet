@@ -146,7 +146,7 @@ try {
     [void][IO.Directory]::CreateDirectory($withoutReport)
     [IO.File]::WriteAllText((Join-Path $withoutReport 'syslog'),'original log')
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
     Assert-Preview ([bool](Find-Name '清理 3 个文件夹？')) '无源包目录和已登记的目录输入自身都列入清理'
     Save-Preview '04-orphan-cleanup-confirm'

@@ -11,7 +11,7 @@ public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 /// <summary>
 /// 历史结果来自处理记录，本次活动任务只存于进程。状态、目录可访问性与删除资格分别表达，
 /// 不把“分析成功”误写成“没有故障”，也不把被覆盖的报告当作旧任务的结果。
-    /// 本次失败任务只提供删除；历史可隐藏且保留文件，目录删除资格由核心计算，活动任务始终受保护。
+/// 本次失败任务提供删除与原包归档；两种操作资格由核心计算，活动任务始终受保护。
 /// </summary>
 public sealed class TaskItem : INotifyPropertyChanged
 {
@@ -47,10 +47,23 @@ public sealed class TaskItem : INotifyPropertyChanged
     public bool CanRemove => State is not (TaskState.Waiting or TaskState.Running) && (State != TaskState.Failed || Historical);
     // 缺少能力字段的旧核心继续保护目录输入；预览和旧快照沿用日志包的删除资格。
     public bool? CoreCanDelete { get; set; }
+    public bool CoreCanArchive { get; set; }
+    public bool ArchiveBusy { get; set; }
+    public string ArchiveState { get; set; } = "";
+    public string ArchiveHint { get; set; } = "仅归档原包，解压目录和报告保留原位置";
+    public bool CanArchive => !ArchiveBusy && CoreCanArchive;
+    public string ArchiveText => ArchiveState switch { "completed" => "已归档", "copying" => "归档中…", _ => "归档…" };
+    public string ArchiveName => $"{ArchiveText} {Name}";
+    public string ArchiveToolTip => $"{(ArchiveState is "copying" or "completed" ? ArchiveText : "归档原包…")}\n{ArchiveHint}";
+    // ArchiveBusy 是全局互斥状态；仅本任务进入 copying 时显示进度，避免其它任务也显示正在归档。
+    public bool IsArchiving => ArchiveState == "copying";
+    public Visibility ArchiveIconVisibility => ArchiveState is "copying" or "completed" ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ArchivedVisibility => ArchiveState == "completed" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ArchivingVisibility => IsArchiving ? Visibility.Visible : Visibility.Collapsed;
     public bool CanDelete => (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
     public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
     public string DeleteName => $"删除 {Name}";
-    public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包和解压文件夹";
+    public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包、解压文件夹及报告";
     public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",
@@ -92,6 +105,9 @@ public sealed class TaskItem : INotifyPropertyChanged
         TaskState.Interrupted => "重试", _ => ""
     };
     public Visibility ActionVisibility => ActionText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    // 行内只展示图标，操作文字继续用于提示、读屏及现有点击分派，不改变任务操作资格。
+    public string ActionGlyph => ActionText == "打开报告" ? "\uE9F9" : "\uE72C";
+    public string ActionName => $"{ActionText} {Name}";
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public void UpdateTiming(long elapsed, int attempt)
@@ -110,12 +126,13 @@ public sealed class TaskItem : INotifyPropertyChanged
     {
         RefreshTiming();
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
-        foreach (var property in new[] { nameof(State), nameof(StatusText), nameof(StateGlyph),
+        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(CanArchive), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
+            nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StateGlyph),
             nameof(TimeText), nameof(TimeDetail), nameof(OutputState),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
-            nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility),
+            nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionName),
             nameof(Error), nameof(Log), nameof(Summary), nameof(ReportState), nameof(Notice), nameof(NoticeVisibility),
-            nameof(Description), nameof(CanRemove), nameof(CanDelete), nameof(DeleteVisibility), nameof(DeleteHint) })
+            nameof(Description), nameof(CanRemove), nameof(CanDelete), nameof(DeleteVisibility), nameof(DeleteHint), nameof(DeleteName) })
             Changed(property);
     }
     private void Changed([CallerMemberName] string? property = null) =>

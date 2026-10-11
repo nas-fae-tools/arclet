@@ -35,6 +35,8 @@ WinUI 的报告按钮、双击、Enter 及完成后自动打开共用标签复�
 
 ## 构建与验证
 
+手动归档更新核心记录中的源包路径，同时保存原解压位置。恢复前端旧源路径时由归档记录修正，打开报告、重新分析及删除结果继续使用原输出映射；未分析包归档不生成分析历史。未完成归档需先核对副本并继续清理原包，规则见[原包归档](WINUI_ARCHIVE.md)。
+
 2026-10-10 任务历史优化验收：`go test ./...`、`go vet ./...`、WinUI 与 .NET 检查通过（构建 0 警告、0 错误）。Windows 11、96 DPI 真实界面通过历史记录 49 项、核心回归 103 项、无源包删除清理 26 项、计时 29 项；独立预览布局回归通过 245 项、46 张截图。历史测试覆盖实际滚动位置、持久隐藏及再次分析恢复、源包和报告缺失、目录删除补足数量、未挂载盘符、解压与处理时间逆序、旧记录兼容以及共享目录的核心恢复。网络中断和权限错误另由 Go 测试覆盖，未模拟真实网络断连或修改用户权限。
 
 逐项证据为 `dev-data/winui/history/history-results.json`、`dev-data/winui/verification/core-results.json`、`dev-data/winui/orphan-outputs/orphan-outputs-results.json`、`dev-data/winui/timing/timing-results.json` 与 `dev-data/winui-preview/validation.json`（截图在 `history-regression`）。所有分析和删除使用隔离测试目录；正式配置与诊断源包保持原样。

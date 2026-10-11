@@ -16,6 +16,7 @@ import (
 type Config struct {
 	Extractor      string   `json:"extractor"`
 	WatchDirs      []string `json:"watch_dirs"`
+	ArchiveDir     string   `json:"archive_dir,omitempty"` // 手动归档原包的独立目录，不参与监控与清理。
 	MonitorEnabled bool     `json:"monitor_enabled"`
 	Autostart      bool     `json:"autostart"`
 	CloseToTray    bool     `json:"close_to_tray"`
@@ -67,7 +68,22 @@ type Record struct {
 	ExtractedAt float64 `json:"extracted_at,omitempty"`
 	Hidden      bool    `json:"hidden,omitempty"`
 	// 保存原有文件身份信息，使重启后的报告仍经过归属核对，不增加内容 hash。
-	ReportInfo *ReportInfo `json:"report_info,omitempty"`
+	ReportInfo *ReportInfo  `json:"report_info,omitempty"`
+	Archive    *ArchiveInfo `json:"archive,omitempty"`
+}
+
+// ArchiveInfo 在删除原包前持久化；未完成状态只允许核对副本后继续删除，不能再复制一份。
+// 原始文件签名独立于分析记录，重新分析不会丢失归档恢复所需的信息。
+type ArchiveInfo struct {
+	Original     string      `json:"original"`
+	Path         string      `json:"path"`
+	Time         time.Time   `json:"time"`
+	Serial       string      `json:"serial,omitempty"`
+	Size         int64       `json:"size"`
+	Modified     int64       `json:"mtime_ns"`
+	Completed    bool        `json:"completed"`
+	OriginalInfo *ReportInfo `json:"original_info,omitempty"` // 沿用已有文件身份类型，防止恢复时误删同大小、同时间的替换文件。
+	CopyInfo     *ReportInfo `json:"copy_info,omitempty"`
 }
 
 // Store 对配置和处理记录加锁；写入临时文件后替换，避免中断时丢失整个 JSON。

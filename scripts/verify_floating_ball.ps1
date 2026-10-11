@@ -562,7 +562,7 @@ with tarfile.open(sys.argv[1],'w:gz',compresslevel=1) as archive:
     if ($LASTEXITCODE -ne 0) {throw '创建实时状态汇报日志包失败'}
     # 前一步坏包已验收；移除本次生成的源文件，避免手动扫描再次触发同一异常通知遮住汇报。
     Remove-Item -LiteralPath (Join-Path $watch 'diag_形态坏包.tgz')
-    Show-BallMain; [void](Open-Settings); Select-Section '自动监控'; Invoke-Element (Find-Id 'ScanWatchFolder')
+    Show-BallMain; [void](Open-Settings); Select-Section '目录管理'; Invoke-Element (Find-Id 'ScanWatchFolder')
     Close-Settings; Hide-BallMain
     $away=Ball-Rect; [void][PreviewWindowNative]::MovePointer($away.Right+60,$away.Bottom+60)
     Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('正在扫描日志') } '真实汇报样本进入日志扫描阶段'
@@ -619,7 +619,7 @@ function Verify-TaskForms {
     $input = Join-Path $watch 'diag_形态任务.tgz'
     $report = Join-Path $watch 'diag_形态任务\report\report.html'
     Copy-Item -LiteralPath (Join-Path $packages '日志 A.tgz') -Destination $input
-    Show-BallMain; [void](Open-Settings); Select-Section '自动监控'
+    Show-BallMain; [void](Open-Settings); Select-Section '目录管理'
     Invoke-Element (Find-Id 'ScanWatchFolder')
     Wait-Ball { Find-Name '扫描完成：发现 1 个包，加入 1 个任务，跳过 0 个包' } '手动扫描已接收真实测试日志包'
     Close-Settings; Hide-BallMain
@@ -645,7 +645,7 @@ function Verify-TaskForms {
         Verify-BallAccessibility 'working'
         Assert-Preview (!(Read-BallConfig).monitor_enabled) '工作形态没有自动恢复已暂停的监控'
         Copy-Item -LiteralPath (Join-Path $packages '坏包.tgz') -Destination (Join-Path $watch 'diag_形态坏包.tgz')
-        Show-BallMain; [void](Open-Settings); Select-Section '自动监控'
+        Show-BallMain; [void](Open-Settings); Select-Section '目录管理'
         Invoke-Element (Find-Id 'ScanWatchFolder')
         Close-Settings; Hide-BallMain
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('日志包处理异常') } '存在排队任务时异常立即优先显示警戒状态'

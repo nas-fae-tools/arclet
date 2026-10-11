@@ -1,14 +1,43 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Ugreen.Desktop" x:Class="Ugreen.Desktop.MainWindow">
     <Grid x:Name="ShellRoot" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" KeyDown="ShellRoot_KeyDown">
         <Grid.Resources>
-            <!-- 任务操作共用原生按钮模板，统一大小和主题反馈，不以颜色区分成功与失败。 -->
-            <Style x:Key="TaskActionButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <!-- 图标按钮共用 32×32 命中区域，常态透明无边框；保留原生悬停、焦点与禁用反馈。 -->
+            <Style x:Key="TaskActionButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
                 <Setter Property="Height" Value="32"/>
                 <Setter Property="MinHeight" Value="32"/>
-                <Setter Property="Width" Value="88"/>
-                <Setter Property="Padding" Value="12,5"/>
-                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="Width" Value="32"/>
+                <Setter Property="MinWidth" Value="32"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="BorderThickness" Value="0"/>
                 <Setter Property="HorizontalAlignment" Value="Right"/>
+            </Style>
+            <!-- 切换按钮沿用原生模板；透明背景及零边框只调整常态，选中仍由原生主题显示。 -->
+            <Style x:Key="TaskSelectionButton" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                <Setter Property="Width" Value="32"/>
+                <Setter Property="MinWidth" Value="32"/>
+                <Setter Property="Height" Value="32"/>
+                <Setter Property="MinHeight" Value="32"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+            </Style>
+            <Style x:Key="TaskActionIcon" TargetType="FontIcon">
+                <Setter Property="Width" Value="16"/>
+                <Setter Property="Height" Value="16"/>
+                <Setter Property="FontSize" Value="16"/>
+                <Setter Property="IsHitTestVisible" Value="False"/>
+                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw"/>
+            </Style>
+            <!-- 批量删除保留原生范围下拉；主图标与行内垃圾桶相同，额外宽度留给下拉箭头。 -->
+            <Style x:Key="TaskDeleteSplitButton" TargetType="SplitButton">
+                <Setter Property="Height" Value="32"/>
+                <Setter Property="MinHeight" Value="32"/>
+                <Setter Property="Width" Value="56"/>
+                <Setter Property="MinWidth" Value="56"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
             </Style>
             <!-- 状态标记复用原生字形和主题颜色，与状态文字放在一起。 -->
             <Style x:Key="TaskStateIcon" TargetType="FontIcon">
@@ -44,7 +73,7 @@
             </TitleBar.RightHeader>
         </TitleBar>
         <!-- 普通 Grid 对齐监控与分析；标题栏设置使用原生交互区，不占用窗口拖动区域。 -->
-        <Grid Grid.Row="1" Margin="16,0,12,0" ColumnSpacing="16">
+        <Grid Grid.Row="1" Margin="16,0,11,0" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -78,17 +107,11 @@
             <CommandBar x:Name="MainCommandBar" Grid.Column="1" Padding="0" Background="Transparent" IsDynamicOverflowEnabled="False" VerticalContentAlignment="Center" AutomationProperties.Name="操作" AutomationProperties.AutomationId="MainCommandBar">
                 <CommandBar.Content>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button x:Name="AnalyzeButton" Click="AnalyzeArchives_Click" Height="32" MinHeight="32" Padding="12,5" FontSize="14" VerticalAlignment="Center" ToolTipService.ToolTip="多选日志包或存放日志包的文件夹；文件夹递归扫描 TGZ、TAR.GZ、TGZ.TEMP" AutomationProperties.Name="分析…" AutomationProperties.AutomationId="AnalyzeArchives">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon Glyph="&#xE9D9;" FontSize="16"/>
-                                <TextBlock Text="分析…" FontSize="14" VerticalAlignment="Center"/>
-                            </StackPanel>
+                        <Button x:Name="AnalyzeButton" Click="AnalyzeArchives_Click" Style="{StaticResource TaskActionButton}" VerticalAlignment="Center" ToolTipService.ToolTip="分析日志包…" AutomationProperties.Name="分析…" AutomationProperties.HelpText="多选日志包或存放日志包的文件夹；文件夹递归扫描 TGZ、TAR.GZ、TGZ.TEMP" AutomationProperties.AutomationId="AnalyzeArchives">
+                            <FontIcon Glyph="&#xE9D9;" Style="{StaticResource TaskActionIcon}"/>
                         </Button>
-                        <ToggleButton x:Name="SelectionModeButton" Height="32" MinHeight="32" Padding="12,5" FontSize="14" VerticalAlignment="Center" Checked="SelectionMode_Changed" Unchecked="SelectionMode_Changed" ToolTipService.ToolTip="选择多个任务" AutomationProperties.Name="选择" AutomationProperties.AutomationId="SelectionMode">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon Glyph="&#xE762;" FontSize="16"/>
-                                <TextBlock Text="选择" FontSize="14" VerticalAlignment="Center"/>
-                            </StackPanel>
+                        <ToggleButton x:Name="SelectionModeButton" Style="{StaticResource TaskSelectionButton}" VerticalAlignment="Center" Checked="SelectionMode_Changed" Unchecked="SelectionMode_Changed" ToolTipService.ToolTip="选择多个任务" AutomationProperties.Name="选择" AutomationProperties.AutomationId="SelectionMode">
+                            <FontIcon Glyph="&#xE762;" Style="{StaticResource TaskActionIcon}"/>
                         </ToggleButton>
                     </StackPanel>
                 </CommandBar.Content>
@@ -128,7 +151,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="24"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="88"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <!-- 文件图标完整保留，状态图形放在第二行状态文字前，避免遮挡或增加图标列宽。 -->
                                 <Grid Width="24" Height="24" VerticalAlignment="Center" Background="Transparent" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Description, Mode=OneWay}" AutomationProperties.AutomationId="TaskInputIcon">
@@ -160,10 +183,30 @@
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>
-                                <Grid Grid.Column="2" VerticalAlignment="Center">
-                                    <Button Content="{x:Bind ActionText, Mode=OneWay}" Tag="{x:Bind}" Click="TaskAction_Click" Style="{StaticResource TaskActionButton}" Visibility="{x:Bind ActionVisibility, Mode=OneWay}" AutomationProperties.Name="{x:Bind ActionText, Mode=OneWay}"/>
-                                    <Button Content="删除" Tag="{x:Bind}" Click="DeleteTask_Click" Style="{StaticResource TaskActionButton}" Visibility="{x:Bind DeleteVisibility, Mode=OneWay}" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind DeleteName}"/>
-                                </Grid>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <!-- 提示挂在可命中的外层，归档按钮禁用时仍能悬停查看原因和归档位置。 -->
+                                    <Grid Width="32" Height="32" Background="Transparent" ToolTipService.ToolTip="{x:Bind ArchiveToolTip, Mode=OneWay}">
+                                        <Button Tag="{x:Bind}" Click="ArchiveTask_Click" Style="{StaticResource TaskActionButton}" IsEnabled="{x:Bind CanArchive, Mode=OneWay}" AutomationProperties.Name="{x:Bind ArchiveName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind ArchiveToolTip, Mode=OneWay}" AutomationProperties.AutomationId="ArchiveTask">
+                                            <Grid Width="16" Height="16" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                                                <!-- Microsoft Fluent Archive Regular：随按钮前景色变化，许可见 Assets/Icons/NOTICE.txt。 -->
+                                                <Viewbox Width="16" Height="16" Visibility="{x:Bind ArchiveIconVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw">
+                                                    <PathIcon Data="M8.5 10C8.22386 10 8 10.2239 8 10.5C8 10.7761 8.22386 11 8.5 11H11.5C11.7761 11 12 10.7761 12 10.5C12 10.2239 11.7761 10 11.5 10H8.5ZM2 4.75C2 3.7835 2.7835 3 3.75 3H16.25C17.2165 3 18 3.7835 18 4.75V6.25C18 6.9481 17.5912 7.55073 17 7.83159V14C17 15.6569 15.6569 17 14 17H6C4.34315 17 3 15.6569 3 14V7.83159C2.40876 7.55073 2 6.9481 2 6.25V4.75ZM3.75 4C3.33579 4 3 4.33579 3 4.75V6.25C3 6.66421 3.33579 7 3.75 7H16.25C16.6642 7 17 6.66421 17 6.25V4.75C17 4.33579 16.6642 4 16.25 4H3.75ZM4 8V14C4 15.1046 4.89543 16 6 16H14C15.1046 16 16 15.1046 16 14V8H4Z" Width="20" Height="20" AutomationProperties.AccessibilityView="Raw"/>
+                                                </Viewbox>
+                                                <FontIcon Glyph="&#xE930;" Style="{StaticResource TaskActionIcon}" Visibility="{x:Bind ArchivedVisibility, Mode=OneWay}"/>
+                                                <ProgressRing Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsArchiving, Mode=OneWay}" Visibility="{x:Bind ArchivingVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="ArchiveProgress"/>
+                                            </Grid>
+                                        </Button>
+                                    </Grid>
+                                    <!-- 归档在前，报告、重试或删除在后；空操作仍保留槽位，行间保持对齐。 -->
+                                    <Grid Width="32" VerticalAlignment="Center">
+                                        <Button Tag="{x:Bind}" Click="TaskAction_Click" Style="{StaticResource TaskActionButton}" Visibility="{x:Bind ActionVisibility, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ActionText, Mode=OneWay}" AutomationProperties.Name="{x:Bind ActionName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind ActionText, Mode=OneWay}" AutomationProperties.AutomationId="TaskAction">
+                                            <FontIcon Glyph="{x:Bind ActionGlyph, Mode=OneWay}" Style="{StaticResource TaskActionIcon}"/>
+                                        </Button>
+                                        <Button Tag="{x:Bind}" Click="DeleteTask_Click" Style="{StaticResource TaskActionButton}" Visibility="{x:Bind DeleteVisibility, Mode=OneWay}" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind DeleteName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind DeleteHint, Mode=OneWay}" AutomationProperties.AutomationId="DeleteTask">
+                                            <FontIcon Glyph="&#xE74D;" Style="{StaticResource TaskActionIcon}"/>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
                                 <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,0" Text="{x:Bind Notice, Mode=OneWay}" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind Notice, Mode=OneWay}" FontSize="12" Visibility="{x:Bind NoticeVisibility, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="{x:Bind Notice, Mode=OneWay}" AutomationProperties.AutomationId="TaskNotice"/>
                                 <!-- 按需覆盖左侧内容，实色底避免叠字；删除区不被遮挡，行高与滚动位置不变。 -->
                                 <Border x:Name="FailureOverlay" Grid.ColumnSpan="2" CornerRadius="4" Padding="8,0" Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}" Visibility="Collapsed">
@@ -180,14 +223,21 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <StackPanel x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" Margin="24" Visibility="Collapsed">
-                    <FontIcon Glyph="" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBlock Text="选择日志包，或设置自动监控" FontSize="16" HorizontalAlignment="Center"/>
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                <!-- 可收缩的图片行优先让出高度，窄窗口仍完整显示文案和原生按钮。 -->
+                <Grid x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" RowSpacing="8" Margin="24,12" MaxHeight="164" Visibility="Collapsed" AutomationProperties.AutomationId="EmptyState">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" MaxHeight="96"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Image x:Name="EmptyIllustration" Source="ms-appx:///Assets/Illustrations/empty-analysis.png" MaxWidth="96" MaxHeight="96" Stretch="Uniform" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                    <FontIcon x:Name="EmptyStateIcon" Glyph="" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                    <TextBlock Grid.Row="1" Text="选择或拖入日志包" FontSize="16" HorizontalAlignment="Center"/>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                         <Button x:Name="EmptyAnalyzeButton" Content="分析…" Click="EmptyAnalyze_Click" Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="多选日志包或存放日志包的文件夹" AutomationProperties.AutomationId="EmptyAnalyze"/>
-                        <Button Content="自动监控设置" Click="MonitorSettings_Click"/>
+                        <Button Content="目录管理" Click="MonitorSettings_Click"/>
                     </StackPanel>
-                </StackPanel>
+                </Grid>
                 <Border x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="8">
                     <Border Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Padding="16,8" CornerRadius="4" Margin="16" VerticalAlignment="Bottom" HorizontalAlignment="Center">
                         <TextBlock Text="松开以加入本次任务" FontSize="14"/>
@@ -200,8 +250,30 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <CheckBox x:Name="SelectAll" Content="全选" MinWidth="0" IsThreeState="True" Click="SelectAll_Click" AutomationProperties.Name="全选任务" AutomationProperties.AutomationId="SelectAllTasks"/>
                     <TextBlock x:Name="SelectionText" Style="{StaticResource Description}" VerticalAlignment="Center" Margin="4,0"/>
-                    <Button x:Name="RemoveSelection" Content="移除任务" Click="RemoveSelection_Click" IsEnabled="False" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="隐藏历史或已结束的成功、中断任务，保留文件" AutomationProperties.AutomationId="RemoveSelection"/>
-                    <SplitButton x:Name="CleanupSelection" Content="删除文件…" Click="CleanupSelection_Click" IsEnabled="False" ToolTipService.ToolTip="删除源日志包和解压文件夹" AutomationProperties.AutomationId="CleanupSelection">
+                    <Button x:Name="ArchiveSelection" Click="ArchiveSelection_Click" IsEnabled="False" Style="{StaticResource TaskActionButton}" ToolTipService.ToolTip="归档所选原包…" AutomationProperties.Name="归档所选原包" AutomationProperties.AutomationId="ArchiveSelection">
+                        <Viewbox Width="16" Height="16" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                            <PathIcon Data="M8.5 10C8.22386 10 8 10.2239 8 10.5C8 10.7761 8.22386 11 8.5 11H11.5C11.7761 11 12 10.7761 12 10.5C12 10.2239 11.7761 10 11.5 10H8.5ZM2 4.75C2 3.7835 2.7835 3 3.75 3H16.25C17.2165 3 18 3.7835 18 4.75V6.25C18 6.9481 17.5912 7.55073 17 7.83159V14C17 15.6569 15.6569 17 14 17H6C4.34315 17 3 15.6569 3 14V7.83159C2.40876 7.55073 2 6.9481 2 6.25V4.75ZM3.75 4C3.33579 4 3 4.33579 3 4.75V6.25C3 6.66421 3.33579 7 3.75 7H16.25C16.6642 7 17 6.66421 17 6.25V4.75C17 4.33579 16.6642 4 16.25 4H3.75ZM4 8V14C4 15.1046 4.89543 16 6 16H14C15.1046 16 16 15.1046 16 14V8H4Z" Width="20" Height="20" AutomationProperties.AccessibilityView="Raw"/>
+                        </Viewbox>
+                    </Button>
+                    <Button x:Name="RemoveSelection" Click="RemoveSelection_Click" IsEnabled="False" Style="{StaticResource TaskActionButton}" ToolTipService.ToolTip="移除所选任务（保留文件）" AutomationProperties.Name="移除任务" AutomationProperties.HelpText="隐藏历史或已结束的成功、中断任务，保留文件" AutomationProperties.AutomationId="RemoveSelection">
+                        <FontIcon Glyph="&#xE894;" Style="{StaticResource TaskActionIcon}"/>
+                    </Button>
+                    <SplitButton x:Name="CleanupSelection" Click="CleanupSelection_Click" IsEnabled="False" Style="{StaticResource TaskDeleteSplitButton}" ToolTipService.ToolTip="删除源日志包、解压文件夹及报告" AutomationProperties.Name="删除文件…" AutomationProperties.HelpText="默认删除源日志包、解压文件夹及报告；下拉可选择范围" AutomationProperties.AutomationId="CleanupSelection">
+                        <SplitButton.Resources>
+                            <!-- 原生模板内层描边和分隔线不读取 BorderThickness；局部覆盖画刷，保留模板及焦点。 -->
+                            <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="Transparent"/>
+                            <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="Transparent"/>
+                            <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="Transparent"/>
+                            <SolidColorBrush x:Key="SplitButtonBorderBrushDisabled" Color="Transparent"/>
+                            <SolidColorBrush x:Key="SplitButtonBorderBrushDivider" Color="Transparent"/>
+                            <SolidColorBrush x:Key="SplitButtonBackground" Color="Transparent"/>
+                            <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush"/>
+                            <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                            <SolidColorBrush x:Key="SplitButtonBackgroundDisabled" Color="Transparent"/>
+                        </SplitButton.Resources>
+                        <SplitButton.Content>
+                            <FontIcon Glyph="&#xE74D;" Style="{StaticResource TaskActionIcon}"/>
+                        </SplitButton.Content>
                         <SplitButton.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedLeft" ShouldConstrainToRootBounds="True">
                                 <MenuFlyoutItem Text="仅源日志包" CommandParameter="0" Click="DeleteScope_Click" AutomationProperties.AutomationId="DeleteSource"/>

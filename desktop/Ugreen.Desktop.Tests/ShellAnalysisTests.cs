@@ -26,6 +26,9 @@ internal static class ShellAnalysisTests
             catch (IOException ex) { check(ex.Message.Contains("单选"), "缺失、多选及混合 CLI 参数给出中文错误"); }
         }
 
+        check(ShellAnalysisInput.Parse(["--shell-archive", input], ShellAnalysisInput.ArchiveOption) == input, "归档参数保留独立单选路径");
+        try { ShellAnalysisInput.Parse(["--shell-archive", input, "--shell-analyze", input], ShellAnalysisInput.ArchiveOption); throw new Exception("混合操作未拒绝"); }
+        catch (IOException) { check(true, "归档与分析混合参数被拒绝"); }
         var classes = registryPath + @"\Classes";
         var executable = Path.Combine(directory, "安装 目录", "UGREEN-NasDiag.exe");
         ExplorerContextMenu.Set(true, executable, classes);
@@ -36,6 +39,10 @@ internal static class ShellAnalysisTests
             using var command = Registry.CurrentUser.OpenSubKey(path + @"\command");
             check(key?.GetValue("") as string == ExplorerContextMenu.Text && key.GetValue("MultiSelectModel") as string == "Single" &&
                 command?.GetValue("") as string == $"\"{executable}\" --shell-analyze \"%1\"", "菜单单选、中文名称及直接 EXE 调用正确注册");
+            using var archiveKey = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}");
+            using var archiveCommand = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}\command");
+            check(archiveKey?.GetValue("") as string == ExplorerContextMenu.ArchiveText && archiveKey.GetValue("MultiSelectModel") as string == "Single" &&
+                archiveCommand?.GetValue("") as string == ExplorerContextMenu.Command(executable, true), "归档菜单注册独立命令并保持单选");
             check(key!.GetValue("AppliesTo") as string == entry.Filter, "文件系统菜单按日志包文件名过滤，普通目录使用独立入口");
         }
         using (var background = Registry.CurrentUser.OpenSubKey(classes + @"\Directory\Background"))
@@ -50,6 +57,8 @@ internal static class ShellAnalysisTests
         {
             using var key = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.Verb}");
             check(key == null, "取消勾选或卸载只移除本安装菜单");
+            using var archiveKey = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}");
+            check(archiveKey == null, "卸载同时移除本安装归档菜单");
         }
 
         var socket = new TcpListener(IPAddress.Loopback, 0);
@@ -67,6 +76,11 @@ internal static class ShellAnalysisTests
         }));
         lock (received) check(received.Count == 6 && received.Distinct().Count() == 6, "并发单选请求逐个确认且不丢失路径");
         check(!shown.Task.IsCompleted, "分析转交不发送 SHOW、不唤起主窗口");
+        var archived = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        primary.Archive += path => { archived.TrySetResult(path); return true; };
+        using (var secondary = new InstanceGate(port, pipeName))
+            check(!await secondary.ClaimAsync(input, true), "归档请求使用独立动作转交主实例");
+        check(await archived.Task.WaitAsync(TimeSpan.FromSeconds(3)) == input, "归档转交保留路径且不会进入分析接收者");
         using (var second = new InstanceGate(port, pipeName))
             check(!await second.ClaimAsync(), "原普通启动仍转交到现有实例");
         await shown.Task.WaitAsync(TimeSpan.FromSeconds(3));

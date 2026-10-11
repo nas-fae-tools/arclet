@@ -40,7 +40,13 @@ type Task struct {
 	Attempt          int                 `json:"attempt"`
 	SuppressAutoOpen bool                `json:"suppress_auto_open,omitempty"` // 多包扫描批次只更新列表，缺省沿用完成后设置。
 	started          time.Time
-	retained         bool // 已由前端恢复登记；与本次初始化生成的历史占位区分，保留共享目录的失败任务。
+	retained         bool   // 已由前端恢复登记；与本次初始化生成的历史占位区分，保留共享目录的失败任务。
+	CanArchive       bool   `json:"can_archive"`
+	ArchiveState     string `json:"archive_state"`
+	ArchiveHint      string `json:"archive_hint"`
+	waitingRetry     bool
+	archiveBlocked   bool
+	store            *monitor.Store
 }
 
 // snapshot 使用进程内的单调时间补齐当前处理耗时；JSON 只传累计毫秒，不传墙上时钟。
@@ -49,6 +55,7 @@ func (t *Task) snapshot() Task {
 	copy := *t
 	// 删除资格始终由核心根据实际任务来源计算，恢复时不信任前端传回的能力字段。
 	copy.CanDelete = t.canDelete()
+	copy.CanArchive, copy.ArchiveState, copy.ArchiveHint = t.archiveStatus()
 	if !t.started.IsZero() {
 		copy.ElapsedMS += max(int64(0), time.Since(t.started).Milliseconds())
 	}
@@ -59,22 +66,31 @@ func (t *Task) canDelete() bool {
 	expected := t.Source
 	if !t.Directory {
 		expected = analyzer.ArchiveOutputDirectory(t.Source)
+		if t.store != nil {
+			if _, rec, ok := t.store.ArchiveRecord(t.Source); ok {
+				if !rec.Archive.Completed {
+					return false
+				}
+				expected = monitor.RecordOutput(t.Source, rec)
+			}
+		}
 	}
 	return (t.State == "succeeded" || t.State == "failed" || t.State == "interrupted") &&
 		(!t.Directory || monitor.IsOutputDirectoryName(t.Source)) && contains([]string{expected}, t.Output)
 }
 
 type request struct {
-	ID      string          `json:"id"`
-	Method  string          `json:"method"`
-	Root    string          `json:"root"`
-	Mode    string          `json:"mode"`
-	Paths   []string        `json:"paths"`
-	TaskIDs []string        `json:"task_ids"`
-	Scope   int             `json:"scope"`
-	Enabled bool            `json:"enabled"`
-	Config  json.RawMessage `json:"config"`
-	Task    *Task           `json:"task"`
+	ID        string          `json:"id"`
+	Method    string          `json:"method"`
+	Root      string          `json:"root"`
+	Mode      string          `json:"mode"`
+	Paths     []string        `json:"paths"`
+	TaskIDs   []string        `json:"task_ids"`
+	Scope     int             `json:"scope"`
+	Enabled   bool            `json:"enabled"`
+	Config    json.RawMessage `json:"config"`
+	Task      *Task           `json:"task"`
+	PreviewID string          `json:"preview_id"`
 }
 type message struct {
 	ID    string `json:"id,omitempty"`
@@ -85,18 +101,25 @@ type message struct {
 
 // Server 的输出锁防止扫描、分析及请求回复交错成无效 JSON；任务锁不跨引擎调用。
 type Server struct {
-	store       *monitor.Store
-	engine      *monitor.Engine
-	writer      *json.Encoder
-	writeMu, mu sync.Mutex
-	historyMu   sync.Mutex
-	historySeq  uint64
-	tasks       map[string]*Task
-	initialized bool
+	store            *monitor.Store
+	engine           *monitor.Engine
+	writer           *json.Encoder
+	writeMu, mu      sync.Mutex
+	historyMu        sync.Mutex
+	historySeq       uint64
+	tasks            map[string]*Task
+	initialized      bool
+	archivePreviewID string
+	archivePreview   []monitor.ArchiveItem
+	previewCancel    context.CancelFunc
 }
 
 func (s *Server) send(m message) { s.writeMu.Lock(); defer s.writeMu.Unlock(); _ = s.writer.Encode(m) }
 func (s *Server) event(ev monitor.Event) {
+	if ev.Archive != nil {
+		s.archiveEvent(ev)
+		return
+	}
 	if ev.Kind == "monitor_status" {
 		s.send(message{Event: ev.Kind, Data: ev.Monitor})
 		return
@@ -122,10 +145,29 @@ func (s *Server) event(ev monitor.Event) {
 	t := s.tasks[ev.TaskID]
 	if t == nil {
 		fi, err := os.Stat(ev.Path)
-		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now(), OutputState: "available"}
+		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now(), OutputState: "available", store: s.store}
+		if ev.Output != "" {
+			t.Output = ev.Output
+		}
 		s.tasks[ev.TaskID] = t
 	}
 	t.SuppressAutoOpen = ev.SuppressAutoOpen
+	archiveChanged := []*Task{}
+	switch ev.Kind {
+	case "queued", "deferred", "started", "done", "failed", "alert", "skipped", "interrupted":
+		blocked := ev.Kind == "queued" || ev.Kind == "deferred" || ev.Kind == "started" || ev.WaitingRetry
+		for _, other := range s.tasks {
+			if contains([]string{ev.Path}, other.Source) && other.archiveBlocked != blocked {
+				other.archiveBlocked = blocked
+				if other != t {
+					archiveChanged = append(archiveChanged, other)
+				}
+			}
+		}
+	}
+	if ev.Kind == "failed" || ev.Kind == "queued" || ev.Kind == "started" || ev.Kind == "done" || ev.Kind == "interrupted" {
+		t.waitingRetry = ev.WaitingRetry
+	}
 	if ev.Kind != "status" && ev.Kind != "extracted" {
 		t.started = time.Time{}
 		if ev.Attempt > 0 {
@@ -185,8 +227,15 @@ func (s *Server) event(ev monitor.Event) {
 		t.State, t.Stage, t.Error = "interrupted", "", ev.Message
 	}
 	copy := t.snapshot()
+	archiveSnapshots := make([]Task, 0, len(archiveChanged))
+	for _, other := range archiveChanged {
+		archiveSnapshots = append(archiveSnapshots, other.snapshot())
+	}
 	s.mu.Unlock()
 	s.send(message{Event: "task", Data: copy})
+	for _, other := range archiveSnapshots {
+		s.send(message{Event: "task", Data: other})
+	}
 	// 坏包仍是失败任务；提醒只随本次引擎告警发出，快照和恢复不能重放。
 	if ev.Kind == "alert" {
 		s.send(message{Event: "alert", Data: copy})
@@ -212,6 +261,14 @@ func (s *Server) snapshot() any {
 	}{s.store.Config(), tasks, watchStatus}
 }
 func validate(c, previous monitor.Config) error {
+	if err := monitor.ValidateArchiveDir(c); err != nil {
+		return err
+	}
+	if c.ArchiveDir != "" && c.ArchiveDir != previous.ArchiveDir {
+		if fi, err := os.Stat(c.ArchiveDir); err != nil || !fi.IsDir() {
+			return fmt.Errorf("归档文件夹不存在或无法读取，请重新选择")
+		}
+	}
 	if p := c.FloatingBallPosition; p != nil && (strings.TrimSpace(p.Monitor) == "" || !(p.X >= 0 && p.X <= 1) || !(p.Y >= 0 && p.Y <= 1)) {
 		return fmt.Errorf("悬浮球位置需包含显示器名称，坐标比例需在 0–1 之间")
 	}
@@ -257,6 +314,27 @@ func (s *Server) handle(r request) (any, error) {
 		return s.snapshot(), nil
 	case "snapshot":
 		return s.snapshot(), nil
+	case "archive":
+		s.mu.Lock()
+		if r.PreviewID == "" || r.PreviewID != s.archivePreviewID {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("归档预览已变化，请重新确认")
+		}
+		items := s.archivePreview
+		s.archivePreviewID, s.archivePreview = "", nil
+		s.mu.Unlock()
+		if err := s.engine.StartArchive(items); err != nil {
+			return nil, err
+		}
+		return true, nil
+	case "archive_cancel":
+		s.mu.Lock()
+		if s.previewCancel != nil {
+			s.previewCancel()
+		}
+		s.mu.Unlock()
+		s.engine.CancelArchive()
+		return true, nil
 	case "restore":
 		return s.restoreTask(r.Task)
 	case "config":
@@ -417,7 +495,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 	defer s.engine.Stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	var scans sync.WaitGroup
-	defer func() { cancel(); scans.Wait() }()
+	defer func() { cancel(); s.engine.Stop(); scans.Wait() }()
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 4*1024*1024)
 	for scanner.Scan() {
@@ -430,6 +508,29 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			s.engine.Stop()
 			s.send(message{ID: r.ID, Data: true})
 			return nil
+		}
+		if r.Method == "archive_preview" {
+			s.mu.Lock()
+			if s.previewCancel != nil {
+				s.mu.Unlock()
+				s.send(message{ID: r.ID, Error: "归档预览尚未结束，请稍后重试"})
+				continue
+			}
+			previewCtx, stopPreview := context.WithCancel(ctx)
+			s.previewCancel = stopPreview
+			s.mu.Unlock()
+			scans.Add(1)
+			go func(r request) {
+				defer scans.Done()
+				defer func() { stopPreview(); s.mu.Lock(); s.previewCancel = nil; s.mu.Unlock() }()
+				data, err := s.previewArchive(previewCtx, r)
+				reply := message{ID: r.ID, Data: data}
+				if err != nil {
+					reply.Error = err.Error()
+				}
+				s.send(reply)
+			}(r)
+			continue
 		}
 		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
