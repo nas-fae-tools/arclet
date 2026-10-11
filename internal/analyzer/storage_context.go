@@ -33,15 +33,20 @@ var reHostKind = regexp.MustCompile(`\bscsi host(\d+): (.*)`)
 // usbDevAt 用同一次启动和 host 注册内的设备绑定判断 USB；轮转段首条错误
 // 可以补充设备绑定，但不能将旧启动的 USB host 类型带到后来的同名设备上。
 func (dm *devMap) usbDevAt(dev string, ts int64) bool {
+	return dm.transportAt(dev, ts) == "usb"
+}
+
+// SATA/AHCI 与 USB 使用相同的启动、注册和绑定边界；编号本身不提供传输证据。
+func (dm *devMap) transportAt(dev string, ts int64) string {
 	if dm == nil || ts <= 0 {
-		return false // 无错误时间不能拿最新注册替代历史身份。
+		return "" // 无错误时间不能拿最新注册替代历史身份。
 	}
 	dev = strings.ToLower(dev)
 	boot := int64(0)
 	if i := sort.Search(len(dm.boots), func(i int) bool { return ts > 0 && dm.boots[i] > ts }); i > 0 {
 		boot = dm.boots[i-1]
 	}
-	latest, usb := int64(-1), false
+	latest, transport := int64(-1), ""
 	for host, bindings := range dm.sdHistory {
 		i := len(bindings)
 		if ts > 0 {
@@ -67,35 +72,12 @@ func (dm *devMap) usbDevAt(dev string, ts int64) bool {
 			continue // 新注册尚无设备绑定，不借用旧注册的 sd 字母。
 		}
 		if binding.ts > latest {
-			latest, usb = binding.ts, kind.kind == "usb"
-		} else if binding.ts == latest && (kind.kind == "usb") != usb {
-			return false // 同时刻传输类型冲突，保留未知而不猜外接。
+			latest, transport = binding.ts, kind.kind
+		} else if binding.ts == latest && kind.kind != transport {
+			return "" // 同时刻传输类型冲突，保留未知而不猜外接。
 		}
 	}
-	return usb
-}
-
-// usbReusedSince 在已确认 USB 复用之后，即使设备又变为 SATA，也不能恢复更早的盘身份。
-func (dm *devMap) usbReusedSince(dev string, since, until int64) bool {
-	if until <= 0 {
-		return false
-	}
-	for host, bindings := range dm.sdHistory {
-		kinds := dm.hostKinds[host]
-		for _, binding := range bindings {
-			if binding.dev != dev || binding.ts <= since || binding.ts > until {
-				continue
-			}
-			i := sort.Search(len(kinds), func(i int) bool { return kinds[i].ts > binding.ts })
-			if i > 0 && kinds[i-1].ts > 0 && kinds[i-1].kind == "usb" {
-				boot := sort.Search(len(dm.boots), func(i int) bool { return dm.boots[i] > binding.ts })
-				if boot == 0 || kinds[i-1].ts >= dm.boots[boot-1] {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return transport
 }
 
 var (
@@ -103,9 +85,88 @@ var (
 	reATAPort  = regexp.MustCompile(`\bata(\d+): SATA max\b`)
 )
 
+// deviceLifeEvent 只记录真正 Attached；普通错误的首次观察只补充绑定，不开启新代次。
+type deviceLifeEvent struct {
+	ts   int64
+	host int
+}
+
+func (dm *devMap) bootAt(ts int64) int64 {
+	i := sort.Search(len(dm.boots), func(i int) bool { return dm.boots[i] > ts })
+	if i > 0 {
+		return dm.boots[i-1]
+	}
+	return 0
+}
+
+// identityChanged 拒绝跨明确启动、注册或重枚举的旧身份，不按记录年龄失效。
+// 首次 Attached 可晚于同注册内的 UGOS；覆盖起点没有上一代时也保留既有早期记录。
+func (dm *devMap) identityChanged(dev string, since, until int64) bool {
+	if until <= 0 {
+		return false
+	}
+	if dm.bootAt(until) > since {
+		return true
+	}
+	for host, bindings := range dm.sdHistory {
+		for i, kind := range dm.hostKinds[host] {
+			if kind.ts <= since || kind.ts > until {
+				continue
+			}
+			b := sort.Search(len(bindings), func(j int) bool { return bindings[j].ts >= kind.ts })
+			if b > 0 && bindings[b-1].dev == dev {
+				return true // 新注册尚未重新绑定，也已终止上一代身份。
+			}
+			if i > 0 || kind.ts > since {
+				end := until
+				if i+1 < len(dm.hostKinds[host]) {
+					end = min(end, dm.hostKinds[host][i+1].ts-1)
+				}
+				for _, binding := range bindings[b:] {
+					if binding.ts > end {
+						break
+					}
+					if binding.dev == dev {
+						return true // 普通错误可确认新注册绑定，但本身不产生代次。
+					}
+				}
+			}
+		}
+	}
+	lives := dm.deviceLife[dev]
+	for i, life := range lives {
+		if life.ts <= since || life.ts > until {
+			continue
+		}
+		registered := int64(0)
+		for _, kind := range dm.hostKinds[life.host] {
+			if kind.ts > life.ts {
+				break
+			}
+			registered = kind.ts
+		}
+		if registered > 0 && registered <= since && (i == 0 || lives[i-1].ts < registered) {
+			continue // 同次注册内的 UGOS 稍早于首次 Attached，仍属同代。
+		}
+		return true
+	}
+	if m := reNvmeUnit.FindStringSubmatch(dev); m != nil {
+		unit, _ := strconv.Atoi(m[1])
+		for _, ev := range dm.nvmePci[unit] {
+			if ev.ts > since && ev.ts <= until {
+				return true // 控制器新探测也终止旧盘身份，即使 PCI 地址没有变化。
+			}
+		}
+	}
+	return false
+}
+
 func (dm *devMap) sdDevAt(host int, ts int64) string {
 	evs := dm.sdHistory[host]
 	if len(evs) == 0 {
+		if ts > 0 {
+			return "" // 多数票没有有效时刻，只能提示采集时绑定。
+		}
 		return dm.sdByHost[host]
 	}
 	i := len(evs)
@@ -115,11 +176,21 @@ func (dm *devMap) sdDevAt(host int, ts int64) string {
 	if i == 0 {
 		return ""
 	}
+	if ts > 0 {
+		if evs[i-1].ts < dm.bootAt(ts) {
+			return ""
+		}
+		for _, kind := range dm.hostKinds[host] {
+			if kind.ts > evs[i-1].ts && kind.ts <= ts {
+				return ""
+			}
+		}
+	}
 	return evs[i-1].dev
 }
 
 func (dm *devMap) sataDevAt(ata int, ts int64) string {
-	host := ata - 1
+	host := -1
 	if evs := dm.ataHosts[ata]; len(evs) > 0 {
 		i := len(evs)
 		if ts > 0 {
@@ -128,7 +199,18 @@ func (dm *devMap) sataDevAt(ata int, ts int64) string {
 		if i == 0 {
 			return ""
 		}
+		if ts > 0 && evs[i-1].ts < dm.bootAt(ts) {
+			return ""
+		}
 		host = evs[i-1].host
+		for _, kind := range dm.hostKinds[host] {
+			if ts > 0 && kind.ts > evs[i-1].ts && kind.ts <= ts {
+				return ""
+			}
+		}
+	}
+	if host < 0 {
+		return "" // 没有 ATA→host 证据，不能默认 ATA-1。
 	}
 	return dm.sdDevAt(host, ts)
 }
@@ -140,8 +222,8 @@ func (dm *devMap) serialAt(dev string, ts int64) string {
 	if _, sn, ok := dm.ugSlotAt(dev, ts); ok {
 		return sn // 历史记录缺 SN 时不能把换盘后的快照 SN 补到旧盘上。
 	}
-	if ts > 0 && len(dm.ugSlot[dev]) > 0 {
-		return ""
+	if ts > 0 {
+		return "" // 采集快照只能说明采集时身份，PCI 固定也不证明历史 SN 未换盘。
 	}
 	if m := reNvmeUnit.FindStringSubmatch(dev); m != nil {
 		unit, _ := strconv.Atoi(m[1])
@@ -176,6 +258,10 @@ func (dm *devMap) blockDevAt(token string, ts int64) string {
 		best, latest := "", int64(-1)
 		serial, ambiguous := "", false
 		for dev, events := range dm.ugSlot {
+			validSlot, _, ok := dm.ugSlotAt(dev, ts)
+			if !ok || validSlot != slot {
+				continue
+			}
 			i := len(events)
 			if ts > 0 {
 				i = sort.Search(len(events), func(i int) bool { return events[i].ts > ts })
@@ -290,6 +376,16 @@ func joinChipValues(matches [][]string) string {
 //
 // NVMe 一律附 PCI 稳定锚与 SN。只改显示，不重新推断映射，也不放宽归并边界。
 func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap, style string) string {
+	if strings.Contains(dev, "+") {
+		var labels []string
+		for _, token := range strings.Split(dev, "+") {
+			label := compactDevGroupLabel(token, firstLine, lastLine, arch, bayCount, dm, style)
+			if label != "" && !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		return strings.Join(labels, "；")
+	}
 	detail := devGroupLabel(dev, firstLine, "", arch, bayCount, dm)
 	location := compactLocation(detail)
 	identity := chipIdentityOf(detail)
@@ -321,6 +417,9 @@ func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, d
 	// 默认样式沿用原行为不带 SN；sata/pool 与 NVMe 需要 SN 定位具体物理盘。
 	if identity.sn != "" && (style != labelStyleDefault || identity.nvme) {
 		parts = append(parts, "SN "+identity.sn)
+	}
+	if strings.HasPrefix(detail, "采集时 ") {
+		parts = append([]string{"采集时"}, parts...)
 	}
 	return strings.Join(parts, " ")
 }

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -324,18 +325,8 @@ func devKeys(line string) string {
 	return strings.Join(toks, "+")
 }
 
-// devGroupLabel v2.3.30：把分组里的设备标识翻译成盘位显示。
-// v2.3.58（用户提报 DXP6800 Ultra）：x86 优先走 sysinfo slot 权威映射（见 devMap）——
-// 该机型内核 ata 口编号与物理盘位不一致（错误行 ata6 的 sdf 实际是盘位4），推算不再可靠；
-// 映射证据不足时回退原启发式。
-// 用户定规则（2026-09-09）：sdd 是块设备名不是盘位，盘位按 scsi host 号映射——
-//
-//	x86：sd H:0:0:0 → ATA(H+1)，如 host3 → ATA4；
-//	arm（aarch64）：盘位顺序反转，偶数 H→H+2、奇数 H→H（0→ATA2, 1→ATA1, 2→ATA4, 3→ATA3）；
-//	host 号 ≥ 内部盘位数 → 外接 USB 存储（四盘位 host4、两盘位 host2 均属此类）。
-//
-// ata<N> token 是内核 ATA 口号：x86 直接显示；ARM 编号反转（v2.3.32，ata2→盘位1）；nvme/md 等显示为"设备 xxx"。
-// host 号取不到或盘位数未知时，保守显示块设备名。
+// devGroupLabel 按错误时刻的有效证据定位。host 和内核 ATA 都是枚举标识，
+// 不等于 UGOS 物理盘位；证据不足时保留原标识，不按架构或盘位数猜测。
 func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
 	labelAt := func(dev, line string) string {
 		label := devIdentityLabel(dev, line, "", arch, bayCount, dm)
@@ -344,7 +335,7 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 			if storage := dm.diskPoolLabel(dev, ts); storage != "" {
 				label += "；" + storage
 			}
-			if ts == 0 && reSysTs.MatchString(line) && label != "" {
+			if ts == 0 && reSysTs.MatchString(line) && label != "" && !strings.HasPrefix(label, "采集时 ") {
 				// journal 的短时间戳没有年份，不能伪装成已定位报错当时的盘位。
 				label = "采集时 " + label
 			}
@@ -365,9 +356,19 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 	return first
 }
 
-// devIdentityLabel 保留原有启发式作为兜底；有历史证据时按报错时刻定位物理盘。
+// devIdentityLabel 逐 token 核对历史身份，证据不足保留设备标识，不猜盘位或传输。
 func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
 	d := strings.ToLower(dev)
+	if strings.Contains(d, "+") {
+		var labels []string
+		for _, token := range strings.Split(d, "+") {
+			label := devIdentityLabel(token, firstLine, lastLine, arch, bayCount, dm)
+			if label != "" && !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		return strings.Join(labels, "；")
+	}
 	if strings.HasPrefix(d, "bayata") && !strings.Contains(d, "+") {
 		slot := strings.TrimPrefix(d, "bay")
 		if dm != nil {
@@ -385,13 +386,18 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 		}
 		return ""
 	}
-	// ARM 的历史 UGOS 槽位记录也可直接使用；快照槽位仍仅用于 x86。
+	// ARM 与 x86 都直接使用有效 UGOS 槽位，快照只作采集时提示。
 	if dm != nil {
 		if lbl, ok := dm.authoritativeLabel(d, firstLine, lastLine, arch); ok {
+			if dm.eventNano(firstLine) == 0 {
+				if _, _, historical := dm.ugSlotAt(dm.blockDevAt(d, 0), 0); !historical && strings.Contains(lbl, "盘位 ") {
+					lbl = "采集时 " + lbl
+				}
+			}
 			return lbl
 		}
 	}
-	// 无历史槽位证据时仍补充已知 SN；ARM 快照槽位不参与物理盘位换算。
+	// SN 同样按有效历史证据查询，不能从采集快照倒填。
 	snOf := func(dev string) string {
 		if dm == nil {
 			return ""
@@ -410,20 +416,7 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 	}
 	switch {
 	case strings.HasPrefix(d, "ata"):
-		n, err := strconv.Atoi(strings.TrimPrefix(d, "ata"))
-		if err != nil {
-			return "盘位 " + strings.ToUpper(d)
-		}
-		// v2.3.32（用户定规则）：ARM 的 ata 口编号也是反的——ata1→盘位2、ata2→盘位1、
-		// ata3→盘位4、ata4→盘位3（1 基成对互换：奇数 N→N+1，偶数 N→N-1），与 sd host 映射同源（host0=ata1）
-		if arch == "arm" {
-			if n%2 == 1 {
-				n++
-			} else {
-				n--
-			}
-		}
-		return fmt.Sprintf("盘位 ATA%d", n)
+		return "内核 " + d
 	case strings.HasPrefix(d, "sd"):
 		host := -1
 		// v2.3.64（用户提报 DX4600 外接盘误标 ATA1）：devKeys 在"只有 host 地址、
@@ -452,28 +445,9 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 		if synthHost < 0 {
 			name = d
 		}
-		if host >= 0 && bayCount > 0 {
-			if host >= bayCount {
-				if name != "" {
-					return "外接 USB 存储（" + name + "）"
-				}
-				return "外接 USB 存储"
-			}
-			ata := host + 1    // x86：host H → ATA(H+1)
-			if arch == "arm" { // arm：盘位顺序反转，奇数 H→H，偶数 H→H+2（1→1, 0→2, 3→3, 2→4）
-				if host%2 == 1 {
-					ata = host
-				} else {
-					ata = host + 2
-				}
-			}
-			if name != "" {
-				if sn := snOf(name); sn != "" {
-					return fmt.Sprintf("盘位 ATA%d（%s，SN %s）", ata, name, sn)
-				}
-				return fmt.Sprintf("盘位 ATA%d（%s）", ata, name)
-			}
-			return fmt.Sprintf("盘位 ATA%d", ata)
+		// host 编号是枚举标识，既不能推算盘位，也不能证明 USB。
+		if name == "" && host >= 0 {
+			return "SCSI host" + strconv.Itoa(host)
 		}
 		if name != "" {
 			if sn := snOf(name); sn != "" {
@@ -504,9 +478,9 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 //  1. sysinfo.json 的 slot 字段（UGOS 应用层的物理盘位标注，与报告 SMART 表「盘位」列
 //     同源，用户确认该顺序正确）——权威；
 //  2. 内核日志 "sd H:C:T:L: [sdX]" 同句直接证据建立 host → 设备 映射（多数票），
-//     供行内只有 ata 口号（无 [sdX]）的命中按 ata 口 → host(=N-1) → sd → slot 补全。
+//     供行内只有 ata 口号（无 [sdX]）的命中经明确 ATA→host 注册证据补全。
 //
-// ARM 也使用报错时刻的 UGOS 槽位时间线；sysinfo 快照槽位只用于 x86。
+// ARM 与 x86 都使用报错时刻有效 UGOS 槽位；sysinfo 快照仅作采集时提示。
 //
 // v2.3.59（用户提报 DXP8800PRO，SN EF756JJ352508E35）：M.2 NVMe 的控制器编号
 // （nvme0/1/2）由内核按每次开机探测顺序动态分配——该机 20 次开机编号几乎每次重排
@@ -515,15 +489,16 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 // 改为三级锚定：报错行时刻的 nvmeX ↔ PCI（"nvme nvmeX: pci function" 行逐开机记录）
 // → PCI（物理槽位稳定标识）→ sysinfo 快照链（快照开机的设备名 ↔ PCI）换算 UGOS 槽位。
 type devMap struct {
-	arch      string
-	bayCount  int
-	logTime   time.Time               // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
-	slotByDev map[string]string       // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
-	sdByHost  map[int]string          // scsi host 号 → 块设备名（内核日志多数票）
-	sdHistory map[int][]sdHostEvent   // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
-	ataHosts  map[int][]ataHostEvent  // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
-	hostKinds map[int][]hostKindEvent // host 注册的传输类型，按启动和重新注册边界回查
-	boots     []int64                 // 明确的内核启动时间，旧设备名映射不能跨启动沿用
+	arch       string
+	bayCount   int
+	logTime    time.Time                    // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
+	slotByDev  map[string]string            // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
+	sdByHost   map[int]string               // scsi host 号 → 块设备名（内核日志多数票）
+	sdHistory  map[int][]sdHostEvent        // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
+	ataHosts   map[int][]ataHostEvent       // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
+	hostKinds  map[int][]hostKindEvent      // host 注册的传输类型，按启动和重新注册边界回查
+	boots      []int64                      // 明确的内核启动时间，旧设备名映射不能跨启动沿用
+	deviceLife map[string][]deviceLifeEvent // 真正 Attached 的生命周期，不含轮转首条普通错误
 
 	// v2.3.59：NVMe PCI 锚定
 	nvmePci   map[int][]nvmePciEvent // 控制器号 → 该编号各次开机的 PCI 对应（时间升序）
@@ -624,8 +599,7 @@ func buildDevMap(root string, disks []DiskRow, runs ...*session) *devMap {
 			if err != nil {
 				continue
 			}
-			if evs := dm.nvmePci[unit]; len(evs) > 0 {
-				pci := evs[len(evs)-1].pci
+			if pci, ok := dm.nvmePciAt(unit, 0); ok {
 				if s := strings.TrimSpace(d.Slot); s != "" {
 					dm.slotByPci[pci] = s
 				}
@@ -679,6 +653,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		dm.sdHistory = map[int][]sdHostEvent{}
 		dm.ataHosts = map[int][]ataHostEvent{}
 		dm.hostKinds = map[int][]hostKindEvent{}
+		dm.deviceLife = map[string][]deviceLifeEvent{}
 	}
 
 	dirs := []string{root}
@@ -817,6 +792,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				}
 				// USB 与 SATA 可复用同一 host 和 sd 字母，注册证据必须按错误时刻回查。
 				if strings.Contains(line, "Linux version ") {
+					pendingHosts = nil
 					lastDev = map[int]string{}
 					if ts := dm.eventNano(line); ts > 0 {
 						dm.boots = append(dm.boots, ts)
@@ -845,7 +821,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				} else if len(pendingHosts) > 0 && strings.Contains(line, ": SATA max") {
 					if m := reATAPort.FindStringSubmatch(line); m != nil {
 						ata, _ := strconv.Atoi(m[1])
-						dm.ataHosts[ata] = append(dm.ataHosts[ata], ataHostEvent{ts: lineTsNano(line), host: pendingHosts[0]})
+						dm.ataHosts[ata] = append(dm.ataHosts[ata], ataHostEvent{ts: dm.eventNano(line), host: pendingHosts[0]})
 						pendingHosts = pendingHosts[1:]
 					}
 				}
@@ -861,9 +837,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 					unit, err := strconv.Atoi(m[1])
 					if err == nil {
 						ev := nvmePciEvent{pci: strings.ToLower(m[2])}
-						if _, t, ok := extractLineTimestamp(line); ok {
-							ev.ts = t.UnixNano()
-						}
+						ev.ts = dm.eventNano(line)
 						nvmeEvents[unit] = append(nvmeEvents[unit], ev)
 					}
 				}
@@ -881,6 +855,9 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 			}
 			seq++
 			dev := strings.ToLower(m[2])
+			if dm != nil && strings.Contains(line, "Attached SCSI disk") {
+				dm.deviceLife[dev] = append(dm.deviceLife[dev], deviceLifeEvent{ts: dm.eventNano(line), host: h})
+			}
 			if dm != nil && (lastDev[h] != dev || strings.Contains(line, "Attached SCSI disk")) {
 				dm.sdHistory[h] = append(dm.sdHistory[h], sdHostEvent{ts: dm.eventNano(line), dev: dev})
 				lastDev[h] = dev
@@ -919,11 +896,31 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		sort.Slice(dm.boots, func(i, j int) bool { return dm.boots[i] < dm.boots[j] })
 		for h, evs := range dm.hostKinds {
 			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
-			dm.hostKinds[h] = evs
+			dm.hostKinds[h] = slices.Compact(evs)
 		}
 		for h, evs := range dm.sdHistory {
 			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
 			dm.sdHistory[h] = evs
+		}
+		for dev, evs := range dm.deviceLife {
+			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+			unique := evs[:0]
+			for _, ev := range evs {
+				if len(unique) > 0 {
+					prev := unique[len(unique)-1]
+					// journal 仅保留秒精度；与同 host 的精确时间日志是同一 Attached，
+					// 不是一次新插拔。只按明确的精度截断去重，不设生命周期秒窗口。
+					if prev.host == ev.host && prev.ts/int64(time.Second) == ev.ts/int64(time.Second) &&
+						(prev.ts == ev.ts || prev.ts%int64(time.Second) == 0 || ev.ts%int64(time.Second) == 0) {
+						if ev.ts%int64(time.Second) != 0 {
+							unique[len(unique)-1] = ev // 保留精确时刻，不能把边界提前到秒首。
+						}
+						continue
+					}
+				}
+				unique = append(unique, ev)
+			}
+			dm.deviceLife[dev] = unique
 		}
 		for ata, evs := range dm.ataHosts {
 			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
@@ -972,7 +969,7 @@ func (dm *devMap) ugSlotAt(dev string, ts int64) (slot, sn string, ok bool) {
 		e = evs[i-1]
 	}
 	// 明确 USB 身份与旧内部盘记录冲突时，标签、SN 与池关联一起拒绝旧映射。
-	if dm.usbDevAt(dev, ts) || dm.usbReusedSince(strings.ToLower(dev), e.ts, ts) {
+	if (ts > 0 && e.ts <= 0) || dm.usbDevAt(dev, ts) || dm.identityChanged(strings.ToLower(dev), e.ts, ts) {
 		return "", "", false
 	}
 	return e.slot, e.sn, e.slot != ""
@@ -989,11 +986,18 @@ func (dm *devMap) nvmePciAt(unit int, ts int64) (string, bool) {
 		return "", false
 	}
 	if ts <= 0 {
-		return evs[len(evs)-1].pci, true
+		latest := evs[len(evs)-1]
+		if len(dm.boots) > 0 && latest.ts < dm.boots[len(dm.boots)-1] {
+			return "", false
+		}
+		return latest.pci, true
 	}
 	i := sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
 	if i == 0 {
 		return "", false // 比最早记录还早，无有效对应
+	}
+	if evs[i-1].ts < dm.bootAt(ts) {
+		return "", false
 	}
 	return evs[i-1].pci, true
 }
@@ -1072,26 +1076,6 @@ func lineTsNano(line string) int64 {
 	return 0
 }
 
-// hasHostInLine v2.3.65：判断该命中行内是否带 scsi host 直证（"sd H:C:T:L:"）。
-// 内核同句直证（如 "sd 5:0:0:0: [sdf] FAILED"）说明 host→设备 映射有多数票证据支撑，
-// 此时旧启发式能算对盘位，不该被"设备不在 sysinfo 表 → 判外接"的规则抢走。
-// 而 "I/O error, dev sdi, sector N ..." 这类行只给设备名、不给 host，正是要判外接的那种。
-func hasHostInLine(dev, firstLine, lastLine string) bool {
-	for _, ln := range []string{firstLine, lastLine} {
-		if ln == "" {
-			continue
-		}
-		// 必须与同一行里的 [sdX] 同现，避免把上文/下文的另一条 sd 行误当成本行证据
-		if reScsiHostAddr.FindStringSubmatch(ln) == nil {
-			continue
-		}
-		if strings.Contains(ln, "["+dev+"]") {
-			return true
-		}
-	}
-	return false
-}
-
 // slotLbl v2.3.63：组装盘位标签——有 SN 时附带（物理盘唯一标识，与 SMART 表序列号列对照）
 func slotLbl(slot, sn, detail string) string {
 	if sn != "" {
@@ -1105,7 +1089,7 @@ func slotLbl(slot, sn, detail string) string {
 // 日志，报错时刻的权威槽位与 SN，精确覆盖换盘/插拔/掉线）优先，回退 sysinfo 快照；
 // NVMe 附 PCI 稳定锚；时间线与快照都无该设备时走 PCI 链兜底（换盘后设备名对不上快照）。
 // 第二轮：ata 口 / sdh host token → host 证据换 sd 设备 → 槽位。
-// 返回 ok=false 表示证据不足，调用方回退旧启发式。
+// 返回 ok=false 表示证据不足，调用方保留原设备标识。
 func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (string, bool) {
 	if dm == nil {
 		return "", false
@@ -1117,18 +1101,12 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 			return "外接 USB 存储（" + block + "）", true
 		}
 	}
-	if len(dm.slotByDev) == 0 && len(dm.ugSlot) == 0 {
-		return "", false
-	}
 	slotOfAt := func(dev string) (slot, sn string, ok bool) {
 		if s, sn, ok := dm.ugSlotAt(dev, ts); ok {
 			return s, sn, true
 		}
-		if ts > 0 && len(dm.ugSlot[dev]) > 0 {
-			return "", "", false // 早于最早历史记录，不能拿当前槽位填回旧错误。
-		}
-		if arch == "arm" {
-			return "", "", false // ARM 快照的 slot 语义不同，证据不足仍走原有启发式。
+		if ts > 0 {
+			return "", "", false // 快照无可用时刻，不能倒填历史槽位或 SN。
 		}
 		s, ok := dm.slotByDev[dev]
 		if !ok || s == "" {
@@ -1149,37 +1127,30 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 			if isBlockSd(tk) && dm.usbDevAt(tk, ts) {
 				return "外接 USB 存储（" + tk + "）", true
 			}
+			// 有效 UGOS 优先；否则按当时 PCI 定位，不拼历史 PCI 与当前同名身份。
+			if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
+				unit, _ := strconv.Atoi(m[1])
+				if pci, known := dm.nvmePciAt(unit, ts); known {
+					if s, sn, valid := dm.ugSlotAt(tk, ts); valid {
+						return slotLbl(s, sn, "PCI "+pciShort(pci)), true
+					}
+					sn := ""
+					if ts <= 0 {
+						sn = dm.snByPci[pci]
+					}
+					if s := dm.slotByPci[pci]; s != "" {
+						return slotLbl(s, sn, "PCI "+pciShort(pci)), true
+					}
+					return "M.2（PCI " + pciShort(pci) + "）", true
+				}
+			}
 			s, sn, ok := slotOfAt(tk)
 			if !ok {
 				if ts > 0 && len(dm.ugSlot[tk]) > 0 {
 					return "块设备 " + tk + "（未找到该时刻的盘位和 SN）", true
 				}
-				// PCI 链兜底：报错行设备名与快照/时间线对不上（换盘、重编号）时，
-				// 按报错时刻该控制器号的 PCI → sysinfo 快照链换算 UGOS 槽位/序列号
-				if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
-					if unit, err := strconv.Atoi(m[1]); err == nil {
-						if pci, ok2 := dm.nvmePciAt(unit, ts); ok2 {
-							if s2, ok3 := dm.slotByPci[pci]; ok3 && s2 != "" {
-								return slotLbl(s2, dm.snByPci[pci], "PCI "+pciShort(pci)), true
-							}
-							return "M.2（PCI " + pciShort(pci) + "）", true
-						}
-					}
-				}
-				// v2.3.65（用户提报 DX4600-ZX0422，"硬盘I/O错误"在系统日志分类下
-				// 只显示"块设备 sdi/块设备 sdh"、没标内外）：I/O error 行只有设备名，
-				// **不带 sd H:C:T:L: host 地址**（`I/O error, dev sdi, sector N op 0x0:(READ)`），
-				// reScsiHostAddr 匹配不到 → 旧启发式拿不到 host → 退化成"块设备 xxx"。
-				// 但 sysinfo 槽位表本身就是完整证据源：内部 SATA/M.2 全部在册，
-				// 外接 USB 盘不在。所以「表里查不到」是判外接的可靠信号。
-				//
-				// ⚠ 必须同时要求「行内确实没有 host 证据」：若行内带了 sd H:C:T:L:，
-				// 说明是内核同句直证（多数票 host→设备），旧启发式能算对盘位，
-				// 此时不能抢在前面改判外接（v2.3.64 的 sdf 回归用例正是这种形态）。
-				// 典型 I/O error 行的 device token 来自 "I/O error, dev sdi"，
-				// 全文无 "sd N:0:0:0:"，因此不满足下面的 hasHostInLine。
-				if arch != "arm" && isBlockSd(tk) && !hasHostInLine(d, firstLine, lastLine) {
-					return "外接 USB 存储（" + tk + "）", true
+				if dm.transportAt(tk, ts) == "sata" {
+					return "块设备 " + tk + "（SATA/AHCI，未找到该时刻的盘位和 SN）", true
 				}
 				continue
 			}

@@ -3,6 +3,7 @@ package analyzer
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,7 +28,7 @@ func storageContextFixture(t *testing.T) string {
 			"  └─md1 9:1 0 3.6T 0 raid1\n    └─ug_TEST_pool1-volume1 253:0 0 3.6T 0 lvm /home\n /volume1\n" +
 			"    └─ug_TEST_pool2-volume1 253:1 0 3.6T 0 lvm /volume2\n" +
 			"    └─ug_OTHER_pool1-volume1 253:9 0 3.6T 0 lvm /volume9\n",
-		"appLog/storage_serv_ugvolume.slog": "INFO 2026-07-20 10:00:00 slot[ata1]#011disk[HDD]sdb#011sn[WW67MZNJ]\n" +
+		"appLog/storage_serv_ugvolume.slog": "INFO 2026-07-20 10:00:01 slot[ata1]#011disk[HDD]sdb#011sn[WW67MZNJ]\n" +
 			"INFO 2026-07-20 21:30:00 slot[ata4]#011disk[HDD]sdb#011sn[WW67P23G]\n" +
 			"INFO 2026-07-20 21:34:00 slot[ata2]#011disk[HDD]sdb#011sn[WW67MZNJ]\n",
 		"log/kern.log": "2026-07-20T10:00:00+08:00 kernel: scsi host0: usb-storage 4-1:1.0\n" +
@@ -208,6 +209,223 @@ func TestStorageContextUSBReusesInternalDevice(t *testing.T) {
 	}
 	if dm.usbDevAt("sda", lineTsNano("2026-09-14T10:00:02+08:00")) || dm.usbDevAt("sda", 0) {
 		t.Fatal("新启动不能沿用旧 USB host 类型")
+	}
+}
+
+// 合成证据覆盖同名 SATA 重枚举空窗、延迟映射及轮转首条普通错误。
+func TestStorageIdentityLifecycleRegression(t *testing.T) {
+	root := t.TempDir()
+	kern := "2026-07-20T10:00:00+08:00 kernel: scsi host0: ahci-dwc\n" +
+		"2026-07-20T10:00:02+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n" +
+		"2026-07-20T20:00:00+08:00 kernel: scsi host0: ahci-dwc\n" +
+		"2026-07-20T20:00:02+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n"
+	ug := "INFO 2026-07-20 10:00:01 slot[ata2]#011disk[HDD]sda#011sn[SYNTH-OLD]\n" +
+		"INFO 2026-07-20 20:01:02 slot[ata4]#011disk[HDD]sda#011sn[SYNTH-NEW]\n"
+	for name, body := range map[string]string{"kern.log": kern, "ugvolume.log": ug,
+		"kern.log.1": "2026-07-20T12:00:00+08:00 kernel: sd 0:0:0:0: [sda] FAILED Result\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, []DiskRow{{DevName: "/dev/sda", Slot: "ata4", Serial: "SYNTH-CURRENT"}})
+	dm.poolBySerial = map[string][]string{"SYNTH-OLD": {"pool1"}}
+	for _, stamp := range []string{"2026-07-20T20:00:01+08:00", "2026-07-20T20:00:03+08:00", "2026-07-20T20:01:01+08:00"} {
+		ts := lineTsNano(stamp)
+		if slot, sn, ok := dm.ugSlotAt("sda", ts); ok || slot != "" || sn != "" {
+			t.Errorf("新注册/重枚举空窗继承旧盘：%s: %s/%s/%v", stamp, slot, sn, ok)
+		}
+		if sn := dm.serialAt("sda", ts); sn != "" || dm.diskPoolLabel("sda", ts) != "" || dm.blockDevAt("bayata2", ts) != "" {
+			t.Errorf("空窗倒填身份/池/盘位反查：%s SN=%s", stamp, sn)
+		}
+	}
+	for _, tc := range []struct{ stamp, want string }{
+		{"2026-07-20T12:00:01+08:00", "SYNTH-OLD"},
+		{"2026-07-20T20:01:03+08:00", "SYNTH-NEW"},
+	} {
+		if sn := dm.serialAt("sda", lineTsNano(tc.stamp)); sn != tc.want {
+			t.Errorf("普通错误不是生命周期，延迟映射也不应被秒窗口拒绝：%s=%s", tc.stamp, sn)
+		}
+	}
+}
+
+// 四种实机拓扑参数化，设备名刻意不按 host 排列，SN 均为合成值。
+func TestStorageIdentityRealHostTopologies(t *testing.T) {
+	for _, tc := range []struct {
+		model, arch  string
+		bays         int
+		hosts, slots []int
+	}{
+		{"ARM4300", "arm", 4, []int{0}, []int{2}},
+		{"DXP8800", "x86", 8, []int{1, 2, 5, 6}, []int{2, 3, 6, 7}},
+		{"DXP6800Plus", "x86", 6, []int{0, 1, 2, 3}, []int{5, 6, 1, 2}},
+		{"4800Plus", "x86", 4, []int{0, 1, 3}, []int{1, 2, 4}},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			root := t.TempDir()
+			var kern, ug strings.Builder
+			for i, host := range tc.hosts {
+				dev := "sd" + string(rune('z'-i))
+				fmt.Fprintf(&kern, "2026-07-20T10:00:00+08:00 kernel: scsi host%d: ahci-dwc\n", host)
+				fmt.Fprintf(&kern, "2026-07-20T10:00:01+08:00 kernel: ata%d: SATA max UDMA/133\n", i+1)
+				fmt.Fprintf(&kern, "2026-07-20T10:00:05+08:00 kernel: sd %d:0:0:0: [%s] Attached SCSI disk\n", host, dev)
+				fmt.Fprintf(&ug, "INFO 2026-07-20 10:00:03 slot[ata%d]#011disk[HDD]%s#011sn[SYNTH-%d]\n", tc.slots[i], dev, i)
+			}
+			for name, body := range map[string]string{"kern.log": kern.String(), "ugvolume.log": ug.String()} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			for i, host := range tc.hosts {
+				dev := "sd" + string(rune('z'-i))
+				for _, token := range []string{dev, fmt.Sprintf("sdh%d", host), fmt.Sprintf("ata%d", i+1)} {
+					line := fmt.Sprintf("2026-07-20T12:00:00+08:00 kernel: sd %d:0:0:0: [%s] FAILED", host, dev)
+					got := devIdentityLabel(token, line, "", tc.arch, tc.bays, dm)
+					if !strings.Contains(got, fmt.Sprintf("盘位 ata%d（", tc.slots[i])) || !strings.Contains(got, fmt.Sprintf("SN SYNTH-%d", i)) || strings.Contains(got, "USB") {
+						t.Errorf("%s host%d→UGOSata%d: %s", token, host, tc.slots[i], got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStorageIdentityLifecycleBoundaries(t *testing.T) {
+	base := lineTsNano("2026-07-20T10:00:00+08:00")
+	sec := int64(time.Second)
+	for _, tc := range []struct {
+		name  string
+		kern  string
+		ug    string
+		query int64
+		want  string
+	}{
+		{"长时间无边界", "", "", base + int64(200*24*time.Hour), "SYNTH-OLD"},
+		{"普通错误首次观察", "2026-07-20T12:00:00+08:00 kernel: sd 0:0:0:0: [sda] FAILED\n", "", base + 7201*sec, "SYNTH-OLD"},
+		{"首次host注册也不能继承旧UGOS", "2026-07-20T12:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T12:00:01+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "", base + 7202*sec, ""},
+		{"无关host不能豁免新注册", "2026-07-20T09:00:00+08:00 kernel: scsi host9: ahci\n2026-07-20T12:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T12:00:01+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "", base + 7202*sec, ""},
+		{"重复Attached保留精确边界", "2026-07-20T09:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T09:00:01+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n2026-07-20T12:00:05+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n2026-07-20T12:00:05.234567+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "INFO 2026-07-20 12:00:05.100000 slot[ata3]#011disk[HDD]sda#011sn[SYNTH-BEFORE-ATTACH]\n", base + 7206*sec, ""},
+		{"秒精度重复Attached非新代", "2026-07-20T12:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T12:00:05.000000+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n2026-07-20T12:00:05.234567+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "INFO 2026-07-20 12:00:02 slot[ata3]#011disk[HDD]sda#011sn[SYNTH-NEW]\n", base + 7206*sec, "SYNTH-NEW"},
+		{"单独Attached重枚举空窗", "2026-07-20T12:00:00+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "", base + 7201*sec, ""},
+		{"新注册后仅普通错误绑定", "2026-07-20T12:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T12:00:01+08:00 kernel: sd 0:0:0:0: [sda] FAILED\n", "", base + 7202*sec, ""},
+		{"启动空窗", "2026-07-20T12:00:00+08:00 kernel: Linux version 6.1\n", "", base + 7201*sec, ""},
+		{"Attached后30秒UGOS", "2026-07-20T12:00:00+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "INFO 2026-07-20 12:00:30 slot[ata3]#011disk[HDD]sda#011sn[SYNTH-NEW]\n", base + 7231*sec, "SYNTH-NEW"},
+		{"同注册内UGOS先于Attached", "2026-07-20T12:00:00+08:00 kernel: scsi host0: ahci\n2026-07-20T12:00:05+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n", "INFO 2026-07-20 12:00:02 slot[ata3]#011disk[HDD]sda#011sn[SYNTH-NEW]\n", base + 7206*sec, "SYNTH-NEW"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, body := range map[string]string{"kern.log": tc.kern, "ugvolume.log": "INFO 2026-07-20 10:00:00 slot[ata2]#011disk[HDD]sda#011sn[SYNTH-OLD]\n" + tc.ug} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			if sn := dm.serialAt("sda", tc.query); sn != tc.want {
+				t.Errorf("生命周期SN=%s，期望%s", sn, tc.want)
+			}
+		})
+	}
+}
+
+func TestStorageIdentityCollectionOnly(t *testing.T) {
+	dm := &devMap{
+		slotByDev:   map[string]string{"sda": "ata2"},
+		serialByDev: map[string]string{"sda": "SYNTH-ARM"},
+	}
+	if got := devIdentityLabel("sda", "kernel: I/O error, dev sda", "", "arm", 4, dm); got != "采集时 盘位 ata2（sda，SN SYNTH-ARM）" {
+		t.Errorf("ARM采集slot不能二次反转：%s", got)
+	}
+	if got := compactDevGroupLabel("sda", "kernel: I/O error, dev sda", "", "arm", 4, dm, labelStyleSATA); !strings.HasPrefix(got, "采集时 ") {
+		t.Errorf("精简标签不能抹去采集时限定：%s", got)
+	}
+	line := "2026-07-20T12:00:00+08:00 kernel: I/O error, dev sda"
+	if got := devIdentityLabel("sda", line, "", "arm", 4, dm); strings.Contains(got, "盘位") || strings.Contains(got, "SN ") {
+		t.Errorf("采集slot/SN不能倒填历史：%s", got)
+	}
+	dm.ugSlot = map[string][]ugSlotEvent{"sda": {{slot: "ata2", sn: "SYNTH-UNTIMED"}}}
+	if _, _, ok := dm.ugSlotAt("sda", lineTsNano(line)); ok {
+		t.Fatal("无时刻UGOS记录不能倒填历史")
+	}
+}
+
+func TestStorageIdentityMixedTokensAndTransport(t *testing.T) {
+	base := lineTsNano("2026-07-20T10:00:00+08:00")
+	dm := &devMap{
+		hostKinds: map[int][]hostKindEvent{0: {{ts: base, kind: "usb"}}, 6: {{ts: base, kind: "sata"}}},
+		sdHistory: map[int][]sdHostEvent{0: {{ts: base + 1, dev: "sda"}}, 6: {{ts: base + 1, dev: "sdg"}}},
+		ugSlot:    map[string][]ugSlotEvent{"sdg": {{ts: base + 2, slot: "ata5", sn: "SYNTH-SATA"}}},
+	}
+	line := "2026-07-20T12:00:00+08:00 kernel: I/O error, dev sda and sdg"
+	for _, got := range []string{devIdentityLabel("sda+sdg", line, "", "x86", 6, dm), compactDevGroupLabel("sda+sdg", line, "", "x86", 6, dm, labelStyleSATA)} {
+		if !strings.Contains(got, "外接 USB 存储（sda）") || !strings.Contains(got, "sdg") || !strings.Contains(got, "SYNTH-SATA") {
+			t.Errorf("USB覆盖其它token：%s", got)
+		}
+	}
+	if dm.transportAt("sdg", base+100) != "sata" {
+		t.Fatal("SATA应对称参与传输证据")
+	}
+	dm.ugSlot = nil
+	got := devIdentityLabel("sdg", line, "", "x86", 6, dm)
+	if !strings.Contains(got, "SATA/AHCI") || strings.Contains(got, "盘位 ") || strings.Contains(got, "USB") {
+		t.Errorf("SATA没有slot时仍应保守：%s", got)
+	}
+	unknown := &devMap{sdHistory: map[int][]sdHostEvent{6: {{ts: base, dev: "sdg"}}}}
+	if got := devIdentityLabel("sdg", line, "", "x86", 6, unknown); strings.Contains(got, "USB") {
+		t.Errorf("unknown host6不是USB：%s", got)
+	}
+	if got := unknown.sataDevAt(7, base+100); got != "" {
+		t.Errorf("不能默认ata-1：%s", got)
+	}
+}
+
+func TestStorageIdentityConservativeHostRegression(t *testing.T) {
+	for _, tc := range []struct{ dev, line string }{
+		{"sda", "kernel: sd 0:0:0:0: [sda] FAILED"},
+		{"sdg", "kernel: sd 6:0:0:0: [sdg] FAILED"},
+		{"ata1", "kernel: ata1: hard resetting link"},
+	} {
+		got := devIdentityLabel(tc.dev, tc.line, "", "arm", 4, nil)
+		if strings.Contains(got, "盘位") || strings.Contains(got, "USB") {
+			t.Errorf("无证据不能按host或内核ATA猜盘位/USB：%s", got)
+		}
+	}
+}
+
+func TestStorageIdentityNvmeHistoryRegression(t *testing.T) {
+	old, next := lineTsNano("2026-07-20T10:00:00+08:00"), lineTsNano("2026-07-20T20:00:00+08:00")
+	dm := &devMap{
+		boots:       []int64{old, next},
+		nvmePci:     map[int][]nvmePciEvent{0: {{ts: old + 1, pci: "0000:56:00.0"}, {ts: next + 1, pci: "0000:57:00.0"}}},
+		slotByDev:   map[string]string{"nvme0n1": "nvme2"},
+		serialByDev: map[string]string{"nvme0n1": "SYNTH-CURRENT"},
+		slotByPci:   map[string]string{"0000:56:00.0": "nvme1", "0000:57:00.0": "nvme2"},
+		snByPci:     map[string]string{"0000:56:00.0": "SYNTH-REPLACEMENT"},
+	}
+	line := "2026-07-20T12:00:00+08:00 kernel: I/O error, dev nvme0n1"
+	got := devIdentityLabel("nvme0n1", line, "", "x86", 8, dm)
+	if !strings.Contains(got, "盘位 nvme1") || !strings.Contains(got, "PCI 56:00.0") || strings.Contains(got, "SN ") {
+		t.Errorf("历史PCI应优先于当前同名槽位且不借当前SN：%s", got)
+	}
+	if sn := dm.serialAt("nvme0n1", old+100); sn != "" {
+		t.Errorf("同PCI换盘也不能倒填快照SN：%s", sn)
+	}
+	if pci, ok := dm.nvmePciAt(0, next); ok || pci != "" {
+		t.Errorf("观察到boot后不能沿用上轮PCI：%s/%v", pci, ok)
+	}
+	// 同 PCI 新探测且换盘：旧 UGOS SN 不能串到新代次，槽位可继续由 PCI 锚定位。
+	dm.ugSlot = map[string][]ugSlotEvent{"nvme0n1": {{ts: old + 2, slot: "nvme1", sn: "SYNTH-OLD"}}}
+	dm.nvmePci[0][1].pci = "0000:56:00.0"
+	if sn := dm.serialAt("nvme0n1", next+100); sn != "" {
+		t.Errorf("同PCI重探测串旧UGOS SN：%s", sn)
+	}
+	got = devIdentityLabel("nvme0n1", "2026-07-20T21:00:00+08:00 kernel: nvme0n1 I/O error", "", "x86", 8, dm)
+	if !strings.Contains(got, "盘位 nvme1") || strings.Contains(got, "SN ") {
+		t.Errorf("同PCI换盘只可沿用位置：%s", got)
+	}
+	// 无boot的遗留日志仍可用PCI位置，但不能由当前SN推定旧盘。
+	dm.boots = nil
+	if pci, ok := dm.nvmePciAt(0, old+100); !ok || pci != "0000:56:00.0" {
+		t.Errorf("无boot的遗留PCI位置不应被TTL拒绝：%s/%v", pci, ok)
 	}
 }
 
@@ -394,11 +612,13 @@ func TestCompactStorageLabelUppercaseBayPrefix(t *testing.T) {
 		}
 	}
 	line := "2026-07-18T10:04:01.785153+08:00 litleguapi kernel: [128356.520455] sd 2:0:0:0: [sdb] Read Capacity(16) failed: Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK"
-	dm := &devMap{arch: "x86", bayCount: 4}
+	dm := &devMap{arch: "x86", bayCount: 4,
+		ugSlot: map[string][]ugSlotEvent{"sdb": {{ts: lineTsNano("2026-07-18T10:00:00+08:00"), slot: "ATA3"}}},
+	}
 	if got := devGroupLabel("sdb", line, "", "x86", 4, dm); got != "盘位 ATA3（sdb）" {
 		t.Fatalf("详细标签 = %q，测试前提不成立", got)
 	}
-	// x86 按 host+1 换算：host2 → ATA3；块设备必须跟着进主标签。
+	// 盘位来自明确 UGOS 记录；大写槽位前缀同样保留块设备。
 	if got := compactDevGroupLabel("sdb", line, "", "x86", 4, dm, labelStyleSATA); got != "ATA3 sdb" {
 		t.Errorf("大写盘位前缀的主标签 = %q，期望 ATA3 sdb", got)
 	}
@@ -409,8 +629,12 @@ func TestCompactStorageLabelUppercaseBayPrefix(t *testing.T) {
 // 不能精简成裸设备名 "sdg"。
 func TestCompactStorageLabelExternalUSBWithHost(t *testing.T) {
 	line := "2026-09-30T23:16:16.749915+08:00 Chengxiao-Nas kernel: [15100.662471] sd 6:0:0:0: [sdg] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s"
-	// 六盘位：host 6 起为外接；dm 里没有 sdg 的槽位记录。
-	dm := &devMap{arch: "x86", bayCount: 6}
+	// 外接必须有 USB 注册和绑定证据，host6 本身不证明外接。
+	ts := lineTsNano("2026-09-30T23:00:00+08:00")
+	dm := &devMap{arch: "x86", bayCount: 6,
+		hostKinds: map[int][]hostKindEvent{6: {{ts: ts, kind: "usb"}}},
+		sdHistory: map[int][]sdHostEvent{6: {{ts: ts + 1, dev: "sdg"}}},
+	}
 	if got := devGroupLabel("sdg", line, "", "x86", 6, dm); got != "外接 USB 存储（sdg）" {
 		t.Fatalf("详细标签 = %q，测试前提不成立", got)
 	}
@@ -420,10 +644,10 @@ func TestCompactStorageLabelExternalUSBWithHost(t *testing.T) {
 		}
 	}
 	// 合成 host token（sdh6）取不到设备名，仍要保留「外接 USB 存储」而不是退化成空标签。
-	if got := devGroupLabel("sdh6", line, "", "x86", 6, dm); got != "外接 USB 存储" {
+	if got := devGroupLabel("sdh6", line, "", "x86", 6, dm); got != "外接 USB 存储（sdg）" {
 		t.Fatalf("无设备名的详细标签 = %q，测试前提不成立", got)
 	}
-	if got := compactDevGroupLabel("sdh6", line, "", "x86", 6, dm, labelStyleSATA); got != "外接 USB 存储" {
+	if got := compactDevGroupLabel("sdh6", line, "", "x86", 6, dm, labelStyleSATA); got != "外接 USB 存储（sdg）" {
 		t.Errorf("无设备名的外接标签 = %q，期望 外接 USB 存储", got)
 	}
 }
