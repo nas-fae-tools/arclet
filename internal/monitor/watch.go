@@ -277,7 +277,7 @@ func (e *Engine) readTree(root *watchRoot, scope string, initial, force bool) wa
 			if strings.EqualFold(filepath.Dir(path), root.path) && strings.EqualFold(fi.Name(), "Temp") {
 				return filepath.SkipDir
 			}
-		} else if fi.Mode().IsRegular() && IsLogArchive(fi.Name()) {
+		} else if fi.Mode().IsRegular() && IsLogArchive(path) {
 			result.files[path] = fi
 		}
 		return nil
@@ -515,7 +515,7 @@ func (e *Engine) applyNotice(notice watchNotice, initial bool) {
 			}
 			root.scopes[keyFor(notice.path)] = notice.path
 		}
-	} else if fi.Mode().IsRegular() && IsLogArchive(fi.Name()) {
+	} else if fi.Mode().IsRegular() && IsLogArchive(notice.path) {
 		e.observe(notice.path, fi, initial || notice.duringInit)
 	}
 }

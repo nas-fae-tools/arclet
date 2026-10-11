@@ -2497,13 +2497,20 @@ type reportHTMLInput struct {
 func generateReport(path string, in reportHTMLInput, runs ...*session) error {
 	task := taskSession(runs)
 
+	// 标题带上解压目录名：浏览器里多个报告标签能一眼区分；更关键的是「按标题定位标签」
+	// 只在唯一候选上命中——标题全都相同时，只能逐个切换标签读地址确认，会来回翻标签。
+	reportTitle := filepath.Base(in.Root)
+	if reportTitle == "" || reportTitle == "." || reportTitle == string(filepath.Separator) {
+		reportTitle = filepath.Base(in.Input)
+	}
+
 	var b strings.Builder
 	b.WriteString(`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>系统日志分析报告</title>
+<title>` + html.EscapeString("系统日志分析报告 · "+reportTitle) + `</title>
 <style>
 :root{--bg:#f5f7fa;--card:#fff;--line:#e3e8ef;--txt:#24292f;--muted:#57606a;--acc:#0969da;--bad:#cf222e;--chip:#ddf4ff}
 *{box-sizing:border-box}

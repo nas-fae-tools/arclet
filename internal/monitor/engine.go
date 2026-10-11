@@ -1,6 +1,8 @@
 package monitor
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -185,18 +187,68 @@ func IsArchive(name string) bool {
 	return IsTarget(name) || strings.HasSuffix(strings.ToLower(name), ".tar.gz")
 }
 
-// IsLogArchive 仅用于目录发现：文件名包含 diag_ 且压缩格式受支持才视为日志包。
-// 只检查文件名，避免父目录标记误放行；兼容 zymmdiag_、备注及大小写，不读取包内容。
+// IsLogArchive 仅用于目录发现：文件名包含 diag_，或包内顶层目录是 diag_ 时视为日志包。
+// 文件名是快路径；不匹配时读一次包头（只解压到首个 tar 头，不读整个包）——
+// 传输工具会把日志包改名成哈希，例如 657cb8360cc8.tgz 里其实是 diag_X68004J…/。
 // 显式选择文件及清理仍使用 IsArchive，保留任意名称日志包和已有结果的兼容性。
 func IsLogArchive(path string) bool {
 	name := filepath.Base(path)
-	return IsArchive(name) && strings.Contains(strings.ToLower(name), "diag_")
+	if !IsArchive(name) {
+		return false
+	}
+	if strings.Contains(strings.ToLower(name), "diag_") {
+		return true
+	}
+	root, err := archiveRootDirectory(path)
+	return err == nil && strings.Contains(strings.ToLower(root), "diag_")
+}
+
+// archiveRootDirectory 返回压缩包第一个条目的顶层目录名。下载中的 .temp 包可能
+// 还没有完整包头，解析失败即按「不是日志包」处理，等写完再被扫描到。
+func archiveRootDirectory(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+	header, err := tar.NewReader(reader).Next()
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimPrefix(header.Name, "./")
+	if i := strings.IndexAny(name, `/\`); i >= 0 {
+		name = name[:i]
+	}
+	return name, nil
 }
 
 // IsOutputDirectoryName 按用户选定的名称规则识别解压目录，不依赖源包、报告或处理记录。
 // 这只是候选资格；删除前仍需核对实际类型、链接、活动任务和监控根目录保护。
+// 源包被改名成哈希时解压目录同名而不含 diag_，用同目录下同名日志包确认归属。
 func IsOutputDirectoryName(path string) bool {
-	return strings.Contains(strings.ToLower(filepath.Base(filepath.Clean(path))), "diag_")
+	path = filepath.Clean(path)
+	if strings.Contains(strings.ToLower(filepath.Base(path)), "diag_") {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !IsArchive(entry.Name()) {
+			continue
+		}
+		source := filepath.Join(filepath.Dir(path), entry.Name())
+		if strings.EqualFold(analyzer.OutputDirectory(source, ""), path) && IsLogArchive(source) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) enqueue(j job) bool {
