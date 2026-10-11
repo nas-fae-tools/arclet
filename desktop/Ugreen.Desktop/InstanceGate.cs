@@ -42,21 +42,23 @@ internal sealed class InstanceGate : IDisposable, IAsyncDisposable
         catch (SocketException)
         {
             listener.Stop();
-            // 握手完成即释放 TCP，不把探测连接带入串行的命名管道转交流程。
-            using (var client = new TcpClient())
-            {
-                await client.ConnectAsync(IPAddress.Loopback, _port).WaitAsync(TimeSpan.FromSeconds(2));
-                using var stream = client.GetStream();
-                await stream.WriteAsync(Encoding.UTF8.GetBytes("HELLO\n"));
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                if (await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2)) != "UGREEN-NAS-DIAG/1")
-                    throw new IOException("旧版监控器或其他程序占用了端口 53217，请先退出旧版。");
-            }
             if (analysisPath != null)
             {
-                await ForwardAnalysisAsync(analysisPath, archive);
-                return false;
+                try
+                {
+                    // 右键操作只走已限定当前用户/会话的管道；不让无权限意义的 TCP
+                    // 探测成为并发转交的第二道队列。主实例确认仍必须收到 OK。
+                    await ForwardAnalysisAsync(analysisPath, archive);
+                    return false;
+                }
+                catch (IOException)
+                {
+                    // 不支持管道的旧版本仍按原 HELLO 协议诊断，再保留原转交错误。
+                    await ProbeExistingAsync();
+                    throw;
+                }
             }
+            await ProbeExistingAsync();
             using var show = new TcpClient();
             await show.ConnectAsync(IPAddress.Loopback, _port);
             await show.GetStream().WriteAsync(Encoding.UTF8.GetBytes("SHOW\n"));
@@ -68,6 +70,17 @@ internal sealed class InstanceGate : IDisposable, IAsyncDisposable
         _listenerTask = ListenAsync(listener, _stop.Token);
         _pipeTask = ListenAnalysisAsync(_pipe, _stop.Token);
         return true;
+    }
+
+    private async Task ProbeExistingAsync()
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, _port).WaitAsync(TimeSpan.FromSeconds(2));
+        using var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.UTF8.GetBytes("HELLO\n"));
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        if (await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2)) != "UGREEN-NAS-DIAG/1")
+            throw new IOException("旧版监控器或其他程序占用了端口 53217，请先退出旧版。");
     }
 
     private NamedPipeServerStream CreatePipe() => new(_pipeName,
@@ -147,6 +160,7 @@ internal sealed class InstanceGate : IDisposable, IAsyncDisposable
             }
         }
         catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+        catch (InvalidOperationException) when (cancellation.IsCancellationRequested) { } // Stop 与下一次 accept 的退出竞态。
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally { await Task.WhenAll(requests); }
     }
