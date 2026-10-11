@@ -83,7 +83,8 @@ public sealed partial class MainWindow
         _settingsWindow?.Close();
         await _saveGate.WaitAsync(); _saveGate.Release();
         if (_core != null) await _core.DisposeAsync();
-        _system?.Dispose(); App.Instance?.Dispose();
+        _system?.Dispose();
+        if (App.Instance != null) await App.Instance.DisposeAsync();
         App.Diagnostics?.Write("已完成分析服务及托盘清理，准备关闭窗口");
         _allowClose = true; Close();
     }

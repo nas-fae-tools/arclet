@@ -77,9 +77,9 @@ public partial class App : Application
                 Instance.Analyze += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path, false));
                 Instance.Archive += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path, true));
                 Instance.Log += message => dispatcher.TryEnqueue(() => _window?.ReportShellFailure(message));
-                if (!await Instance.ClaimAsync(shellPath, shellArchive)) { Instance.Dispose(); Exit(); return; }
+                if (!await Instance.ClaimAsync(shellPath, shellArchive)) { await Instance.DisposeAsync(); Exit(); return; }
             }
-            catch (Exception ex) { Instance?.Dispose(); WindowsError.Show(shellPath == null ? ex.Message : $"无法启动或转交右键任务：{ex.Message}"); if (shellPath != null) Environment.ExitCode = 1; Exit(); return; }
+            catch (Exception ex) { if (Instance != null) await Instance.DisposeAsync(); WindowsError.Show(shellPath == null ? ex.Message : $"无法启动或转交右键任务：{ex.Message}"); if (shellPath != null) Environment.ExitCode = 1; Exit(); return; }
         }
         WindowAppearance.InitializeResources();
         _window = new MainWindow();

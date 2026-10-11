@@ -10,11 +10,14 @@ namespace Ugreen.Desktop;
 /// <summary>
 /// 保留旧版 TCP 的 HELLO/SHOW 协议。分析与归档只经当前用户、当前会话的命名管道转交，
 /// 不赋予未鉴权端口文件操作能力。接收确认仅表示主实例已暂存请求，不表示分析已成功。
+/// 完全退出时异步等待两路监听结束，避免尚未释放的管道句柄阻止下一次启动。
 /// </summary>
-internal sealed class InstanceGate : IDisposable
+internal sealed class InstanceGate : IDisposable, IAsyncDisposable
 {
     private TcpListener? _listener;
     private NamedPipeServerStream? _pipe;
+    private Task _listenerTask = Task.CompletedTask, _pipeTask = Task.CompletedTask;
+    private int _disposeStarted;
     private readonly CancellationTokenSource _stop = new();
     private readonly int _port;
     private readonly string _pipeName;
@@ -56,13 +59,17 @@ internal sealed class InstanceGate : IDisposable
             await show.GetStream().WriteAsync(Encoding.UTF8.GetBytes("SHOW\n"));
             return false;
         }
-        try { _pipe = CreatePipe(PipeOptions.FirstPipeInstance); }
+        try { _pipe = CreatePipe(); }
         catch { listener.Stop(); throw; }
-        _listener = listener; _ = ListenAsync(listener); _ = ListenAnalysisAsync(_stop.Token); return true;
+        _listener = listener;
+        _listenerTask = ListenAsync(listener, _stop.Token);
+        _pipeTask = ListenAnalysisAsync(_pipe, _stop.Token);
+        return true;
     }
 
-    private NamedPipeServerStream CreatePipe(PipeOptions options = PipeOptions.None) => new(_pipeName,
-        PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | options);
+    private NamedPipeServerStream CreatePipe() => new(_pipeName,
+        PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
 
     private async Task ForwardAnalysisAsync(string path, bool archive)
     {
@@ -82,18 +89,19 @@ internal sealed class InstanceGate : IDisposable
         }
     }
 
-    private async Task ListenAnalysisAsync(CancellationToken cancellation)
+    private async Task ListenAnalysisAsync(NamedPipeServerStream pipe, CancellationToken cancellation)
     {
         try
         {
             while (!cancellation.IsCancellationRequested)
             {
-                using var pipe = _pipe!;
                 await pipe.WaitForConnectionAsync(cancellation);
                 try
                 {
+                    using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    requestStop.CancelAfter(TimeSpan.FromSeconds(5));
                     using var reader = new StreamReader(pipe, Encoding.UTF8, false, 1024, true);
-                    var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+                    var line = await reader.ReadLineAsync(requestStop.Token);
                     using var document = JsonDocument.Parse(line ?? "null");
                     var root = document.RootElement;
                     var action = root.ValueKind == JsonValueKind.String ? "analyze" : root.GetProperty("action").GetString();
@@ -104,35 +112,50 @@ internal sealed class InstanceGate : IDisposable
                 }
                 catch (Exception ex) when (ex is IOException or TimeoutException or JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException)
                 { Log?.Invoke($"右键请求无效或连接已断开，请重新选择输入：{ex.Message}"); }
-                pipe.Dispose();
-                if (!cancellation.IsCancellationRequested) _pipe = CreatePipe();
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                { Log?.Invoke("右键请求读取超时，请重新选择输入后重试。"); }
+                // 同一受保护管道断开后继续接收；退出期间不再创建可能逃逸清理的新句柄。
+                pipe.Disconnect();
             }
         }
         catch (Exception ex) when (cancellation.IsCancellationRequested && ex is OperationCanceledException or ObjectDisposedException or IOException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { Log?.Invoke($"右键请求接收已停止，请重新启动程序后重试：{ex.Message}"); }
+        finally { pipe.Dispose(); }
     }
-    private async Task ListenAsync(TcpListener listener)
+    private async Task ListenAsync(TcpListener listener, CancellationToken cancellation)
     {
         try
         {
-            while (true)
+            while (!cancellation.IsCancellationRequested)
             {
-                using var client = await listener.AcceptTcpClientAsync();
+                using var client = await listener.AcceptTcpClientAsync(cancellation);
                 try
                 {
+                    using var requestStop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    requestStop.CancelAfter(TimeSpan.FromSeconds(2));
                     using var stream = client.GetStream(); using var reader = new StreamReader(stream, Encoding.UTF8);
-                    var command = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2));
-                    if (command == "HELLO") await stream.WriteAsync(Encoding.UTF8.GetBytes("UGREEN-NAS-DIAG/1\n"));
+                    var command = await reader.ReadLineAsync(requestStop.Token);
+                    if (command == "HELLO") await stream.WriteAsync(Encoding.UTF8.GetBytes("UGREEN-NAS-DIAG/1\n"), cancellation);
                     else if (command == "SHOW") Show?.Invoke();
                 }
                 catch (Exception ex) when (ex is IOException or TimeoutException) { }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { }
             }
         }
         catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     }
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
         _stop.Cancel(); _listener?.Stop(); _pipe?.Dispose();
+    }
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        // UI 调用方异步等待，不能同步阻塞捕获窗口上下文的监听续体。
+        await Task.WhenAll(_listenerTask, _pipeTask);
+        _stop.Dispose();
     }
 }

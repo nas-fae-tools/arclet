@@ -61,10 +61,12 @@ internal static class ShellAnalysisTests
             check(archiveKey == null, "卸载同时移除本安装归档菜单");
         }
 
+        await VerifyRepeatedShutdownAsync(input, check);
+
         var socket = new TcpListener(IPAddress.Loopback, 0);
         socket.Start(); var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
         var pipeName = "UGREEN-Analyze-Test-" + Guid.NewGuid().ToString("N");
-        using var primary = new InstanceGate(port, pipeName);
+        await using var primary = new InstanceGate(port, pipeName);
         var received = new List<string>();
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         primary.Show += () => shown.TrySetResult();
@@ -92,6 +94,16 @@ internal static class ShellAnalysisTests
         }
         using (var second = new InstanceGate(port, pipeName))
             check(!await second.ClaimAsync(input), "畸形通信不会阻止下一次正常转交");
+        var timedOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        primary.Log += message => { if (message.Contains("读取超时")) timedOut.TrySetResult(); };
+        using (var incomplete = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+        {
+            await incomplete.ConnectAsync(3000);
+            await incomplete.WriteAsync(Encoding.UTF8.GetBytes("\"未完成的请求"));
+            await timedOut.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        }
+        using (var second = new InstanceGate(port, pipeName))
+            check(!await second.ClaimAsync(input), "未完成请求超时后仍能接收下一次正常转交");
         using (var relative = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {
             await relative.ConnectAsync(3000);
@@ -99,8 +111,8 @@ internal static class ShellAnalysisTests
             using var reader = new StreamReader(relative);
             check(await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3)) != "OK", "接收端拒绝未经绝对化的路径");
         }
-        primary.Dispose();
-        using var replacement = new InstanceGate(port, pipeName);
+        await primary.DisposeAsync();
+        await using var replacement = new InstanceGate(port, pipeName);
         check(await replacement.ClaimAsync(), "退出后释放端口和命名管道供下次启动");
         using var rejected = new InstanceGate(port, pipeName);
         try { await rejected.ClaimAsync(input); throw new Exception("主实例未暂存请求却返回成功。"); }
@@ -121,5 +133,38 @@ internal static class ShellAnalysisTests
             await greeting;
         }
         finally { legacy.Stop(); }
+    }
+
+    // 复用同一独立端口和管道，覆盖回复刚送达、监听仍在收尾时立即退出并重启的竞态。
+    private static async Task VerifyRepeatedShutdownAsync(string input, Action<bool, string> check)
+    {
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start(); var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
+        var pipeName = "UGREEN-Shutdown-Test-" + Guid.NewGuid().ToString("N");
+        for (var i = 0; i < 100; i++)
+        {
+            await using var primary = new InstanceGate(port, pipeName);
+            primary.Analyze += _ => true;
+            primary.Archive += _ => true;
+            if (!await primary.ClaimAsync()) throw new Exception("上次退出后未释放单实例端口。");
+            using var pending = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            using var tcpPending = new TcpClient();
+            if (i % 3 == 0)
+            {
+                using var secondary = new InstanceGate(port, pipeName);
+                if (await secondary.ClaimAsync(input, i % 2 == 0)) throw new Exception("右键请求未转交主实例。");
+            }
+            else if (i % 3 == 2)
+            {
+                await pending.ConnectAsync(3000);
+                await pending.WriteAsync(Encoding.UTF8.GetBytes("\"未完成的请求"));
+                await tcpPending.ConnectAsync(IPAddress.Loopback, port);
+                await tcpPending.GetStream().WriteAsync(Encoding.UTF8.GetBytes("HE"));
+            }
+            await primary.DisposeAsync();
+        }
+        await using var replacement = new InstanceGate(port, pipeName);
+        check(await replacement.ClaimAsync(), "连续 100 次在转交、等待连接、读取未完成请求时退出并重启均释放端口及管道");
     }
 }
