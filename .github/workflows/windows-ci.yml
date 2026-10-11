@@ -80,3 +80,34 @@ jobs:
 
       - name: WinUI CLI 烟测
         run: python scripts/verify_winui_cli.py
+
+      - name: 准备官方 Inno Setup 7.1 x64
+        run: |
+          $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
+          $innoDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $innoInstaller
+          $signature = Get-AuthenticodeSignature $innoInstaller
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys') { throw 'Inno 官方安装器签名无效。' }
+          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Inno 编译器安装失败。' }
+          "ISCC=$innoDirectory\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $innoDirectory 'ISCC.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
+
+      - name: 正式安装包构建与隔离验收
+        run: |
+          $version = [regex]::Match((Get-Content internal/buildinfo/version.go -Raw), 'var Version = "([0-9.]+)"').Groups[1].Value
+          python build_release.py --installer --no-deploy --release-notes "@docs/releases/v$version.md"
+          if ($LASTEXITCODE -ne 0) { throw '安装包构建或版本检查失败。' }
+          python scripts/verify_winui_installer.py --output dev-data/ci-installer
+          if ($LASTEXITCODE -ne 0) { throw '隔离安装生命周期验收失败。' }
+
+      - name: 保存安装包与验收材料（不自动发布）
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-candidate
+          path: |
+            release/UGREEN-NasDiag-*-Setup.exe
+            release/latest.json
+            dev-data/ci-installer/*results.json
+          if-no-files-found: error

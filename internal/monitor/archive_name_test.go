@@ -57,6 +57,30 @@ func TestLogArchiveAcceptsRenamedSource(t *testing.T) {
 	}
 }
 
+// 归档移走哈希名源包后，报告仍确认结果目录，目录扫描与文件通知不能穿透。
+func TestWatchSkipsRenamedOutputAfterSourceArchived(t *testing.T) {
+	root := t.TempDir()
+	e, now := watchEngine(t, root)
+	output := filepath.Join(root, "657cb8360cc8")
+	if err := os.MkdirAll(filepath.Join(output, "report"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, "report", "report.html"), []byte("report"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	inner := filepath.Join(output, "appLog", "diag_inner.tgz")
+	writeDiagArchive(t, inner, "diag_inner", map[string]string{"log/kern.log": "x"})
+	if !IsOutputDirectoryName(output) || !insideOutputDirectory(root, inner) {
+		t.Fatal("归档后哈希名结果失去输出资格或通知路径保护")
+	}
+	e.scan()
+	advance(now, stableDuration)
+	e.checkCandidates()
+	if len(e.jobs) != 0 {
+		t.Fatal("源包归档后的输出子树仍被扫描入队", len(e.jobs))
+	}
+}
+
 // 只按扩展名匹配是不够的：监控目录里还躺着固件/补丁包和解压出来的内层包，
 // 它们同样以 .tgz/.tar.gz 结尾，误判会产生大量垃圾报告（用户提报）。
 func TestLogArchiveRejectsOrdinaryArchive(t *testing.T) {

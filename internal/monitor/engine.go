@@ -241,6 +241,12 @@ func IsOutputDirectoryName(path string) bool {
 	if strings.Contains(strings.ToLower(filepath.Base(path)), "diag_") {
 		return true
 	}
+	// 原包归档后不再位于输出旁边；已生成的报告仍能确认这是结果目录，
+	// 监控和手动扫描继续跳过整棵子树，避免重新分析解压出来的内层包。
+	if fi, err := os.Lstat(filepath.Join(path, "report", "report.html")); err == nil && fi.Mode().IsRegular() &&
+		checkPathWithoutLinks(filepath.Join(path, "report", "report.html")) == nil {
+		return true
+	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		return false
