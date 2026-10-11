@@ -127,8 +127,8 @@ try {
 - `internal/analyzer.Analyze(ctx, options)` 在 Go 核心进程或旧 CLI 进程内执行；单次任务隔离解包清单、计数和同步对象，取消返回前等待内部工作结束。
 - 队列只有一个分析 worker；坏包告警跳过，普通失败按原规则重试。清理与分析共享操作保护，不删除源数据、活动任务或无法确认归属的文件。
 - WinUI/C# 管理 UI、COM、托盘及系统集成，通过 JSON 行管道调用隐藏核心；CLI 参数透传核心并保留调用者目录。监控细节见 [监控说明](WINUI_MONITORING.md)，历史恢复与操作资格见 [会话规则](WINUI_SESSION.md)。
-- Windows CI 保留旧版兼容构建，增加环境回归、WinUI/.NET 检查及 CLI 烟测；Linux/macOS CI 原生执行分析器测试和静态检查。CI 环境准备后检查已跟踪文件无变化。
-- `actions/setup-python` 尚未收录 Python 3.15 稳定包时，CI 从 Python 官方 HTTPS 地址准备 3.15.0：Windows 使用安装器，Linux/macOS 编译源码到 runner 临时目录，不降级或采用预发行。
+- Windows CI 仅在 Windows x64 运行，保留环境回归、全部 Go 测试和静态检查、旧版兼容构建、WinUI/.NET 检查及 CLI 烟测。CI 环境准备后检查已跟踪文件无变化。
+- `actions/setup-python` 尚未收录 Python 3.15 稳定包时，CI 从 Python 官方 HTTPS 地址获取 Windows 安装器，将 3.15.0 安装到 runner 临时目录，不降级或采用预发行。
 - 真实窗口、鼠标拖放、托盘、通知、高对比度及跨显示器 DPI 按影响单独验收。交叉编译和模拟 DPI 消息不能替代原生平台或实际显示器验证；记录日期及覆盖范围。
 
 ## 新版能力采用（2026-10-10）
@@ -220,4 +220,4 @@ try {
 任务分支、PR 审查、代码约定及发布分工见 [共同维护指南](../CONTRIBUTING.md)。
 `Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
 
-完整检查包括 Windows 旧版兼容/WinUI 构建、.NET 检查及 CLI 烟测，以及 Linux/macOS 分析器原生测试和静态检查。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
+完整检查仅在 Windows x64 执行环境回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
