@@ -22,6 +22,82 @@ type ataHostEvent struct {
 	host int
 }
 
+// hostKindEvent 以真实 host 注册界定传输类型，不把 host 编号当作物理盘位。
+type hostKindEvent struct {
+	ts   int64
+	kind string
+}
+
+var reHostKind = regexp.MustCompile(`\bscsi host(\d+): (.*)`)
+
+// usbDevAt 用同一次启动和 host 注册内的设备绑定判断 USB；轮转段首条错误
+// 可以补充设备绑定，但不能将旧启动的 USB host 类型带到后来的同名设备上。
+func (dm *devMap) usbDevAt(dev string, ts int64) bool {
+	if dm == nil || ts <= 0 {
+		return false // 无错误时间不能拿最新注册替代历史身份。
+	}
+	dev = strings.ToLower(dev)
+	boot := int64(0)
+	if i := sort.Search(len(dm.boots), func(i int) bool { return ts > 0 && dm.boots[i] > ts }); i > 0 {
+		boot = dm.boots[i-1]
+	}
+	latest, usb := int64(-1), false
+	for host, bindings := range dm.sdHistory {
+		i := len(bindings)
+		if ts > 0 {
+			i = sort.Search(len(bindings), func(i int) bool { return bindings[i].ts > ts })
+		}
+		if i == 0 {
+			continue
+		}
+		binding := bindings[i-1]
+		if binding.dev != dev || binding.ts < boot {
+			continue
+		}
+		kinds := dm.hostKinds[host]
+		j := len(kinds)
+		if ts > 0 {
+			j = sort.Search(len(kinds), func(i int) bool { return kinds[i].ts > ts })
+		}
+		if j == 0 {
+			continue
+		}
+		kind := kinds[j-1]
+		if kind.ts <= 0 || binding.ts <= 0 || kind.ts < boot || binding.ts < kind.ts {
+			continue // 新注册尚无设备绑定，不借用旧注册的 sd 字母。
+		}
+		if binding.ts > latest {
+			latest, usb = binding.ts, kind.kind == "usb"
+		} else if binding.ts == latest && (kind.kind == "usb") != usb {
+			return false // 同时刻传输类型冲突，保留未知而不猜外接。
+		}
+	}
+	return usb
+}
+
+// usbReusedSince 在已确认 USB 复用之后，即使设备又变为 SATA，也不能恢复更早的盘身份。
+func (dm *devMap) usbReusedSince(dev string, since, until int64) bool {
+	if until <= 0 {
+		return false
+	}
+	for host, bindings := range dm.sdHistory {
+		kinds := dm.hostKinds[host]
+		for _, binding := range bindings {
+			if binding.dev != dev || binding.ts <= since || binding.ts > until {
+				continue
+			}
+			i := sort.Search(len(kinds), func(i int) bool { return kinds[i].ts > binding.ts })
+			if i > 0 && kinds[i-1].ts > 0 && kinds[i-1].kind == "usb" {
+				boot := sort.Search(len(dm.boots), func(i int) bool { return dm.boots[i] > binding.ts })
+				if boot == 0 || kinds[i-1].ts >= dm.boots[boot-1] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 var (
 	reSATAHost = regexp.MustCompile(`\bscsi host(\d+): .*?(?:ahci|sata)`)
 	reATAPort  = regexp.MustCompile(`\bata(\d+): SATA max\b`)
@@ -58,6 +134,9 @@ func (dm *devMap) sataDevAt(ata int, ts int64) string {
 }
 
 func (dm *devMap) serialAt(dev string, ts int64) string {
+	if dm.usbDevAt(dev, ts) {
+		return "" // USB 复用旧块设备名时不能从 UGOS 或当前快照继承内置盘 SN。
+	}
 	if _, sn, ok := dm.ugSlotAt(dev, ts); ok {
 		return sn // 历史记录缺 SN 时不能把换盘后的快照 SN 补到旧盘上。
 	}

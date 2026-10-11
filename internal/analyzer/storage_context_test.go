@@ -134,6 +134,83 @@ func TestStorageContextUsesPackageTimezone(t *testing.T) {
 	}
 }
 
+// 真实问题的最小证据：旧 sdd 是 ATA2，新启动改为 USB host5；同名不代表同一块盘。
+func TestStorageContextUSBReusesInternalDevice(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"log", "appLog"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kern := "2025-11-20T08:32:40+08:00 kernel: scsi host3: ahci-dwc\n" +
+		"2025-11-20T08:32:45+08:00 kernel: sd 3:0:0:0: [sdd] Attached SCSI disk\n" +
+		"2026-08-31T21:51:20+08:00 kernel: Linux version 6.1.84\n" +
+		"2026-09-01T20:59:43+08:00 kernel: scsi host5: usb-storage 8-1:1.0\n" +
+		"2026-09-01T20:59:50+08:00 kernel: sd 5:0:0:0: [sdd] Attached SCSI disk\n" +
+		"2026-09-12T22:00:00+08:00 kernel: scsi host0: uas\n" +
+		"2026-09-12T22:00:01+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n" +
+		"2026-09-13T10:00:00+08:00 kernel: scsi host5: ahci-dwc\n" +
+		"2026-09-13T10:00:01+08:00 kernel: sd 5:0:0:0: [sdd] Attached SCSI disk\n" +
+		"2026-09-14T10:00:00+08:00 kernel: Linux version 6.1.84\n" +
+		"2026-09-14T10:00:01+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n"
+	ug := "INFO 2025-11-20 08:32:51 slot[ata2]#011disk[HDD]sdd#011sn[OLD-SN]\n" +
+		"INFO 2026-09-13 10:00:02 slot[ata1]#011disk[HDD]sdd#011sn[NEW-SN]\n"
+	for name, body := range map[string]string{"log/kern.log": kern, "appLog/storage_serv_ugvolume.slog": ug} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, []DiskRow{{DevName: "/dev/sda", Slot: "ata2", Serial: "SNAPSHOT-SN"}})
+	dm.poolBySerial = map[string][]string{"OLD-SN": {"pool1"}, "SNAPSHOT-SN": {"pool1"}}
+	for _, tc := range []struct{ dev, stamp, want string }{
+		{"sdd", "2025-11-20T09:00:00+08:00", "盘位 ata2（sdd，SN OLD-SN）"},
+		{"sdd", "2026-09-02T02:22:56+08:00", "外接 USB 存储（sdd）"},
+		{"sda", "2026-09-12T22:00:10+08:00", "外接 USB 存储（sda）"},
+		{"sdd", "2026-09-13T10:00:03+08:00", "盘位 ata1（sdd，SN NEW-SN）"},
+	} {
+		line := tc.stamp + " kernel: I/O error, dev " + tc.dev + ", sector 1"
+		if got := devIdentityLabel(tc.dev, line, "", "arm", 4, dm); got != tc.want {
+			t.Errorf("%s = %q，期望 %q", line, got, tc.want)
+		}
+		if strings.HasPrefix(tc.want, "外接") {
+			ts := dm.eventNano(line)
+			if slot, sn, ok := dm.ugSlotAt(tc.dev, ts); ok || slot != "" || sn != "" {
+				t.Errorf("USB 不应继承内部槽位：%s / %s / %v", slot, sn, ok)
+			}
+			if sn := dm.serialAt(tc.dev, ts); sn != "" {
+				t.Errorf("USB 不应继承旧 SN：%s", sn)
+			}
+			if pool := dm.diskPoolLabel(tc.dev, ts); pool != "" {
+				t.Errorf("USB 不应继承旧池关联：%s", pool)
+			}
+		}
+	}
+	// USB 转回 SATA 但新 UGOS 记录尚未到达时，不能复活 USB 复用前的旧 SN。
+	if slot, sn, ok := dm.ugSlotAt("sdd", lineTsNano("2026-09-13T10:00:01.500+08:00")); ok || slot != "" || sn != "" {
+		t.Errorf("重新绑定空窗误继承旧内部盘：%s / %s / %v", slot, sn, ok)
+	}
+	// USB 判定不依赖槽位表，也覆盖只有 host 的合成 token。
+	bare := buildDevMap(root, nil)
+	bare.ugSlot = nil
+	for _, dev := range []string{"sda", "sdh0"} {
+		line := "2026-09-12T22:00:10+08:00 kernel: sd 0:0:0:0: FAILED Result"
+		if got := devIdentityLabel(dev, line, "", "arm", 4, bare); got != "外接 USB 存储（sda）" {
+			t.Errorf("缺少槽位表的 USB host0 = %s", got)
+		}
+	}
+	if bare.usbDevAt("sdd", 0) {
+		t.Fatal("无时间戳不能拿最新身份猜历史 USB")
+	}
+	// 有 host 的故障同样使用 USB 证据；无时间戳不沿用上一次启动的 USB 注册。
+	line := "2026-09-02T02:22:56+08:00 kernel: sd 5:0:0:0: [sdd] FAILED Result"
+	if got := devIdentityLabel("sdd", line, "", "arm", 4, dm); got != "外接 USB 存储（sdd）" {
+		t.Errorf("带 host 的 USB 故障误识别：%s", got)
+	}
+	if dm.usbDevAt("sda", lineTsNano("2026-09-14T10:00:02+08:00")) || dm.usbDevAt("sda", 0) {
+		t.Fatal("新启动不能沿用旧 USB host 类型")
+	}
+}
+
 // 同一池有多个 LV 时，文件系统错误只展示对应 LV；物理盘 I/O 错误则列出
 // 该盘所在池的全部卷，不能把第二个 LV 覆盖到第一个 dm 设备上。
 func TestStorageContextMultipleVolumes(t *testing.T) {

@@ -517,11 +517,13 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 type devMap struct {
 	arch      string
 	bayCount  int
-	logTime   time.Time              // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
-	slotByDev map[string]string      // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
-	sdByHost  map[int]string         // scsi host 号 → 块设备名（内核日志多数票）
-	sdHistory map[int][]sdHostEvent  // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
-	ataHosts  map[int][]ataHostEvent // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
+	logTime   time.Time               // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
+	slotByDev map[string]string       // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
+	sdByHost  map[int]string          // scsi host 号 → 块设备名（内核日志多数票）
+	sdHistory map[int][]sdHostEvent   // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
+	ataHosts  map[int][]ataHostEvent  // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
+	hostKinds map[int][]hostKindEvent // host 注册的传输类型，按启动和重新注册边界回查
+	boots     []int64                 // 明确的内核启动时间，旧设备名映射不能跨启动沿用
 
 	// v2.3.59：NVMe PCI 锚定
 	nvmePci   map[int][]nvmePciEvent // 控制器号 → 该编号各次开机的 PCI 对应（时间升序）
@@ -676,6 +678,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 	if dm != nil {
 		dm.sdHistory = map[int][]sdHostEvent{}
 		dm.ataHosts = map[int][]ataHostEvent{}
+		dm.hostKinds = map[int][]hostKindEvent{}
 	}
 
 	dirs := []string{root}
@@ -812,6 +815,25 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				if _, t, ok := extractLineTimestamp(line); ok && t.After(dm.logTime) {
 					dm.logTime = t
 				}
+				// USB 与 SATA 可复用同一 host 和 sd 字母，注册证据必须按错误时刻回查。
+				if strings.Contains(line, "Linux version ") {
+					lastDev = map[int]string{}
+					if ts := dm.eventNano(line); ts > 0 {
+						dm.boots = append(dm.boots, ts)
+					}
+				}
+				if m := reHostKind.FindStringSubmatch(line); m != nil {
+					host, _ := strconv.Atoi(m[1])
+					delete(lastDev, host) // 新注册后的首条绑定即使同名也属于新一代。
+					kind := "unknown"
+					transport := strings.ToLower(m[2])
+					if strings.Contains(transport, "usb-storage") || strings.Contains(transport, "uas") {
+						kind = "usb"
+					} else if reSATAHost.MatchString(line) {
+						kind = "sata"
+					}
+					dm.hostKinds[host] = append(dm.hostKinds[host], hostKindEvent{ts: dm.eventNano(line), kind: kind})
+				}
 				// 多端口 AHCI 会先注册一组 host，再依次打印 ATA 口，按顺序配对。
 				if strings.Contains(line, "scsi host") {
 					if m := reSATAHost.FindStringSubmatch(line); m != nil {
@@ -860,7 +882,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 			seq++
 			dev := strings.ToLower(m[2])
 			if dm != nil && (lastDev[h] != dev || strings.Contains(line, "Attached SCSI disk")) {
-				dm.sdHistory[h] = append(dm.sdHistory[h], sdHostEvent{ts: lineTsNano(line), dev: dev})
+				dm.sdHistory[h] = append(dm.sdHistory[h], sdHostEvent{ts: dm.eventNano(line), dev: dev})
 				lastDev[h] = dev
 			}
 			if votes[h] == nil {
@@ -894,6 +916,11 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 	}
 	// NVMe 事件按时间升序（稳定排序：文件旧→新、行序即探测序，无时间戳的行排最前仅兜底）
 	if dm != nil {
+		sort.Slice(dm.boots, func(i, j int) bool { return dm.boots[i] < dm.boots[j] })
+		for h, evs := range dm.hostKinds {
+			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
+			dm.hostKinds[h] = evs
+		}
 		for h, evs := range dm.sdHistory {
 			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
 			dm.sdHistory[h] = evs
@@ -943,6 +970,10 @@ func (dm *devMap) ugSlotAt(dev string, ts int64) (slot, sn string, ok bool) {
 			return "", "", false // 比最早记录还早，无有效对应（回退其他来源）
 		}
 		e = evs[i-1]
+	}
+	// 明确 USB 身份与旧内部盘记录冲突时，标签、SN 与池关联一起拒绝旧映射。
+	if dm.usbDevAt(dev, ts) || dm.usbReusedSince(strings.ToLower(dev), e.ts, ts) {
+		return "", "", false
 	}
 	return e.slot, e.sn, e.slot != ""
 }
@@ -1076,10 +1107,19 @@ func slotLbl(slot, sn, detail string) string {
 // 第二轮：ata 口 / sdh host token → host 证据换 sd 设备 → 槽位。
 // 返回 ok=false 表示证据不足，调用方回退旧启发式。
 func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (string, bool) {
-	if dm == nil || (len(dm.slotByDev) == 0 && len(dm.ugSlot) == 0) {
+	if dm == nil {
 		return "", false
 	}
 	ts := dm.eventNano(firstLine)
+	// 传输证据不依赖 sysinfo/UGOS 表；合成 host token 也先解析后核对 USB。
+	for _, token := range strings.Split(d, "+") {
+		if block := dm.blockDevAt(token, ts); dm.usbDevAt(block, ts) {
+			return "外接 USB 存储（" + block + "）", true
+		}
+	}
+	if len(dm.slotByDev) == 0 && len(dm.ugSlot) == 0 {
+		return "", false
+	}
 	slotOfAt := func(dev string) (slot, sn string, ok bool) {
 		if s, sn, ok := dm.ugSlotAt(dev, ts); ok {
 			return s, sn, true
@@ -1106,6 +1146,9 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 	}
 	for _, tk := range toks {
 		if isBlockSd(tk) || strings.HasPrefix(tk, "nvme") || strings.HasPrefix(tk, "mmcblk") {
+			if isBlockSd(tk) && dm.usbDevAt(tk, ts) {
+				return "外接 USB 存储（" + tk + "）", true
+			}
 			s, sn, ok := slotOfAt(tk)
 			if !ok {
 				if ts > 0 && len(dm.ugSlot[tk]) > 0 {
