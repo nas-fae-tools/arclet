@@ -25,7 +25,7 @@ func (e *Engine) deleteFiles(input string, source, output, directory bool) error
 		return err
 	}
 	if directory && !IsOutputDirectoryName(input) {
-		return fmt.Errorf("只允许手动删除名称包含 diag_ 的解压文件夹，其它日志文件夹输入会保留")
+		return fmt.Errorf("只允许手动删除本工具生成的解压文件夹（名称含 diag_，或同目录下有同名日志包），其它日志文件夹输入会保留")
 	}
 	if !directory && !IsArchive(input) {
 		return fmt.Errorf("只允许删除源日志包，日志文件夹输入会保留")

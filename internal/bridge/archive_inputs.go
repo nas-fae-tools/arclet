@@ -13,7 +13,8 @@ import (
 // archiveInputs 只展开用户本次选择的路径，不添加监控目录、不写处理记录、不入队。
 // 完整扫描成功后才返回清单，避免某个目录无法读取时悄悄分析不完整的批次。
 // 链接不参与扫描；Temp 只相对于每个所选根目录排除，显式选择 Temp 本身仍可扫描。
-// 目录发现要求文件名包含 diag_；显式选择文件只检查格式，允许分析改名后的日志包。
+// 目录发现与显式选择文件同样只按压缩格式（.tgz / .tgz*.temp / .tar.gz）识别，
+// 不要求文件名含 diag_——传输工具会把日志包改名成哈希，按名字过滤会整包漏扫。
 func archiveInputs(ctx context.Context, paths []string) ([]string, error) {
 	found := []string{}
 	seen, roots := map[string]bool{}, map[string]bool{}

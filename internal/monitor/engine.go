@@ -1,8 +1,6 @@
 package monitor
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -187,44 +185,11 @@ func IsArchive(name string) bool {
 	return IsTarget(name) || strings.HasSuffix(strings.ToLower(name), ".tar.gz")
 }
 
-// IsLogArchive 仅用于目录发现：文件名包含 diag_，或包内顶层目录是 diag_ 时视为日志包。
-// 文件名是快路径；不匹配时读一次包头（只解压到首个 tar 头，不读整个包）——
-// 传输工具会把日志包改名成哈希，例如 657cb8360cc8.tgz 里其实是 diag_X68004J…/。
-// 显式选择文件及清理仍使用 IsArchive，保留任意名称日志包和已有结果的兼容性。
+// IsLogArchive 仅用于目录发现：受支持的压缩包（.tgz / .tgz*.temp / .tar.gz）一律视为
+// 日志包。不按文件名里的 diag_ 过滤——传输工具会把日志包改名成哈希（657cb8360cc8.tgz），
+// 只看名字会整包漏扫（用户提报）。
 func IsLogArchive(path string) bool {
-	name := filepath.Base(path)
-	if !IsArchive(name) {
-		return false
-	}
-	if strings.Contains(strings.ToLower(name), "diag_") {
-		return true
-	}
-	root, err := archiveRootDirectory(path)
-	return err == nil && strings.Contains(strings.ToLower(root), "diag_")
-}
-
-// archiveRootDirectory 返回压缩包第一个条目的顶层目录名。下载中的 .temp 包可能
-// 还没有完整包头，解析失败即按「不是日志包」处理，等写完再被扫描到。
-func archiveRootDirectory(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	reader, err := gzip.NewReader(file)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-	header, err := tar.NewReader(reader).Next()
-	if err != nil {
-		return "", err
-	}
-	name := strings.TrimPrefix(header.Name, "./")
-	if i := strings.IndexAny(name, `/\`); i >= 0 {
-		name = name[:i]
-	}
-	return name, nil
+	return IsArchive(filepath.Base(path))
 }
 
 // IsOutputDirectoryName 按用户选定的名称规则识别解压目录，不依赖源包、报告或处理记录。
