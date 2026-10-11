@@ -114,8 +114,8 @@ func (dm *devMap) identityChanged(dev string, since, until int64) bool {
 				continue
 			}
 			b := sort.Search(len(bindings), func(j int) bool { return bindings[j].ts >= kind.ts })
-			if b > 0 && bindings[b-1].dev == dev {
-				return true // 新注册尚未重新绑定，也已终止上一代身份。
+			if b > 0 && bindings[b-1].dev == dev && dm.bindingActiveBefore(host, dev, kind.ts) {
+				return true // 只终止该host当前有效身份，不引用跨启动或已迁走的旧设备名。
 			}
 			if i > 0 || kind.ts > since {
 				end := until
@@ -159,6 +159,45 @@ func (dm *devMap) identityChanged(dev string, since, until int64) bool {
 		}
 	}
 	return false
+}
+
+// bindingActiveBefore 查询新注册之前该host仍有效的设备；同名设备在另一host
+// 有更新绑定时，旧host不能再终止它。只看此前证据，不使用未来Attached倒推。
+func (dm *devMap) bindingActiveBefore(host int, dev string, at int64) bool {
+	bindings := dm.sdHistory[host]
+	i := sort.Search(len(bindings), func(i int) bool { return bindings[i].ts >= at })
+	if i == 0 {
+		return false
+	}
+	previous := bindings[i-1]
+	if previous.dev != dev || previous.ts <= 0 || previous.ts < dm.bootAt(at) {
+		return false
+	}
+	for _, kind := range dm.hostKinds[host] {
+		if kind.ts > previous.ts && kind.ts < at {
+			return false // 中间已重新注册且没有新的绑定，旧绑定早已终止。
+		}
+	}
+	for other, events := range dm.sdHistory {
+		if other == host {
+			continue
+		}
+		j := sort.Search(len(events), func(i int) bool { return events[i].ts >= at })
+		if j == 0 || events[j-1].dev != dev || events[j-1].ts < previous.ts || events[j-1].ts < dm.bootAt(at) {
+			continue
+		}
+		active := true
+		for _, kind := range dm.hostKinds[other] {
+			if kind.ts > events[j-1].ts && kind.ts < at {
+				active = false // 其它host的绑定也必须尚未被中间注册终止。
+				break
+			}
+		}
+		if active {
+			return false // 设备名已被更晚（或冲突）的有效host绑定，不能借旧名字清除身份。
+		}
+	}
+	return true
 }
 
 func (dm *devMap) sdDevAt(host int, ts int64) string {

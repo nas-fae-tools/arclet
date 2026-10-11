@@ -327,6 +327,66 @@ func TestStorageIdentityLifecycleBoundaries(t *testing.T) {
 	}
 }
 
+// host 号可被后来的 USB 注册复用：只能终止该 host 当前有效设备，不能误伤已迁走的 sda。
+func TestHostRegistrationOnlyInvalidatesCurrentBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, boundary, replacement, want string
+	}{
+		{"跨启动旧绑定", "2026-09-30T19:04:43+08:00 kernel: Linux version 6.18.15\n", "sdg", "SYNTH-PAUU"},
+		{"同启动设备已迁到其他host", "", "sdg", "SYNTH-PAUU"},
+		{"同host实际新设备复用sda", "", "sda", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			kern := "2026-09-30T18:00:00+08:00 kernel: scsi host6: usb-storage 4-1:1.0\n" +
+				"2026-09-30T18:00:01+08:00 kernel: sd 6:0:0:0: [sda] Attached SCSI disk\n" + tc.boundary +
+				"2026-09-30T19:04:44+08:00 kernel: scsi host0: ahci\n" +
+				"2026-09-30T19:04:45+08:00 kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n" +
+				"2026-09-30T23:15:32+08:00 kernel: scsi host6: usb-storage 4-1:1.0\n" +
+				"2026-09-30T23:15:33+08:00 kernel: sd 6:0:0:0: [" + tc.replacement + "] Attached SCSI disk\n"
+			ug := "INFO 2026-09-30 19:04:52 slot[ata5]#011disk[HDD]sda#011sn[SYNTH-PAUU]\n"
+			for name, body := range map[string]string{"kern.log": kern, "ugvolume.log": ug} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			for _, stamp := range []string{"2026-09-30T23:15:32.500000+08:00", "2026-10-01T00:54:58+08:00"} {
+				ts := lineTsNano(stamp)
+				want := tc.want
+				if stamp == "2026-09-30T23:15:32.500000+08:00" {
+					want = "SYNTH-PAUU" // 新host尚未绑定新设备，不能提前猜其将复用sda。
+				}
+				if got := dm.serialAt("sda", ts); got != want {
+					t.Errorf("%s 当前盘SN=%q，期望%q", stamp, got, want)
+				}
+				if tc.want != "" {
+					if got := devIdentityLabel("sda", stamp+" kernel: sd 0:0:0:0: [sda] FAILED", "", "x86", 6, dm); got != "盘位 ata5（sda，SN SYNTH-PAUU）" {
+						t.Errorf("无关USB注册误伤当前ATA5：%s", got)
+					}
+				}
+			}
+		})
+	}
+	// 仍绑定该host的当前盘，在新注册尚未Attached的空窗必须失效。
+	base := lineTsNano("2026-09-30T19:00:00+08:00")
+	dm := &devMap{
+		hostKinds: map[int][]hostKindEvent{0: {{ts: base, kind: "sata"}, {ts: base + 100, kind: "sata"}}},
+		sdHistory: map[int][]sdHostEvent{0: {{ts: base + 1, dev: "sda"}}},
+		ugSlot:    map[string][]ugSlotEvent{"sda": {{ts: base + 2, slot: "ata5", sn: "SYNTH-OLD"}}},
+	}
+	if _, _, ok := dm.ugSlotAt("sda", base+101); ok {
+		t.Fatal("真正的当前host重新注册必须保留换盘空窗保护")
+	}
+	// 其它host的较新同名绑定已被重新注册终止，不得反过来豁免当前host的真实注册。
+	dm.hostKinds[6] = []hostKindEvent{{ts: base + 3, kind: "usb"}, {ts: base + 10, kind: "usb"}}
+	dm.sdHistory[6] = []sdHostEvent{{ts: base + 4, dev: "sda"}}
+	dm.ugSlot["sda"][0].ts = base + 11
+	if _, _, ok := dm.ugSlotAt("sda", base+101); ok {
+		t.Fatal("已经终止的其它host绑定不能取消当前host的换盘保护")
+	}
+}
+
 func TestStorageIdentityCollectionOnly(t *testing.T) {
 	dm := &devMap{
 		slotByDev:   map[string]string{"sda": "ata2"},
