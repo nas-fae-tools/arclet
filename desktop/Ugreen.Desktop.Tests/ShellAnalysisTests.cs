@@ -72,6 +72,19 @@ internal static class ShellAnalysisTests
         primary.Show += () => shown.TrySetResult();
         primary.Analyze += path => { lock (received) received.Add(path); return true; };
         check(await primary.ClaimAsync(), "独立单实例监听创建成功");
+        using (var stalled = new TcpClient())
+        {
+            await stalled.ConnectAsync(IPAddress.Loopback, port);
+            await stalled.GetStream().WriteAsync(Encoding.UTF8.GetBytes("HE"));
+            // 等待前一个连接进入读取，保留坏请求2秒的原期限，正常请求必须独立完成。
+            await Task.Delay(100);
+            using var healthy = new TcpClient();
+            await healthy.ConnectAsync(IPAddress.Loopback, port);
+            await healthy.GetStream().WriteAsync(Encoding.UTF8.GetBytes("HELLO\n"));
+            using var reader = new StreamReader(healthy.GetStream());
+            check(await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(1.5)) == "UGREEN-NAS-DIAG/1",
+                "未完成的TCP探测不会阻塞正常HELLO，且未放宽原超时");
+        }
         await Task.WhenAll(Enumerable.Range(0, 6).Select(async i => {
             using var secondary = new InstanceGate(port, pipeName);
             check(!await secondary.ClaimAsync(input + i), "并发右键请求转交后次实例退出");

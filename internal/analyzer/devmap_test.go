@@ -15,45 +15,46 @@ func TestDevGroupLabelSysinfoSlot(t *testing.T) {
 	dm := &devMap{
 		slotByDev: map[string]string{"sdf": "ata4", "sdb": "ata6", "nvme0n1": "nvme0"},
 		sdByHost:  map[int]string{5: "sdf", 3: "sdb"},
+		ataHosts:  map[int][]ataHostEvent{6: {{host: 5}}}, // 明确关系，不能默认 ata6→host5。
 	}
 	// 行内带 [sdf]：直接按 sysinfo slot 标注（旧逻辑会推算成 ATA6）
 	got := devGroupLabel("sdf", "kernel: sd 5:0:0:0: [sdf] tag#16 FAILED Result: hostbyte=DID_BAD_TARGET", "", "x86", 6, dm)
-	if got != "盘位 ata4（sdf）" {
-		t.Errorf("sdf 权威标注期望 盘位 ata4（sdf），实际 %q", got)
+	if got != "采集时 盘位 ata4（sdf）" {
+		t.Errorf("sdf 采集快照标注期望 盘位 ata4（sdf），实际 %q", got)
 	}
 	// 行内只有 ata 口号：经 host5→sdf 证据链换算
 	got = devGroupLabel("ata6", "kernel: ata6: SATA link down", "", "x86", 6, dm)
-	if got != "盘位 ata4（sdf，内核 ata6）" {
+	if got != "采集时 盘位 ata4（sdf，内核 ata6）" {
 		t.Errorf("ata6 证据链标注期望 盘位 ata4（sdf，内核 ata6），实际 %q", got)
 	}
 	// host-only token（sdh5）
 	got = devGroupLabel("sdh5", "kernel: sd 5:0:0:0: Attached SCSI disk", "", "x86", 6, dm)
-	if got != "盘位 ata4（sdf，host5）" {
+	if got != "采集时 盘位 ata4（sdf，host5）" {
 		t.Errorf("sdh5 期望 盘位 ata4（sdf，host5），实际 %q", got)
 	}
 	// nvme 设备名同样按 sysinfo slot 映射
 	got = devGroupLabel("nvme0n1", "", "", "x86", 6, dm)
-	if got != "盘位 nvme0（nvme0n1）" {
+	if got != "采集时 盘位 nvme0（nvme0n1）" {
 		t.Errorf("nvme0n1 期望 盘位 nvme0（nvme0n1），实际 %q", got)
 	}
 }
 
-// 无证据（无 sysinfo / 设备不在 slot 表）时回退旧启发式，行为与 v2.3.57 一致
+// 保留旧测试但明确改为保守行为：无证据不推盘位，ARM 快照不二次反转。
 func TestDevGroupLabelFallbackLegacy(t *testing.T) {
 	got := devGroupLabel("sdf", "kernel: sd 5:0:0:0: [sdf] FAILED", "", "x86", 6, nil)
-	if got != "盘位 ATA6（sdf）" {
-		t.Errorf("无映射时期望旧启发式 盘位 ATA6（sdf），实际 %q", got)
+	if got != "块设备 sdf" {
+		t.Errorf("无映射时期望保守显示块设备 sdf，实际 %q", got)
 	}
 	// sysinfo 存在但该设备不在表中 → 回退
 	dm := &devMap{slotByDev: map[string]string{"sda": "ata1"}}
 	got = devGroupLabel("sdf", "kernel: sd 5:0:0:0: [sdf] FAILED", "", "x86", 6, dm)
-	if got != "盘位 ATA6（sdf）" {
-		t.Errorf("设备不在 slot 表时期望回退旧启发式，实际 %q", got)
+	if got != "块设备 sdf" {
+		t.Errorf("设备不在 slot 表时期望保守保留设备名，实际 %q", got)
 	}
-	// ARM 不启用权威映射（sysinfo slot 语义未验证），保持反转启发式
+	// ARM 采集 slot 直接使用，不能对 UGOS 槽位二次反转。
 	got = devGroupLabel("sda", "kernel: sd 0:0:0:0: [sda] Attached SCSI disk", "", "arm", 4, dm)
-	if got != "盘位 ATA2（sda）" {
-		t.Errorf("arm 期望维持反转启发式 盘位 ATA2（sda），实际 %q", got)
+	if got != "采集时 盘位 ata1（sda）" {
+		t.Errorf("ARM 快照应明确采集时且不反转，实际 %q", got)
 	}
 }
 
@@ -64,8 +65,8 @@ func TestDevGroupLabelMultiTokenPrefersBlock(t *testing.T) {
 		sdByHost:  map[int]string{5: "sdf"},
 	}
 	got := devGroupLabel("ata6+sdf", "kernel: sd 5:0:0:0: [sdf] ata6: device not ready", "", "x86", 6, dm)
-	if got != "盘位 ata4（sdf）" {
-		t.Errorf("多 token 期望块设备权威映射 盘位 ata4（sdf），实际 %q", got)
+	if got != "内核 ata6；采集时 盘位 ata4（sdf）" {
+		t.Errorf("多 token 应保留未证实的内核身份及块设备采集提示，实际 %q", got)
 	}
 }
 
@@ -155,7 +156,7 @@ func TestDevGroupLabelNvmePci(t *testing.T) {
 	}
 	// 行无时间戳 → 取最近一次开机（56:00.0）
 	got = devGroupLabel("nvme1", "kernel: nvme nvme1: controller reset", "", "x86", 8, dm)
-	if got != "盘位 nvme2（PCI 56:00.0）" {
+	if got != "采集时 盘位 nvme2（PCI 56:00.0）" {
 		t.Errorf("无时间戳期望最近开机映射 盘位 nvme2（PCI 56:00.0），实际 %q", got)
 	}
 }
@@ -164,7 +165,7 @@ func TestDevGroupLabelNvmePci(t *testing.T) {
 func TestDevGroupLabelNvmeNoPciEvidence(t *testing.T) {
 	dm := &devMap{slotByDev: map[string]string{"nvme0n1": "nvme1"}}
 	got := devGroupLabel("nvme0n1", "", "", "x86", 2, dm)
-	if got != "盘位 nvme1（nvme0n1）" {
+	if got != "采集时 盘位 nvme1（nvme0n1）" {
 		t.Errorf("无 PCI 证据期望名字直查 盘位 nvme1（nvme0n1），实际 %q", got)
 	}
 	got = devGroupLabel("nvme2", "", "", "x86", 2, dm)

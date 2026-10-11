@@ -77,8 +77,10 @@ internal sealed class ReportOpener
         _open(path);
         // Shell 返回不代表标签已创建；短暂等待实际标签，连续点击仍合并到本次操作。
         // 未能识别时不记“已显示版本”，下次首次复用会刷新，避免保留旧内容。
+        // 等待窗口不能长：每轮都要重扫一遍浏览器标签，旧报告标题相同时会逐个切换核对，
+        // 轮次越多越像在来回跳（用户提报）。
         var wait = Stopwatch.StartNew();
-        while (wait.Elapsed < TimeSpan.FromSeconds(3))
+        while (wait.Elapsed < TimeSpan.FromSeconds(1))
         {
             Thread.Sleep(100);
             Verify(path, info);

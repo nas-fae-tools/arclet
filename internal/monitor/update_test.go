@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +195,70 @@ func TestManualCleanupRequiresSourceConfirmation(t *testing.T) {
 	for _, p := range []string{source, out} {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatal("未确认源包时删除了文件", p, err)
+		}
+	}
+}
+
+// 清理预览通过 JSON 管道供 WinUI 枚举；空清单必须为数组，不能用 len(nil)==0 掩盖 null。
+func TestCleanupPlanJSONUsesArrays(t *testing.T) {
+	for _, cleanSources := range []bool{false, true} {
+		for _, withOutput := range []bool{false, true} {
+			name := "keep_sources"
+			if cleanSources {
+				name = "clean_sources"
+			}
+			if withOutput {
+				name += "/with_output"
+			} else {
+				name += "/empty"
+			}
+			t.Run(name, func(t *testing.T) {
+				store := testStore(t)
+				root := t.TempDir()
+				if withOutput {
+					out := makeOldOutput(t, root, "one")
+					source := filepath.Join(root, "one.tgz")
+					putArchive(t, source, "data")
+					recordProcessedSource(t, store, source, out)
+				}
+				if err := store.Update(func(c *Config) {
+					c.WatchDirs = []string{root}
+					c.CleanSources = cleanSources
+				}); err != nil {
+					t.Fatal(err)
+				}
+				e := NewEngine(store, nil)
+				defer e.Stop()
+				plan, err := e.CleanupPlan(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(data, &fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range []string{"outputs", "sources"} {
+					value := fields[field]
+					if len(value) == 0 || value[0] != '[' {
+						t.Fatalf("%s 应为 JSON 数组，实际回复：%s", field, data)
+					}
+					var paths []string
+					if err := json.Unmarshal(value, &paths); err != nil {
+						t.Fatal(err)
+					}
+					want := 0
+					if withOutput && (field == "outputs" || cleanSources) {
+						want = 1
+					}
+					if len(paths) != want {
+						t.Fatalf("%s 路径数量应为 %d，实际回复：%s", field, want, data)
+					}
+				}
+			})
 		}
 	}
 }

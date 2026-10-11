@@ -25,7 +25,7 @@ func (e *Engine) deleteFiles(input string, source, output, directory bool) error
 		return err
 	}
 	if directory && !IsOutputDirectoryName(input) {
-		return fmt.Errorf("只允许手动删除名称包含 diag_ 的解压文件夹，其它日志文件夹输入会保留")
+		return fmt.Errorf("只允许手动删除本工具生成的解压文件夹（名称含 diag_，或同目录下有同名日志包），其它日志文件夹输入会保留")
 	}
 	if !directory && !IsArchive(input) {
 		return fmt.Errorf("只允许删除源日志包，日志文件夹输入会保留")
@@ -194,8 +194,9 @@ func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
 		return CleanupPlan{}, err
 	}
 	// 未开启「同时删除源日志包」时只列解压文件夹，源包保持不动。
+	// WinUI 按 JSON 数组枚举清单，空源包列表也必须返回 []，不能序列化为 null。
 	if !e.store.Config().CleanSources {
-		return CleanupPlan{Outputs: outputs}, nil
+		return CleanupPlan{Outputs: outputs, Sources: []string{}}, nil
 	}
 	sources, err := e.cleanupSources(outputs)
 	return CleanupPlan{Outputs: outputs, Sources: sources}, err

@@ -13,6 +13,37 @@ if (args is ["--report-browser"])
     return;
 }
 
+if (args is ["--installer-shortcut-fixture", var fixtureRoot])
+{
+    // 使用带 UTF-8 manifest 的测试 apphost创建旧快捷方式；PowerShell 的系统 ACP
+    // 可能在英文 runner 上损坏中文目标，使迁移测试并未拿到有效的旧安装入口。
+    var root = Path.GetFullPath(fixtureRoot);
+    var folder = Path.GetFileName(root);
+    if (!string.Equals(Path.GetDirectoryName(root), Path.GetTempPath().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+        !folder.StartsWith("ugreen-installer-", StringComparison.Ordinal) || !Guid.TryParseExact(folder[17..], "N", out _) ||
+        !Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+        throw new IOException("快捷方式fixture只允许隔离安装测试目录。");
+    if (StartupCodePage.GetACP() != 65001) throw new IOException("测试apphost没有启用UTF-8代码页。");
+    var target = Path.Combine(root, "旧安装 位置", "ugreen-NAS-Diag-Tools.exe");
+    if (!File.Exists(target)) throw new IOException("旧安装fixture不存在。");
+    foreach (var relative in new[] { @"programs\UGREEN NAS 诊断助手\UGREEN NAS 诊断助手.lnk", @"desktop\UGREEN NAS 诊断助手.lnk" })
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        StartupEntry.CreateLink(path, target);
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+        object shortcut = ((dynamic)shell).CreateShortcut(path);
+        try
+        {
+            if (!string.Equals(((dynamic)shortcut).TargetPath, target, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("旧快捷方式目标读回不一致，不能用损坏fixture验收迁移。");
+        }
+        finally { Marshal.FinalReleaseComObject(shortcut); Marshal.FinalReleaseComObject(shell); }
+    }
+    Console.WriteLine("有效中文旧快捷方式fixture已创建并读回核对。");
+    return;
+}
+
 // 自启只写隔离的测试注册表键和临时快捷方式，绝不修改真正的 Run/Startup 入口。
 var id = Guid.NewGuid().ToString("N");
 var registryPath = @"Software\UGREEN-Diagnostic-Tests\" + id;
