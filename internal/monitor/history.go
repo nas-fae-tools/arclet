@@ -83,6 +83,15 @@ func (e *Engine) History() []HistoryItem {
 	items := make([]HistoryItem, 0, len(byOutput))
 	for _, item := range byOutput {
 		item.OutputState = OutputState(item.Output)
+		// 旧版本的处理记录没有报告归属字段，历史条目会一直停在「报告归属无法确认」，
+		// 明明报告还在却打不开。这里用磁盘上的报告补回归属：合并时只保留该目录 Time
+		// 最大的一条记录，所以补上的必定是该目录最新的成功结果，不会把被后续分析
+		// 覆盖的报告算到旧记录头上；重新分析未完成时会有更新的记录占位，也不会命中。
+		if item.Record.Status == "ok" && item.Record.ReportInfo == nil && item.OutputState == "available" {
+			if info, err := ReadReportInfo(filepath.Join(item.Output, "report", "report.html")); err == nil {
+				item.Record.ReportInfo = &info
+			}
+		}
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {
