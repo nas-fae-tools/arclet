@@ -91,7 +91,8 @@ func (e *Engine) EnqueueSelected(ctx context.Context, root string, paths []strin
 		return ScanResult{}, err
 	}
 	for _, j := range jobs {
-		if !IsLogArchive(j.path) || !e.allowed(&watchRoot{path: root}, j.path) || checkPathWithoutLinks(j.path) != nil {
+		if !IsLogArchive(j.path) || !e.allowed(&watchRoot{path: root}, j.path) ||
+			insideOutputDirectory(root, j.path) || checkPathWithoutLinks(j.path) != nil {
 			return ScanResult{}, fmt.Errorf("所选日志包不在可扫描范围内，请重新扫描：%s", j.path)
 		}
 	}

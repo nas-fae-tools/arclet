@@ -280,7 +280,7 @@ func (e *Engine) readTree(root *watchRoot, scope string, initial, force bool) wa
 			// 解压目录是本工具自己的产物，里面可能有大量内层压缩包
 			// （appLog/…/BaiduKernel_xxx.log.tar.gz 之类）。扫描按扩展名识别日志包后，
 			// 必须在这里挡住，否则这些内层包会被当成日志包重新分析（用户提报）。
-			if keyFor(path) != keyFor(root.path) && IsOutputDirectoryName(path) {
+			if keyFor(path) != keyFor(root.path) && IsOutputDirectoryForScan(path) {
 				return filepath.SkipDir
 			}
 		} else if fi.Mode().IsRegular() && IsLogArchive(path) {
@@ -455,7 +455,7 @@ func insideOutputDirectory(root, path string) bool {
 		if parent == directory || keyFor(directory) == keyFor(root) {
 			return false
 		}
-		if strings.Contains(strings.ToLower(filepath.Base(directory)), "diag_") || IsOutputDirectoryName(directory) {
+		if IsOutputDirectoryForScan(directory) {
 			return true
 		}
 		directory = parent
@@ -527,6 +527,10 @@ func (e *Engine) applyNotice(notice watchNotice, initial bool) {
 		return
 	}
 	if fi.IsDir() {
+		if keyFor(notice.path) != keyFor(root.path) &&
+			(IsOutputDirectoryForScan(notice.path) || insideOutputDirectory(root.path, notice.path)) {
+			return // 输出内部的目录通知不能绕过最外层保护启动局部扫描。
+		}
 		if notice.action == 1 || notice.action == 5 {
 			for key, scope := range root.scopes {
 				if isWithin(scope, notice.path) {

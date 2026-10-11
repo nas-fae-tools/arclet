@@ -3,6 +3,7 @@ package monitor
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,14 +71,26 @@ func TestWatchSkipsRenamedOutputAfterSourceArchived(t *testing.T) {
 	}
 	inner := filepath.Join(output, "appLog", "diag_inner.tgz")
 	writeDiagArchive(t, inner, "diag_inner", map[string]string{"log/kern.log": "x"})
-	if !IsOutputDirectoryName(output) || !insideOutputDirectory(root, inner) {
-		t.Fatal("归档后哈希名结果失去输出资格或通知路径保护")
+	if !IsOutputDirectoryForScan(output) || !insideOutputDirectory(root, inner) {
+		t.Fatal("归档后哈希名结果失去扫描或通知路径保护")
+	}
+	if IsOutputDirectoryName(output) {
+		t.Fatal("只有报告的目录不能获得手动删除目录输入的资格")
 	}
 	e.scan()
 	advance(now, stableDuration)
 	e.checkCandidates()
 	if len(e.jobs) != 0 {
 		t.Fatal("源包归档后的输出子树仍被扫描入队", len(e.jobs))
+	}
+	rootState := e.roots[keyFor(root)]
+	rootState.ready = true
+	e.applyNotice(watchNotice{root: rootState, path: filepath.Dir(inner), action: 1}, false)
+	if len(rootState.scopes) != 0 {
+		t.Fatal("输出内部目录通知绕过外层保护启动局部扫描")
+	}
+	if _, err := e.EnqueueSelected(context.Background(), root, []string{inner}); err == nil {
+		t.Fatal("旧候选清单提交不能重新入队输出内层包")
 	}
 }
 

@@ -67,7 +67,7 @@ func archiveInputs(ctx context.Context, paths []string) ([]string, error) {
 					return filepath.SkipDir
 				}
 				// 解压目录是本工具自己的产物，里面的内层压缩包不是日志包（用户提报）。
-				if !strings.EqualFold(path, root) && monitor.IsOutputDirectoryName(path) {
+				if !strings.EqualFold(path, root) && monitor.IsOutputDirectoryForScan(path) {
 					return filepath.SkipDir
 				}
 			} else if d.Type().IsRegular() && monitor.IsLogArchive(path) {

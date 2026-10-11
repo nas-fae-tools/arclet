@@ -241,12 +241,6 @@ func IsOutputDirectoryName(path string) bool {
 	if strings.Contains(strings.ToLower(filepath.Base(path)), "diag_") {
 		return true
 	}
-	// 原包归档后不再位于输出旁边；已生成的报告仍能确认这是结果目录，
-	// 监控和手动扫描继续跳过整棵子树，避免重新分析解压出来的内层包。
-	if fi, err := os.Lstat(filepath.Join(path, "report", "report.html")); err == nil && fi.Mode().IsRegular() &&
-		checkPathWithoutLinks(filepath.Join(path, "report", "report.html")) == nil {
-		return true
-	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		return false
@@ -261,6 +255,18 @@ func IsOutputDirectoryName(path string) bool {
 		}
 	}
 	return false
+}
+
+// IsOutputDirectoryForScan 只决定是否跳过扫描子树，不授予删除或清理资格。
+// 原包归档后，哈希目录中的报告仍可作为跳过依据；普通目录输入也可能有报告，
+// 因此不能将这条证据混入 IsOutputDirectoryName 的手动删除资格。
+func IsOutputDirectoryForScan(path string) bool {
+	if IsOutputDirectoryName(path) {
+		return true
+	}
+	report := filepath.Join(path, "report", "report.html")
+	fi, err := os.Lstat(report)
+	return err == nil && fi.Mode().IsRegular() && checkPathWithoutLinks(report) == nil
 }
 
 func (e *Engine) enqueue(j job) bool {
