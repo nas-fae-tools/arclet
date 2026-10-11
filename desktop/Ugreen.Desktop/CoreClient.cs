@@ -90,7 +90,8 @@ internal sealed class CoreClient : IAsyncDisposable
             await _write.WaitAsync();
             try { await _process.StandardInput.WriteLineAsync(request.ToJsonString()); await _process.StandardInput.FlushAsync(); }
             finally { _write.Release(); }
-            return await waiter.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // 序列号可能位于大包末尾；只读预览提供显式取消，不沿用普通请求的 30 秒期限。
+            return await waiter.Task.WaitAsync(method == "archive_preview" ? TimeSpan.FromMinutes(30) : TimeSpan.FromSeconds(30));
         }
         finally { _pending.TryRemove(id, out _); }
     }

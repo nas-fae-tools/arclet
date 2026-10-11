@@ -84,7 +84,7 @@ function Scan-ExplorerWindows {
 try {
     Start-Preview "--data-dir `"$data`""
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Wait-Scan { (Find-Id 'ScanWatchFolder').Current.IsEnabled } '真实核心就绪，暂停监控仍可扫描'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-Element (Find-Id 'ScanWatchFolder')
@@ -112,7 +112,7 @@ try {
     Assert-Preview ($response.timeouts -eq 0) '扫描与取消后窗口正常响应'
     # 后续选择、批量打开和说明浮层验收在同一真实核心中进行。
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Invoke-Element (Find-Id 'ScanWatchFolder')
     Wait-Scan { Find-Id 'ScanCandidateList' } '重新扫描可正常展示清单'
     $list = Find-Id 'ScanCandidateList'
@@ -177,7 +177,7 @@ try {
     $explorer = New-Object -ComObject Shell.Application
     Start-Preview "--data-dir `"$policyData`""
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Wait-Scan { (Find-Id 'ScanWatchFolder').Current.IsEnabled } '打开策略验收核心就绪'
     Invoke-Element (Find-Id 'ScanWatchFolder')
     Wait-Scan { Find-Id 'ScanCandidateList' } '关闭设置前仍只有候选清单'
@@ -185,7 +185,7 @@ try {
     Close-Settings
     Wait-Scan { Find-Id 'EmptyAnalyze' } '勾选后关闭设置也不产生任务'
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Invoke-Element (Find-Id 'ScanWatchFolder')
     Wait-Scan { Find-Id 'ScanCandidateList' } '关闭设置后可重新扫描'
     Select-ScanRows 2
@@ -198,7 +198,7 @@ try {
     Assert-Preview (![IO.Directory]::Exists((Join-Path $policyWatch 'diag_policy_0'))) '未选择的包不被分析'
     Assert-Preview ((Get-Content -LiteralPath $policyConfig -Raw -Encoding UTF8 | ConvertFrom-Json).open_mode -eq 'folder') '批量策略不修改永久完成后设置'
     [void](Open-Settings)
-    Select-Section '自动监控'
+    Select-Section '目录管理'
     Invoke-Element (Find-Id 'ScanWatchFolder')
     Wait-Scan { (Find-Id 'ScanSummary').Current.Name.Contains('待分析 1') } '重复扫描跳过两个已完成包'
     Select-ScanRows 1

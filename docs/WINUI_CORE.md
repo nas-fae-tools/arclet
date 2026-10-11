@@ -45,6 +45,8 @@ python build_release.py --winui --no-deploy
 
 ## 验证与阶段边界
 
+手动原包归档新增 `archive_preview`、`archive`、`archive_cancel`；前端确认服务端预览后，核心串行执行完整复制、保存映射和删除原包，归档事件独立于分析完成事件。任务的 `can_archive/archive_state/archive_hint` 由核心刷新；归档不改变报告路径和分析时间。配置、记录字段、恢复及入口规则见[原包归档](WINUI_ARCHIVE.md)。现有 `archive_inputs` 仍只发现待分析包。
+
 ```powershell
 python scripts/verify_winui_cli.py
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_scan_selection.ps1

@@ -38,6 +38,9 @@ func (e *Engine) deleteFiles(input string, source, output, directory bool) error
 		return fmt.Errorf("分析服务已停止，请恢复后重试")
 	}
 	out := analyzer.OutputDirectory(input, "")
+	if rec, ok := e.store.Records()[keyFor(input)]; ok && rec.Archive != nil && rec.OutputDir != "" {
+		out = rec.OutputDir
+	}
 	if directory {
 		out = input
 	}
@@ -45,6 +48,10 @@ func (e *Engine) deleteFiles(input string, source, output, directory bool) error
 	if e.updatePreparing {
 		e.mu.Unlock()
 		return fmt.Errorf("正在准备更新，请取消更新后再删除文件")
+	}
+	if _, rec, ok := e.store.ArchiveRecord(input); ok && !rec.Archive.Completed {
+		e.mu.Unlock()
+		return fmt.Errorf("原包归档尚未完成，请先继续归档后再删除")
 	}
 	if _, active := e.queued[keyFor(input)]; active {
 		e.mu.Unlock()

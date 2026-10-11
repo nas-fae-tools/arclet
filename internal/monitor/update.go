@@ -192,6 +192,6 @@ func (e *Engine) UpdateStatus() UpdateStatus {
 	for key := range e.retries {
 		keys[key] = true
 	}
-	cleaning := e.cleaning || e.deleting != ""
+	cleaning := e.cleaning || e.deleting != "" || len(e.archivePaths) > 0
 	return UpdateStatus{Preparing: e.updatePreparing, Ready: e.updatePreparing && len(keys) == 0 && !cleaning, Pending: len(keys), Cleaning: cleaning}
 }

@@ -23,6 +23,7 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private string _key = "O", _appliedShortcut = "Ctrl + Alt + O";
     private ElementTheme _theme = ElementTheme.Default;
     private string _themeId = "system", _background = "";
+    private string _archiveDirectory = "";
 
     public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
@@ -49,6 +50,7 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     // 外观标识与背景副本独立保存：切换配色不会丢失用户自定义图片。
     public string ThemeId { get => _themeId; set => Set(ref _themeId, value); }
     public string Background { get => _background; set => Set(ref _background, value); }
+    public string ArchiveDirectory { get => _archiveDirectory; set => Set(ref _archiveDirectory, value); }
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)

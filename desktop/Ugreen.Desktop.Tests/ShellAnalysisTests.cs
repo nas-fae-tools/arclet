@@ -26,6 +26,9 @@ internal static class ShellAnalysisTests
             catch (IOException ex) { check(ex.Message.Contains("单选"), "缺失、多选及混合 CLI 参数给出中文错误"); }
         }
 
+        check(ShellAnalysisInput.Parse(["--shell-archive", input], ShellAnalysisInput.ArchiveOption) == input, "归档参数保留独立单选路径");
+        try { ShellAnalysisInput.Parse(["--shell-archive", input, "--shell-analyze", input], ShellAnalysisInput.ArchiveOption); throw new Exception("混合操作未拒绝"); }
+        catch (IOException) { check(true, "归档与分析混合参数被拒绝"); }
         var classes = registryPath + @"\Classes";
         var executable = Path.Combine(directory, "安装 目录", "UGREEN-NasDiag.exe");
         ExplorerContextMenu.Set(true, executable, classes);
@@ -36,6 +39,10 @@ internal static class ShellAnalysisTests
             using var command = Registry.CurrentUser.OpenSubKey(path + @"\command");
             check(key?.GetValue("") as string == ExplorerContextMenu.Text && key.GetValue("MultiSelectModel") as string == "Single" &&
                 command?.GetValue("") as string == $"\"{executable}\" --shell-analyze \"%1\"", "菜单单选、中文名称及直接 EXE 调用正确注册");
+            using var archiveKey = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}");
+            using var archiveCommand = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}\command");
+            check(archiveKey?.GetValue("") as string == ExplorerContextMenu.ArchiveText && archiveKey.GetValue("MultiSelectModel") as string == "Single" &&
+                archiveCommand?.GetValue("") as string == ExplorerContextMenu.Command(executable, true), "归档菜单注册独立命令并保持单选");
             check(key!.GetValue("AppliesTo") as string == entry.Filter, "文件系统菜单按日志包文件名过滤，普通目录使用独立入口");
         }
         using (var background = Registry.CurrentUser.OpenSubKey(classes + @"\Directory\Background"))
@@ -50,12 +57,16 @@ internal static class ShellAnalysisTests
         {
             using var key = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.Verb}");
             check(key == null, "取消勾选或卸载只移除本安装菜单");
+            using var archiveKey = Registry.CurrentUser.OpenSubKey($@"{classes}\{entry.Class}\shell\{ExplorerContextMenu.ArchiveVerb}");
+            check(archiveKey == null, "卸载同时移除本安装归档菜单");
         }
+
+        await VerifyRepeatedShutdownAsync(input, check);
 
         var socket = new TcpListener(IPAddress.Loopback, 0);
         socket.Start(); var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
         var pipeName = "UGREEN-Analyze-Test-" + Guid.NewGuid().ToString("N");
-        using var primary = new InstanceGate(port, pipeName);
+        await using var primary = new InstanceGate(port, pipeName);
         var received = new List<string>();
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         primary.Show += () => shown.TrySetResult();
@@ -67,6 +78,11 @@ internal static class ShellAnalysisTests
         }));
         lock (received) check(received.Count == 6 && received.Distinct().Count() == 6, "并发单选请求逐个确认且不丢失路径");
         check(!shown.Task.IsCompleted, "分析转交不发送 SHOW、不唤起主窗口");
+        var archived = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        primary.Archive += path => { archived.TrySetResult(path); return true; };
+        using (var secondary = new InstanceGate(port, pipeName))
+            check(!await secondary.ClaimAsync(input, true), "归档请求使用独立动作转交主实例");
+        check(await archived.Task.WaitAsync(TimeSpan.FromSeconds(3)) == input, "归档转交保留路径且不会进入分析接收者");
         using (var second = new InstanceGate(port, pipeName))
             check(!await second.ClaimAsync(), "原普通启动仍转交到现有实例");
         await shown.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -78,6 +94,16 @@ internal static class ShellAnalysisTests
         }
         using (var second = new InstanceGate(port, pipeName))
             check(!await second.ClaimAsync(input), "畸形通信不会阻止下一次正常转交");
+        var timedOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        primary.Log += message => { if (message.Contains("读取超时")) timedOut.TrySetResult(); };
+        using (var incomplete = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+        {
+            await incomplete.ConnectAsync(3000);
+            await incomplete.WriteAsync(Encoding.UTF8.GetBytes("\"未完成的请求"));
+            await timedOut.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        }
+        using (var second = new InstanceGate(port, pipeName))
+            check(!await second.ClaimAsync(input), "未完成请求超时后仍能接收下一次正常转交");
         using (var relative = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {
             await relative.ConnectAsync(3000);
@@ -85,8 +111,8 @@ internal static class ShellAnalysisTests
             using var reader = new StreamReader(relative);
             check(await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3)) != "OK", "接收端拒绝未经绝对化的路径");
         }
-        primary.Dispose();
-        using var replacement = new InstanceGate(port, pipeName);
+        await primary.DisposeAsync();
+        await using var replacement = new InstanceGate(port, pipeName);
         check(await replacement.ClaimAsync(), "退出后释放端口和命名管道供下次启动");
         using var rejected = new InstanceGate(port, pipeName);
         try { await rejected.ClaimAsync(input); throw new Exception("主实例未暂存请求却返回成功。"); }
@@ -107,5 +133,38 @@ internal static class ShellAnalysisTests
             await greeting;
         }
         finally { legacy.Stop(); }
+    }
+
+    // 复用同一独立端口和管道，覆盖回复刚送达、监听仍在收尾时立即退出并重启的竞态。
+    private static async Task VerifyRepeatedShutdownAsync(string input, Action<bool, string> check)
+    {
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start(); var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
+        var pipeName = "UGREEN-Shutdown-Test-" + Guid.NewGuid().ToString("N");
+        for (var i = 0; i < 100; i++)
+        {
+            await using var primary = new InstanceGate(port, pipeName);
+            primary.Analyze += _ => true;
+            primary.Archive += _ => true;
+            if (!await primary.ClaimAsync()) throw new Exception("上次退出后未释放单实例端口。");
+            using var pending = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            using var tcpPending = new TcpClient();
+            if (i % 3 == 0)
+            {
+                using var secondary = new InstanceGate(port, pipeName);
+                if (await secondary.ClaimAsync(input, i % 2 == 0)) throw new Exception("右键请求未转交主实例。");
+            }
+            else if (i % 3 == 2)
+            {
+                await pending.ConnectAsync(3000);
+                await pending.WriteAsync(Encoding.UTF8.GetBytes("\"未完成的请求"));
+                await tcpPending.ConnectAsync(IPAddress.Loopback, port);
+                await tcpPending.GetStream().WriteAsync(Encoding.UTF8.GetBytes("HE"));
+            }
+            await primary.DisposeAsync();
+        }
+        await using var replacement = new InstanceGate(port, pipeName);
+        check(await replacement.ClaimAsync(), "连续 100 次在转交、等待连接、读取未完成请求时退出并重启均释放端口及管道");
     }
 }

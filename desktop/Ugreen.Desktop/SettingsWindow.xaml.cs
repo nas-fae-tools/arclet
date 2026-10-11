@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Storage.Pickers;
@@ -10,7 +11,7 @@ namespace Ugreen.Desktop;
 /// <summary>
 /// 独立设置窗口使用平级分类，不嵌套设置窗口，也不遮断工作台。
 /// 普通编辑同步到共享内存模型；快捷键编辑是候选组合，点击应用才更新当前组合。
-/// 自动监控页同时管理目录与清理；预览不写配置、不注册快捷键、不联网或删除实际文件。
+/// 目录管理页统一管理监控、原包归档目录与清理；预览不写配置、不注册快捷键、不联网或删除实际文件。
 /// </summary>
 public sealed partial class SettingsWindow : Window
 {
@@ -38,7 +39,6 @@ public sealed partial class SettingsWindow : Window
         if (!_owner.IsPreview)
         {
             SettingsFeedback.Text = "设置有效后自动保存";
-            MonitorScopeHint.Text = "只处理监控期间新增或变化、文件名包含 diag_ 的日志包；移除文件夹不会删除文件。";
         }
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
@@ -79,6 +79,7 @@ public sealed partial class SettingsWindow : Window
         MonitorPanel.Visibility = SettingsSections.SelectedItem == MonitorSection ? Visibility.Visible : Visibility.Collapsed;
         ShortcutPanel.Visibility = SettingsSections.SelectedItem == ShortcutSection ? Visibility.Visible : Visibility.Collapsed;
         UpdatePanel.Visibility = SettingsSections.SelectedItem == UpdateSection ? Visibility.Visible : Visibility.Collapsed;
+        SettingsScroll.ChangeView(null, 0, null, true);
         RefreshUpdateState();
     }
     private void SettingsSections_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -91,6 +92,14 @@ public sealed partial class SettingsWindow : Window
     private void UpdateFields()
     {
         var runtimeReady = _owner.RuntimeReady;
+        ArchiveDirectoryText.Text = Settings.ArchiveDirectory;
+        ToolTipService.SetToolTip(ArchiveDirectoryText, Settings.ArchiveDirectory);
+        ArchiveFolderList.Visibility = Settings.ArchiveDirectory.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var archiveAction = Settings.ArchiveDirectory.Length == 0 ? "添加归档文件夹" : "更换归档文件夹";
+        ToolTipService.SetToolTip(ChooseArchiveDirectory, archiveAction + "…");
+        AutomationProperties.SetName(ChooseArchiveDirectory, archiveAction);
+        ArchiveDirectoryIcon.Glyph = Settings.ArchiveDirectory.Length == 0 ? "\uE8F4" : "\uE8B7";
+        OpenArchiveDirectory.IsEnabled = ClearArchiveDirectory.IsEnabled = Settings.ArchiveDirectory.Length > 0;
         GeneralPanel.IsEnabled = ShortcutPanel.IsEnabled = runtimeReady;
         AppearancePanel.IsEnabled = runtimeReady && !_owner.AppearanceBusy;
         UpdateAppearanceFields();
@@ -110,6 +119,8 @@ public sealed partial class SettingsWindow : Window
     public void RefreshRuntimeState() => UpdateFields();
     private void UpdateAppearanceFields()
     {
+        // 插画随原有外观通知显隐；高对比度保留文字，避免装饰影响系统配色。
+        FolderEmptyIllustration.Visibility = _appearance.HighContrast ? Visibility.Collapsed : Visibility.Visible;
         _updatingAppearanceFields = true;
         ThemeSystem.IsChecked = Settings.ThemeId == "system";
         ThemeObsidian.IsChecked = Settings.ThemeId == "obsidian";

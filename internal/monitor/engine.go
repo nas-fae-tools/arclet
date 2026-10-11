@@ -29,6 +29,9 @@ type Event struct {
 	ExtractedAt         time.Time
 	Monitor             *MonitorStatus
 	SuppressAutoOpen    bool
+	Output              string
+	WaitingRetry        bool
+	Archive             *ArchiveProgress
 }
 type job struct {
 	path, key, output string
@@ -47,7 +50,7 @@ type job struct {
 // taskEvent 一并携带本次任务的累计处理时间和实际处理次数，避免失败/写入等待漏计。
 // 重试预算 attempt 与处理次数 runs 分开：文件变化可重置预算，已经花费的时间仍保留。
 func (j job) taskEvent(kind, message string) Event {
-	return Event{Kind: kind, Message: message, Path: j.path, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt, SuppressAutoOpen: j.suppressAutoOpen}
+	return Event{Kind: kind, Message: message, Path: j.path, Output: j.output, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt, SuppressAutoOpen: j.suppressAutoOpen}
 }
 
 type retry struct {
@@ -71,6 +74,8 @@ type Engine struct {
 	retries                   map[string]retry
 	jobs                      []job
 	deleting                  string
+	archivePaths              []string           // 复制期间同时保护原包与目标，禁止新的父子路径任务进入。
+	archiveCancel             context.CancelFunc // 与 cleanMu 共用退出注册锁，取消后等待工作结束。
 	wake, scanWake            chan struct{}
 	wg                        sync.WaitGroup
 	opMu                      sync.Mutex
@@ -269,6 +274,14 @@ func (e *Engine) enqueueLocked(j job) bool {
 	if e.deleting != "" && (isWithin(e.deleting, j.path) || isWithin(e.deleting, j.output) || isWithin(j.output, e.deleting)) {
 		return false
 	}
+	for _, path := range e.archivePaths {
+		if isWithin(path, j.path) || isWithin(j.path, path) || isWithin(path, j.output) || isWithin(j.output, path) {
+			return false
+		}
+	}
+	if _, rec, ok := e.store.ArchiveRecord(j.path); ok && !rec.Archive.Completed {
+		return false
+	}
 	delete(e.retries, j.key)
 	if j.id == "" {
 		e.sequence++
@@ -311,6 +324,9 @@ func (e *Engine) EnqueueManual(paths []string) int {
 			continue
 		}
 		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir()}
+		if rec, ok := e.store.Records()[j.key]; ok && rec.Archive != nil && rec.OutputDir != "" {
+			j.output = rec.OutputDir
+		}
 		if e.enqueue(j) {
 			n++
 			e.store.Logger.Print("手动排队分析：" + p)
@@ -504,7 +520,7 @@ func (e *Engine) execute(j job) {
 	startedEvent := j.taskEvent("started", "")
 	startedEvent.Started = processingStarted
 	e.event(startedEvent)
-	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
+	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, OutputDir: j.output, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
 		j.extractedAt = at
 		err := e.store.UpdateRecords(func(records map[string]Record) {
 			rec := records[j.key]
@@ -564,6 +580,7 @@ func (e *Engine) execute(j job) {
 			e.mu.Unlock()
 			e.taskMessage(j, fmt.Sprintf("%s：分析失败，60 秒后重试（第 %d 次）；%v", filepath.Base(j.path), rec.Fails, err))
 			terminal = j.taskEvent("failed", "分析失败，60 秒后重试："+err.Error())
+			terminal.WaitingRetry = true
 		} else {
 			rec.Status = "failed"
 			e.taskMessage(j, filepath.Base(j.path)+"：重试后仍无法分析；"+err.Error())

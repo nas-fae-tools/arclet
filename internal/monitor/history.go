@@ -69,6 +69,9 @@ func (e *Engine) History() []HistoryItem {
 		extracted := max(previous.Record.ExtractedAt, rec.ExtractedAt)
 		if !exists || rec.Time > previous.Record.Time || rec.Time == previous.Record.Time && keyFor(source) < keyFor(previous.Source) {
 			actualSource := source
+			if rec.Archive != nil {
+				actualSource = rec.Archive.Path
+			}
 			if keyFor(source) == key {
 				actualSource = output
 			} else if derived := analyzer.ArchiveOutputDirectory(source); strings.EqualFold(derived, output) {
