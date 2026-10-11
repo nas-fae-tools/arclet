@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 制作主题</title>
+<style>body{font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;max-width:820px;margin:40px auto;padding:0 24px;color:#243034;background:#f7faf9}h1{font-size:28px}h2{font-size:22px;margin-top:32px}h3{font-size:18px}a{color:#126e65}pre{background:#eaf0ed;padding:16px;overflow:auto;border-radius:8px;font-size:14px}code{font-family:Consolas,monospace}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #cedbd5;padding:8px;text-align:left}li{margin:8px 0}@media(prefers-color-scheme:dark){body{background:#181c24;color:#e0e9e6}pre{background:#242c33}a{color:#86d4c1}td,th{border-color:#3d4c4c}}</style>
+<h1>AI 制作主题</h1>
+<p>复制提示词，让 AI 生成主题包，再导入。全程无需连接主题商店。</p>
+<p><a href="prompt.txt">总提示词</a> · <a href="asset-prompts.txt">素材提示词</a> · <a href="template.zip" download>最小模板</a> · <a href="full-example.ugtheme" download>完整示例包</a></p>
+<h2>入门：背景与配色</h2>
+<ol>
+<li><strong>确定风格。</strong>复制<a href="prompt.txt">总提示词</a>，填写主题名称、风格和 <code>light</code>/<code>dark</code>，交给支持文件输出的 AI。先确认强调色与背景底色。</li>
+<li><strong>生成素材。</strong>让 AI 生成一张背景，建议 1920×1080 PNG/JPG，中央留白。没有图片生成功能时，可使用自有图片；也可先省略背景，仅导入配色。不要将 SVG 或文字改名为 PNG。</li>
+<li><strong>生成清单。</strong>让 AI 根据实际文件生成 <code>theme.json</code>。每次更新同一主题保留作者 ID；换主题时换 ID。只填写存在的素材路径。</li>
+<li><strong>打包。</strong>AI 能直接输出 ZIP 时，要求清单位于根目录。不能输出 ZIP 时，解压最小模板，替换背景和清单；在 Windows 同时选择 <code>theme.json</code> 与 <code>assets</code> → 右键 → 压缩为 ZIP 文件。不要压缩它们的父文件夹。<code>.zip</code> 可直接导入，也可改名为 <code>.ugtheme</code>。</li>
+<li><strong>导入。</strong>设置 → 外观 → 导入主题，选择主题包。导入后点击卡片应用。调整透明度：0% 完整显示，100% 隐藏图片，默认80%。切换主题保留自定义图片；点击“恢复主题背景”显示包内背景。相同 ID 可替换或取消。</li>
+</ol>
+<h3>最小清单</h3>
+<pre>{
+  "schema_version": 1,
+  "id": "my-mint-theme",
+  "name": "雨后薄荷",
+  "mode": "light",
+  "colors": {"accent": "#167D74", "background": "#F2F8F5"},
+  "background": "assets/background.png"
+}</pre>
+<p>清单使用 UTF-8 严格 JSON，无注释、重复字段或省略号。ID 和名称各最多128字符，颜色为 <code>#RRGGBB</code>。没有背景时删除 <code>background</code> 字段。</p>
+<pre>theme.json
+assets/
+  background.png</pre>
+<h2>进阶：插画、图标和悬浮球</h2>
+<p>先完成入门主题。按<a href="asset-prompts.txt">素材提示词</a>逐类生成，确认风格一致后补充清单；可只提供部分插画或操作图标，其余使用内置资源。</p>
+<table><tr><th>素材</th><th>规格</th></tr>
+<tr><td>背景</td><td>PNG/JPG/JPEG，建议1920×1080，无文字，中央低细节留白。</td></tr>
+<tr><td>empty-analysis</td><td>透明PNG，建议512×512，实际最大96逻辑像素。</td></tr>
+<tr><td>empty-monitor</td><td>透明PNG，建议256×256，实际64逻辑像素。</td></tr>
+<tr><td>操作图标</td><td>透明PNG，建议128×128；window-logo建议256×256。16px可辨认。</td></tr>
+<tr><td>悬浮球</td><td>严格256×256透明PNG，共22张。四角透明，中心alpha至少250/255。整套提供或整套省略。</td></tr></table>
+<p>图标槽位：<code>window-logo, settings, analyze, select, archive, archived, open-report, retry, delete, remove, folder, open-folder, add-folder, change-folder, scan-folder, info, close</code>。系统窗口按钮、进度和告警符号继续使用原有反馈。</p>
+<pre>"illustrations": {
+  "empty-analysis": "assets/empty-analysis.png",
+  "empty-monitor": "assets/empty-monitor.png"
+},
+"icons": {"settings": "assets/icons/settings.png"},
+"floating_ball": "assets/floating-ball"</pre>
+<p>把这些字段合并到同一个清单对象，前一字段后加逗号；不要直接追加第二个JSON对象。</p>
+<h3>22帧的生成顺序</h3>
+<ol><li>生成 <code>idle.png</code>，确定唯一角色参考图、机位、材质、重心和光照。</li>
+<li>以 idle 为参考，分别生成 <code>blink.png</code>、<code>wink.png</code>。只改变眼睛。</li>
+<li>生成每组终态，再使用同一 idle 和该终态作参考，逐帧生成中间状态。每次输出一张，不生成拼图或GIF。</li>
+<li>并排检查并以64px正向、反向播放。修正位移、缩放、角色漂移和突变，检查真实透明通道及实色中心。</li></ol>
+<pre>assets/floating-ball/
+  idle.png
+  blink.png
+  wink.png
+  working-01.png … working-07.png    （7帧，560ms）
+  sleeping-01.png … sleeping-04.png  （4帧，320ms）
+  warning-01.png … warning-05.png    （5帧，400ms）
+  receiving-01.png … receiving-03.png（3帧，240ms）</pre>
+<p>程序共用 idle 作为序列起点，并叠加光轨、箭头、暂停和告警符号。素材不要包含这些符号。动画帧数、顺序及节奏固定；未完成22张时删除整个 <code>floating_ball</code> 字段。</p>
+<h2>导入规则与排错</h2>
+<ul><li>ZIP最多128MiB，解包最多256MiB、256个条目；单图最多6400万像素。路径使用正斜杠，大小写与文件一致。</li>
+<li>拒绝绝对路径、<code>..</code>、反斜杠、冒号/替代数据流、链接、重名、Windows保留名、尾随空格或点。</li>
+<li>“缺少根目录theme.json”：打开ZIP，应直接看到清单。重新选择清单和assets压缩。</li>
+<li>“素材缺失/图片无效”：核对路径、扩展名与真实格式；悬浮球必须22张齐全。</li>
+<li>导入失败保留旧主题；素材后来损坏时提示原因并使用内置资源。高对比度使用系统外观，保留选择。</li></ul>
+<p>最小模板和完整示例均使用程序现有素材，供学习格式与离线导入。可以替换成自己的图片与配色。</p>
+</html>

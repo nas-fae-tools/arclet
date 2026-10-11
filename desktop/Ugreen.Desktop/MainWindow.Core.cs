@@ -77,10 +77,18 @@ public sealed partial class MainWindow
     private async Task ExitRuntimeAsync()
     {
         if (_exiting) return;
+        // 先发起最后一次保存，再关闭编辑入口；保存队列等待期间核心仍然存活。
+        var backgroundSave = FlushBackgroundSaveAsync();
         _exiting = true;
         App.Diagnostics?.Write("开始退出程序");
         _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
+        await backgroundSave;
+        if (_appearanceWork != null)
+        {
+            try { await _appearanceWork; }
+            catch (Exception ex) { AppendLog($"退出前结束外观导入：{ex.Message}"); }
+        }
         await _saveGate.WaitAsync(); _saveGate.Release();
         if (_core != null) await _core.DisposeAsync();
         _system?.Dispose();
@@ -152,6 +160,8 @@ public sealed partial class MainWindow
             // 首次任务事件可能早于 initialize 回复，完成后动作须等真实配置加载完毕，
             // 不能用界面默认值覆盖已有“不自动打开”选择。恢复失败则不打开任何结果。
             _starting = false;
+            // 静默启动时窗口尚未 Loaded，监控界面的刷新会提前返回，球体仍需结束初始化。
+            UpdateFloatingBall();
             UpdateMonitorStatus();
             if (!_serviceInterrupted)
                 foreach (var id in _startupCompletions)
@@ -175,9 +185,11 @@ public sealed partial class MainWindow
             case "archive_batch_done": SetArchiveBusy(false); break;
             case "alert":
                 // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
-                if (_shellTaskSources.Contains(data.GetProperty("source").GetString() ?? "")) break;
-                _system?.NotifyAlert(data.GetProperty("source").GetString() ?? "", data.GetProperty("error").GetString() ?? "");
-                _floatingBall?.ShowNotice(Path.GetFileName(data.GetProperty("source").GetString()) + "\n" + data.GetProperty("error").GetString());
+                var alertSource = data.GetProperty("source").GetString() ?? "";
+                if (_shellTaskSources.Contains(alertSource)) break;
+                var alertMessage = data.GetProperty("error").GetString() ?? "";
+                var inFloatingBall = _floatingBall?.ShowNotice(Path.GetFileName(alertSource) + "\n" + alertMessage) == true;
+                _system?.NotifyAlert(alertSource, alertMessage, !inFloatingBall);
                 break;
             case "log":
                 var line = data.GetProperty("text").GetString() ?? "";
@@ -312,7 +324,8 @@ public sealed partial class MainWindow
             var result = await CoreRequestAsync("enqueue", new { paths });
             var message = $"已加入 {result.GetInt32()} 个任务";
             Feedback(message);
-            if (floatingBall) _floatingBall?.ShowNotice(message);
+            // 悬浮球用真实等待/运行状态反馈入队成功，避免六秒确认提示遮住整个短任务。
+            if (floatingBall) UpdateFloatingBall();
         }
         catch (Exception ex)
         {
@@ -409,13 +422,19 @@ public sealed partial class MainWindow
     private void RuntimeSettingChanged(string? property)
     {
         if (_syncSettings || _starting) return;
+        if (property == nameof(PreviewSettings.BackgroundTransparency)) { QueueBackgroundSave(); return; }
         if (property is nameof(PreviewSettings.Ctrl) or nameof(PreviewSettings.Alt) or nameof(PreviewSettings.Shift) or nameof(PreviewSettings.Win) or nameof(PreviewSettings.Key) or nameof(PreviewSettings.AppliedShortcut) or nameof(PreviewSettings.Theme)) return;
         _ = SaveSettingsSafelyAsync();
     }
-    private async Task SaveSettingsSafelyAsync()
+    private async Task<bool> SaveSettingsSafelyAsync()
     {
-        try { await SaveSettingsAsync(); }
-        catch (Exception ex) { AppendLog($"设置未保存：{ex.Message}"); _floatingBall?.ShowNotice($"设置未保存：{ex.Message}"); }
+        try { await SaveSettingsAsync(); return true; }
+        catch (Exception ex)
+        {
+            AppendLog($"设置未保存：{ex.Message}"); _floatingBall?.ShowNotice($"设置未保存：{ex.Message}");
+            _settingsWindow?.ShowRuntimeFeedback($"保存设置失败：{ex.Message}");
+            return false;
+        }
     }
     private JsonObject CandidateConfig(bool shortcut)
     {
@@ -431,6 +450,7 @@ public sealed partial class MainWindow
         next["clean_sources"] = Settings.CleanSources;
         next["update_check"] = Settings.UpdateCheck;
         next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
+        next["ui_background_transparency"] = Settings.BackgroundTransparency;
         next["floating_ball_enabled"] = Settings.FloatingBallEnabled;
         next["floating_ball_position"] = JsonSerializer.SerializeToNode(Settings.FloatingBallPosition);
         next["hotkey_enabled"] = Settings.ShortcutEnabled; next["hotkey_action"] = Settings.ShortcutAction == 1 ? "list" : "open";
@@ -467,6 +487,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            _backgroundSaveTimer.Stop(); _backgroundDirty = false;
             try { if (next != null) ApplySystemConfig(previous, next); } catch (Exception restore) { AppendLog($"恢复系统设置失败：{restore.Message}"); }
             ApplyCoreConfig(JsonSerializer.SerializeToElement(previous));
             Feedback($"保存设置失败：{ex.Message}");
@@ -498,6 +519,8 @@ public sealed partial class MainWindow
             var c = JsonNode.Parse(config.GetRawText())!.AsObject(); _savedConfig = c;
             Settings.ThemeId = WindowAppearance.NormalizeTheme(c["ui_theme"]?.GetValue<string>());
             Settings.Background = c["ui_background"]?.GetValue<string>() ?? "";
+            var transparency = c["ui_background_transparency"]?.GetValue<int>() ?? 80;
+            Settings.BackgroundTransparency = transparency is >= 0 and <= 100 ? transparency : 80;
             Settings.ArchiveDirectory = c["archive_dir"]?.GetValue<string>() ?? "";
             Settings.FloatingBallEnabled = c["floating_ball_enabled"]?.GetValue<bool>() ?? true;
             var position = c["floating_ball_position"]?.Deserialize<FloatingBallPosition>();

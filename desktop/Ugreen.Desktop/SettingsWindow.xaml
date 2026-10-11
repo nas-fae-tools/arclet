@@ -144,6 +144,25 @@
                                     </StackPanel>
                                 </ToggleButton>
                             </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="ImportTheme" Content="导入主题…" Click="ImportTheme_Click" AutomationProperties.AutomationId="ImportTheme"/>
+                                <Button x:Name="AiThemeButton" Content="AI 制作主题" AutomationProperties.AutomationId="AiThemeButton">
+                                    <Button.Flyout>
+                                        <Flyout x:Name="AiThemeHelp" Placement="Bottom">
+                                            <StackPanel Width="300" Spacing="12">
+                                                <TextBlock Text="AI 制作主题" FontWeight="SemiBold"/>
+                                                <TextBlock Text="复制提示词，让 AI 生成主题包，再导入。" TextWrapping="Wrap"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button Content="复制提示词" Click="CopyThemePrompt_Click" AutomationProperties.AutomationId="CopyThemePrompt"/>
+                                                    <Button Content="查看教程" Click="OpenThemeGuide_Click" AutomationProperties.AutomationId="OpenThemeGuide"/>
+                                                    <Button Content="保存模板" Click="SaveThemeTemplate_Click" AutomationProperties.AutomationId="SaveThemeTemplate"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                            <StackPanel x:Name="ImportedThemeCards" Spacing="8"/>
                             <StackPanel Spacing="8">
                                 <TextBlock Text="背景图片" Style="{StaticResource SettingLabel}"/>
                                 <Border Height="72" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -155,6 +174,13 @@
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="ChooseBackground" Content="选择图片…" Click="ChooseBackground_Click" AutomationProperties.AutomationId="ChooseBackground"/>
                                     <Button x:Name="ResetBackground" Content="恢复主题背景" Click="ResetBackground_Click" AutomationProperties.AutomationId="ResetBackground"/>
+                                </StackPanel>
+                                <StackPanel x:Name="BackgroundTransparencyPanel" Spacing="4" Visibility="Collapsed">
+                                    <Grid>
+                                        <TextBlock Text="透明度"/>
+                                        <TextBlock x:Name="BackgroundTransparencyValue" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="BackgroundTransparency" Minimum="0" Maximum="100" StepFrequency="1" Value="80" ValueChanged="BackgroundTransparency_Changed" AutomationProperties.Name="背景透明度" AutomationProperties.AutomationId="BackgroundTransparency" ToolTipService.ToolTip="0% 完整显示，100% 隐藏图片"/>
                                 </StackPanel>
                                 <TextBlock x:Name="BackgroundHint" Text="支持 PNG、JPG；切换主题会保留自定义图片。" Style="{StaticResource Description}" AutomationProperties.AutomationId="BackgroundStatus"/>
                             </StackPanel>
@@ -252,7 +278,7 @@
                                     <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                         <TextBlock Text="监控文件夹" Style="{StaticResource SettingLabel}" AutomationProperties.AutomationId="MonitorFolderLabel"/>
                                         <Button Style="{StaticResource FolderHelpButton}" ToolTipService.ToolTip="{StaticResource MonitorFolderHelpText}" AutomationProperties.Name="监控文件夹说明" AutomationProperties.HelpText="{StaticResource MonitorFolderHelpText}" AutomationProperties.AutomationId="MonitorFolderHelp">
-                                            <FontIcon Glyph="&#xE946;" FontSize="12" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                            <local:ThemeSlot Key="info" Width="12" Height="12"><FontIcon Glyph="&#xE946;" FontSize="12" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/></local:ThemeSlot>
                                             <Button.Flyout>
                                                 <Flyout Placement="Top">
                                                     <TextBlock Text="{StaticResource MonitorFolderHelpText}" MaxWidth="280" TextWrapping="Wrap" AutomationProperties.AutomationId="MonitorFolderHelpContent"/>
@@ -261,7 +287,7 @@
                                         </Button>
                                     </StackPanel>
                                     <Button Grid.Column="1" Style="{StaticResource FolderActionButton}" Click="AddFolder_Click" ToolTipService.ToolTip="添加监控文件夹…" AutomationProperties.Name="添加监控文件夹" AutomationProperties.AutomationId="AddWatchFolder">
-                                        <FontIcon Glyph="&#xE8F4;" Style="{StaticResource FolderActionIcon}"/>
+                                        <local:ThemeSlot Key="add-folder" Width="16" Height="16"><FontIcon Glyph="&#xE8F4;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                     </Button>
                                 </Grid>
                                 <ListView x:Name="FolderList" ItemsSource="{x:Bind FolderRows}" SelectionMode="None" AutomationProperties.AutomationId="WatchFolderList" AutomationProperties.Name="监控文件夹">
@@ -283,18 +309,18 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <FontIcon Glyph="" FontSize="16" VerticalAlignment="Center"/>
+                                                <local:ThemeSlot Key="folder" Width="16" Height="16"><FontIcon Glyph="" FontSize="16" VerticalAlignment="Center"/></local:ThemeSlot>
                                                 <TextBlock Grid.Column="1" Text="{x:Bind Path}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Path}" VerticalAlignment="Center"/>
                                                 <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Status, Mode=OneWay}" Style="{StaticResource Description}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}"/>
                                                 <StackPanel Grid.Column="2" Grid.RowSpan="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                                                     <Button Style="{StaticResource FolderActionButton}" Click="ScanFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind ScanEnabled, Mode=OneWay}" ToolTipService.ToolTip="扫描此文件夹中的已有日志包…" AutomationProperties.Name="扫描监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="ScanWatchFolder">
-                                                        <FontIcon Glyph="&#xE72C;" Style="{StaticResource FolderActionIcon}"/>
+                                                        <local:ThemeSlot Key="scan-folder" Width="16" Height="16"><FontIcon Glyph="&#xE72C;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                                     </Button>
                                                     <Button Style="{StaticResource FolderActionButton}" Click="CleanupFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" ToolTipService.ToolTip="清理此文件夹…" AutomationProperties.Name="清理监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="CleanupWatchFolder">
-                                                        <FontIcon Glyph="&#xE74D;" Style="{StaticResource FolderActionIcon}"/>
+                                                        <local:ThemeSlot Key="remove" Width="16" Height="16"><FontIcon Glyph="&#xE74D;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                                     </Button>
                                                     <Button Style="{StaticResource FolderActionButton}" Click="RemoveFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" ToolTipService.ToolTip="移除监控文件夹（保留文件）" AutomationProperties.Name="移除监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="RemoveWatchFolder">
-                                                        <FontIcon Glyph="&#xE894;" Style="{StaticResource FolderActionIcon}"/>
+                                                        <local:ThemeSlot Key="remove" Width="16" Height="16"><FontIcon Glyph="&#xE894;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                                     </Button>
                                                 </StackPanel>
                                             </Grid>
@@ -302,7 +328,7 @@
                                     </ListView.ItemTemplate>
                                 </ListView>
                                 <StackPanel x:Name="FolderEmptyHint" Orientation="Horizontal" Spacing="12" Margin="0,8,0,16" Visibility="Collapsed" AutomationProperties.AutomationId="MonitorEmptyState">
-                                    <Image x:Name="FolderEmptyIllustration" Source="ms-appx:///Assets/Illustrations/empty-monitor.png" Width="64" Height="64" Stretch="Uniform" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <local:ThemeSlot x:Name="FolderEmptyIllustration" Key="empty-monitor" Width="64" Height="64"><Image Source="ms-appx:///Assets/Illustrations/empty-monitor.png" Width="64" Height="64" Stretch="Uniform"/></local:ThemeSlot>
                                     <TextBlock Text="添加文件夹，自动分析" Style="{StaticResource Description}" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </StackPanel>
@@ -312,7 +338,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="归档文件夹" Style="{StaticResource SettingLabel}" AutomationProperties.AutomationId="ArchiveFolderLabel"/>
                                 <Button Style="{StaticResource FolderHelpButton}" ToolTipService.ToolTip="{StaticResource ArchiveFolderHelpText}" AutomationProperties.Name="归档文件夹说明" AutomationProperties.HelpText="{StaticResource ArchiveFolderHelpText}" AutomationProperties.AutomationId="ArchiveFolderHelp">
-                                    <FontIcon Glyph="&#xE946;" FontSize="12" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <local:ThemeSlot Key="info" Width="12" Height="12"><FontIcon Glyph="&#xE946;" FontSize="12" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/></local:ThemeSlot>
                                     <Button.Flyout>
                                         <Flyout Placement="Top">
                                             <TextBlock Text="{StaticResource ArchiveFolderHelpText}" MaxWidth="280" TextWrapping="Wrap" AutomationProperties.AutomationId="ArchiveFolderHelpContent"/>
@@ -321,7 +347,7 @@
                                 </Button>
                             </StackPanel>
                             <Button x:Name="ChooseArchiveDirectory" Grid.Column="1" Style="{StaticResource FolderActionButton}" Click="ChooseArchiveDirectory_Click" ToolTipService.ToolTip="添加归档文件夹…" AutomationProperties.Name="添加归档文件夹" AutomationProperties.AutomationId="ChooseArchiveDirectory">
-                                <FontIcon x:Name="ArchiveDirectoryIcon" Glyph="&#xE8F4;" Style="{StaticResource FolderActionIcon}"/>
+                                <local:ThemeSlot x:Name="ArchiveDirectorySlot" Key="add-folder" Width="16" Height="16"><FontIcon x:Name="ArchiveDirectoryIcon" Glyph="&#xE8F4;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                             </Button>
                         </Grid>
                         <ListView x:Name="ArchiveFolderList" SelectionMode="None" AutomationProperties.Name="归档文件夹">
@@ -334,14 +360,14 @@
                                 <Grid ColumnSpacing="8" RowSpacing="4" Padding="4,10" SizeChanged="FolderRow_SizeChanged">
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <FontIcon Glyph="" FontSize="16" VerticalAlignment="Center"/>
+                                    <local:ThemeSlot Key="folder" Width="16" Height="16"><FontIcon Glyph="" FontSize="16" VerticalAlignment="Center"/></local:ThemeSlot>
                                     <TextBlock x:Name="ArchiveDirectoryText" Grid.Column="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.AutomationId="ArchiveDirectory"/>
                                     <StackPanel Grid.Column="2" Grid.RowSpan="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                                         <Button x:Name="OpenArchiveDirectory" Style="{StaticResource FolderActionButton}" Click="OpenArchiveDirectory_Click" ToolTipService.ToolTip="打开归档文件夹" AutomationProperties.Name="打开归档文件夹" AutomationProperties.AutomationId="OpenArchiveDirectory">
-                                            <FontIcon Glyph="&#xE838;" Style="{StaticResource FolderActionIcon}"/>
+                                            <local:ThemeSlot Key="open-folder" Width="16" Height="16"><FontIcon Glyph="&#xE838;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                         </Button>
                                         <Button x:Name="ClearArchiveDirectory" Style="{StaticResource FolderActionButton}" Click="ClearArchiveDirectory_Click" ToolTipService.ToolTip="移除设置，已有归档文件保留" AutomationProperties.Name="移除归档文件夹" AutomationProperties.AutomationId="ClearArchiveDirectory">
-                                            <FontIcon Glyph="&#xE894;" Style="{StaticResource FolderActionIcon}"/>
+                                            <local:ThemeSlot Key="remove" Width="16" Height="16"><FontIcon Glyph="&#xE894;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                         </Button>
                                     </StackPanel>
                                 </Grid>
@@ -470,7 +496,7 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <TextBlock Text="使用说明" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     <Button Grid.Column="1" Click="CloseUsageHelp_Click" Width="32" Height="32" MinWidth="0" Padding="0" ToolTipService.ToolTip="关闭（Esc）" AutomationProperties.Name="关闭使用说明" AutomationProperties.AutomationId="CloseUsageHelp">
-                                        <FontIcon Glyph="&#xE711;" FontSize="12"/>
+                                        <local:ThemeSlot Key="close" Width="12" Height="12"><FontIcon Glyph="&#xE711;" FontSize="12"/></local:ThemeSlot>
                                     </Button>
                                 </Grid>
                                 <ScrollViewer x:Name="UsageScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" AutomationProperties.AutomationId="UsageScroll">

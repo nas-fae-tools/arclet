@@ -70,24 +70,27 @@ internal sealed class WindowsIntegration : IDisposable
         return DefSubclassProc(window, message, wParam, lParam);
     }
     /// <summary>
-    /// 仅接收核心的坏包告警，不把普通失败升级为提醒。图标和气泡一起提交给 Shell；
-    /// Windows 可按通知设置抑制气泡，提交成功不能冒充实际显示。新告警重置解除计时。
+    /// 仅接收核心的坏包告警，不把普通失败升级为提醒。托盘颜色、任务栏闪烁及解除计时始终保留；
+    /// 悬浮球接收通知后不再提交系统气泡。回退系统时仍遵循 Windows 通知设置，不把提交视为显示。
     /// </summary>
-    public void NotifyAlert(string path, string message)
+    public void NotifyAlert(string path, string message, bool showNotification = true)
     {
         _alertActive = true;
         AlertChanged?.Invoke();
         if (_alertIcon == 0) Log?.Invoke("加载橙色托盘图标失败，请检查程序的 Assets/alert.ico 文件。");
         var data = IconData();
-        data.Flags |= 0x10; // NIF_INFO：随图标更新发送系统气泡。
-        data.Title = "NAS 日志包处理异常";
-        var text = Path.GetFileName(path) + "\n" + message;
-        var length = Math.Min(text.Length, 255);
-        if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
-        data.Info = text[..length];
-        data.InfoFlags = 2; // NIIF_WARNING
-        if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("更新异常托盘图标和气泡通知失败，请检查 Windows 资源管理器。");
-        else Log?.Invoke("已请求异常提醒：" + Path.GetFileName(path));
+        if (showNotification)
+        {
+            data.Flags |= 0x10; // NIF_INFO：只有回退系统时才发送气泡。
+            data.Title = "NAS 日志包处理异常";
+            var text = Path.GetFileName(path) + "\n" + message;
+            var length = Math.Min(text.Length, 255);
+            if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
+            data.Info = text[..length];
+            data.InfoFlags = 2; // NIIF_WARNING
+        }
+        if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("更新异常托盘提醒失败，请检查 Windows 资源管理器。");
+        else Log?.Invoke((showNotification ? "已请求系统异常提醒：" : "已交由悬浮球显示异常提醒：") + Path.GetFileName(path));
         // 返回值表示调用前窗口是否处于活动状态，并非成功标志；隐藏窗口不因此显示。
         var flash = new FlashWindowInfo { Size = (uint)Marshal.SizeOf<FlashWindowInfo>(), Window = _window, Flags = 2, Count = 6, Timeout = 600 };
         FlashWindowEx(ref flash);
@@ -103,6 +106,7 @@ internal sealed class WindowsIntegration : IDisposable
         if (length > 0 && char.IsHighSurrogate(message[length - 1])) length--;
         data.Info = message[..length]; data.InfoFlags = 1;
         if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("发送右键分析提示失败，请从托盘打开主窗口查看日志。");
+        else Log?.Invoke("已请求系统提示：" + title);
     }
     /// <summary>主动唤起或计时到期只解除系统提醒，任务内的失败原因和日志继续保留。</summary>
     public void ClearAlert()

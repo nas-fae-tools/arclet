@@ -43,5 +43,6 @@
     <Content Include="Assets/Illustrations/*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets/Icons/NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/FloatingBall/*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/ThemeKit/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -17,6 +17,7 @@ internal sealed class FloatingBallTransformation : IDisposable
     private long _lastFrame;
     private bool _pressed;
     private float _startCursor, _endCursor;
+    internal ThemeBallArtwork? Assets { get; set; }
 
     public Bitmap Image => _image ?? throw new InvalidOperationException("悬浮球变形画面尚未初始化");
     public bool Animating => _cursor != (_target == FloatingBallForm.Robot ? 0 : 1) || _mix < 1;
@@ -48,7 +49,7 @@ internal sealed class FloatingBallTransformation : IDisposable
         _cursor = target == FloatingBallForm.Robot ? 0 : 1;
         _mix = 1; _lastFrame = 0; _pressed = false;
         _frozen?.Dispose(); _frozen = null;
-        ReplaceImage(FloatingBallArtwork.Frame(_sequence, _cursor));
+        ReplaceImage(FloatingBallArtwork.Frame(_sequence, _cursor, Assets));
     }
 
     public void Step(FloatingBallForm target, long now, bool animate, bool pressed)
@@ -94,7 +95,7 @@ internal sealed class FloatingBallTransformation : IDisposable
     }
     private void Rebuild()
     {
-        var frame = FloatingBallArtwork.Frame(_sequence, _cursor);
+        var frame = FloatingBallArtwork.Frame(_sequence, _cursor, Assets);
         if (_frozen != null)
         {
             var blend = _mix * _mix * (3 - 2 * _mix);

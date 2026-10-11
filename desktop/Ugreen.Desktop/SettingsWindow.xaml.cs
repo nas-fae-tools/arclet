@@ -44,8 +44,10 @@ public sealed partial class SettingsWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
         WindowLayout.Initialize(this, 580, 440, SettingsTitleBar, owner);
-        _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, Feedback);
+        _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, owner.Themes, Feedback);
         _appearance.Changed += UpdateAppearanceFields;
+        owner.Themes.Changed += RebuildImportedThemes;
+        owner.Visuals.Changed += UpdateThemedLogo;
         SettingsShell.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, SettingsShell);
         SettingsRoot.Loaded += (_, _) =>
         {
@@ -53,11 +55,14 @@ public sealed partial class SettingsWindow : Window
             // SelectorBar 首次加载会选择默认项，再应用调用方请求的分类。
             ShowSection(_section);
             _ = LoadThemeThumbnailsAsync();
+            RebuildImportedThemes();
+            UpdateThemedLogo();
         };
         Settings.PropertyChanged += Settings_Changed;
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { _closed = true; _scanDialog?.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; };
+        Closed += (_, _) => { _closed = true; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
+        AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;
         UpdateFields();
         UpdateSettingsPanel();
@@ -99,6 +104,7 @@ public sealed partial class SettingsWindow : Window
         ToolTipService.SetToolTip(ChooseArchiveDirectory, archiveAction + "…");
         AutomationProperties.SetName(ChooseArchiveDirectory, archiveAction);
         ArchiveDirectoryIcon.Glyph = Settings.ArchiveDirectory.Length == 0 ? "\uE8F4" : "\uE8B7";
+        ArchiveDirectorySlot.Key = Settings.ArchiveDirectory.Length == 0 ? "add-folder" : "change-folder";
         OpenArchiveDirectory.IsEnabled = ClearArchiveDirectory.IsEnabled = Settings.ArchiveDirectory.Length > 0;
         GeneralPanel.IsEnabled = ShortcutPanel.IsEnabled = runtimeReady;
         AppearancePanel.IsEnabled = runtimeReady && !_owner.AppearanceBusy;
@@ -126,14 +132,21 @@ public sealed partial class SettingsWindow : Window
         ThemeObsidian.IsChecked = Settings.ThemeId == "obsidian";
         ThemeSoftlight.IsChecked = Settings.ThemeId == "softlight";
         ThemeStarry.IsChecked = Settings.ThemeId == "starry";
+        foreach (var card in _importedCards) card.IsChecked = (string)card.Tag == Settings.ThemeId;
+        BackgroundTransparency.Value = Settings.BackgroundTransparency;
+        BackgroundTransparencyValue.Text = $"{Settings.BackgroundTransparency}%";
         _updatingAppearanceFields = false;
+        BackgroundTransparencyPanel.Visibility = Settings.Background.Length > 0 || _owner.Themes.Find(Settings.ThemeId)?.Manifest.Background != null ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundTransparency.IsEnabled = !_appearance.HighContrast;
         ResetBackground.IsEnabled = Settings.Background.Length > 0;
         BackgroundPreview.Source = _appearance.Background;
+        BackgroundPreview.Opacity = _appearance.BackgroundOpacity;
         BackgroundDefaultHint.Visibility = _appearance.Background == null ? Visibility.Visible : Visibility.Collapsed;
-        BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" : "系统毛玻璃";
-        BackgroundHint.Text = _appearance.HighContrast ? "高对比度模式使用系统配色；退出后恢复所选外观。" :
+        BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" :
+            _owner.Themes.Find(Settings.ThemeId) != null || Settings.ThemeId is "obsidian" or "softlight" or "starry" ? "主题底色" : "系统毛玻璃";
+        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" :
             _appearance.Warning.Length > 0 ? _appearance.Warning :
-            Settings.Background.Length > 0 ? "已使用自定义背景；切换主题会保留图片。" : "支持 PNG、JPG；切换主题会保留自定义图片。";
+            Settings.Background.Length > 0 ? "自定义背景 · 切换主题保留图片" : "支持 PNG、JPG";
     }
     private async Task LoadThemeThumbnailsAsync()
     {
@@ -151,6 +164,11 @@ public sealed partial class SettingsWindow : Window
         Settings.ThemeId = id;
         UpdateAppearanceFields();
         if (_owner.IsPreview) Feedback("预览主题已更新");
+    }
+    private void BackgroundTransparency_Changed(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ready || _updatingAppearanceFields) return;
+        Settings.BackgroundTransparency = (int)Math.Round(e.NewValue);
     }
     private async void ChooseBackground_Click(object sender, RoutedEventArgs e)
     {

@@ -29,6 +29,10 @@
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
     <Compile Include="../Ugreen.Desktop/UpdateClient.cs" Link="UpdateClient.cs"/>
     <Compile Include="../Ugreen.Desktop/BackgroundFile.cs" Link="BackgroundFile.cs"/>
+    <Compile Include="../Ugreen.Desktop/ThemeCatalog.cs" Link="ThemeCatalog.cs"/>
+    <Compile Include="../Ugreen.Desktop/ThemeBallArtwork.cs" Link="ThemeBallArtwork.cs"/>
+    <Content Include="../Ugreen.Desktop/Assets/ThemeKit/*.ugtheme" Link="Assets/ThemeKit/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="../Ugreen.Desktop/Assets/ThemeKit/template.zip" Link="Assets/ThemeKit/template.zip" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/DiagnosticLogExporter.cs" Link="DiagnosticLogExporter.cs"/>
     <Compile Include="../Ugreen.Desktop/DesktopDiagnostics.cs" Link="DesktopDiagnostics.cs"/>
   </ItemGroup>

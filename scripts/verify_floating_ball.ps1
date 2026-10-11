@@ -2,7 +2,8 @@
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/floating-ball/verification",
     [switch]$VisualOnly,
-    [switch]$Accessibility
+    [switch]$Accessibility,
+    [switch]$ImportedTheme
 )
 
 # 真正的 Explorer OLE 拖放和独立配置验收；仅关闭本次创建的程序及测试文件夹窗口。
@@ -24,13 +25,21 @@ public static class BallTestNative {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll",SetLastError=true)] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
     public static bool PointerAt(Point point) {Point current;return GetCursorPos(out current)&&current.X==point.X&&current.Y==point.Y;}
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool SystemParametersInfoW(uint action,uint parameter,out int value,uint flags);
     [StructLayout(LayoutKind.Sequential)] private struct GuiInfo {public uint Size,Flags;public IntPtr Active,Focus,Capture,Menu,Move,Caret;public int Left,Top,Right,Bottom;}
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
     public static bool Captured(IntPtr window) {uint process;uint thread=GetWindowThreadProcessId(window,out process);var info=new GuiInfo{Size=(uint)Marshal.SizeOf(typeof(GuiInfo))};return GetGUIThreadInfo(thread,ref info)&&info.Capture==window;}
+    public static bool MenuOpen(IntPtr window) {uint process;uint thread=GetWindowThreadProcessId(window,out process);var info=new GuiInfo{Size=(uint)Marshal.SizeOf(typeof(GuiInfo))};return GetGUIThreadInfo(thread,ref info)&&info.Menu==window&&(info.Flags&4)!=0;}
+    public static string InputState(IntPtr window) {
+        Point point;bool cursor=GetCursorPos(out point);int error=Marshal.GetLastWin32Error();
+        uint process;uint thread=GetWindowThreadProcessId(window,out process);var info=new GuiInfo{Size=(uint)Marshal.SizeOf(typeof(GuiInfo))};
+        bool gui=GetGUIThreadInfo(thread,ref info);
+        return "鼠标 "+cursor+" / 错误 "+error+" / 坐标 "+point.X+","+point.Y+" / 左键按下 "+(GetAsyncKeyState(1)<0)+" / GUI "+gui+" / 标记 "+info.Flags+" / 捕获 "+info.Capture+" / 菜单 "+info.Menu;
+    }
     public static bool AnimationsEnabled() { int value;return SystemParametersInfoW(0x1042,0,out value,0)&&value!=0; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; public Point(int x,int y) { X=x;Y=y; } }
     public static string Title(IntPtr window) { var text=new StringBuilder(1024);GetWindowTextW(window,text,1024);return text.ToString(); }
@@ -89,7 +98,18 @@ $watch = Join-Path $testRoot '形态监控目录'
 [void][IO.Directory]::CreateDirectory($packages)
 [void][IO.Directory]::CreateDirectory($watch)
 $configPath = Join-Path $data 'config.json'
-$initial = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$true;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false} | ConvertTo-Json
+$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$true;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false}
+$importedThemeId = $null
+if ($ImportedTheme) {
+    # 只使用随本次构建已通过完整解码验收的固定示例包，不接受外部ZIP路径。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $themeDirectoryId = [guid]::NewGuid().ToString('N')
+    $destination = Join-Path $data ('themes/' + $themeDirectoryId)
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path (Split-Path $PreviewExe) 'Assets/ThemeKit/full-example.ugtheme'),$destination)
+    $importedThemeId = 'package:' + $themeDirectoryId
+    $initialConfig.ui_theme = $importedThemeId
+}
+$initial = $initialConfig | ConvertTo-Json
 [IO.File]::WriteAllText($configPath, $initial, (New-Object Text.UTF8Encoding $false))
 $fixture = @'
 import io, os, sys, tarfile
@@ -97,7 +117,7 @@ root=sys.argv[1]
 for name in ['日志 A.tgz','日志 B.tar.gz']:
     with tarfile.open(os.path.join(root,name),'w:gz') as archive:
         payload=(b'2026-10-08T12:00:00+08:00 nas host: ordinary diagnostic fixture\n'*120000)
-        entry=tarfile.TarInfo('var/log/messages');entry.size=len(payload)
+        entry=tarfile.TarInfo('var/log/syslog.log');entry.size=len(payload)
         archive.addfile(entry,io.BytesIO(payload))
 with open(os.path.join(root,'坏包.tgz'),'wb') as stream:stream.write(b'not a gzip archive')
 with open(os.path.join(root,'无效.txt'),'w') as stream:stream.write('not a diagnostic input')
@@ -131,6 +151,7 @@ function Wait-Ball([scriptblock]$Condition, [string]$Message, [int]$Seconds = 25
         $failedCenter = New-Object BallTestNative+Point ([int](($failedRect.Left+$failedRect.Right)/2)),([int](($failedRect.Top+$failedRect.Bottom)/2))
         $failedHit = [BallTestNative]::WindowFromPoint($failedCenter)
         Write-Output "超时诊断：球体中心命中 $([BallTestNative]::Kind($failedHit))；球体 $script:BallHandle；验收背景 $($background.Handle)；状态 $([BallTestNative]::Title($script:BallHandle))"
+        Write-Output ([BallTestNative]::InputState($script:BallHandle))
     }
     throw "超时：$Message"
 }
@@ -152,6 +173,20 @@ function Ball-Rect {
 function Status-Handle { return [BallTestNative]::Popup($script:PreviewProcess.Id,'NasDiagStatusBubble_') }
 function Status-Visible { $handle=Status-Handle; return $handle -ne [IntPtr]::Zero -and [BallTestNative]::IsWindowVisible($handle) }
 function Status-Text { return [BallTestNative]::Title((Status-Handle)) }
+function Copy-BallScreen([Drawing.Bitmap]$Bitmap,[int]$X,[int]$Y) {
+    # 截屏调用偶发返回无效句柄；每次重取资源，只容忍短暂失败，持续失败仍终止验收。
+    for ($attempt=0; ; $attempt++) {
+        $graphics=[Drawing.Graphics]::FromImage($Bitmap)
+        try { $graphics.CopyFromScreen($X,$Y,0,0,$Bitmap.Size); return }
+        catch {
+            $failure=$_.Exception.GetBaseException()
+            if ($failure -isnot [ComponentModel.Win32Exception] -or $failure.NativeErrorCode -ne 6 -or $attempt -ge 5) { throw }
+            Write-Warning ('截屏句柄暂时失效，重新获取资源：'+[BallTestNative]::InputState($script:BallHandle))
+        } finally { $graphics.Dispose() }
+        Start-Sleep -Milliseconds 200
+        [Windows.Forms.Application]::DoEvents()
+    }
+}
 function Hover-Status([string]$Text) {
     [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
     $rect=Ball-Rect
@@ -169,6 +204,7 @@ function Hover-Status([string]$Text) {
     Start-Sleep -Milliseconds 150
 }
 function Save-Status([string]$Name) {
+    Start-Sleep -Milliseconds 150 # 气泡淡入为 100ms，截图记录完成后的实际颜色和文字。
     Assert-Preview (Status-Visible) '状态截图来自本次实际显示的气泡'
     [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
     [Windows.Forms.Application]::DoEvents()
@@ -177,17 +213,22 @@ function Save-Status([string]$Name) {
     $left=[Math]::Min($ball.Left,$popup.Left)-12; $top=[Math]::Min($ball.Top,$popup.Top)-12
     $right=[Math]::Max($ball.Right,$popup.Right)+12; $bottom=[Math]::Max($ball.Bottom,$popup.Bottom)+12
     $bitmap=New-Object Drawing.Bitmap ($right-$left),($bottom-$top)
-    $graphics=[Drawing.Graphics]::FromImage($bitmap)
     try {
-        $graphics.CopyFromScreen($left,$top,0,0,$bitmap.Size)
+        Copy-BallScreen $bitmap $left $top
         $path=Join-Path $OutputDirectory "$Name.png"; $bitmap.Save($path,[Drawing.Imaging.ImageFormat]::Png)
         $script:Screenshots.Add($path)
-    } finally {$graphics.Dispose();$bitmap.Dispose()}
+    } finally {$bitmap.Dispose()}
 }
 function Set-BallTheme([string]$Theme) {
     Show-BallMain; [void](Open-Settings); Select-Section '外观'
-    Toggle-Element (Find-Id $(if($Theme -eq 'softlight') {'ThemeSoftlight'} elseif($Theme -eq 'obsidian') {'ThemeObsidian'} else {'ThemeSystem'}))
-    Wait-Ball { (Read-BallConfig).ui_theme -eq $Theme } "气泡验收切换本实例主题：$Theme"
+    $themeControl = if ($Theme -eq 'softlight' -and $importedThemeId) {'Theme_' + $importedThemeId.Substring(8)} elseif($Theme -eq 'softlight') {'ThemeSoftlight'} elseif($Theme -eq 'obsidian') {'ThemeObsidian'} else {'ThemeSystem'}
+    $expected = if ($Theme -eq 'softlight' -and $importedThemeId) {$importedThemeId} else {$Theme}
+    if ($themeControl.StartsWith('Theme_')) {
+        $scroll = (Find-Id 'SettingsScroll').GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        if ($scroll.Current.VerticallyScrollable) {$scroll.SetScrollPercent(-1,40); Start-Sleep -Milliseconds 200}
+        Toggle-Element (Find-Id $themeControl)
+    } else {Toggle-Element (Find-Id $themeControl)}
+    Wait-Ball { (Read-BallConfig).ui_theme -eq $expected } "气泡验收切换本实例主题：$expected"
     Close-Settings; Hide-BallMain
     $background.BackColor=if($Theme -eq 'obsidian') {[Drawing.Color]::FromArgb(28,38,53)} else {[Drawing.Color]::FromArgb(244,247,252)}
     [Windows.Forms.Application]::DoEvents()
@@ -260,37 +301,75 @@ function Verify-StatusHover {
     Drag-Ball $rect.Left $rect.Top
     $restore=Ball-Rect; [void][PreviewWindowNative]::MovePointer($restore.Right+60,$restore.Bottom+60)
 }
+function Verify-InfoNotifications {
+    # 用真实右键入口触发无候选包错误，不伪造核心事件，也不加入额外分析任务。
+    $empty=Join-Path $testRoot '通知验收空目录'
+    [void][IO.Directory]::CreateDirectory($empty)
+    $rect=Ball-Rect
+    [void][PreviewWindowNative]::MovePointer($rect.Right+60,$rect.Bottom+60)
+    $request=Start-Process -FilePath $PreviewExe -ArgumentList "--data-dir `"$data`" --shell-analyze `"$empty`"" -PassThru -WindowStyle Hidden
+    Assert-Preview ($request.WaitForExit(5000) -and $request.ExitCode -eq 0) '右键通知请求经现有单实例入口正常转交'
+    Wait-Ball { (Status-Visible) -and (Status-Text).Contains('右键分析未执行') } '右键入口失败在悬浮球气泡内自动展示' 3
+    $tip=[BallTestNative]::Popup($script:PreviewProcess.Id,'tooltips_class32')
+    Assert-Preview (![BallTestNative]::IsWindowVisible($tip)) '通知复用主题气泡而不显示旧操作提示'
+    Assert-Preview (![BallTestNative]::IsWindowVisible($script:MainHandle) -and [BallTestNative]::ProcessId([BallTestNative]::GetForegroundWindow()) -ne $script:PreviewProcess.Id) '悬浮球通知保持主窗口隐藏且不抢焦点'
+    Save-Status '16-notification-info'
+    Wait-Ball { !(Status-Visible) } '通知六秒结束后空闲且鼠标远离时收起气泡' 10
+    Show-BallMain; Set-LogExpanded $true
+    $log=(Find-Id 'RunLog').GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+    Assert-Preview ($log.Contains('已交由悬浮球显示提示：右键分析未执行') -and !$log.Contains('已请求系统提示：右键分析未执行')) '悬浮球可用时通知只走球旁气泡'
+    [void](Open-Settings); Toggle-Element (Find-Id 'FloatingBallSwitch')
+    Wait-Ball { !(Read-BallConfig).floating_ball_enabled } '通知回退验收仅关闭本测试实例悬浮球'
+    Close-Settings; Hide-BallMain
+    $request=Start-Process -FilePath $PreviewExe -ArgumentList "--data-dir `"$data`" --shell-analyze `"$empty`"" -PassThru -WindowStyle Hidden
+    Assert-Preview ($request.WaitForExit(5000) -and $request.ExitCode -eq 0) '关闭悬浮球后通知请求仍正常转交'
+    Show-BallMain; Set-LogExpanded $true
+    Wait-Ball {
+        $log=(Find-Id 'RunLog').GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+        return $log.Contains('已请求系统提示：右键分析未执行')
+    } '关闭悬浮球后回退请求 Windows 系统通知'
+    [void](Open-Settings); Toggle-Element (Find-Id 'FloatingBallSwitch')
+    Wait-Ball { (Read-BallConfig).floating_ball_enabled } '通知验收恢复本测试实例悬浮球'
+    Close-Settings; Set-LogExpanded $false; Hide-BallMain
+    Wait-Ball { Ball-Visible } '通知验收结束恢复悬浮球显示'
+}
 function Save-Ball([string]$Name) {
     # 背景紧邻球体下方且不激活；避免其它窗口改变透明边缘的实际截图。
     [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
     [Windows.Forms.Application]::DoEvents()
     $rect = Ball-Rect
     $center = New-Object BallTestNative+Point ([int](($rect.Left+$rect.Right)/2)),([int](($rect.Top+$rect.Bottom)/2))
-    Wait-Ball { [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle } '截图时球体未被系统主题遮罩覆盖'
+    Wait-Ball {
+        [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
+        [Windows.Forms.Application]::DoEvents()
+        return [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle
+    } '截图时球体未被系统主题遮罩覆盖'
     $bitmap = New-Object Drawing.Bitmap ($rect.Right-$rect.Left+24),($rect.Bottom-$rect.Top+24)
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $graphics.CopyFromScreen($rect.Left-12,$rect.Top-12,0,0,$bitmap.Size)
+        Copy-BallScreen $bitmap ($rect.Left-12) ($rect.Top-12)
         $path = Join-Path $OutputDirectory "$Name.png"
         $bitmap.Save($path,[Drawing.Imaging.ImageFormat]::Png)
         $script:Screenshots.Add($path)
-    } finally { $graphics.Dispose(); $bitmap.Dispose() }
+    } finally { $bitmap.Dispose() }
 }
 function Ball-Snapshot([switch]$Receiving) {
     [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
     [Windows.Forms.Application]::DoEvents()
     $rect = Ball-Rect
     $center = New-Object BallTestNative+Point ([int](($rect.Left+$rect.Right)/2)),([int](($rect.Top+$rect.Bottom)/2))
-    Wait-Ball { [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle } '静态检查时球体未被系统主题遮罩覆盖'
+    Wait-Ball {
+        [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
+        [Windows.Forms.Application]::DoEvents()
+        return [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle
+    } '静态检查时球体未被系统主题遮罩覆盖'
     if ($Receiving) {
         Wait-BallSurface -KeepPointer
         Start-Sleep -Milliseconds 100 # 让新进入的静态形态完成桌面合成。
         Wait-BallSurface -KeepPointer
     }
     $bitmap = New-Object Drawing.Bitmap ($rect.Right-$rect.Left),($rect.Bottom-$rect.Top)
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    try { $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size) }
-    finally { $graphics.Dispose() }
+    try { Copy-BallScreen $bitmap $rect.Left $rect.Top }
+    catch { $bitmap.Dispose(); throw }
     return $bitmap
 }
 function Ball-Differs($First,$Second) {
@@ -397,7 +476,8 @@ function Show-BallMain {
 }
 function Hide-BallMain {
     Switch-Root $script:MainHandle
-    $script:Root.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    # 原生关闭消息仍经过产品的关闭设置，不依赖桌面其它窗口的焦点。
+    [void][BallTestNative]::PostMessageW($script:MainHandle,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)
     Wait-Ball { ![BallTestNative]::IsWindowVisible($script:MainHandle) } '关闭主窗口隐藏到托盘'
 }
 function Stop-Preview {
@@ -408,12 +488,11 @@ function Stop-Preview {
     $type = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty),([Windows.Automation.ControlType]::ComboBox)
     $combo = $script:Root.FindFirst([Windows.Automation.TreeScope]::Descendants,(New-Object Windows.Automation.AndCondition $name,$type))
     $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $combo.SetFocus()
-    Send-PreviewKey 0x23
-    Send-PreviewKey 0x0D
+    Select-Section '退出软件'
+    $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     Wait-Ball { !(Read-BallConfig).close_to_tray } '仅测试配置切换为完全退出'
     Close-Settings
-    $script:Root.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    [void][BallTestNative]::PostMessageW($script:MainHandle,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)
     if (!$script:PreviewProcess.WaitForExit(5000)) { $script:PreviewProcess.Kill(); throw '本测试实例未能正常退出' }
     $restartConfig = Read-BallConfig
     $restartConfig.close_to_tray = $true
@@ -428,10 +507,16 @@ function Start-BallSilent {
 function Mouse-Down { [PreviewWindowNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero) }
 function Mouse-Up { [PreviewWindowNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
 function Drag-Ball([int]$X,[int]$Y) {
+    Wait-BallSurface
     $rect = Ball-Rect
     $sx = [int](($rect.Left+$rect.Right)/2); $sy = [int](($rect.Top+$rect.Bottom)/2)
-    [void][PreviewWindowNative]::MovePointer($sx,$sy)
+    $startPoint = New-Object BallTestNative+Point $sx,$sy
+    Wait-Ball {
+        [void][PreviewWindowNative]::MovePointer($sx,$sy)
+        return [BallTestNative]::PointerAt($startPoint) -and [BallTestNative]::WindowFromPoint($startPoint) -eq $script:BallHandle
+    } '拖动起点实际位于本次悬浮球中心'
     Mouse-Down
+    Wait-Ball { [BallTestNative]::Captured($script:BallHandle) } '拖动前悬浮球实际获得鼠标捕获'
     for ($step=1; $step -le 12; $step++) {
         [void][PreviewWindowNative]::MovePointer([int]($sx+($X+32-$sx)*$step/12),[int]($sy+($Y+32-$sy)*$step/12))
         Start-Sleep -Milliseconds 30
@@ -475,11 +560,10 @@ function Drop-ExplorerItems([string[]]$Names,[string]$Screenshot,[switch]$Cancel
     $explorerRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect([IntPtr]$explorer.HWND,[ref]$explorerRect)
     $sourceShot = New-Object Drawing.Bitmap ($explorerRect.Right-$explorerRect.Left),($explorerRect.Bottom-$explorerRect.Top)
-    $sourceGraphics = [Drawing.Graphics]::FromImage($sourceShot)
     try {
-        $sourceGraphics.CopyFromScreen($explorerRect.Left,$explorerRect.Top,0,0,$sourceShot.Size)
+        Copy-BallScreen $sourceShot $explorerRect.Left $explorerRect.Top
         $sourceShot.Save((Join-Path $OutputDirectory 'explorer-source.png'),[Drawing.Imaging.ImageFormat]::Png)
-    } finally { $sourceGraphics.Dispose(); $sourceShot.Dispose() }
+    } finally { $sourceShot.Dispose() }
     [void][PreviewWindowNative]::MovePointer($sx,$sy)
     Start-Sleep -Milliseconds 150
     $sourcePoint = New-Object BallTestNative+Point $sx,$sy
@@ -547,6 +631,16 @@ function Drop-ExplorerItems([string[]]$Names,[string]$Screenshot,[switch]$Cancel
 }
 
 # 真实任务形态通过已存在的扫描和重新分析入口触发，独立检查 Explorer 传输链路。
+function Analyze-ScannedPackages {
+    Invoke-Element (Find-Id 'ScanWatchFolder')
+    Wait-Ball { Find-Id 'ScanCandidateList' } '扫描只展示本次测试包候选清单'
+    Invoke-Element (Find-Id 'SelectAllScanCandidates')
+    $selection=(Find-Id 'ScanCandidateList').GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+    $count=$selection.Current.GetSelection().Count
+    Assert-Preview ($count -gt 0) '明确选择本次候选包后提交分析'
+    Invoke-Element (Find-Name "分析所选（$count）")
+    Wait-Ball { !(Find-Id 'ScanCandidateList') -and (Find-Id 'SettingsFeedback').Current.Name.Contains("加入 $count 个任务") } '扫描选择已提交真实任务'
+}
 function Verify-LiveStatus {
     # 足够长的真实日志用于观察一秒耗时刷新；只在本次临时监控目录中创建，不用模拟核心事件。
     $longName='diag_悬停状态汇报_长中文文件名_完整系统诊断日志包.tar.gz'
@@ -562,22 +656,22 @@ with tarfile.open(sys.argv[1],'w:gz',compresslevel=1) as archive:
     if ($LASTEXITCODE -ne 0) {throw '创建实时状态汇报日志包失败'}
     # 前一步坏包已验收；移除本次生成的源文件，避免手动扫描再次触发同一异常通知遮住汇报。
     Remove-Item -LiteralPath (Join-Path $watch 'diag_形态坏包.tgz')
-    Show-BallMain; [void](Open-Settings); Select-Section '目录管理'; Invoke-Element (Find-Id 'ScanWatchFolder')
+    Show-BallMain; [void](Open-Settings); Select-Section '目录管理'; Analyze-ScannedPackages
     Close-Settings; Hide-BallMain
     $away=Ball-Rect; [void][PreviewWindowNative]::MovePointer($away.Right+60,$away.Bottom+60)
     Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('正在扫描日志') } '真实汇报样本进入日志扫描阶段'
+    Wait-Ball { (Status-Visible) -and (Status-Text).Contains("分析：$longName") } '鼠标远离球体时运行气泡自动显示真实日志包名'
     Start-Sleep -Milliseconds 3200
-    Assert-Preview (!(Status-Visible)) '气泡隐藏期间不持续显示或重画'
-    Hover-Status "分析：$longName"
     $firstElapsed=[regex]::Match((Status-Text),'已用 (\d+) 秒')
-    Assert-Preview ($firstElapsed.Success -and [int]$firstElapsed.Groups[1].Value -ge 3) '首次悬停立即汇报当前耗时，不先显示隐藏期间的旧秒数'
+    Assert-Preview ($firstElapsed.Success -and [int]$firstElapsed.Groups[1].Value -ge 3) '自动气泡持续汇报当前耗时，无需首次悬停触发刷新'
     Assert-Preview ((Status-Text).Contains('排队 1') -and (Status-Text).Contains('监控已暂停')) '真实手动任务运行时汇报等待任务并保留监控暂停标记'
     $elapsed=[regex]::Match((Status-Text),'已用 (?:<1 秒|\d+ 秒|\d+分\d+秒|\d+小时\d+分\d+秒)').Value
     Assert-Preview ($elapsed.Length -gt 0) '真实运行任务显示核心快照与单调时钟补齐的处理耗时'
     Wait-Ball {
         $now=[regex]::Match((Status-Text),'已用 (?:<1 秒|\d+ 秒|\d+分\d+秒|\d+小时\d+分\d+秒)').Value
         return (Status-Visible) -and $now.Length -gt 0 -and $now -ne $elapsed
-    } '主窗口隐藏且鼠标静止时气泡中的处理耗时继续增长'
+    } '主窗口隐藏且鼠标远离时气泡中的处理耗时继续增长'
+    Assert-Preview ([BallTestNative]::ProcessId([BallTestNative]::GetForegroundWindow()) -ne $script:PreviewProcess.Id) '自动运行气泡不抢前台焦点'
     Set-BallTheme 'softlight'; Hover-Status "分析：$longName"; Save-Status '15-status-running-light'
     Set-BallTheme 'obsidian'; Hover-Status "分析：$longName"; Save-Status '15-status-running-dark'
     $popup=Status-Handle
@@ -620,8 +714,7 @@ function Verify-TaskForms {
     $report = Join-Path $watch 'diag_形态任务\report\report.html'
     Copy-Item -LiteralPath (Join-Path $packages '日志 A.tgz') -Destination $input
     Show-BallMain; [void](Open-Settings); Select-Section '目录管理'
-    Invoke-Element (Find-Id 'ScanWatchFolder')
-    Wait-Ball { Find-Name '扫描完成：发现 1 个包，加入 1 个任务，跳过 0 个包' } '手动扫描已接收真实测试日志包'
+    Analyze-ScannedPackages
     Close-Settings; Hide-BallMain
     Wait-Ball { Test-Path -LiteralPath $report } '暂停监控仍可手动扫描并生成真实报告'
     Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('自动监控已暂停') } '手动任务结束恢复休眠舱'
@@ -634,10 +727,47 @@ function Verify-TaskForms {
         Wait-Ball { [bool](Find-Name '等待文件写入') } '共享锁使真实任务保持等待状态'
         Hide-BallMain
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('等待分析') } '排队任务优先于监控暂停，显示工作能量球'
-        Hover-Status '等待分析 · 1 个任务'; Assert-Preview ((Status-Text).Contains('监控已暂停')) '手动任务排队汇报同时保留监控暂停标记'
+        $hoverRect=Ball-Rect; [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
+        Wait-Ball { (Status-Visible) -and (Status-Text).Contains('等待分析 · 1 个任务') } '鼠标远离球体时排队气泡自动显示' 2
+        Assert-Preview ((Status-Text).Contains('监控已暂停')) '手动任务排队汇报同时保留监控暂停标记'
         Save-Status '14-status-queued'
+        Hover-Status '等待分析 · 1 个任务'
         $hoverRect=Ball-Rect; [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
         Start-Sleep -Milliseconds 650
+        Assert-Preview (Status-Visible) '工作气泡在鼠标移开后保持显示'
+        if (!$ImportedTheme) {
+            $x=[int](($hoverRect.Left+$hoverRect.Right)/2); $y=[int](($hoverRect.Top+$hoverRect.Bottom)/2)
+            [void][PreviewWindowNative]::MovePointer($x,$y); Mouse-Down
+            try {
+                Start-Sleep -Milliseconds 60; Assert-Preview (!(Status-Visible)) '工作期间按下立即收起状态气泡'
+                [void][PreviewWindowNative]::MovePointer($x+12,$y); Start-Sleep -Milliseconds 350
+                Assert-Preview (!(Status-Visible)) '任务更新不会让拖动中的工作气泡重新弹出'
+                [void][PreviewWindowNative]::MovePointer($x,$y)
+            } finally {Mouse-Up}
+            [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
+            Wait-Ball { (Status-Visible) } '拖动结束且鼠标远离后自动恢复工作气泡'
+            $menuPoint=New-Object BallTestNative+Point $x,$y
+            Wait-Ball {
+                [void][PreviewWindowNative]::MovePointer($x,$y)
+                return [BallTestNative]::PointerAt($menuPoint) -and [BallTestNative]::WindowFromPoint($menuPoint) -eq $script:BallHandle
+            } '工作期间右键起点实际命中悬浮球'
+            [PreviewWindowNative]::mouse_event(8,0,0,0,[UIntPtr]::Zero); [PreviewWindowNative]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
+            Wait-Ball { [BallTestNative]::MenuOpen($script:BallHandle) } '工作期间实际打开悬浮球右键菜单'
+            # 原生菜单循环可能再次分发右键消息；复现重复进入，不能提前恢复工作气泡。
+            [void][BallTestNative]::PostMessageW($script:BallHandle,0x205,[UIntPtr]::Zero,[IntPtr]::Zero)
+            Start-Sleep -Milliseconds 400
+            Assert-Preview ([BallTestNative]::MenuOpen($script:BallHandle)) '重复右键消息后原菜单仍在显示'
+            Assert-Preview (!(Status-Visible)) '工作期间右键菜单优先于状态气泡'
+            Send-PreviewKey 0x1B
+            [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
+            Wait-Ball { (Status-Visible) } '菜单关闭且鼠标远离后自动恢复工作气泡'
+            $empty=Join-Path $testRoot '通知验收空目录'
+            $request=Start-Process -FilePath $PreviewExe -ArgumentList "--data-dir `"$data`" --shell-analyze `"$empty`"" -PassThru -WindowStyle Hidden
+            Assert-Preview ($request.WaitForExit(5000) -and $request.ExitCode -eq 0) '工作期间通知请求正常转交'
+            Wait-Ball { (Status-Visible) -and (Status-Text).Contains('右键分析未执行') } '工作期间通知优先替换状态气泡内容'
+            Save-Status '16-notification-working'
+            Wait-Ball { (Status-Visible) -and (Status-Text).Contains('等待分析 · 1 个任务') } '通知结束且鼠标远离后自动恢复工作汇报' 10
+        }
         $background.BackColor = [Drawing.Color]::FromArgb(244,247,252)
         [Windows.Forms.Application]::DoEvents(); Save-Ball '09-working-light'
         $background.BackColor = [Drawing.Color]::FromArgb(28,38,53)
@@ -646,10 +776,12 @@ function Verify-TaskForms {
         Assert-Preview (!(Read-BallConfig).monitor_enabled) '工作形态没有自动恢复已暂停的监控'
         Copy-Item -LiteralPath (Join-Path $packages '坏包.tgz') -Destination (Join-Path $watch 'diag_形态坏包.tgz')
         Show-BallMain; [void](Open-Settings); Select-Section '目录管理'
-        Invoke-Element (Find-Id 'ScanWatchFolder')
+        Analyze-ScannedPackages
         Close-Settings; Hide-BallMain
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('日志包处理异常') } '存在排队任务时异常立即优先显示警戒状态'
-        Hover-Status '日志包处理异常'; Assert-Preview ((Status-Text).Contains('等待分析 · 1 个任务')) '异常汇报优先且继续展示等待任务'
+        $hoverRect=Ball-Rect; [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
+        Wait-Ball { (Status-Visible) -and (Status-Text).Contains('日志包处理异常') } '警戒形态下有等待任务仍自动显示气泡'
+        Assert-Preview ((Status-Text).Contains('等待分析 · 1 个任务')) '异常汇报优先且继续展示等待任务'
         Save-Status '14-status-warning'
         $hoverRect=Ball-Rect; [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
         Start-Sleep -Milliseconds 600
@@ -660,11 +792,23 @@ function Verify-TaskForms {
         Verify-BallAccessibility 'warning'
         Show-BallMain; Hide-BallMain
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('等待分析') } '解除告警后按实时队列恢复工作形态'
-        Hover-Status '等待分析 · 1 个任务'; Assert-Preview (!(Status-Text).Contains('日志包处理异常')) '告警解除后气泡立即恢复最新队列汇报'
-        Verify-LiveStatus
+        Wait-Ball { (Status-Visible) -and (Status-Text).Contains('等待分析 · 1 个任务') } '告警解除且鼠标远离后气泡自动恢复最新队列'
+        Assert-Preview (!(Status-Text).Contains('日志包处理异常')) '告警解除后气泡不保留旧异常'
+        if (!$ImportedTheme) {
+            Verify-LiveStatus
+            # 最后一个任务仍被文件锁阻塞，先保持悬停再释放，核对完成时直接保留最新空闲汇报。
+            Hover-Status '等待分析 · 1 个任务'
+        }
     } finally { $script:locked.Dispose(); $script:locked = $null }
     Wait-Ball { (Get-Item -LiteralPath $report).LastWriteTimeUtc -gt $previousReportTime } '解除文件锁后排队任务继续生成报告'
     Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('自动监控已暂停') } '队列结束按当前监控设置恢复休眠舱'
+    if (!$ImportedTheme) {
+        Assert-Preview ((Status-Visible) -and (Status-Text).Contains('监控已暂停 · 可手动分析')) '全部任务结束且仍悬停时保留最新空闲气泡'
+    }
+    $hoverRect=Ball-Rect; [void][PreviewWindowNative]::MovePointer($hoverRect.Right+60,$hoverRect.Bottom+60)
+    Wait-Ball { !(Status-Visible) } '全部任务结束且鼠标远离后收起自动气泡'
+    Hover-Status '监控已暂停 · 可手动分析'
+    Assert-Preview (Status-Visible) '任务结束后空闲悬停继续显示最新状态'
     $finalRect = Ball-Rect
     Assert-Preview ($finalRect.Left -eq $savedRect.Left -and $finalRect.Top -eq $savedRect.Top) '工作、警戒及休眠形态均保持桌面位置'
     Show-BallMain; Toggle-Monitor
@@ -721,7 +865,8 @@ try {
     }
     $afterMotion = Ball-Rect
     Assert-Preview ($afterMotion.Left -eq $savedRect.Left -and $afterMotion.Top -eq $savedRect.Top) '悬停和随机动作不改变桌面位置'
-    Verify-StatusHover
+    # 主题包路线集中验证素材、形态和拖放；气泡专项路线仍由默认模式完整覆盖。
+    if (!$ImportedTheme) { Verify-InfoNotifications; Verify-StatusHover }
     Verify-BallAccessibility 'idle'
     $clickRect = Ball-Rect
     $center = New-Object BallTestNative+Point ([int](($clickRect.Left+$clickRect.Right)/2)),([int](($clickRect.Top+$clickRect.Bottom)/2))
@@ -730,7 +875,8 @@ try {
     Wait-Ball {
         # WinForms 背景在恢复主题后可能重新置顶，点击前再次放回球体下方。
         [void][PreviewWindowNative]::SetWindowPos($background.Handle,$script:BallHandle,0,0,0,0,0x13)
-        return [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle
+        [void][PreviewWindowNative]::MovePointer($center.X,$center.Y)
+        return [BallTestNative]::PointerAt($center) -and [BallTestNative]::WindowFromPoint($center) -eq $script:BallHandle
     } '机器人中心原生命中悬浮球'
     Mouse-Down
     Wait-Ball { [BallTestNative]::Captured($script:BallHandle) } '鼠标按下后悬浮球实际获得捕获'
@@ -764,17 +910,25 @@ try {
             return $false
         } '打开仅包含测试文件的 Explorer 窗口'
         [void][PreviewWindowNative]::SetWindowPos([IntPtr]$explorer.HWND,[IntPtr]::Zero,$work.Left+60,$work.Top+80,780,430,0x14)
-        Drop-ExplorerItems @('日志 A.tgz','日志 B.tar.gz') '04-drag-hover'
+        $dropLock = $null
+        try {
+            # 文件锁让短样本稳定保留在真实等待队列，避免截图速度决定是否能看到入队反馈。
+            if (!$ImportedTheme) { $dropLock=[IO.File]::Open((Join-Path $packages '日志 A.tgz'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
+            Drop-ExplorerItems @('日志 A.tgz','日志 B.tar.gz') '04-drag-hover'
+            if (!$ImportedTheme) {
+                Wait-Ball { (Status-Visible) -and ((Status-Text).Contains('分析：') -or (Status-Text).Contains('等待分析')) } 'Explorer 松开入队后无需悬停即显示真实任务状态' 3
+                $tip=[BallTestNative]::Popup($script:PreviewProcess.Id,'tooltips_class32')
+                Assert-Preview (![BallTestNative]::IsWindowVisible($tip)) '入队成功不会用六秒操作提示遮住工作气泡'
+                Save-Status '16-status-drop-working'
+            }
+        } finally { if ($dropLock) { $dropLock.Dispose() } }
         Wait-Ball { (Test-Path -LiteralPath (Join-Path $packages '日志 A\report\report.html')) -and (Test-Path -LiteralPath (Join-Path $packages '日志 B\report\report.html')) } '真实 Explorer 多日志包拖入生成两个报告'
         Assert-Preview (![BallTestNative]::IsWindowVisible($script:MainHandle)) '拖入和分析完成保持主窗口隐藏'
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('就绪') } '分析完成恢复就绪状态'
-        $tip=[BallTestNative]::Popup($script:PreviewProcess.Id,'tooltips_class32')
+        Wait-Ball { !(Status-Visible) } 'Explorer 批次完成且鼠标远离后自动收起状态气泡'
         $noticeRect=Ball-Rect
         [void][PreviewWindowNative]::MovePointer([int](($noticeRect.Left+$noticeRect.Right)/2),[int](($noticeRect.Top+$noticeRect.Bottom)/2))
-        if ([BallTestNative]::IsWindowVisible($tip)) {
-            Start-Sleep -Milliseconds 400; Assert-Preview (!(Status-Visible)) '任务入队操作提示优先于悬停汇报'
-        }
-        Wait-Ball { (Status-Visible) -and (Status-Text).Contains('就绪 · 监控中') } '操作提示到期后无需移动鼠标即可恢复最新状态气泡'
+        Wait-Ball { (Status-Visible) -and (Status-Text).Contains('就绪 · 监控中') } '批次结束后空闲悬停继续显示当前状态'
         Show-BallMain; Toggle-Monitor
         Wait-Ball { !(Read-BallConfig).monitor_enabled } 'Explorer 手动任务前暂停自动监控'
         Hide-BallMain
@@ -790,6 +944,12 @@ try {
         Assert-Preview (!(Test-Path -LiteralPath (Join-Path $packages '无效\report\report.html'))) '无效格式不进入分析'
         Drop-ExplorerItems @('坏包.tgz') '06-bad-hover'
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('日志包处理异常') } '坏包共享托盘告警状态'
+        if (!$ImportedTheme) {
+            $tip=[BallTestNative]::Popup($script:PreviewProcess.Id,'tooltips_class32')
+            Wait-Ball { (Status-Visible) -and (Status-Text).Contains('坏包.tgz') } '坏包通知在悬浮球气泡内自动显示'
+            Assert-Preview (![BallTestNative]::IsWindowVisible($tip)) '坏包通知复用状态气泡而不显示旧操作提示'
+            Save-Status '16-notification-error'
+        }
         Save-Ball '06-warning'
         Assert-Preview (![BallTestNative]::IsWindowVisible($script:MainHandle)) '异常提示不显示主窗口或抢焦点'
         $firstReport = Join-Path $packages '日志 A\report\report.html'
@@ -800,9 +960,15 @@ try {
         Save-Ball '06-warning-restored'
         Show-BallMain
         Switch-Root $script:MainHandle
-        $list = Find-Id 'TaskList'
-        $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty),([Windows.Automation.ControlType]::ListItem)
-        Assert-Preview ($list.FindAll([Windows.Automation.TreeScope]::Descendants,$condition).Count -eq 4) '有效拖入共四个任务，无效文件未入队'
+        foreach ($draggedName in @('日志 A.tgz','日志 B.tar.gz','已解压日志','坏包.tgz')) {
+            Assert-Preview ([bool](Find-Task $draggedName)) "真实拖入任务可操作：$draggedName"
+        }
+        # 形态验收已留下自己的历史，按本次拖入目录核对，避免将历史条数当成新任务数。
+        $dragPrefix = [IO.Path]::GetFullPath($packages) + [IO.Path]::DirectorySeparatorChar
+        Wait-Ball {
+            $records = Get-Content -LiteralPath (Join-Path $data 'processed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            return @($records.PSObject.Properties | Where-Object {$_.Name.StartsWith($dragPrefix,[StringComparison]::OrdinalIgnoreCase)}).Count -eq 4
+        } '有效拖入共四个任务，无效文件未入队'
         Save-Preview '07-analyzed-tasks'
         Hide-BallMain
         Wait-Ball { [BallTestNative]::Title($script:BallHandle).Contains('就绪') } '主动打开窗口解除共享坏包告警'
@@ -861,16 +1027,16 @@ try {
         "<tr><th>$label</th><td><img src='data:image/png;base64,$reducedImage'></td><td><img src='data:image/png;base64,$contrastImage'></td></tr>"
     }
     $accessTable = if($accessRows) {"<h2>系统辅助功能实拍</h2><table><thead><tr><th>形态</th><th>减少动画</th><th>高对比度</th></tr></thead><tbody>$($accessRows -join '')</tbody></table>"} else {''}
-    $statusPhotos = foreach($entry in @('浅色主题|13-status-idle-light','深色主题|13-status-idle-dark','正在分析 · 浅色主题|15-status-running-light','正在分析 · 深色主题|15-status-running-dark','监控暂停|14-status-paused','手动任务排队|14-status-queued','异常与排队|14-status-warning','减少动画|13-status-reduced','高对比度|13-status-contrast')) {
+    $statusPhotos = foreach($entry in @('浅色主题|13-status-idle-light','深色主题|13-status-idle-dark','正在分析 · 浅色主题|15-status-running-light','正在分析 · 深色主题|15-status-running-dark','拖入后自动工作汇报|16-status-drop-working','右键入口通知|16-notification-info','工作期间通知|16-notification-working','坏包错误通知|16-notification-error','监控暂停|14-status-paused','手动任务排队|14-status-queued','异常与排队|14-status-warning','减少动画|13-status-reduced','高对比度|13-status-contrast')) {
         $label,$name=$entry.Split('|'); $path=Join-Path $OutputDirectory "$name.png"
         if (!$script:Screenshots.Contains($path)) {continue}
         $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
         "<figure><figcaption>$label</figcaption><img src='data:image/png;base64,$encoded'></figure>"
     }
     $statusPage=@"
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>悬停状态气泡实拍</title>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>工作与悬停状态气泡实拍</title>
 <style>body{max-width:860px;margin:40px auto;padding:20px;font:15px system-ui,'Microsoft YaHei UI',sans-serif;color:#26364c;background:#f4f7fc}p{line-height:1.7;color:#617087}.photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}figure{margin:0;padding:20px 12px;border-radius:16px;background:white}figcaption{margin-bottom:16px}img{display:block;max-width:100%;margin:auto}</style>
-<h1>悬浮球 · 悬停状态气泡</h1><p>真实原生窗口截图，球体保持 64 逻辑像素。本次桌面 DPI：$testedDpi。浅深主题通过本测试实例的设置切换；照片按原始大小显示。</p><div class="photos">$($statusPhotos -join '')</div></html>
+<h1>悬浮球 · 工作与悬停状态气泡</h1><p>真实原生窗口截图，球体保持 64 逻辑像素。本次桌面 DPI：$testedDpi。浅深主题通过本测试实例的设置切换；照片按原始大小显示。</p><div class="photos">$($statusPhotos -join '')</div></html>
 "@
     [IO.File]::WriteAllText((Join-Path $OutputDirectory 'status-bubble-64px.html'),$statusPage)
     $galleryPage = @"
@@ -882,7 +1048,7 @@ $accessTable
 <p>接收舱照片只在本次实际拖放进入接收状态后出现。完整拖入链路的通过情况见同目录 floating-ball-results.json。</p></html>
 "@
     [IO.File]::WriteAllText((Join-Path $OutputDirectory 'actual-64px.html'),$galleryPage)
-    @{completed=$completed;visual_only=[bool]$VisualOnly;accessibility_verified=($completed -and $Accessibility);explorer_verified=($completed -and !$VisualOnly);checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;dpi=$testedDpi;
+    @{completed=$completed;visual_only=[bool]$VisualOnly;imported_theme=[bool]$ImportedTheme;theme_id=$importedThemeId;accessibility_verified=($completed -and $Accessibility);explorer_verified=($completed -and !$VisualOnly);checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;dpi=$testedDpi;
       limits=@('当前桌面的真实 DPI 已验证；150%/200% 位置换算另有单元测试，实际混合缩放跨屏仍需设备验证','本脚本不修改自启、更新源或用户数据')} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'floating-ball-results.json') -Encoding UTF8
     Write-Output "悬浮球实际窗口验收：$($script:Checks.Count) 项，完成：$completed。"

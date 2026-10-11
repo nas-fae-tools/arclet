@@ -33,6 +33,7 @@ public sealed partial class MainWindow
             }
         }
         if (_floatingBall == null) return;
+        _floatingBall.SetTheme(Visuals.Theme);
         _floatingBall.SetPosition(Settings.FloatingBallPosition);
         var running = Tasks.FirstOrDefault(t => t.State == TaskState.Running);
         var queued = Tasks.Count(t => t.State == TaskState.Waiting);
@@ -53,7 +54,7 @@ public sealed partial class MainWindow
             WatchFolders.Count == 0 ? "就绪 · 未配置监控" : "就绪 · 监控中";
         var statusText = FloatingBallStatus.Format(status, running?.Name, running?.Stage ?? "",
             running?.Attempt > 0 ? running.DurationText : "", queued, !monitorEnabled);
-        _floatingBall.SetState(state, description, statusText, ShellRoot.ActualTheme == ElementTheme.Dark);
+        _floatingBall.SetState(state, description, statusText, running != null || queued > 0, ShellRoot.ActualTheme == ElementTheme.Dark);
         _floatingBall.SetVisible(visible);
     }
 

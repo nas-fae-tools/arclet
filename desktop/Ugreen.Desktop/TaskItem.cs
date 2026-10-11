@@ -107,6 +107,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     public Visibility ActionVisibility => ActionText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // 行内只展示图标，操作文字继续用于提示、读屏及现有点击分派，不改变任务操作资格。
     public string ActionGlyph => ActionText == "打开报告" ? "\uE9F9" : "\uE72C";
+    public string ActionIconKey => ActionText == "打开报告" ? "open-report" : "retry";
     public string ActionName => $"{ActionText} {Name}";
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -130,7 +131,7 @@ public sealed class TaskItem : INotifyPropertyChanged
             nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StateGlyph),
             nameof(TimeText), nameof(TimeDetail), nameof(OutputState),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
-            nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionName),
+            nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionIconKey), nameof(ActionName),
             nameof(Error), nameof(Log), nameof(Summary), nameof(ReportState), nameof(Notice), nameof(NoticeVisibility),
             nameof(Description), nameof(CanRemove), nameof(CanDelete), nameof(DeleteVisibility), nameof(DeleteHint), nameof(DeleteName) })
             Changed(property);

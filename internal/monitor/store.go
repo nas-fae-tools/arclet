@@ -31,14 +31,16 @@ type Config struct {
 	CleanDays      int      `json:"clean_days"`
 	// 清理是否连源日志包一起删。缺省保留：源包是原始证据，删掉只能重新采集，
 	// 所以设置界面一直写着「保留源包」，默认值也必须与之一致。
-	CleanSources bool `json:"clean_sources"`
-	UpdateCheck    bool     `json:"update_check"`
-	HotkeyAction   string   `json:"hotkey_action"`
-	RecentCount    int      `json:"recent_count"`
-	RecentSort     string   `json:"recent_sort"`
+	CleanSources bool   `json:"clean_sources"`
+	UpdateCheck  bool   `json:"update_check"`
+	HotkeyAction string `json:"hotkey_action"`
+	RecentCount  int    `json:"recent_count"`
+	RecentSort   string `json:"recent_sort"`
 	// WinUI 外观独立于分析配置；背景只保存用户数据目录内的图片相对路径。
 	UITheme      string `json:"ui_theme,omitempty"`
 	UIBackground string `json:"ui_background,omitempty"`
+	// 0 表示完整显示、100 表示隐藏图片；不省略零值，缺少该字段时默认 80。
+	UIBackgroundTransparency int `json:"ui_background_transparency"`
 	// 悬浮球属于 WinUI 入口；缺省启用，位置按显示器工作区比例保存以兼容缩放变化。
 	FloatingBallEnabled  bool                  `json:"floating_ball_enabled"`
 	FloatingBallPosition *FloatingBallPosition `json:"floating_ball_position,omitempty"`
@@ -52,7 +54,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
 }
 
 type Record struct {
@@ -126,6 +128,9 @@ func NewStore(dir string) (*Store, error) {
 	}
 	if s.cfg.RecentCount < 1 || s.cfg.RecentCount > 20 {
 		s.cfg.RecentCount = 5
+	}
+	if s.cfg.UIBackgroundTransparency < 0 || s.cfg.UIBackgroundTransparency > 100 {
+		s.cfg.UIBackgroundTransparency = 80
 	}
 	return s, nil
 }

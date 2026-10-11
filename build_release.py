@@ -60,6 +60,22 @@ def verify_windows_version(executable, original_filename):
         if value != expected:
             raise RuntimeError(f'{key} 不一致：{value}，期望 {expected}')
 
+def trim_winui_languages(output):
+    """SDK 默认复制所有原生 MUI；统一保留简体中文和英文回退，并兼容已有构建目录。"""
+    for language in output.iterdir():
+        if not language.is_dir() or language.name.casefold() in ('zh-cn', 'en-us'):
+            continue
+        resources = [language / name for name in ('Microsoft.ui.xaml.dll.mui', 'Microsoft.UI.Xaml.Phone.dll.mui')]
+        if not any(resource.is_file() for resource in resources):
+            continue
+        # 只删除已知的 WinUI 语言文件；不沿目录链接操作，也不裁剪 PRI、XBF 或其他素材。
+        if language.is_symlink() or language.is_junction():
+            raise RuntimeError(f'构建语言目录是链接，请移除链接后重试：{language}')
+        for resource in resources:
+            resource.unlink(missing_ok=True)
+        if not any(language.iterdir()):
+            language.rmdir()
+
 def build():
     parser = argparse.ArgumentParser(description='构建 NAS诊断助手；不覆盖机器级程序')
     parser.add_argument('--no-deploy', action='store_true', help='仅本地构建（默认）')
@@ -104,6 +120,7 @@ def build():
         proc = subprocess.run(command, cwd=ROOT)
         if proc.returncode:
             raise RuntimeError(f'WinUI 构建失败（退出码 {proc.returncode}）')
+        trim_winui_languages(output)
         # 改名前的前端不属于新产物；仅移除构建输出中的已知旧组件，防止安装包携带两个前端。
         for previous_name in ('ugreen-NAS-Diag-Tools', 'NasDiag'):
             for suffix in ('.exe', '.dll', '.deps.json', '.runtimeconfig.json', '.pdb'):
