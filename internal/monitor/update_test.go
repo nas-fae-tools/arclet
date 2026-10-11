@@ -41,6 +41,9 @@ func TestFolderScanDeduplicatesAndWaitsForStability(t *testing.T) {
 	if len(e.jobs) != 1 {
 		t.Fatal("稳定任务未入队")
 	}
+	if !e.jobs[0].suppressAutoOpen {
+		t.Fatal("更新后多包补扫不能自动打开，即使提交时部分包已处理")
+	}
 	changed := info.ModTime().Add(time.Minute)
 	if err := os.Chtimes(one, changed, changed); err != nil {
 		t.Fatal(err)
@@ -48,6 +51,9 @@ func TestFolderScanDeduplicatesAndWaitsForStability(t *testing.T) {
 	result, err = e.EnqueueUnprocessed([]string{one})
 	if err != nil || result.Queued != 1 {
 		t.Fatal("同大小但已变化的包未补分析", result, err)
+	}
+	if e.pending[keyFor(one)].job.suppressAutoOpen {
+		t.Fatal("单包补扫应沿用完成后设置")
 	}
 }
 

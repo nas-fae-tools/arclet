@@ -123,7 +123,7 @@ public sealed partial class MainWindow
                     var restored = await _core.RequestAsync("restore", new { task = new {
                         id = retained.Id, source = retained.Source, output = retained.Output, directory = retained.IsDirectoryInput,
                         time = retained.Time.ToUniversalTime(), state = retained.State.ToString().ToLowerInvariant(),
-                        extracted_at = retained.ExtractedAt?.ToUniversalTime(), historical = retained.Historical,
+                        extracted_at = retained.ExtractedAt?.ToUniversalTime(), historical = retained.Historical, suppress_auto_open = retained.SuppressAutoOpen,
                         output_state = retained.OutputState,
                         stage = retained.Stage, error = retained.Error, summary = retained.Summary,
                         elapsed_ms = retained.ElapsedMilliseconds, attempt = retained.Attempt,
@@ -242,6 +242,7 @@ public sealed partial class MainWindow
         task.Time = data.GetProperty("time").GetDateTime().ToLocalTime();
         task.ExtractedAt = data.TryGetProperty("extracted_at", out var extracted) && extracted.ValueKind == JsonValueKind.String ? extracted.GetDateTime().ToLocalTime() : null;
         task.Historical = data.TryGetProperty("historical", out var historical) && historical.GetBoolean();
+        task.SuppressAutoOpen = data.TryGetProperty("suppress_auto_open", out var suppressAutoOpen) && suppressAutoOpen.GetBoolean();
         task.OutputState = data.TryGetProperty("output_state", out var outputState) ? outputState.GetString() ?? "available" : "available";
         task.Stage = Text("stage"); task.Error = Text("error"); task.Summary = Text("summary"); task.Output = Text("output");
         // 兼容缺少计时字段的旧快照；新核心同时提供失败、重试及处理中累计值。
@@ -264,9 +265,7 @@ public sealed partial class MainWindow
         if (!task.Historical && task.State == TaskState.Succeeded && task.ReportState == ReportState.Available && (isNew || previous != TaskState.Succeeded))
             foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
             { old.ReportState = ReportState.Updated; old.Refresh(); }
-        task.Refresh(); SortTasks(); RefreshEmptyState();
-        UpdateDurationTimer();
-        UpdateFloatingBall();
+        task.Refresh(); RequestTaskRefresh();
         if (!task.Historical && task.State == TaskState.Failed && previous != TaskState.Failed) ReportShellTaskFailure(task.Source, task.Error);
         if (!task.Historical && task.State == TaskState.Succeeded && (isNew || previous != TaskState.Succeeded))
         {
@@ -277,6 +276,7 @@ public sealed partial class MainWindow
     }
     private void OpenCompletedTask(TaskItem task)
     {
+        if (task.SuppressAutoOpen) return;
         if (Settings.CompletionMode is 1 or 3) OpenTaskReport(task);
         if (Settings.CompletionMode is 2 or 3) OpenTaskFolder(task);
     }
@@ -361,7 +361,7 @@ public sealed partial class MainWindow
         {
             var state = await CoreRequestAsync("snapshot");
             foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
-            SortTasks();
+            RequestTaskRefresh();
         }
         catch (Exception ex) { AppendLog($"刷新任务记录失败：{ex.Message}"); }
     }

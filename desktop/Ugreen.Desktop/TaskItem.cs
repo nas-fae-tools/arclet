@@ -26,6 +26,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     public DateTime Time { get; set; } = DateTime.Now;
     public DateTime? ExtractedAt { get; set; }
     public bool Historical { get; set; }
+    public bool SuppressAutoOpen { get; set; } // 仅本次扫描多选批次使用，手动打开结果不受影响。
     public string OutputState { get; set; } = "available";
     public bool IsHistoryResult => Historical || State == TaskState.Succeeded;
     public DateTime SortTime => IsHistoryResult ? ExtractedAt ?? Time : Time;

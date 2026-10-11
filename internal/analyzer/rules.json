@@ -356,14 +356,6 @@
           "major": true
         },
         {
-          "term": "dmidecode 3.4",
-          "result": "内存信息",
-          "regex": false,
-          "context_lines": 81,
-          "context_direction": "down",
-          "search_direction": "up"
-        },
-        {
           "term": "Manufacturer: QEMU",
           "result": "可能是虚拟机搭建的绿联云，虚拟设备！！！",
           "regex": false,
@@ -1193,6 +1185,29 @@
       ]
     }
   ],
+  "diagnostics": {
+    "memory": {
+      "source": "cmd/dmidecode.log",
+      "dmi_types": [16, 17],
+      "category": "系统日志",
+      "result": "内存信息"
+    },
+    "mcu": {
+      "latest_versions": {"DH4300 Plus": 15},
+      "below_template": "MCU版本：{version}；当前最新版本：{latest}。需要升级至{latest}。",
+      "equal_template": "MCU版本：{version}；当前最新版本：{latest}。已是最新版本。",
+      "above_template": "MCU版本：{version}；当前最新版本：{latest}。日志版本高于当前已知最新版本，请核对最新发布信息。"
+    },
+    "sata_controller": {
+      "models": ["DXP4800 Plus"],
+      "present_terms": ["SATA controller", "[0106]", "[1b21:1164]"],
+      "reference": "SATA controller [0106] / ASM1164 [1b21:1164]",
+      "category": "系统日志",
+      "result": "DXP4800 Plus SATA控制器未识别",
+      "major": true,
+      "advice": "最新 lspci 清单缺少 SATA 控制器（预期 ASM1164 [1b21:1164]），会导致内置 SATA 机械硬盘无法识别。处理建议：正常关机并断开电源后，清洁 SATA Board 接口的金手指 PIN，重新连接后开机复核；若仍未恢复，联系售后进一步排查。"
+    }
+  },
   "ignore_patterns": [
     "resize-helper\\[\\d+\\]: touch: setting times of '/rootfs/[^']*': Read-only file system",
     "BTRFS error \\(device [^)]*\\): usrquota disabled due to failed to load tree"

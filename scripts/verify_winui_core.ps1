@@ -115,9 +115,13 @@ try {
     [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,$settingsRect.Right-$settingsRect.Left,$settingsRect.Bottom-$settingsRect.Top,0x16)
     Start-Sleep -Milliseconds 200
     Invoke-Element (Find-Id 'ScanWatchFolder')
-    Wait-Core { (Find-Name '扫描完成：发现 1 个包，加入 1 个任务，跳过 0 个包') } '目录扫描补分析启动前已有日志包，并反馈发现和入队数量'
+    Wait-Core { Find-Id 'ScanCandidateList' } '目录扫描只列出启动前已有日志包'
+    Assert-Preview (!(Find-Name '分析所选（0）').Current.IsEnabled) '候选默认不选，不能直接入队'
+    Invoke-Element (Find-Id 'SelectAllScanCandidates')
+    Invoke-Element (Find-Name '分析所选（1）')
+    Wait-Core { (Find-Name '扫描完成：发现 1 个包，加入 1 个任务，跳过 0 个包') } '明确选择后补分析并反馈入队数量'
     Invoke-Element (Find-Id 'ScanWatchFolder')
-    Wait-Core { (Find-Name '扫描完成：发现 1 个包，加入 0 个任务，跳过 1 个包') } '重复扫描跳过已排队任务'
+    Wait-Core { (Find-Name '发现 1 个包 · 待分析 0 · 跳过 1') } '重复扫描跳过已排队任务'
     Close-Settings
     Wait-Core { Test-Path (Join-Path $watch 'diag_EC661JJ36230BF38_2609141322/report/report.html') } '真实分析沿用同名解压文件夹和报告路径'
     Wait-Core { try { $task = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'; (Find-TaskPart $task 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '零命中任务成功并显示未命中规则'

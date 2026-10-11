@@ -20,26 +20,27 @@ import (
 
 // Task 是界面需要的任务快照，路径均由核心根据实际输入生成。
 type Task struct {
-	ID          string              `json:"id"`
-	Source      string              `json:"source"`
-	Output      string              `json:"output"`
-	Directory   bool                `json:"directory"`
-	CanDelete   bool                `json:"can_delete"`
-	Time        time.Time           `json:"time"`
-	ExtractedAt *time.Time          `json:"extracted_at,omitempty"`
-	Historical  bool                `json:"historical"`
-	OutputState string              `json:"output_state"`
-	State       string              `json:"state"`
-	Stage       string              `json:"stage"`
-	Error       string              `json:"error"`
-	Summary     string              `json:"summary"`
-	Log         string              `json:"log"`
-	ReportState string              `json:"report_state"`
-	ReportInfo  *monitor.ReportInfo `json:"report_info"`
-	ElapsedMS   int64               `json:"elapsed_ms"`
-	Attempt     int                 `json:"attempt"`
-	started     time.Time
-	retained    bool // 已由前端恢复登记；与本次初始化生成的历史占位区分，保留共享目录的失败任务。
+	ID               string              `json:"id"`
+	Source           string              `json:"source"`
+	Output           string              `json:"output"`
+	Directory        bool                `json:"directory"`
+	CanDelete        bool                `json:"can_delete"`
+	Time             time.Time           `json:"time"`
+	ExtractedAt      *time.Time          `json:"extracted_at,omitempty"`
+	Historical       bool                `json:"historical"`
+	OutputState      string              `json:"output_state"`
+	State            string              `json:"state"`
+	Stage            string              `json:"stage"`
+	Error            string              `json:"error"`
+	Summary          string              `json:"summary"`
+	Log              string              `json:"log"`
+	ReportState      string              `json:"report_state"`
+	ReportInfo       *monitor.ReportInfo `json:"report_info"`
+	ElapsedMS        int64               `json:"elapsed_ms"`
+	Attempt          int                 `json:"attempt"`
+	SuppressAutoOpen bool                `json:"suppress_auto_open,omitempty"` // 多包扫描批次只更新列表，缺省沿用完成后设置。
+	started          time.Time
+	retained         bool // 已由前端恢复登记；与本次初始化生成的历史占位区分，保留共享目录的失败任务。
 }
 
 // snapshot 使用进程内的单调时间补齐当前处理耗时；JSON 只传累计毫秒，不传墙上时钟。
@@ -124,6 +125,7 @@ func (s *Server) event(ev monitor.Event) {
 		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now(), OutputState: "available"}
 		s.tasks[ev.TaskID] = t
 	}
+	t.SuppressAutoOpen = ev.SuppressAutoOpen
 	if ev.Kind != "status" && ev.Kind != "extracted" {
 		t.started = time.Time{}
 		if ev.Attempt > 0 {
@@ -429,7 +431,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			s.send(message{ID: r.ID, Data: true})
 			return nil
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -437,26 +439,8 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer scans.Done()
 				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				inputs := r.Paths
-				var err error
-				if r.Method == "scan_folder" {
-					inputs = []string{r.Root}
-					if r.Root == "" || !contains(s.store.Config().WatchDirs, r.Root) {
-						err = fmt.Errorf("文件夹不在监控清单中：%s", r.Root)
-					}
-				}
-				var paths []string
-				if err == nil {
-					paths, err = archiveInputs(scanCtx, inputs)
-				}
-				reply := message{ID: r.ID, Data: paths}
-				if err == nil && r.Method == "scan_folder" {
-					if !contains(s.store.Config().WatchDirs, r.Root) {
-						err = fmt.Errorf("监控文件夹已移除，请重新选择")
-					} else {
-						reply.Data, err = s.engine.EnqueueUnprocessed(paths)
-					}
-				}
+				data, err := s.scanInputs(scanCtx, r)
+				reply := message{ID: r.ID, Data: data}
 				if err != nil {
 					reply.Error = err.Error()
 				}

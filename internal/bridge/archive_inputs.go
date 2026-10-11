@@ -87,3 +87,37 @@ func archiveReadError(err error) error {
 	}
 	return err
 }
+
+// scanInputs 保留更新后的自动补扫入口；目录行先只读获取候选，再明确提交 selected。
+// 无效模式和空选择必须报错，不能因丢失 paths 而意外重新分析整个目录。
+func (s *Server) scanInputs(ctx context.Context, r request) (any, error) {
+	if r.Method == "archive_inputs" {
+		return archiveInputs(ctx, r.Paths)
+	}
+	if r.Root == "" || !contains(s.store.Config().WatchDirs, r.Root) {
+		return nil, fmt.Errorf("文件夹不在监控清单中：%s", r.Root)
+	}
+	if r.Method == "scan_folder" {
+		switch r.Mode {
+		case "selected":
+			return s.engine.EnqueueSelected(ctx, r.Root, r.Paths)
+		case "":
+		default:
+			return nil, fmt.Errorf("扫描模式无效，请重新扫描")
+		}
+	}
+	paths, err := archiveInputs(ctx, []string{r.Root})
+	if err != nil {
+		return nil, err
+	}
+	if !contains(s.store.Config().WatchDirs, r.Root) {
+		return nil, fmt.Errorf("监控文件夹已移除，请重新选择")
+	}
+	if r.Method == "scan_candidates" {
+		return s.engine.ScanCandidates(ctx, paths)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("扫描已取消或超时，请重新扫描：%w", err)
+	}
+	return s.engine.EnqueueUnprocessed(paths)
+}

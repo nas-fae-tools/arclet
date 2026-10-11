@@ -54,9 +54,13 @@ type FileGroup struct {
 	Keywords []Keyword `json:"keywords"`
 }
 
+// Config 保留旧关键词格式；结构化参数先保留原始 JSON，再分项解析，
+// 防止单个诊断参数类型错误导致整份有效的用户关键词规则被替换。
 type Config struct {
-	Files          []FileGroup `json:"files"`
-	IgnorePatterns []string    `json:"ignore_patterns,omitempty"` // 命中即整行忽略（噪声日志）
+	Files          []FileGroup     `json:"files"`
+	IgnorePatterns []string        `json:"ignore_patterns,omitempty"` // 命中即整行忽略（噪声日志）
+	Diagnostics    json.RawMessage `json:"diagnostics,omitempty"`
+	diagnostics    DiagnosticRules
 }
 
 // ---------------------------------------------------------------- 扫描结果
@@ -77,6 +81,7 @@ type MatchGroup struct {
 	Dev      string         // v2.3.29：盘位/设备标识（ata1/ata2/sdd/nvme0n1/md0…），不同盘位不合并
 	Identity string         // 扫描时确定的定位身份，后续合并和展示不得重新按设备名放宽边界
 	Events   map[string]int // 时间+原消息的出现次数，跨日志来源仅去掉确切重复的事件
+	Advice   string         // 本次分析使用规则参数生成的证据级建议，HTML 不再重新判断。
 	Count    int
 	First    Match // 首次出现（含上下文）
 	Last     Match // 最后一次出现（v2.3.0，无上下文）
@@ -1201,6 +1206,13 @@ func countRules(c *Config) int {
 	for _, f := range c.Files {
 		n += len(f.Keywords)
 	}
+	// MCU 已计入关键词规则；内存和 SATA 为独立的结构化结果。
+	if c.diagnostics.Memory != nil {
+		n++
+	}
+	if c.diagnostics.SATAController != nil {
+		n++
+	}
 	return n
 }
 
@@ -1208,6 +1220,10 @@ func countRules(c *Config) int {
 
 func loadRules(runs ...*session) (*Config, string, error) {
 	task := taskSession(runs)
+	defaults, err := loadEmbeddedRules()
+	if err != nil {
+		return nil, "", err
+	}
 
 	// 优先级：exe 同目录 rules.json > %APPDATA%\ugreen-Log-Analyzer\rules.json > 内嵌
 	candidates := []string{}
@@ -1225,24 +1241,19 @@ func loadRules(runs ...*session) (*Config, string, error) {
 		if b, err := task.readFile(p); err == nil {
 			var c Config
 			if err := json.Unmarshal(b, &c); err == nil && len(c.Files) > 0 {
+				var warnings []string
+				c.diagnostics, warnings = parseDiagnosticRules(c.Diagnostics, defaults.Diagnostics)
+				for _, warning := range warnings {
+					task.warningf("%s（规则来源：%s）", warning, p)
+				}
 				replaceLegacyMemoryRule(&c)
-				ensureMCUVersionRule(&c)
+				ensureMCUVersionRule(&c, defaults)
 				return &c, p, nil
 			}
 			task.warningf("外部规则文件无效，回退内置: %s", p)
 		}
 	}
-	b, err := embeddedRules.ReadFile("rules.json")
-	if err != nil {
-		return nil, "", err
-	}
-	var c Config
-	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, "", err
-	}
-	replaceLegacyMemoryRule(&c)
-	ensureMCUVersionRule(&c)
-	return &c, "内置", nil
+	return defaults, "内置", nil
 }
 
 // ---------------------------------------------------------------- 解压
@@ -3143,10 +3154,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					b.WriteString(` ｜ <span title="` + html.EscapeString(detail) + `" style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
 				}
 				b.WriteString(`</div>`)
-				if strings.Contains(strings.ToLower(r.Term), "mcu_ver") {
-					if advice := mcuVersionAdvice(in.NASModel, g.First.Line); advice != "" {
-						b.WriteString(`<p class="hint">` + html.EscapeString(advice) + `</p>`)
-					}
+				if g.Advice != "" {
+					b.WriteString(`<p class="hint">` + html.EscapeString(g.Advice) + `</p>`)
 				}
 				b.WriteString(`<pre><span class="hl">` + html.EscapeString(g.First.Line) + `</span>`)
 				for _, cl := range g.First.Context {

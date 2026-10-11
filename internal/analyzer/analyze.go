@@ -227,8 +227,8 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 			raids = parseMdstat(root, task)
 			model = extractNASModel(root, task)
 			basic = extractBasicInfo(root, model, task)
-			memory = collectMemoryInfo(root, task)
-			sataController = collectSATAControllerInfo(root, model, task)
+			memory = collectMemoryInfo(root, cfg.diagnostics.Memory, task)
+			sataController = collectSATAControllerInfo(root, model, cfg.diagnostics.SATAController, task)
 		}},
 		{"开关机记录", func() { boots = extractBootEvents(root, task) }},
 		{"应用版本", func() { appRows, appDesc, _, appMain, _ = buildAppVersionRows(root, cfg, task) }},
@@ -256,8 +256,13 @@ collect:
 		}()
 	}
 	collected.Wait()
-	cats = addMemoryInfo(cats, memory)
-	cats = addSATAControllerInfo(cats, sataController)
+	if memory != nil {
+		cats = addDiagnosticInfo(cats, memory, cfg.diagnostics.Memory.Category)
+	}
+	if sataController != nil {
+		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
+	}
+	applyMCUVersionAdvice(cats, model, cfg.diagnostics.MCU)
 	if ctx.Err() != nil {
 		return result, ctx.Err()
 	}

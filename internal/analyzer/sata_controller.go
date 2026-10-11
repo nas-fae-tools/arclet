@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,7 +37,7 @@ func (s *sataControllerSnapshot) newerThan(current *sataControllerSnapshot) bool
 // readSATAControllerSnapshot 流式读取 syslog 中最新的 PCI 清单，保留真实行号。
 // 优先用 SYS INFO START 的采集时间；没有该标记时沿用最近的日志时间。
 // 必须读到下一个命令区块边界，且清单只有 PCI 设备行/空行，才允许判断控制器缺失。
-func readSATAControllerSnapshot(path, source string, task *session) (*sataControllerSnapshot, error) {
+func readSATAControllerSnapshot(path, source string, rule *SATAControllerRule, task *session) (*sataControllerSnapshot, error) {
 	f, err := task.open(path)
 	if err != nil {
 		return nil, err
@@ -89,8 +90,11 @@ func readSATAControllerSnapshot(path, source string, task *session) (*sataContro
 				}
 				current.Context = append(current.Context, line)
 				lower := strings.ToLower(line)
-				if strings.Contains(lower, "sata controller") || strings.Contains(lower, "[0106]") || strings.Contains(lower, "[1b21:1164]") {
-					current.hasSATA = true
+				for _, term := range rule.PresentTerms {
+					if strings.Contains(lower, strings.ToLower(term)) {
+						current.hasSATA = true
+						break
+					}
 				}
 			}
 		}
@@ -107,11 +111,11 @@ func readSATAControllerSnapshot(path, source string, task *session) (*sataContro
 	return latest, scanner.Err()
 }
 
-// collectSATAControllerInfo 仅对确认型号为 DXP4800 Plus 的设备启用此诊断。
-// PCI 地址可能变化，按 SATA 类别/ASM1164 设备 ID 识别，不能固定匹配 04:00.0。
+// collectSATAControllerInfo 仅对规则声明且已确认的硬件型号启用诊断。
+// 识别依据来自规则，不固定 PCI 地址；完整性和最新快照约束始终由核心核对。
 // 旧外部规则也能获得该项结构化诊断，无需改写用户的 rules.json。
-func collectSATAControllerInfo(root, model string, task *session) *RuleResult {
-	if modelKey(model) != "DXP4800+" {
+func collectSATAControllerInfo(root, model string, rule *SATAControllerRule, task *session) *RuleResult {
+	if rule == nil || !slices.Contains(rule.Models, modelKey(model)) {
 		return nil
 	}
 	var latest *sataControllerSnapshot
@@ -128,7 +132,7 @@ func collectSATAControllerInfo(root, model string, task *session) *RuleResult {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		snapshot, err := readSATAControllerSnapshot(path, filepath.ToSlash(rel), task)
+		snapshot, err := readSATAControllerSnapshot(path, filepath.ToSlash(rel), rule, task)
 		if err != nil {
 			readFailed = true
 			task.warningf("SATA控制器信息读取失败，无法确认最新 PCI 清单：%s；%v", path, err)
@@ -141,22 +145,8 @@ func collectSATAControllerInfo(root, model string, task *session) *RuleResult {
 		return nil
 	}
 	return &RuleResult{
-		Term: "lspci / SATA controller [0106] / ASM1164 [1b21:1164]", Result: "DXP4800 Plus SATA控制器未识别", Major: true, Total: 1,
-		Advice: "最新 lspci 清单缺少 SATA 控制器（预期 ASM1164 [1b21:1164]），会导致内置 SATA 机械硬盘无法识别。处理建议：正常关机并断开电源后，清洁 SATA Board 接口的金手指 PIN，重新连接后开机复核；若仍未恢复，联系售后进一步排查。",
+		Term: "lspci / " + rule.Reference, Result: rule.Result, Major: rule.Major, Total: 1,
+		Advice: rule.Advice,
 		Groups: map[string]*MatchGroup{"lspci": {Norm: latest.Line, Date: extractDate(latest.Time), Count: 1, First: latest.Match}},
 	}
-}
-
-func addSATAControllerInfo(cats []*CategoryResult, result *RuleResult) []*CategoryResult {
-	if result == nil {
-		return cats
-	}
-	for _, cat := range cats {
-		if cat.Category == "系统日志" {
-			cat.Rules = append(cat.Rules, result)
-			cat.Total += result.Total
-			return cats
-		}
-	}
-	return append(cats, &CategoryResult{Category: "系统日志", Rules: []*RuleResult{result}, Total: result.Total})
 }
