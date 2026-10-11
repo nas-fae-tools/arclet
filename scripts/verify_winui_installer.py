@@ -133,19 +133,12 @@ try:
     for suffix in ('.dll', '.deps.json', '.runtimeconfig.json', '.pdb'):
         (installed / ('ugreen-NAS-Diag-Tools' + suffix)).write_text('old component', encoding='utf-8')
     # 模拟旧安装的快捷方式，位置限制在本次 TEMP 验证目录。
-    shortcut_script = '\n'.join([
-        '$shell = New-Object -ComObject WScript.Shell',
-        f"$old = '{str(owned_old).replace(chr(39), chr(39)*2)}'",
-        f"$testRoot = '{str(test).replace(chr(39), chr(39)*2)}'",
-        'foreach ($relative in @(\'programs\\UGREEN NAS 诊断助手\\UGREEN NAS 诊断助手.lnk\',\'desktop\\UGREEN NAS 诊断助手.lnk\')) {',
-        '  $path = Join-Path $testRoot $relative',
-        '  [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))',
-        '  $link = $shell.CreateShortcut($path); $link.TargetPath = $old; $link.Save()',
-        '}',
-    ])
-    shortcut_file = test / 'legacy-shortcuts.ps1'
-    shortcut_file.write_text(shortcut_script, encoding='utf-8-sig')
-    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', shortcut_file])
+    # 通过实际apphost启用测试manifest的UTF-8 ACP，并读回目标；BOM只影响脚本解码，
+    # 不能保证英文Windows的PowerShell COM快捷方式保留中文目标路径。
+    fixture_executable = root / 'desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.exe'
+    if not fixture_executable.is_file():
+        raise RuntimeError('缺少UTF-8快捷方式fixture程序，请先完成统一安装包构建与.NET检查。')
+    run([fixture_executable, '--installer-shortcut-fixture', test])
     install('upgrade')
     check(core.read_bytes() == (payload / core.name).read_bytes(), '覆盖升级恢复旧核心文件')
     check(read_value(uninstall_key, 'DisplayVersion') == number, '覆盖升级更新原卸载登记')
