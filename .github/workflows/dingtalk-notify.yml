@@ -40,6 +40,7 @@ jobs:
 
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
           repo = os.environ["GITHUB_REPOSITORY"]
+          owner, _, project = repo.partition("/")
           actor = os.environ["GITHUB_ACTOR"]
           name = os.environ["GITHUB_EVENT_NAME"]
           if name == "push":
@@ -47,9 +48,11 @@ jobs:
               commits = event.get("commits") or []
               heading = "GitHub · 代码已推送"
               title = heading + " · " + plain(branch, 60)
-              lines = ["### " + heading, "", "**仓库：** " + md(repo),
-                       "**分支：** " + md(branch, 100), "**推送人：** " + md(actor, 80),
-                       "**本次提交：** " + str(len(commits)) + " 个", "", "**更新摘要**"]
+              lines = ["### " + heading, "", "**项目：** " + md(project or owner), "",
+                       "**组织：** " + md(owner), "",
+                       "**分支：** " + md(branch, 100), "",
+                       "**推送人：** " + md(actor, 80), "",
+                       "**本次提交：** " + str(len(commits)) + " 个", "", "**更新摘要**", ""]
               for commit in commits[:5]:
                   message = str(commit.get("message") or "无提交说明").splitlines()[0] or "无提交说明"
                   lines.append("- " + md(str(commit.get("id") or "")[:7], 7) + " · " + md(message))
@@ -68,15 +71,17 @@ jobs:
               title = heading + " · #" + number
               author = (pr.get("user") or {}).get("login") or actor
               lines = ["### " + heading, "", "**PR #" + number + "：** " + md(pr["title"], 200),
-                       "", "**仓库：** " + md(repo),
-                       "**分支：** " + md(pr["head"]["ref"], 100) + " → " + md(pr["base"]["ref"], 100),
+                       "", "**项目：** " + md(project or owner), "",
+                       "**组织：** " + md(owner), "",
+                       "**分支：** " + md(pr["head"]["ref"], 100) + " → " + md(pr["base"]["ref"], 100), "",
                        "**发起人：** " + md(author, 80)]
               if action == "closed":
-                  lines.append("**操作人：** " + md(pr.get("merged_by", {}).get("login") if merged and pr.get("merged_by") else actor, 80))
+                  lines += ["", "**操作人：** " + md(pr.get("merged_by", {}).get("login") if merged and pr.get("merged_by") else actor, 80)]
               lines += ["", link(pr["html_url"], "查看 PR #" + number)]
           else:
               raise ValueError("不支持的通知事件")
 
+          # 钉钉 Markdown 的单换行会折叠为段内空格；每个字段之间必须留空行形成独立段落。
           # join 写入真正的换行，JSON 编码只由序列化器处理，不对用户文本执行转义展开。
           payload = {"msgtype": "markdown", "markdown": {"title": title, "text": "\n".join(lines)}}
           webhook = os.environ.get("WEBHOOK")
