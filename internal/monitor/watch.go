@@ -277,6 +277,12 @@ func (e *Engine) readTree(root *watchRoot, scope string, initial, force bool) wa
 			if strings.EqualFold(filepath.Dir(path), root.path) && strings.EqualFold(fi.Name(), "Temp") {
 				return filepath.SkipDir
 			}
+			// 解压目录是本工具自己的产物，里面可能有大量内层压缩包
+			// （appLog/…/BaiduKernel_xxx.log.tar.gz 之类）。扫描按扩展名识别日志包后，
+			// 必须在这里挡住，否则这些内层包会被当成日志包重新分析（用户提报）。
+			if keyFor(path) != keyFor(root.path) && IsOutputDirectoryName(path) {
+				return filepath.SkipDir
+			}
 		} else if fi.Mode().IsRegular() && IsLogArchive(path) {
 			result.files[path] = fi
 		}
@@ -439,6 +445,23 @@ func (e *Engine) allowed(root *watchRoot, path string) bool {
 	}
 	return true
 }
+// insideOutputDirectory 判断路径是否位于本工具的解压目录内。解压过程会写出内层压缩包
+// （appLog/…/BaiduKernel_xxx.log.tar.gz），扫描按包内目录识别日志包后，这些文件通知
+// 也必须被挡住，否则刚解压出来的内层包会被当成日志包重新分析（用户提报）。
+// 回退到监控根目录即停——根目录自己的名字可能就含 diag_，它不是解压产物。
+func insideOutputDirectory(root, path string) bool {
+	for directory := filepath.Dir(filepath.Clean(path)); ; {
+		parent := filepath.Dir(directory)
+		if parent == directory || keyFor(directory) == keyFor(root) {
+			return false
+		}
+		if strings.Contains(strings.ToLower(filepath.Base(directory)), "diag_") || IsOutputDirectoryName(directory) {
+			return true
+		}
+		directory = parent
+	}
+}
+
 func (e *Engine) applyNotice(notice watchNotice, initial bool) {
 	root := notice.root
 	if e.roots[keyFor(root.path)] != root || root.ctx.Err() != nil {
@@ -515,7 +538,7 @@ func (e *Engine) applyNotice(notice watchNotice, initial bool) {
 			}
 			root.scopes[keyFor(notice.path)] = notice.path
 		}
-	} else if fi.Mode().IsRegular() && IsLogArchive(notice.path) {
+	} else if fi.Mode().IsRegular() && IsLogArchive(notice.path) && !insideOutputDirectory(notice.root.path, notice.path) {
 		e.observe(notice.path, fi, initial || notice.duringInit)
 	}
 }
