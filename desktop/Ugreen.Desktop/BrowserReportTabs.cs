@@ -90,8 +90,13 @@ internal sealed class BrowserReportTabs : IDisposable
                     var selected = selection?.CurrentIsSelected == 1;
                     if (selected) previous = selection;
                     var name = tab.CurrentName;
-                    // 同一输出从日志包改用解压目录分析时，旧页面仍显示旧对象名。
-                    if (MatchesTitle(name, title) || MatchesTitle(name, LegacyTitle) ||
+                    // 旧版本报告标题固定，只能靠 LegacyTitle 兜底；新版本报告标题唯一。
+                    // 若新报告也按 LegacyTitle 匹配，浏览器里所有旧报告都会变成候选而被逐个
+                    // 切换核对（用户提报的来回跳）。所以只在本次报告自己就是旧标题、或该路径
+                    // 上次显示的就是旧标题时才走兜底。同一输出从日志包改用解压目录分析时，
+                    // 旧页面仍显示旧对象名，靠 previousTitle 覆盖。
+                    var legacy = title == LegacyTitle || previousTitle == LegacyTitle;
+                    if (MatchesTitle(name, title) || (legacy && MatchesTitle(name, LegacyTitle)) ||
                         (previousTitle != null && MatchesTitle(name, previousTitle)))
                     {
                         // 先核对当前标签，避免同名候选切换期间地址栏尚未更新造成误认。
