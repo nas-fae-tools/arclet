@@ -784,7 +784,8 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			return
 		}
 		confirmedSources := map[string]bool{}
-		if all {
+		// 源日志包只在用户显式开启「同时删除源日志包」时才纳入清理，默认保留。
+		if all && cfg.CleanSources {
 			sources, sourceErr := e.cleanupSources(targets)
 			if sourceErr != nil {
 				e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
@@ -817,7 +818,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 				}
 			}
 			targets = current
-			if all {
+			if all && cfg.CleanSources {
 				sources, sourceErr := e.cleanupSources(targets)
 				if sourceErr != nil {
 					e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
@@ -866,7 +867,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 			e.deleting = p
 			e.mu.Unlock()
-			if all {
+			if all && cfg.CleanSources {
 				sources, sourceErr := e.cleanupSources([]string{p})
 				if sourceErr != nil {
 					e.message(sourceErr.Error())

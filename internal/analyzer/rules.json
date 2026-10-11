@@ -167,7 +167,8 @@
           "context_lines": 2,
           "context_direction": "up",
           "search_direction": "up",
-          "major": true
+          "major": true,
+          "label": "sata"
         },
         {
           "term": "ata.*hard resetting link",

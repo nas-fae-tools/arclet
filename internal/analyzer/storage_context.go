@@ -160,7 +160,9 @@ const (
 var (
 	reChipSN    = regexp.MustCompile(`\bSN ([^\s，）；;]+)`)
 	reChipPCI   = regexp.MustCompile(`\bPCI ([0-9a-fA-F:.]+)`)
-	reChipBlock = regexp.MustCompile(`(?:块设备 |设备 |外接 USB 存储（|盘位 (?:ata|nvme)\d+（)(sd[a-z]+|nvme\d+n?\d*|mmcblk\d+)`)
+	// 盘位前缀的大小写不固定：sysinfo 映射给出 "盘位 ata5（…）"，启发式给出
+	// "盘位 ATA2（…）"。少了 (?i) 就会漏掉块设备，主标签只剩盘位（用户提报）。
+	reChipBlock = regexp.MustCompile(`(?:块设备 |设备 |外接 USB 存储（|盘位 (?i:ata|nvme)\d+（)(sd[a-z]+|nvme\d+n?\d*|mmcblk\d+)`)
 	reChipNvme  = regexp.MustCompile(`\bnvme\d+`)
 	// v2.3.85：外接 USB 存储不属于任何内部盘位，详细标签给出「外接 USB 存储（sdX）」。
 	// 主标签必须保留这段原文，否则精简后只剩裸设备名，丢掉「外接」这个关键结论

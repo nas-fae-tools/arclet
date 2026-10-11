@@ -412,6 +412,7 @@ public sealed partial class MainWindow
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["recent_count"] = Settings.RecentCount;
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
+        next["clean_sources"] = Settings.CleanSources;
         next["update_check"] = Settings.UpdateCheck;
         next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
         next["floating_ball_enabled"] = Settings.FloatingBallEnabled;
@@ -493,6 +494,7 @@ public sealed partial class MainWindow
             var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
+            Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";

@@ -28,6 +28,9 @@ type Config struct {
 	HotkeyKey      string   `json:"hotkey_key"`
 	CleanEnabled   bool     `json:"clean_enabled"`
 	CleanDays      int      `json:"clean_days"`
+	// 清理是否连源日志包一起删。缺省保留：源包是原始证据，删掉只能重新采集，
+	// 所以设置界面一直写着「保留源包」，默认值也必须与之一致。
+	CleanSources bool `json:"clean_sources"`
 	UpdateCheck    bool     `json:"update_check"`
 	HotkeyAction   string   `json:"hotkey_action"`
 	RecentCount    int      `json:"recent_count"`

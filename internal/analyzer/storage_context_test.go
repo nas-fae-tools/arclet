@@ -307,6 +307,26 @@ func TestCompactStorageLabelNvmePCIAndSN(t *testing.T) {
 	}
 }
 
+// v1.0.8（用户提报）：详细标签的盘位前缀大小写不固定——sysinfo 映射给 "盘位 ata5（…）"，
+// 启发式给 "盘位 ATA2（…）"。提取正则少了大小写标志就会漏掉块设备与 SN，
+// 主标签只剩一个盘位（"系统无法与硬盘通讯"分类实测只显示 ATA2，块设备 sdi 丢失）。
+func TestCompactStorageLabelUppercaseBayPrefix(t *testing.T) {
+	for _, label := range []string{"盘位 ATA4（sdb，SN WW67MZNU）", "盘位 ata4（sdb，SN WW67MZNU）"} {
+		if id := chipIdentityOf(label); id.block != "sdb" || id.sn != "WW67MZNU" {
+			t.Fatalf("%s 的块设备/SN 未提取：%+v", label, id)
+		}
+	}
+	line := "2026-07-18T10:04:01.785153+08:00 litleguapi kernel: [128356.520455] sd 2:0:0:0: [sdb] Read Capacity(16) failed: Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK"
+	dm := &devMap{arch: "x86", bayCount: 4}
+	if got := devGroupLabel("sdb", line, "", "x86", 4, dm); got != "盘位 ATA3（sdb）" {
+		t.Fatalf("详细标签 = %q，测试前提不成立", got)
+	}
+	// x86 按 host+1 换算：host2 → ATA3；块设备必须跟着进主标签。
+	if got := compactDevGroupLabel("sdb", line, "", "x86", 4, dm, labelStyleSATA); got != "ATA3 sdb" {
+		t.Errorf("大写盘位前缀的主标签 = %q，期望 ATA3 sdb", got)
+	}
+}
+
 // v2.3.85（用户提报 DXP6800 Ultra 六盘位机型）：行内带 host 直证的外接盘，
 // 详细标签已判为「外接 USB 存储（sdg）」，主标签必须保留这个结论，
 // 不能精简成裸设备名 "sdg"。
