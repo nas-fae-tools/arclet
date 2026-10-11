@@ -44,6 +44,10 @@ public sealed partial class MainWindow : Window
         Backgrounds = new BackgroundFile(Argument("data-dir") ?? (IsPreview ? Path.Combine(AppContext.BaseDirectory, "preview-data") :
             Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ugreen-tgz-monitor")));
         InitializeComponent();
+        Themes = new ThemeCatalog(Backgrounds.DataDirectory, message => DispatcherQueue.TryEnqueue(() => ReportAppearanceIssue(message)));
+        Visuals = new ThemeVisuals(Settings, Themes, ReportAppearanceIssue);
+        Visuals.Changed += UpdateThemedResources;
+        _backgroundSaveTimer.Tick += (_, _) => _ = FlushBackgroundSaveAsync();
         RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
             LogAutoScrollBar.Visibility = RunLogPanel.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
@@ -65,7 +69,7 @@ public sealed partial class MainWindow : Window
         Settings.Theme = Theme(Argument("preview-theme"));
         Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
         Settings.Background = Argument("preview-background") ?? "";
-        _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, ReportAppearanceIssue);
+        _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, Themes, ReportAppearanceIssue);
         _appearance.Changed += UpdateEmptyIllustration;
         ShellRoot.Loaded += ShellRoot_Loaded;
         ShellRoot.ActualThemeChanged += (_, _) =>
@@ -88,7 +92,7 @@ public sealed partial class MainWindow : Window
             if (_floatingBall?.StatusVisible == true) UpdateFloatingBall();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; _settingsWindow?.Close(); };
+        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _backgroundSaveTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
     }
 
@@ -585,7 +589,7 @@ public sealed partial class MainWindow : Window
         archive.Click += async (_, _) => await ArchiveTasksAsync([task]);
         menu.Items.Add(archive);
         if (task.State == TaskState.Failed && !task.Historical) { menu.ShowAt(container); return; }
-        var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = new SymbolIcon(Symbol.Folder) };
+        var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = Visuals.Image("open-folder") is { } icon ? new ImageIcon { Source = icon } : new SymbolIcon(Symbol.Folder) };
         folder.Click += (_, _) => OpenTaskFolder(task);
         menu.Items.Add(folder);
         if (task.CanRemove)

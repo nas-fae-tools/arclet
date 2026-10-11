@@ -79,6 +79,7 @@ try
     await ShellAnalysisTests.RunAsync(directory, registryPath, Check);
     ShellMenuTests.Run(directory, executable, Check);
     await BackgroundTests.RunAsync(directory);
+    await ThemeTests.RunAsync(directory, Check);
     await UpdateTests.RunAsync(directory, args.FirstOrDefault());
     File.WriteAllText(executable, "fixture");
     Check(StartupCodePage.GetACP() == 65001, "快捷方式验收使用 UTF-8 代码页，不依赖 Windows 系统语言");

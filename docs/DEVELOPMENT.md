@@ -71,6 +71,8 @@ python scripts/verify_winui_cli.py
 
 默认构建执行全部 Go 测试和静态检查，生成图标、manifest、版本资源并校验 CLI 与 Windows 版本，替换 `release/UGREEN-NasDiag.exe`；数字版本归档在 `release/backup`，保留最近 8 个版本。WinUI 构建额外运行 .NET 分析器及隔离检查，生成 `dev-data/winui/app` 整个自包含目录，必须保留全部运行文件。CLI 烟测覆盖帮助、版本、相对目录分析和退出码 0/1/2/3。
 
+统一入口的 WinUI、界面预览和安装包构建仅保留 `zh-CN`、`en-us` 两种 WinUI 原生语言资源。构建成功后裁剪其他语种的已知 `.mui` 文件和空语言目录，已有构建目录也按同一规则处理；`Assets`、`Microsoft.UI.Xaml`、`.pri`、`.xbf` 及其他运行文件保留。不要自行删除剩余资源目录。
+
 安装器沿用原命令，不增加专用工作流：
 
 ```powershell

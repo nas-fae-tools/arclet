@@ -22,6 +22,9 @@ func TestAppearanceConfig(t *testing.T) {
 		{"ui_theme": "unknown"}, {"ui_background": "../outside.png"},
 		{"ui_background": "backgrounds/../outside.png"}, {"ui_background": "backgrounds/pic.png:stream"},
 		{"ui_background": `backgrounds\pic.png`}, {"ui_background": "backgrounds/pic.gif"},
+		{"ui_background_transparency": -1}, {"ui_background_transparency": 101}, {"ui_background_transparency": 0.5},
+		{"ui_theme": "package:../outside"}, {"ui_theme": "package:0123456789ABCDEF0123456789ABCDEF"},
+		{"ui_theme": "package:0123456789abcdef0123456789abcdeg"},
 	} {
 		if m := c.request(t, "config", map[string]any{"config": candidate}); m.Error == "" {
 			t.Fatalf("无效外观被保存：%v", candidate)
@@ -40,5 +43,28 @@ func TestAppearanceConfig(t *testing.T) {
 	}
 	if state.Config.Theme != "starry" || state.Config.Background != "backgrounds/background-example.png" || state.Config.OpenMode != "report" {
 		t.Fatalf("失败输入影响了已保存配置：%+v", state.Config)
+	}
+}
+
+func TestImportedThemeAndTransparency(t *testing.T) {
+	c := startClient(t, t.TempDir())
+	if m := c.request(t, "initialize", nil); m.Error != "" {
+		t.Fatal(m)
+	}
+	for _, transparency := range []int{0, 100, 37, 80} {
+		m := c.request(t, "config", map[string]any{"config": map[string]any{"ui_theme": "package:0123456789abcdef0123456789abcdef", "ui_background_transparency": transparency}})
+		if m.Error != "" {
+			t.Fatal(m)
+		}
+		var saved struct {
+			Transparency int    `json:"ui_background_transparency"`
+			Theme        string `json:"ui_theme"`
+		}
+		if err := json.Unmarshal(m.Data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.Transparency != transparency || saved.Theme != "package:0123456789abcdef0123456789abcdef" {
+			t.Fatal(saved)
+		}
 	}
 }

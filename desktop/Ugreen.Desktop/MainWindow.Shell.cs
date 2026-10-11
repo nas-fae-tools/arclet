@@ -74,7 +74,8 @@ public sealed partial class MainWindow
     internal void ReportShellFailure(string message, string title = "右键分析未执行")
     {
         Feedback(message); AppendLog(message);
-        if (_system != null) _system.NotifyInfo(title, message);
+        if (_floatingBall?.ShowNotice(message) == true) AppendLog("已交由悬浮球显示提示：" + title);
+        else if (_system != null) _system.NotifyInfo(title, message);
         else WindowsError.Show(message);
     }
 

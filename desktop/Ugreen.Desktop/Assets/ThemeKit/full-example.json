@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "sample-softlight-complete",
+  "name": "柔光完整示例",
+  "mode": "light",
+  "colors": {
+    "accent": "#C84476",
+    "background": "#FCF7F8"
+  },
+  "background": "assets/background.png",
+  "illustrations": {
+    "empty-analysis": "assets/empty-analysis.png",
+    "empty-monitor": "assets/empty-monitor.png"
+  },
+  "icons": {
+    "window-logo": "assets/icons/window-logo.png",
+    "settings": "assets/icons/settings.png",
+    "analyze": "assets/icons/analyze.png",
+    "select": "assets/icons/select.png",
+    "archive": "assets/icons/archive.png",
+    "archived": "assets/icons/archived.png",
+    "open-report": "assets/icons/open-report.png",
+    "retry": "assets/icons/retry.png",
+    "delete": "assets/icons/delete.png",
+    "remove": "assets/icons/remove.png",
+    "folder": "assets/icons/folder.png",
+    "open-folder": "assets/icons/open-folder.png",
+    "add-folder": "assets/icons/add-folder.png",
+    "change-folder": "assets/icons/change-folder.png",
+    "scan-folder": "assets/icons/scan-folder.png",
+    "info": "assets/icons/info.png",
+    "close": "assets/icons/close.png"
+  },
+  "floating_ball": "assets/floating-ball"
+}

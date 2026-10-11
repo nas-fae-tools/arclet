@@ -20,6 +20,8 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private readonly UISettings _ui = new();
     private readonly FloatingBallMotion _motion = new();
     private readonly FloatingBallTransformation _transformation = new();
+    private ThemeDefinition? _theme;
+    private ThemeBallArtwork? _themeArtwork;
     private nint _window, _tooltip, _tipText, _dropPointer;
     private bool _registered, _oleInitialized, _dropRegistered, _visible, _placing, _pressed, _dragged, _hovering, _dropHover, _notice;
     private bool _positionInitialized;
@@ -82,6 +84,20 @@ internal sealed partial class FloatingBallWindow : IDisposable
         _positionInitialized = true;
         RestorePosition();
     }
+    public void SetTheme(ThemeDefinition? theme)
+    {
+        if (ReferenceEquals(_theme, theme)) return;
+        ThemeBallArtwork? artwork = null;
+        try { if (theme?.Manifest.FloatingBall != null) artwork = new ThemeBallArtwork(theme); }
+        catch (Exception ex) { _report($"主题悬浮球无法读取，已使用内置形象：{ex.Message}"); }
+        _theme = theme;
+        var previous = _themeArtwork;
+        _themeArtwork = _transformation.Assets = artwork;
+        _transformation.Snap(FloatingBallTransformation.FormFor(_state, _dropHover));
+        previous?.Dispose();
+        if (_visible) Render();
+        UpdateAnimation();
+    }
     public void SetVisible(bool visible)
     {
         if (_window == 0 || _visible == visible) return;
@@ -92,6 +108,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             RestorePosition(); Render();
             ShowWindow(_window, 4); // SW_SHOWNOACTIVATE
             SetWindowPos(_window, -1, 0, 0, 0, 0, 0x13);
+            ResumeStatus();
         }
         else
         {
@@ -103,9 +120,11 @@ internal sealed partial class FloatingBallWindow : IDisposable
         }
         UpdateAnimation();
     }
-    public void SetState(FloatingBallState state, string description, string statusText, bool darkTheme)
+    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme)
     {
         var changed = state != _state;
+        var workChanged = hasWork != _hasWork;
+        _hasWork = hasWork;
         _state = state; _description = description;
         UpdateCaption();
         if (_visible && changed) Render();
@@ -113,14 +132,19 @@ internal sealed partial class FloatingBallWindow : IDisposable
         SetStatus(statusText, darkTheme);
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
         if (changed) UpdateAnimation();
+        if (workChanged) ResumeStatus();
     }
-    public void ShowNotice(string text)
+    /// <summary>可见的悬浮球接收六秒通知；交互期间暂存，返回值用于决定是否回退系统通知。</summary>
+    public bool ShowNotice(string text)
     {
-        if (_window == 0 || !_visible) return;
+        if (_window == 0 || !_visible) return false;
         _noticeText = text;
         _notice = true;
-        HideStatus();
-        if (_visible) { UpdateOperationTooltip(); SetTimer(_window, 2, 6000, 0); }
+        _statusDirty = true;
+        if (_statusOpacity > 0) PaintStatus();
+        UpdateOperationTooltip(); ResumeStatus();
+        SetTimer(_window, 2, 6000, 0);
+        return true;
     }
     private void SetDropHover(bool value)
     {
@@ -167,8 +191,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                             _hovering = true;
                             var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = window };
                             TrackMouseEvent(ref track);
-                            if (_notice) UpdateOperationTooltip();
-                            else ScheduleStatus();
+                            ScheduleStatus();
                         }
                         // 分层窗口重绘也可能触发鼠标命中复查；静止指针不重复绘制，避免消息循环。
                         if (changed) { Render(); UpdateAnimation(); }
@@ -192,12 +215,17 @@ internal sealed partial class FloatingBallWindow : IDisposable
                     if (_pressed) { _pressed = false; RestorePosition(); Render(); UpdateAnimation(); ResumeStatus(); }
                     return 0;
                 case 0x2A3:
-                    _hovering = false; HideStatus(false); if (!_notice) HideTooltip();
+                    _hovering = false; ResumeStatus(); if (!_notice) HideTooltip();
                     Render(); UpdateAnimation(); return 0;
                 case 0x205: ShowMenu(); return 0;
                 case 0x113:
                     if (wParam == 1) { Render(); UpdateAnimation(); }
-                    if (wParam == 2) { KillTimer(window, 2); _notice = false; UpdateOperationTooltip(); ResumeStatus(); }
+                    if (wParam == 2)
+                    {
+                        KillTimer(window, 2); _notice = false; _statusDirty = true;
+                        if (_statusOpacity > 0) PaintStatus();
+                        UpdateOperationTooltip(); ResumeStatus();
+                    }
                     if (wParam is 3 or 4) StatusTimer(wParam);
                     return 0;
                 case 0x2E0: // WM_DPICHANGED: 原生建议位置只使用一次，按新 DPI 重绘。
@@ -283,7 +311,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         var pose = _motion.Step(now, _state, animate,
             _hovering, _pressed, _dropHover, _pointerX, _pointerY);
         using var bitmap = FloatingBallArtwork.Render(PixelSize, _dropHover ? FloatingBallState.Drop : _state,
-            _accessibility.HighContrast, pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning);
+            _accessibility.HighContrast, pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
         GetWindowRect(_window, out var rect);
         DrawLayeredBitmap(_window, bitmap, new Point(rect.Left, rect.Top), 255);
     }
@@ -350,12 +378,13 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         if (!_visible || _pressed || _menuOpen) HideTooltip();
         else if (_dropHover) ShowTooltip("松开加入分析");
-        else if (_notice) ShowTooltip(_noticeText);
         else HideTooltip();
     }
     private void ShowMenu()
     {
-        HideTooltip(); HideStatus(); _menuOpen = true;
+        // TrackPopupMenu 会继续分发窗口消息；重复右键不能嵌套菜单并提前解除气泡抑制。
+        if (_menuOpen) return;
+        _menuOpen = true; HideTooltip(); HideStatus();
         var menu = CreatePopupMenu();
         var foreground = GetForegroundWindow();
         try
@@ -396,6 +425,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         if (_registered) { UnregisterClassW(_className, GetModuleHandleW(null)); _registered = false; }
         if (_oleInitialized) { OleUninitialize(); _oleInitialized = false; }
         _transformation.Dispose();
+        _themeArtwork?.Dispose(); _themeArtwork = null;
         GC.KeepAlive(_callback); GC.KeepAlive(_dropTarget);
     }
 
