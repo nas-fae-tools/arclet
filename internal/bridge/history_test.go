@@ -91,6 +91,46 @@ func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
 	}
 }
 
+// 旧版本的处理记录没有报告归属字段。只要该目录最新的成功结果还在，历史条目就应当
+// 直接可用，而不是提示「报告归属无法确认」（用户提报：明明报告还在却打不开）。
+func TestHistoryAdoptsReportForLegacyRecord(t *testing.T) {
+	data, root := t.TempDir(), t.TempDir()
+	source := packageFile(t, root, "diag_legacy.tgz")
+	output := analyzer.ArchiveOutputDirectory(source)
+	report := filepath.Join(output, "report", "report.html")
+	if err := os.MkdirAll(filepath.Dir(report), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(report, []byte("legacy report"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *monitor.Config) { c.MonitorEnabled = false; c.OpenMode = "none" }); err != nil {
+		t.Fatal(err)
+	}
+	// 旧记录：有输出目录和成功状态，但没有 ReportInfo。
+	if err := s.Record(outputKey(source), monitor.Record{Time: 1700000020, ExtractedAt: 1700000000, Status: "ok", OutputDir: output}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	c := startClient(t, data)
+	tasks := historyTasks(t, c.request(t, "initialize", nil))
+	if len(tasks) != 1 || tasks[0].ReportState != "available" {
+		t.Fatalf("旧记录未补回报告归属：%+v", tasks)
+	}
+	// 报告文件被清理后不能继续当作可用结果。
+	if err := os.Remove(report); err != nil {
+		t.Fatal(err)
+	}
+	if tasks = historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 1 || tasks[0].ReportState == "available" {
+		t.Fatalf("报告缺失仍标记为可用：%+v", tasks)
+	}
+}
+
 func TestManualHideSurvivesRestartAndNewAnalysisUnhides(t *testing.T) {
 	data, source := seedHistory(t)
 	c := startClient(t, data)

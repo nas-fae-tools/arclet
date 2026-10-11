@@ -11,7 +11,7 @@ namespace Ugreen.Desktop;
 /// </summary>
 public sealed class PreviewSettings : INotifyPropertyChanged
 {
-    private bool _monitorEnabled = true, _autostart, _shortcutEnabled, _cleanupEnabled;
+    private bool _monitorEnabled = true, _autostart, _shortcutEnabled, _cleanupEnabled, _cleanSources;
     private bool _updateCheck = true;
     private bool _floatingBallEnabled = true;
     private FloatingBallPosition? _floatingBallPosition;
@@ -28,6 +28,8 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
     public bool ShortcutEnabled { get => _shortcutEnabled; set => Set(ref _shortcutEnabled, value); }
     public bool CleanupEnabled { get => _cleanupEnabled; set => Set(ref _cleanupEnabled, value); }
+    // 手动清理是否连源日志包一起删。默认关闭：源包是原始证据，删掉只能重新采集。
+    public bool CleanSources { get => _cleanSources; set => Set(ref _cleanSources, value); }
     public bool UpdateCheck { get => _updateCheck; set => Set(ref _updateCheck, value); }
     public bool FloatingBallEnabled { get => _floatingBallEnabled; set => Set(ref _floatingBallEnabled, value); }
     public FloatingBallPosition? FloatingBallPosition { get => _floatingBallPosition; set => Set(ref _floatingBallPosition, value); }

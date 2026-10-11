@@ -38,7 +38,7 @@ func TestStorageGroupingAcrossFilesAndLimit(t *testing.T) {
 	dm := buildDevMap(root, nil)
 	wants := map[string]int{"pool1 /volume1 ATA1 EXT4": 2, "pool2 /volume2 ATA4 EXT4": 2, "pool1 /volume1 ATA2 EXT4": 2}
 	for _, g := range rr.Groups {
-		label := compactDevGroupLabel(g.Dev, g.First.Line, "", "arm", 4, dm)
+		label := compactDevGroupLabel(g.Dev, g.First.Line, "", "arm", 4, dm, labelStyleDefault)
 		wants[label] -= g.Count
 		if dm.locationKey(g.Dev, g.First.Line) != dm.locationKey(g.Dev, g.Last.Line) {
 			t.Fatalf("组内仍跨硬盘/盘位/卷组：%+v", g)
@@ -279,7 +279,7 @@ func TestFilesystemGroupingDMReuse(t *testing.T) {
 	}
 	labels := map[string]bool{}
 	for _, g := range rr.Groups {
-		labels[compactDevGroupLabel(g.Dev, g.First.Line, "", "arm", 4, dm)] = true
+		labels[compactDevGroupLabel(g.Dev, g.First.Line, "", "arm", 4, dm, labelStyleDefault)] = true
 	}
 	for _, want := range []string{"pool1 /volume1 EXT4", "pool1 /volume3 EXT4", "pool2 /volume2 EXT4"} {
 		if !labels[want] {

@@ -125,6 +125,7 @@ func (dm *devMap) blockDevAt(token string, ts int64) string {
 
 // 报告主标签只保留 pool、挂载点、物理盘位、文件系统。原有详细标签仍作为
 // 悬停信息，SN 和内核 ATA 继续参与关联；精简显示不重新推断设备映射。
+// ⚠ 本函数同时是归并键（locationKey）的取值来源，字段含义与顺序不随显示样式改动。
 var reCompactLocation = regexp.MustCompile(`(?i)卷组 (pool\d+)|挂载点 ([^，）；]+)|盘位 (ata\d+|nvme\d+)|\b(ext4|btrfs|xfs)\b`)
 
 func compactLocation(label string) [4]string {
@@ -146,21 +147,112 @@ func compactLocation(label string) [4]string {
 	return fields
 }
 
-func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
-	first := compactLocation(devGroupLabel(dev, firstLine, "", arch, bayCount, dm))
-	var parts []string
-	for _, value := range first {
-		if value != "" {
-			parts = append(parts, value)
+// v2.3.84（用户定规则，2026-10-10）：报告主标签样式。样式只决定显示哪些字段，
+// 归并边界仍由 locationKey 决定，不受样式影响。
+const (
+	labelStyleDefault = ""     // 原有精简标签：卷组 挂载点 盘位 文件系统
+	labelStyleSATA    = "sata" // SATA 链路/连接类：盘位 块设备 SN
+	labelStylePool    = "pool" // I/O 错误与文件系统错误：卷组 挂载点 盘位 文件系统 SN
+)
+
+// 主标签的附加字段从详细标签（受控词表，由 devIdentityLabel/slotLbl 生成）解析，
+// 与 compactLocation 同源，不重新推断设备映射。
+var (
+	reChipSN    = regexp.MustCompile(`\bSN ([^\s，）；;]+)`)
+	reChipPCI   = regexp.MustCompile(`\bPCI ([0-9a-fA-F:.]+)`)
+	// 盘位前缀的大小写不固定：sysinfo 映射给出 "盘位 ata5（…）"，启发式给出
+	// "盘位 ATA2（…）"。少了 (?i) 就会漏掉块设备，主标签只剩盘位（用户提报）。
+	reChipBlock = regexp.MustCompile(`(?:块设备 |设备 |外接 USB 存储（|盘位 (?i:ata|nvme)\d+（)(sd[a-z]+|nvme\d+n?\d*|mmcblk\d+)`)
+	reChipNvme  = regexp.MustCompile(`\bnvme\d+`)
+	// v2.3.85：外接 USB 存储不属于任何内部盘位，详细标签给出「外接 USB 存储（sdX）」。
+	// 主标签必须保留这段原文，否则精简后只剩裸设备名，丢掉「外接」这个关键结论
+	// （用户提报 DXP6800 Ultra 六盘位机型，sd 6:0:0:0 的 sdg 只显示成 "sdg"）。
+	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（[^）]*）)?`)
+)
+
+// chipIdentity 主标签需要的物理身份字段。
+type chipIdentity struct {
+	block    string // 块设备名（sda/nvme0n1）；映射不足时为空
+	sn       string // 序列号；首次与末次换盘时并列给出
+	pci      string // NVMe 控制器 PCI（短格式，如 05:00.0）
+	nvme     bool   // 命中是否涉及 NVMe——控制器编号每次开机重排，必须附 PCI
+	external string // 「外接 USB 存储（sdX）」原文；非外接为空
+}
+
+func chipIdentityOf(label string) chipIdentity {
+	var id chipIdentity
+	if m := reChipBlock.FindStringSubmatch(label); m != nil {
+		id.block = m[1]
+	}
+	id.sn = joinChipValues(reChipSN.FindAllStringSubmatch(label, -1))
+	id.pci = joinChipValues(reChipPCI.FindAllStringSubmatch(label, -1))
+	// PCI 只出现在 NVMe 标注里（SATA 盘经 UGOS 槽位已稳定映射），命中任一即视为 NVMe。
+	id.nvme = id.pci != "" || reChipNvme.MatchString(label)
+	id.external = reChipExternal.FindString(label)
+	return id
+}
+
+// joinChipValues 去重后用「、」并列；换过盘时详细标签会给出两个 SN，不能只留一个。
+func joinChipValues(matches [][]string) string {
+	var values []string
+	for _, m := range matches {
+		value := strings.TrimSpace(m[1])
+		if value != "" && !slices.Contains(values, value) {
+			values = append(values, value)
 		}
+	}
+	return strings.Join(values, "、")
+}
+
+// compactDevGroupLabel v2.3.84：主标签按规则样式区分展示字段（用户定规则，2026-10-10）：
+//   - 默认：沿用原有精简标签（卷组/挂载点/盘位/文件系统），NVMe 附 PCI 与 SN；
+//   - sata：SATA 链路/连接类。掉盘时卷组归属不可靠，只显示盘位、块设备、SN；
+//   - pool：I/O 错误与文件系统错误。需要卷组、挂载点、文件系统，并补上盘位与 SN。
+//
+// NVMe 一律附 PCI 稳定锚与 SN。只改显示，不重新推断映射，也不放宽归并边界。
+func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap, style string) string {
+	detail := devGroupLabel(dev, firstLine, "", arch, bayCount, dm)
+	location := compactLocation(detail)
+	identity := chipIdentityOf(detail)
+
+	var parts []string
+	switch {
+	case identity.external != "":
+		// 外接 USB 存储不属于任何内部盘位：详细标签已判定「外接 USB 存储（sdX）」，
+		// 精简后若只剩裸设备名就把这个结论丢了，直接沿用原文。
+		parts = append(parts, identity.external)
+	case style == labelStyleSATA:
+		// SATA 链路/连接类：掉盘时卷组归属不可靠，只给盘位与块设备。
+		parts = appendChipFields(parts, location[2], identity.block)
+	default:
+		// 默认与 pool 样式都以卷组、挂载点、盘位、文件系统为底，差别只在 SN（见下）。
+		parts = appendChipFields(parts, location[0], location[1], location[2], location[3])
 	}
 	if len(parts) == 0 {
 		if dev == "" {
 			return ""
 		}
-		return dev // 映射不足只显示实际设备名，不猜填 pool、挂载点或盘位。
+		// 映射不足只显示实际设备名，不猜填 pool、挂载点或盘位。
+		parts = append(parts, dev)
+	}
+	// NVMe 无论哪种样式都要带 PCI：控制器编号每次开机重排，PCI 才是物理槽位稳定锚。
+	if identity.nvme && identity.pci != "" {
+		parts = append(parts, "PCI "+identity.pci)
+	}
+	// 默认样式沿用原行为不带 SN；sata/pool 与 NVMe 需要 SN 定位具体物理盘。
+	if identity.sn != "" && (style != labelStyleDefault || identity.nvme) {
+		parts = append(parts, "SN "+identity.sn)
 	}
 	return strings.Join(parts, " ")
+}
+
+func appendChipFields(dst []string, values ...string) []string {
+	for _, value := range values {
+		if value != "" {
+			dst = append(dst, value)
+		}
+	}
+	return dst
 }
 
 // eventTime 用包内的完整时间戳推断近五天 journal 的年份和时区，不能用生成报告

@@ -46,6 +46,10 @@ type Keyword struct {
 	SearchDirection  string `json:"search_direction"`
 	Major            bool   `json:"major,omitempty"`  // v2.3.27：重大故障（IO错误/超时/掉盘/根分区异常/内核崩溃级），命中时标题标红
 	Advice           string `json:"advice,omitempty"` // v2.3.80：排查建议（标题只放关键信息，详细排查方式小字展示）
+	// v2.3.84（用户定规则，2026-10-10）：报告主标签样式。不同问题的定位重点不同——
+	// SATA 链路/连接类掉盘时卷组信息不可靠，只需盘位/块设备/SN；I/O 与文件系统错误
+	// 需要卷组、挂载点、文件系统再加盘位与 SN。留空沿用原有精简标签。
+	Label string `json:"label,omitempty"`
 }
 
 type FileGroup struct {
@@ -95,6 +99,7 @@ type RuleResult struct {
 	Exceeded bool
 	Major    bool   // v2.3.27：重大故障规则，命中时折叠条标题标红
 	Advice   string // v2.3.80：排查建议（summary 小字展示）
+	Label    string // v2.3.84：报告主标签样式（随规则透传到渲染，只影响显示，不参与归并）
 }
 
 type CategoryResult struct {
@@ -1891,7 +1896,7 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 	getRR := func(cr *compiledRule) *RuleResult {
 		rr := res[cr.groupKey]
 		if rr == nil {
-			rr = &RuleResult{Term: cr.kw.Term, Result: cr.kw.Result, Advice: cr.kw.Advice, Groups: map[string]*MatchGroup{}, Major: cr.kw.Major}
+			rr = &RuleResult{Term: cr.kw.Term, Result: cr.kw.Result, Advice: cr.kw.Advice, Groups: map[string]*MatchGroup{}, Major: cr.kw.Major, Label: cr.kw.Label}
 			res[cr.groupKey] = rr
 		}
 		return rr
@@ -3148,7 +3153,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				// v2.3.29/30：盘位标签——同规则不同盘位各自成组；v2.3.58 起优先按
 				// sysinfo slot 权威映射（sdf→ata4），证据不足再按 host 号推算
-				lbl := compactDevGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
+				// v2.3.84：展示字段按规则 label 样式区分（见 compactDevGroupLabel）
+				lbl := compactDevGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap, r.Label)
 				if lbl != "" {
 					detail := devGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
 					b.WriteString(` ｜ <span title="` + html.EscapeString(detail) + `" style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)

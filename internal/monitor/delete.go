@@ -158,7 +158,7 @@ func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool
 				return false
 			}
 		}
-		if all {
+		if all && e.store.Config().CleanSources {
 			sources, err := e.cleanupSources(paths)
 			if err != nil {
 				e.event(Event{Kind: "clean_done", Message: err.Error()})
@@ -185,6 +185,10 @@ func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
 	outputs, err := e.CleanupCandidatesIn(root, true)
 	if err != nil {
 		return CleanupPlan{}, err
+	}
+	// 未开启「同时删除源日志包」时只列解压文件夹，源包保持不动。
+	if !e.store.Config().CleanSources {
+		return CleanupPlan{Outputs: outputs}, nil
 	}
 	sources, err := e.cleanupSources(outputs)
 	return CleanupPlan{Outputs: outputs, Sources: sources}, err

@@ -274,6 +274,17 @@
                             <TextBlock Text="保留天数" Style="{StaticResource SettingLabel}"/>
                             <NumberBox x:Name="RetentionDays" Grid.Column="1" Width="140" Minimum="1" Maximum="90" Value="{x:Bind Settings.RetentionDays, Mode=TwoWay}" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="RetentionDays_Changed" AutomationProperties.Name="保留天数"/>
                         </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="关闭时「清理…」只删解压文件夹；源包是原始证据，默认保留。" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ToggleSwitch x:Name="CleanSources" Grid.Column="1" IsOn="{x:Bind Settings.CleanSources, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="同时删除源日志包"/>
+                        </Grid>
                     </StackPanel>
                     </ContentControl>
                     <ContentControl x:Name="ShortcutPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">

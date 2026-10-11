@@ -133,7 +133,8 @@ func TestManualFolderCleanupDeletesOnlyPairedSources(t *testing.T) {
 	recordProcessedSource(t, store, paired, out)
 	now := time.Now()
 	os.Chtimes(out, now, now)
-	store.Update(func(c *Config) { c.WatchDirs = []string{root, other} })
+	// 只有显式开启「同时删除源日志包」时手动清理才会带上源包。
+	store.Update(func(c *Config) { c.WatchDirs = []string{root, other}; c.CleanSources = true })
 	events := make(chan Event, 100)
 	e := NewEngine(store, func(ev Event) { events <- ev })
 	defer e.Stop()
@@ -165,7 +166,7 @@ func TestManualCleanupProtectsChangedSourcesAndNestedMonitorRoot(t *testing.T) {
 	source := filepath.Join(root, "changed.tar.gz")
 	putArchive(t, source, "new")
 	store.Record(keyFor(source), Record{Size: 3, Modified: 1, Status: "ok"})
-	store.Update(func(c *Config) { c.WatchDirs = []string{root, nested} })
+	store.Update(func(c *Config) { c.WatchDirs = []string{root, nested}; c.CleanSources = true })
 	e := NewEngine(store, nil)
 	defer e.Stop()
 	plan, err := e.CleanupPlan(root)
@@ -184,7 +185,7 @@ func TestManualCleanupRequiresSourceConfirmation(t *testing.T) {
 	source := filepath.Join(root, "one.tgz")
 	putArchive(t, source, "data")
 	recordProcessedSource(t, store, source, out)
-	store.Update(func(c *Config) { c.WatchDirs = []string{root} })
+	store.Update(func(c *Config) { c.WatchDirs = []string{root}; c.CleanSources = true })
 	events := make(chan Event, 100)
 	e := NewEngine(store, func(ev Event) { events <- ev })
 	defer e.Stop()
@@ -194,6 +195,35 @@ func TestManualCleanupRequiresSourceConfirmation(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatal("未确认源包时删除了文件", p, err)
 		}
+	}
+}
+
+// 默认保留源日志包：手动清理只删解压文件夹，源包既不进计划也不被删除（用户提报：
+// 清理把源包一起删了，但源包是原始证据，应当默认保留）。
+func TestManualCleanupKeepsSourcesByDefault(t *testing.T) {
+	store := testStore(t)
+	root := t.TempDir()
+	out := makeOldOutput(t, root, "one")
+	source := filepath.Join(root, "one.tgz")
+	putArchive(t, source, "data")
+	recordProcessedSource(t, store, source, out)
+	store.Update(func(c *Config) { c.WatchDirs = []string{root} })
+	events := make(chan Event, 100)
+	e := NewEngine(store, func(ev Event) { events <- ev })
+	defer e.Stop()
+	plan, err := e.CleanupPlan(root)
+	if err != nil || len(plan.Outputs) != 1 || len(plan.Sources) != 0 {
+		t.Fatal("默认应只列解压文件夹", plan, err)
+	}
+	if accepted, err := e.CleanSelectedIn(root, true, plan.Outputs); !accepted || err != nil {
+		t.Fatal(accepted, err)
+	}
+	awaitEvent(t, events, "clean_done")
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("解压文件夹应被清理", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal("默认不应删除源包", err)
 	}
 }
 
