@@ -9,9 +9,9 @@ public enum TaskState { Waiting, Running, Succeeded, Failed, Interrupted }
 public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 
 /// <summary>
-/// 任务只存于本次进程。状态、报告可用性与删除资格分别表达，
+/// 历史结果来自处理记录，本次活动任务只存于进程。状态、目录可访问性与删除资格分别表达，
 /// 不把“分析成功”误写成“没有故障”，也不把被覆盖的报告当作旧任务的结果。
-/// 失败任务只提供删除，也排除纯记录移除；目录删除资格由核心计算，活动任务始终受保护。
+    /// 本次失败任务只提供删除；历史可隐藏且保留文件，目录删除资格由核心计算，活动任务始终受保护。
 /// </summary>
 public sealed class TaskItem : INotifyPropertyChanged
 {
@@ -24,8 +24,14 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string Report => Path.Combine(Output, "report", "report.html");
     public bool IsDirectoryInput { get; set; }
     public DateTime Time { get; set; } = DateTime.Now;
-    public string TimeText => Time.ToString("HH:mm");
-    public string TimeDetail => Time.ToString("yyyy-MM-dd HH:mm:ss");
+    public DateTime? ExtractedAt { get; set; }
+    public bool Historical { get; set; }
+    public bool SuppressAutoOpen { get; set; } // 仅本次扫描多选批次使用，手动打开结果不受影响。
+    public string OutputState { get; set; } = "available";
+    public bool IsHistoryResult => Historical || State == TaskState.Succeeded;
+    public DateTime SortTime => IsHistoryResult ? ExtractedAt ?? Time : Time;
+    public string TimeText => SortTime.ToString(Historical ? "MM-dd HH:mm" : "HH:mm");
+    public string TimeDetail => $"{(IsHistoryResult && ExtractedAt.HasValue ? "解压时间" : "处理时间")}：{SortTime:yyyy-MM-dd HH:mm:ss}";
     public long ElapsedMilliseconds => _timing.ElapsedMilliseconds;
     public int Attempt => _timing.Attempt;
     public string DurationText => _timing.Text;
@@ -38,14 +44,14 @@ public sealed class TaskItem : INotifyPropertyChanged
     public ReportState ReportState { get; set; } = ReportState.Available;
     internal ReportInfo? ReportInfo { get; set; }
     public TaskState State { get; set; }
-    public bool CanRemove => State is not (TaskState.Waiting or TaskState.Running or TaskState.Failed);
+    public bool CanRemove => State is not (TaskState.Waiting or TaskState.Running) && (State != TaskState.Failed || Historical);
     // 缺少能力字段的旧核心继续保护目录输入；预览和旧快照沿用日志包的删除资格。
     public bool? CoreCanDelete { get; set; }
     public bool CanDelete => (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
     public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
     public string DeleteName => $"删除 {Name}";
     public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包和解压文件夹";
-    public string Notice => !string.IsNullOrEmpty(Error) ? Error : ReportState switch
+    public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",
         ReportState.Cleaned => "报告已随解压文件夹清理，可重新分析。",
@@ -55,8 +61,8 @@ public sealed class TaskItem : INotifyPropertyChanged
     };
     // 失败原因由行内遮罩按需展示，不另占一行；报告归属等说明保留原布局。
     public Visibility NoticeVisibility => State == TaskState.Failed || Notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    public string Description => $"{Source}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
-    public string StatusText => State switch
+    public string Description => $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
+    public string StatusText => OutputState == "unavailable" ? "暂不可访问" : State switch
     {
         TaskState.Waiting => string.IsNullOrEmpty(Stage) ? "等待分析" : Stage,
         TaskState.Running => string.IsNullOrEmpty(Stage) ? "正在分析" : Stage,
@@ -73,14 +79,15 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string StateGlyph => State == TaskState.Failed ? "\uEA39" : "\uE7BA";
     public bool IsRunning => State == TaskState.Running;
     public Visibility RunningVisibility => IsRunning ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility WarningVisibility => State == TaskState.Interrupted || State == TaskState.Succeeded && ReportState != ReportState.Available ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WarningVisibility => OutputState == "unavailable" || State == TaskState.Interrupted || State == TaskState.Succeeded && ReportState != ReportState.Available ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FailureVisibility => State == TaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => IsRunning || State == TaskState.Failed || WarningVisibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility StatusVisibility => State == TaskState.Succeeded && ReportState == ReportState.Available &&
+    public Visibility StatusVisibility => OutputState != "unavailable" && State == TaskState.Succeeded && ReportState == ReportState.Available &&
         !Summary.Contains("未命中规则", StringComparison.Ordinal) ? Visibility.Collapsed : Visibility.Visible;
     public string ActionText => State switch
     {
-        TaskState.Succeeded when ReportState == ReportState.Available => "打开报告",
+        TaskState.Succeeded when ReportState == ReportState.Available && OutputState != "unavailable" => "打开报告",
+        TaskState.Succeeded when OutputState == "unavailable" => "",
         TaskState.Succeeded when ReportState != ReportState.Updated => "重新分析",
         TaskState.Interrupted => "重试", _ => ""
     };
@@ -104,6 +111,7 @@ public sealed class TaskItem : INotifyPropertyChanged
         RefreshTiming();
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
         foreach (var property in new[] { nameof(State), nameof(StatusText), nameof(StateGlyph),
+            nameof(TimeText), nameof(TimeDetail), nameof(OutputState),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
             nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility),
             nameof(Error), nameof(Log), nameof(Summary), nameof(ReportState), nameof(Notice), nameof(NoticeVisibility),

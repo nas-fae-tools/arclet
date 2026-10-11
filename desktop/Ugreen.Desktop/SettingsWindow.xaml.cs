@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Storage.Pickers;
 
 namespace Ugreen.Desktop;
@@ -24,6 +25,8 @@ public sealed partial class SettingsWindow : Window
     private readonly MainWindow _owner;
     private readonly WindowAppearance _appearance;
     private bool _updatingAppearanceFields;
+    private bool _closed, _scanning;
+    private ContentDialog? _scanDialog;
 
     public SettingsWindow(MainWindow owner, PreviewSettings settings, ObservableCollection<string> folders)
     {
@@ -53,7 +56,8 @@ public sealed partial class SettingsWindow : Window
         };
         Settings.PropertyChanged += Settings_Changed;
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; };
+        Closed += (_, _) => { _closed = true; _scanDialog?.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; };
+        UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
         _ready = true;
         UpdateFields();
         UpdateSettingsPanel();
@@ -99,7 +103,7 @@ public sealed partial class SettingsWindow : Window
         foreach (var removed in FolderRows.Where(r => !WatchFolders.Contains(r.Path, StringComparer.OrdinalIgnoreCase)).ToArray()) FolderRows.Remove(removed);
         foreach (var path in WatchFolders)
             if (!FolderRows.Any(r => r.Path.Equals(path, StringComparison.OrdinalIgnoreCase))) FolderRows.Add(new WatchFolderItem(path));
-        foreach (var row in FolderRows) row.Refresh(_owner.WatchFolderStatus(row.Path), _owner.WatchFolderDescription(row.Path), _owner.FileOperationsReady);
+        foreach (var row in FolderRows) row.Refresh(_owner.WatchFolderStatus(row.Path), _owner.WatchFolderDescription(row.Path), _owner.FileOperationsReady, !_scanning);
         ShortcutApplied.Text = $"当前组合：{Settings.AppliedShortcut}";
         RefreshUpdateState();
     }
@@ -157,6 +161,18 @@ public sealed partial class SettingsWindow : Window
     private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) { UpdateFields(); if (_owner.IsPreview) Feedback("预览设置已更新"); } }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void CleanupEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
+    private void RecentCount_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (!_ready) return;
+        if (!double.IsFinite(sender.Value) || sender.Value < 1 || sender.Value > 20 || sender.Value != Math.Truncate(sender.Value))
+        {
+            sender.Value = Settings.RecentCount;
+            Feedback("最近记录数量需为 1–20 的整数");
+            return;
+        }
+        Settings.RecentCount = (int)sender.Value;
+        if (_owner.IsPreview) Feedback("预览设置已更新");
+    }
     private void RetentionDays_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (!_ready) return;
@@ -226,18 +242,6 @@ public sealed partial class SettingsWindow : Window
         WatchFolders.Remove(row.Path);
         Feedback(_owner.IsPreview ? "已停止预览监控，未删除文件" : "已移除监控文件夹，文件保留");
     }
-    private async void ScanFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: WatchFolderItem row } || row.Busy) return;
-        row.Busy = true; UpdateFields();
-        try
-        {
-            if (_owner.IsPreview) Feedback("预览不会扫描或分析文件");
-            else Feedback(await _owner.ScanWatchFolderAsync(row.Path));
-        }
-        catch (Exception ex) { Feedback(ex.Message); }
-        finally { row.Busy = false; UpdateFields(); }
-    }
     private void FolderRow_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         var grid = (Grid)sender;
@@ -286,23 +290,15 @@ public sealed partial class SettingsWindow : Window
             RequestedTheme = SettingsRoot.ActualTheme
         }.ShowAsync();
     }
-    private async void Help_Click(object sender, RoutedEventArgs e) => await new ContentDialog
+    private void Help_Click(object sender, RoutedEventArgs e)
     {
-        XamlRoot = SettingsRoot.XamlRoot, Title = "使用说明", CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close,
-        RequestedTheme = SettingsRoot.ActualTheme,
-        Content = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Text = "点击“分析…”可在系统窗口多选日志包和存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹用于浏览。目录扫描和自动监控仅发现文件名包含 diag_（不区分大小写）的 TGZ、TGZ.TEMP、TAR.GZ 日志包，每包分别入队；排除链接和所选根目录下的 Temp。改名后的日志包可直接选文件或拖入文件分析，也可直接拖入已解压的日志文件夹。任务仅保留本次运行。\n\n" +
-                "监控菜单提供暂停、扫描和文件夹管理。运行日志显示在主窗口底部，展开后的标题右侧可切换自动滚动。上下拖选可跨屏复制，也可按 Ctrl+A / Ctrl+C；选中文字时暂停自动跟随。\n\n" +
-                "长文件名优先保留完整序列号，悬停可查看完整文件名。\n\n" +
-                "点击“选择”进行批量操作，按 Esc 退出。“移除任务”保留文件；“删除”确认后删除文件，批量可选范围。目录任务仅支持解压文件夹，损坏包仅支持删除。\n\n" +
-                "监控菜单与常规设置共享“完成后”选项，适用于自动监控和手动分析，默认打开报告。\n\n" +
-                "隐藏到托盘后显示 3D 悬浮球，悬停会回应。点击打开窗口，按住拖动，拖入日志包或已解压目录可后台分析；右键关闭，常规设置可重新开启。\n\n" +
-                "日志包解压至旁边的同名文件夹，报告位于 report/report.html。" +
-                (_owner.IsPreview ? "\n\n当前为界面预览，使用示例任务；不会分析、删除文件或修改正式配置。" : "\n\n关闭窗口可驻留托盘；托盘菜单的“退出”会停止监控和分析。")
-        }
-    }.ShowAsync();
+        UsageContent.MaxWidth = Math.Max(160, Math.Min(400, SettingsRoot.ActualWidth - 64));
+        UsageScroll.MaxHeight = Math.Max(72, SettingsRoot.ActualHeight - 128);
+        UsagePreviewHint.Visibility = _owner.IsPreview ? Visibility.Visible : Visibility.Collapsed;
+        UsageContent.RequestedTheme = SettingsRoot.ActualTheme;
+        FlyoutBase.ShowAttachedFlyout((FrameworkElement)sender);
+    }
+    private void CloseUsageHelp_Click(object sender, RoutedEventArgs e) => UsageHelp.Hide();
     private void Feedback(string message) => SettingsFeedback.Text = message;
     public void ShowRuntimeFeedback(string message)
     {

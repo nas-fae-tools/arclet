@@ -13,12 +13,13 @@ import (
 )
 
 func TestMemoryBlocksPreserveDMIAndRealLines(t *testing.T) {
+	rule := builtinRulesForTest(t).diagnostics.Memory
 	for _, version := range []string{"2.12", "3.4", "3.6"} {
 		text := "# dmidecode " + version + "\n\nHandle 0x0001, DMI type 16, 23 bytes\nPhysical Memory Array\n\tMaximum Capacity: 64 GB\n\tNumber Of Devices: 2\n\n" +
 			"Handle 0x0002, DMI type 17, 92 bytes\nMemory Device\n\tSize: 16 GB\n" + strings.Repeat("\tExtended detail\n", 100) +
 			"\tLocator: DIMM 0\n\nHandle 0x0003, DMI type 17, 92 bytes\nMemory Device\n\tSize: No Module Installed\n\tLocator: DIMM 1\n\n" +
 			"Handle 0x0004, DMI type 19, 31 bytes\nMemory Array Mapped Address\n"
-		result := memoryBlocks(strings.ReplaceAll(text, "\n", "\r\n"), "cmd/dmidecode.log")
+		result := memoryBlocks(strings.ReplaceAll(text, "\n", "\r\n"), "cmd/dmidecode.log", rule)
 		if result == nil || result.Total != 3 {
 			t.Fatalf("版本 %s 未完整识别 type 16/17: %+v", version, result)
 		}
@@ -49,7 +50,7 @@ func TestMemoryBlocksPreserveDMIAndRealLines(t *testing.T) {
 		}
 	}
 	for _, text := range []string{"", "# dmidecode 3.5\nThis platform is not supported", "Handle 0x00, DMI type 17, 92 bytes\n"} {
-		if memoryBlocks(text, "cmd/dmidecode.log") != nil {
+		if memoryBlocks(text, "cmd/dmidecode.log", rule) != nil {
 			t.Fatal("空/不支持/截断文件生成了内存信息")
 		}
 	}
@@ -84,6 +85,7 @@ func TestLegacyMemoryReplacementKeepsCustomRulesAndFile(t *testing.T) {
 }
 
 func TestMemoryAbsenceIsOneRecoverableWarning(t *testing.T) {
+	rule := builtinRulesForTest(t).diagnostics.Memory
 	for _, value := range []string{"missing", "", "# dmidecode 3.6\nUnsupported platform"} {
 		root := t.TempDir()
 		if value != "missing" {
@@ -99,7 +101,7 @@ func TestMemoryAbsenceIsOneRecoverableWarning(t *testing.T) {
 		s := taskSession(nil)
 		s.logger = log.New(&detail, "", 0)
 		s.onWarning = func(text string) { warnings = append(warnings, text) }
-		if collectMemoryInfo(root, s) != nil || len(warnings) != 1 || !strings.Contains(detail.String(), warnings[0]) {
+		if collectMemoryInfo(root, rule, s) != nil || len(warnings) != 1 || !strings.Contains(detail.String(), warnings[0]) {
 			t.Fatal("缺失信息未省略/提示重复", warnings, detail.String())
 		}
 		result, err := Analyze(context.Background(), Options{Target: root, Logger: log.New(&detail, "", 0)})

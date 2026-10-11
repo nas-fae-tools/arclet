@@ -8,6 +8,8 @@
 
 仅在加载后的内存配置中移除完全匹配旧默认的 syslog 内存规则，不改写外部规则文件。修改过上下文、正则、重要性或处理建议的用户规则继续保留，EXE 同目录、APPDATA、内置规则的读取优先级沿用原设计。
 
+2026-10-11 起，内存来源、DMI 类型、分类和标题统一由内置 `diagnostics.memory` 维护；旧规则缺失的参数从内置 JSON 补齐。完整块解析及原始证据保留方式沿用上述实现，配置错误仅影响对应诊断项。字段及兼容语义见[使用指南](USAGE.md#外部规则)。
+
 两个实际样本均使用独立 TEMP 输出，原包只读：
 
 | 样本 | 最大支持容量 | 已安装容量 | 空槽 | 原文真实行号 |
@@ -35,7 +37,7 @@
 - 核心尚未就绪时禁用不可保存的设置操作；保存失败恢复原值。暂停继续排空通知，停止新增入队，已有队列、等待写入及重试继续。恢复先核对。
 - 移除和退出取消根上下文，以 `CancelIoEx` 结束挂起读取，等读取线程退出后释放句柄；正常退出等待后台工作。保留串行分析、超时和既有重试规则。
 
-普通启动、添加文件夹及核心重启不补扫已有包；监控目录行的“扫描”是明确的手动补扫入口。安装助手发起的更新重启会补扫启用的监控目录。`processed.json` 只支撑去重与清理保护，不恢复往次任务。目录清理和更新交接规则见 [WINUI_UPDATES.md](WINUI_UPDATES.md)。
+普通启动、添加文件夹及核心重启不补扫已有包；监控目录行的“扫描…”先只读展示候选，用户选择并确认后才补分析。安装助手发起的更新重启会补扫启用的监控目录。`processed.json` 只支撑去重与清理保护，不恢复往次任务。目录扫描、清理和更新交接规则见 [WINUI_UPDATES.md](WINUI_UPDATES.md)。
 
 ## 窗口布局
 
@@ -78,3 +80,37 @@ UI 脚本在同一交互桌面上顺序运行，安装验证等待窗口全部�
 安装包：[UGREEN-NasDiag-1.0.0-Setup.exe](../release/UGREEN-NasDiag-1.0.0-Setup.exe)。开发目录 `dev-data/winui/app` 必须整体保留，预览目录独立。
 
 实际截图：[主窗口](../dev-data/winui-monitoring/core/03-main-real-result.png)、[运行日志](../dev-data/winui-monitoring/core/04-log-auto-scroll.png)、[独立设置](../dev-data/winui-monitoring/core/02-settings-monitor.png)、[监控异常](../dev-data/winui-monitoring/core/05-monitor-unavailable.png)、[动态 150% 设置](../dev-data/winui-monitoring/display/settings-live-150.png)、[扩大设置](../dev-data/winui-monitoring/display/settings-maximized-150.png)、[动态缩放后收起日志](../dev-data/winui-monitoring/display/main-live-150-collapsed.png)。
+
+## 按需扫描与轻量说明（2026-10-11）
+
+目录“扫描…”现在只读获取候选，原生虚拟化 ListView 默认不选。按修改时间从新到旧展示名称、时间和大小，悬停查看完整路径；全选、取消全选及“分析所选（N）”只操作本次清单。取消或关闭设置不入队，空选择不会回退为全目录分析。核心提交前重新核对监控目录、路径、Windows 重解析点、文件信息及成功/活动记录，继续等待六秒稳定并串行处理；原更新后补扫调用保留。
+
+多包选择及补扫使用任务内的可选 `suppress_auto_open` 标记，只更新列表；单包沿用完成后设置，自动重试保留标记，永久配置不变。核心事件继续按顺序更新任务和完成动作，全列表排序、统计、计时器及悬浮球合并为一次低优先级刷新；列表差分只移动变化的行，选择和滚动位置继续保留。
+
+设置底部的使用说明改为原生 Flyout，保留分析、监控、扫描、结果、管理和完全退出六条短说明。右上角 ×、Esc、点击外部均可关闭，关闭后焦点返回入口；窄窗口正文可纵向滚动，跟随主题及系统高对比度。
+
+Windows 11 上使用同一生成方式的 1,000 个隔离 TGZ 包（每包 142 字节）对比，所有源包、配置和输出位于新建 TEMP 目录，监控暂停。计时包含 UI Automation 操作及等待界面反馈：
+
+| 操作 | 修改前 | 修改后 |
+|---|---|---|
+| 点击目录扫描 | 2.251 秒，自动加入 1,000 个任务 | 0.400 秒，列出 1,000 个候选，入队 0 个 |
+| 全选并明确提交 | 与扫描同时发生 | 0.703 秒，加入 1,000 个所选任务 |
+| 窗口消息响应 | 30 次检测，0 次超过 1 秒 | 扫描/取消后及提交后分别检测 30 次，均无超时 |
+| 原生滚动和关闭 | 原有自动入队流程 | 候选与千包任务列表能滚动到末尾，设置和说明能正常关闭 |
+
+原始结果：[修改前](../dev-data/winui/scan-selection/scan-before.json)、[修改后](../dev-data/winui/scan-selection/scan-selection-results.json)。修改前未复现用户报告的整机卡死；这些小型包验证目录规模与交互，不能据此推断大量真实大包的分析耗时或峰值内存。
+
+| 验证 | 本次实际结果 |
+|---|---|
+| Go 与 WinUI | 全部 Go 测试、`go vet`、统一 WinUI 构建及隔离 .NET 检查通过；编译 0 警告、0 错误 |
+| 按需扫描 | [49 项通过](../dev-data/winui/scan-selection/scan-selection-results.json)，覆盖千包清单、取消、关闭设置、选择提交、重复去重及原生滚动；开启“完成后打开目录”后，真实多包分析不打开 Explorer，单包只打开对应目录，配置不变 |
+| 核心与目录操作 | [105 项通过](../dev-data/winui/scan-core-regression/core-results.json)，覆盖监控、稳定等待、文件变化、核心中断/恢复、删除/清理及目录移除 |
+| 历史列表 | [49 项通过](../dev-data/winui/scan-history-regression/history-results.json)，包含旧记录、报告归属、选择及滚动位置保持 |
+| 显示与说明 | [81 项通过](../dev-data/winui/scan-display-regression/display-results.json)，实际 100%/150%、动态 DPI 及高对比度；系统显示设置已恢复。另验证 400×360 窄窗口的深色说明、正文滚动及 Esc 关闭 |
+| 综合界面 | [245 项、46 张截图通过](../dev-data/winui/scan-preview-final/validation.json)，包含设置、原生说明、日志、选择与任务操作 |
+
+综合脚本首轮在日志收起时读到了原生缩窗后、XAML 下一次布局前的过渡尺寸；使用修改前提交 `f0f3af9` 的正式 WinUI 构建和原脚本也[复现同一失败](../dev-data/winui/scan-preview-before-runtime/collapse-failure.json)。现仅对连续两组窗口尺寸相同的布局断言列表高度，保留至少三组稳定样本、所有样本的位置检查及最终窗口尺寸检查；产品日志动画实现未修改。修正采样后当前正式 WinUI 构建的综合脚本通过。
+
+复现入口为 `scripts/verify_scan_selection.ps1`，修改前比较使用 `-Before`；需要交互式 Windows 桌面。源码回归另覆盖取消上下文、无效/空选择整批拒绝、联接越界、文件变化、目录移除、旧记录及自动重试标记。所有桌面脚本在同一桌面顺序执行。
+
+截图：[候选清单](../dev-data/winui/scan-selection/01-candidates.png)、[轻量说明](../dev-data/winui/scan-selection/03-usage-help.png)、[窄窗口深色说明](../dev-data/winui/scan-selection/04-narrow-dark-help.png)、[高对比度说明](../dev-data/winui/scan-display-regression/usage-help-high-contrast.png)。200% 为显示器不支持，Windows 10 及跨显示器未实测。

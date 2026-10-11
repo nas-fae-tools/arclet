@@ -32,7 +32,7 @@
 
 ## 构建与运行
 
-需要 Windows x64、.NET 10 SDK、Windows SDK 和 Python 3。沿用统一构建入口：
+按 [开发指南](DEVELOPMENT.md) 准备 Windows x64 的 `desktop` 范围。沿用统一构建入口：
 
 ```powershell
 python build_release.py --ui-preview --no-deploy

@@ -3,15 +3,23 @@ name: Windows CI
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
 
 permissions:
   contents: read
 
+env:
+  APPDATA: ${{ github.workspace }}/dev-data/ci-user
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+
 jobs:
   windows:
-    name: Windows x64 / Go 1.27 / .NET 10
+    name: Windows x64 / Go 1.27
     runs-on: windows-latest
     defaults:
       run:
@@ -26,56 +34,96 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 准备 Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
+      # setup-python 尚未收录 3.15 稳定包，直接使用 Python 官方安装器。
+      - name: 准备 Python 3.15 稳定版
+        run: |
+          $ciPythonInstaller = Join-Path $env:RUNNER_TEMP 'python-3.15.0-amd64.exe'
+          $ciPythonDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-python'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.15.0/python-3.15.0-amd64.exe' -OutFile $ciPythonInstaller
+          $ciPythonProcess = Start-Process -FilePath $ciPythonInstaller -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 PrependPath=0 TargetDir=`"$ciPythonDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($ciPythonProcess.ExitCode -ne 0) { throw 'Python 官方稳定版安装失败。' }
+          $ciPythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $ciPythonDirectory 'python.exe') --version
 
-      # WinUI 前端需要 .NET 10 SDK；windows-latest 已带 VS 与 Windows SDK。
-      - name: 准备 .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+      - name: 准备 .NET SDK
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
-      - name: 安装 Windows 版本资源工具
+      - name: 规范测试临时目录
         run: |
-          $env:GOBIN = Join-Path $env:RUNNER_TEMP 'ugreen-build-tools'
-          go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
-          if ($LASTEXITCODE -ne 0) { throw '安装 Windows 版本资源工具失败。' }
-          $ciGoversioninfo = Join-Path $env:GOBIN 'goversioninfo.exe'
-          "GOVERSIONINFO=$ciGoversioninfo" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Shell 快捷方式检查使用 runner 的正常临时路径，避免用户 TEMP 的 8.3 别名。
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: 环境脚本回归
+        run: python -m unittest discover -s scripts -p test_dev.py
+
+      - name: 准备并检查桌面开发环境
+        run: |
+          python scripts/dev.py setup --profile desktop
+          if ($LASTEXITCODE -ne 0) { throw '桌面依赖准备失败。' }
+          python scripts/dev.py doctor --profile desktop
+          if ($LASTEXITCODE -ne 0) { throw '桌面环境检查失败。' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw '环境准备修改了已跟踪文件。' }
 
       - name: 测试、静态检查、构建与版本校验
         run: |
           python build_release.py --no-deploy
           if ($LASTEXITCODE -ne 0) { throw 'Windows 检查或构建失败，请查看上方输出。' }
 
-      # 第二遍的 Go 测试命中缓存，成本可忽略；产出完整自包含的 WinUI 程序目录。
-      - name: 构建 WinUI 程序目录
+      - name: WinUI 构建与隔离 .NET 检查
         run: |
           python build_release.py --winui --no-deploy
-          if ($LASTEXITCODE -ne 0) { throw 'WinUI 构建失败，请查看上方输出。' }
+          if ($LASTEXITCODE -ne 0) { throw 'WinUI 构建或 .NET 检查失败。' }
 
-      # 冒烟：核心能加载并输出统一版本（构建脚本已单独校验过 Windows 版本资源）。
-      - name: 校验 WinUI 产物可执行
-        run: |
-          $core = 'dev-data/winui/app/ugreen-diag-core.exe'
-          if (-not (Test-Path $core)) { throw "缺少 Go 核心：$core" }
-          $stdout = Join-Path $env:RUNNER_TEMP 'core-version.txt'
-          $stderr = Join-Path $env:RUNNER_TEMP 'core-version.err'
-          $proc = Start-Process -FilePath $core -ArgumentList '-version' -Wait -PassThru -NoNewWindow `
-            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-          if ($proc.ExitCode -ne 0) {
-            throw "Go 核心 -version 退出码 $($proc.ExitCode)：$(Get-Content $stderr -Raw)"
-          }
-          $text = Get-Content $stdout -Raw
-          if ($text -notmatch 'v\d+\.\d+\.\d+') { throw "Go 核心版本输出异常：$text" }
-          Write-Output $text
+      - name: WinUI CLI 烟测
+        run: python scripts/verify_winui_cli.py
 
-      - name: 上传 WinUI 程序目录
-        uses: actions/upload-artifact@v4
+  analyzer:
+    name: Analyzer / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v7
+
+      - name: 准备 Go
+        uses: actions/setup-go@v7
         with:
-          name: UGREEN-NasDiag-winui
-          path: dev-data/winui/app
-          if-no-files-found: error
-          retention-days: 14
+          go-version-file: go.mod
+          cache: true
+
+      # Python 官方源码支持两个原生平台；不退回旧版或采用预发行。
+      - name: 准备 Python 3.15 稳定版
+        shell: bash
+        run: |
+          curl --fail --location 'https://www.python.org/ftp/python/3.15.0/Python-3.15.0.tgz' --output "$RUNNER_TEMP/Python-3.15.0.tgz"
+          tar -xzf "$RUNNER_TEMP/Python-3.15.0.tgz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/Python-3.15.0"
+          ./configure --prefix="$RUNNER_TEMP/ugreen-python" --with-ensurepip=no
+          make -j 3
+          make install
+          echo "$RUNNER_TEMP/ugreen-python/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ugreen-python/bin/python3.15" --version
+          ln -s python3.15 "$RUNNER_TEMP/ugreen-python/bin/python"
+
+      - name: 环境脚本回归
+        run: python -m unittest discover -s scripts -p test_dev.py
+
+      - name: 准备并检查分析器环境
+        run: |
+          python scripts/dev.py setup --profile analyzer
+          python scripts/dev.py doctor --profile analyzer
+          git diff --exit-code
+
+      - name: 分析器原生测试与静态检查
+        run: |
+          go test ./internal/analyzer
+          go vet ./internal/analyzer

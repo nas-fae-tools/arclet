@@ -1,5 +1,5 @@
 // Package bridge 以 UTF-8 JSON 行连接 WinUI 与 Go。协议输出与运行日志分离，
-// 请求按 ID 返回，任务仅保存在本次核心进程内，不从 processed.json 恢复历史列表。
+// 请求按 ID 返回，历史结果由处理记录恢复，本次活动任务与队列仍只保存在内存。
 package bridge
 
 import (
@@ -20,22 +20,27 @@ import (
 
 // Task 是界面需要的任务快照，路径均由核心根据实际输入生成。
 type Task struct {
-	ID          string              `json:"id"`
-	Source      string              `json:"source"`
-	Output      string              `json:"output"`
-	Directory   bool                `json:"directory"`
-	CanDelete   bool                `json:"can_delete"`
-	Time        time.Time           `json:"time"`
-	State       string              `json:"state"`
-	Stage       string              `json:"stage"`
-	Error       string              `json:"error"`
-	Summary     string              `json:"summary"`
-	Log         string              `json:"log"`
-	ReportState string              `json:"report_state"`
-	ReportInfo  *monitor.ReportInfo `json:"report_info"`
-	ElapsedMS   int64               `json:"elapsed_ms"`
-	Attempt     int                 `json:"attempt"`
-	started     time.Time
+	ID               string              `json:"id"`
+	Source           string              `json:"source"`
+	Output           string              `json:"output"`
+	Directory        bool                `json:"directory"`
+	CanDelete        bool                `json:"can_delete"`
+	Time             time.Time           `json:"time"`
+	ExtractedAt      *time.Time          `json:"extracted_at,omitempty"`
+	Historical       bool                `json:"historical"`
+	OutputState      string              `json:"output_state"`
+	State            string              `json:"state"`
+	Stage            string              `json:"stage"`
+	Error            string              `json:"error"`
+	Summary          string              `json:"summary"`
+	Log              string              `json:"log"`
+	ReportState      string              `json:"report_state"`
+	ReportInfo       *monitor.ReportInfo `json:"report_info"`
+	ElapsedMS        int64               `json:"elapsed_ms"`
+	Attempt          int                 `json:"attempt"`
+	SuppressAutoOpen bool                `json:"suppress_auto_open,omitempty"` // 多包扫描批次只更新列表，缺省沿用完成后设置。
+	started          time.Time
+	retained         bool // 已由前端恢复登记；与本次初始化生成的历史占位区分，保留共享目录的失败任务。
 }
 
 // snapshot 使用进程内的单调时间补齐当前处理耗时；JSON 只传累计毫秒，不传墙上时钟。
@@ -51,8 +56,12 @@ func (t *Task) snapshot() Task {
 }
 
 func (t *Task) canDelete() bool {
+	expected := t.Source
+	if !t.Directory {
+		expected = analyzer.ArchiveOutputDirectory(t.Source)
+	}
 	return (t.State == "succeeded" || t.State == "failed" || t.State == "interrupted") &&
-		(!t.Directory || monitor.IsOutputDirectoryName(t.Source))
+		(!t.Directory || monitor.IsOutputDirectoryName(t.Source)) && contains([]string{expected}, t.Output)
 }
 
 type request struct {
@@ -80,6 +89,8 @@ type Server struct {
 	engine      *monitor.Engine
 	writer      *json.Encoder
 	writeMu, mu sync.Mutex
+	historyMu   sync.Mutex
+	historySeq  uint64
 	tasks       map[string]*Task
 	initialized bool
 }
@@ -92,6 +103,7 @@ func (s *Server) event(ev monitor.Event) {
 	}
 	if ev.Kind == "clean_done" {
 		s.refreshReports(ev.Paths)
+		s.refreshHistory()
 	}
 	if ev.Kind == "log" {
 		s.mu.Lock()
@@ -110,14 +122,19 @@ func (s *Server) event(ev monitor.Event) {
 	t := s.tasks[ev.TaskID]
 	if t == nil {
 		fi, err := os.Stat(ev.Path)
-		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now()}
+		t = &Task{ID: ev.TaskID, Source: ev.Path, Output: analyzer.OutputDirectory(ev.Path, ""), Directory: err == nil && fi.IsDir(), Time: time.Now(), OutputState: "available"}
 		s.tasks[ev.TaskID] = t
 	}
-	if ev.Kind != "status" {
+	t.SuppressAutoOpen = ev.SuppressAutoOpen
+	if ev.Kind != "status" && ev.Kind != "extracted" {
 		t.started = time.Time{}
 		if ev.Attempt > 0 {
 			t.ElapsedMS, t.Attempt = ev.Elapsed.Milliseconds(), ev.Attempt
 		}
+	}
+	if !ev.ExtractedAt.IsZero() {
+		at := ev.ExtractedAt
+		t.ExtractedAt = &at
 	}
 	switch ev.Kind {
 	case "queued":
@@ -139,8 +156,11 @@ func (s *Server) event(ev monitor.Event) {
 		}
 	case "status":
 		t.Stage = ev.Message
+	case "extracted":
+		// 解压时间只更新结果时间，不结束进程内的单调耗时采样。
 	case "done":
 		t.State, t.Output, t.Error = "succeeded", ev.Result.OutputDir, ""
+		t.Time = time.Now()
 		info, err := monitor.ReadReportInfo(filepath.Join(t.Output, "report", "report.html"))
 		t.ReportState, t.ReportInfo = "available", &info
 		if err != nil {
@@ -171,8 +191,12 @@ func (s *Server) event(ev monitor.Event) {
 	if ev.Kind == "alert" {
 		s.send(message{Event: "alert", Data: copy})
 	}
+	if ev.Kind == "done" || ev.Kind == "failed" || ev.Kind == "alert" || ev.Kind == "interrupted" || ev.Kind == "skipped" {
+		s.refreshHistory()
+	}
 }
 func (s *Server) snapshot() any {
+	s.refreshHistory()
 	s.refreshReports(nil)
 	watchStatus := s.engine.MonitorStatus()
 	s.mu.Lock()
@@ -207,6 +231,9 @@ func validate(c, previous monitor.Config) error {
 	}
 	if c.CleanDays < 1 || c.CleanDays > 90 {
 		return fmt.Errorf("保留天数需为 1–90 的整数")
+	}
+	if c.RecentCount < 1 || c.RecentCount > 20 {
+		return fmt.Errorf("最近记录数量需为 1–20 的整数")
 	}
 	for _, p := range c.WatchDirs {
 		// 已有目录可能暂时离线，不应阻止用户修改其它设置；新增目录必须有效。
@@ -293,17 +320,20 @@ func (s *Server) handle(r request) (any, error) {
 			return nil, fmt.Errorf("删除范围无效")
 		}
 		deleted := []string{}
+		// 先复制全部已知任务，避免首个目录删除后的历史合并让同批共享目录任务失去登记。
+		selected := []Task{}
+		s.mu.Lock()
 		for _, id := range r.TaskIDs {
-			s.mu.Lock()
 			t := s.tasks[id]
-			var task Task
-			if t != nil {
-				task = *t
-			}
-			s.mu.Unlock()
-			if t == nil || !task.canDelete() {
+			if t == nil || !t.canDelete() {
+				s.mu.Unlock()
 				return deleted, fmt.Errorf("任务不存在、正在处理或属于日志文件夹输入，已保留")
 			}
+			selected = append(selected, *t)
+		}
+		s.mu.Unlock()
+		for _, task := range selected {
+			id := task.ID
 			if task.Directory && r.Scope == 0 {
 				return deleted, fmt.Errorf("目录任务没有源日志包，请选择删除解压文件夹")
 			}
@@ -316,25 +346,50 @@ func (s *Server) handle(r request) (any, error) {
 			if err != nil {
 				return deleted, err
 			}
-			s.mu.Lock()
-			delete(s.tasks, id)
-			s.mu.Unlock()
-			s.send(message{Event: "removed", Data: id})
+			// 仅删除源包时目录结果仍可打开；删除输出后才移除对应行。
+			if r.Scope != 0 || monitor.OutputState(task.Output) == "missing" {
+				s.mu.Lock()
+				delete(s.tasks, id)
+				s.mu.Unlock()
+				s.send(message{Event: "removed", Data: id})
+			}
 			var cleaned []string
 			if r.Scope != 0 {
 				cleaned = []string{task.Output}
 			}
 			s.refreshReports(cleaned)
+			s.refreshHistory()
 			deleted = append(deleted, id)
 		}
 		return deleted, nil
 	case "remove":
 		s.mu.Lock()
-		defer s.mu.Unlock()
+		outputs := []string{}
 		for _, id := range r.TaskIDs {
-			if t := s.tasks[id]; t != nil && (t.State == "succeeded" || t.State == "interrupted") {
-				delete(s.tasks, id)
+			if t := s.tasks[id]; t != nil && (t.State == "succeeded" || t.State == "interrupted" || t.Historical && t.State == "failed") {
+				for _, active := range s.tasks {
+					if (active.State == "waiting" || active.State == "running") && contains([]string{t.Output}, active.Output) {
+						s.mu.Unlock()
+						return nil, fmt.Errorf("该解压目录仍有任务等待或处理，暂不能移除")
+					}
+				}
+				outputs = append(outputs, t.Output)
 			}
+		}
+		if err := s.store.HideOutputs(outputs); err != nil {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("保存隐藏记录失败，任务已保留：%w", err)
+		}
+		removed := []string{}
+		for id, task := range s.tasks {
+			if contains(outputs, task.Output) && (task.Historical || task.State == "succeeded" || task.State == "interrupted") {
+				delete(s.tasks, id)
+				removed = append(removed, id)
+			}
+		}
+		s.mu.Unlock()
+		for _, id := range removed {
+			s.send(message{Event: "removed", Data: id})
 		}
 		return true, nil
 	default:
@@ -376,7 +431,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			s.send(message{ID: r.ID, Data: true})
 			return nil
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -384,26 +439,8 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer scans.Done()
 				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				inputs := r.Paths
-				var err error
-				if r.Method == "scan_folder" {
-					inputs = []string{r.Root}
-					if r.Root == "" || !contains(s.store.Config().WatchDirs, r.Root) {
-						err = fmt.Errorf("文件夹不在监控清单中：%s", r.Root)
-					}
-				}
-				var paths []string
-				if err == nil {
-					paths, err = archiveInputs(scanCtx, inputs)
-				}
-				reply := message{ID: r.ID, Data: paths}
-				if err == nil && r.Method == "scan_folder" {
-					if !contains(s.store.Config().WatchDirs, r.Root) {
-						err = fmt.Errorf("监控文件夹已移除，请重新选择")
-					} else {
-						reply.Data, err = s.engine.EnqueueUnprocessed(paths)
-					}
-				}
+				data, err := s.scanInputs(scanCtx, r)
+				reply := message{ID: r.ID, Data: data}
 				if err != nil {
 					reply.Error = err.Error()
 				}

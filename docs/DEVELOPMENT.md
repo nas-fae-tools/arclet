@@ -1,69 +1,167 @@
-# Windows 开发与迁移验收
+# 开发环境与 AI 接手指南
 
-合并版使用 Go 分析引擎和 Windigo v0.2.7 原生窗口，统一版本为 1.0.0。运行不依赖 Python、tkinter、WebView2 或独立分析器进程。
+新 AI 先读根目录 [AGENTS.md](../AGENTS.md)，检查工作区，再按本指南准备环境。Windows 10/11 x64 支持完整开发；Linux/macOS 支持 Go 分析器开发。当前桌面为 WinUI 3/C# 前端加隐藏 Go 核心，旧 Windigo 单 EXE 保留兼容，架构和协议见 [核心接入说明](WINUI_CORE.md)。
 
-上述为默认构建的旧版架构。WinUI 3 第二阶段使用 C# 前端和隐藏 Go 核心，构建、协议及实测范围见 [核心接入说明](WINUI_CORE.md)。`--winui` 独立构建，不替换 `release` 中的旧版 EXE。
+## 版本与安装
 
-## 环境与构建
+统一使用最新稳定工具链和项目依赖，下面版本于 **2026-10-10** 从官方来源核对。版本记录在普通项目声明中；新环境按声明恢复，不能通过浮动依赖悄悄改变产品。后续升级再次核对官方稳定版、更新声明并完成对应验证，排除预发行版本。
 
-需要 Windows 10/11 x64、Go 1.27.1+、Python 3 和 goversioninfo v1.7.0。Python 只编排构建，构建脚本只使用标准库。
-工具链版本以根目录 `go.mod` 为准，CI 使用同一版本；默认 `GOTOOLCHAIN=auto` 的 Go 启动器按需获取工具链。开发环境不需要修改系统 PATH 或机器级安装。
+| 工具 | 本次稳定版本与声明 | 官方安装入口 |
+| --- | --- | --- |
+| Git | 安装当前稳定版，用于检出和检查改动 | [Git](https://git-scm.com/downloads) |
+| Python | 3.15.0+，`scripts/dev.py`；只使用标准库 | [Python](https://www.python.org/downloads/) |
+| Go | 1.27.2+，`go.mod`；CI 读取同一声明 | [Go](https://go.dev/doc/install) |
+| .NET SDK | 10.0.401，`global.json`；允许稳定 10.0 系列功能带升级 | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) |
+| Windows SDK 编译工具 | 10.0.28000.2705，桌面项目的 `Microsoft.Windows.SDK.BuildTools` 引用 | [官方 NuGet 包](https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools)；由 setup 恢复 |
+| goversioninfo | v1.7.0，`scripts/dev.py` | [项目](https://github.com/josephspurrier/goversioninfo)；由 setup 安装 |
+| Inno Setup | 7.1.0+，只用于 installer 范围 | [Inno Setup](https://jrsoftware.org/isdl.php)，选择稳定 x64 编译器 |
 
-在仓库根目录运行：
+Windows 安装 Git、Python x64、Go x64 和 .NET 10 x64 **SDK**；安装 Python 时启用命令行入口，打开新终端确认 `python --version`。安装器开发再安装 Inno Setup x64。无需复制本机虚拟环境，也无需额外安装 Visual Studio 或依赖固定的 Windows Kits 目录；WinUI 依赖和 SDK 编译工具随 NuGet 恢复。应用最低系统版本仍按项目和安装脚本声明，不随构建 SDK 版本改变。
+
+Linux/macOS 按上述官方入口安装 Go 和 Python 3.15 稳定版。Go 下载包需与 `uname -m` 对应；macOS 可用官方 pkg，Linux 可按 Go 安装页解压并加入当前终端 PATH。Python 使用官方安装包或源码安装指引；发行版默认 Python 若过旧，另装 3.15，不替换系统 Python。无需安装 .NET、Windows SDK、goversioninfo 或 Inno Setup。
+
+Go 模块和传递依赖记录在 `go.mod`/`go.sum`；包含上游构建工具的传递模块以普通 `indirect` 引用选择最新版本。`go mod tidy` 会移除当前包未导入的工具版本声明，不能替代全量升级；升级后用 `go list -m -u all` 核对完整模块图。所有 NuGet 依赖记录在两个 `.csproj`，已有传递依赖需要升级时使用普通 `PackageReference` 指定稳定版本，并用 `dotnet list <项目> package --outdated --include-transitive` 核对。本次 WinUI、InteractiveExperiences 和 UIAutomation 包已经是最新稳定版；Drawing/EventLog、WebView2 和 Windows SDK 构建包已升级。版本查询入口为 [Go 下载](https://go.dev/dl/)、[NuGet](https://www.nuget.org/)、各工具官方发行页；`doctor` 不联网查询最新版。
+
+## 准备依赖与检查
+
+`scripts/dev.py` 从自身路径定位仓库；命令可从任何目录调用，路径含中文或空格时使用引号。`--profile` 必填：
+
+| 范围 | 支持平台 | setup 行为 | doctor 额外检查 |
+| --- | --- | --- | --- |
+| `analyzer` | Windows/Linux/macOS | `go mod download` | Go 和 Python |
+| `desktop` | Windows x64 | 分析器依赖、goversioninfo、两个 .NET 项目 restore | .NET SDK、goversioninfo、恢复后的 Windows SDK 工具 |
+| `installer` | Windows x64 | desktop 的全部依赖 | Inno Setup 版本与路径 |
+
+安装基础工具后，在新检出中运行：
 
 ```powershell
-go mod download
-New-Item -ItemType Directory -Force envs\tools | Out-Null
-$buildPreviousGoBin = $env:GOBIN
-try {
-    $env:GOBIN = "$PWD\envs\tools"
-    go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
-} finally {
-    $env:GOBIN = $buildPreviousGoBin
-}
+git clone <仓库地址> "D:\开发 项目\ugreen"
+Set-Location -LiteralPath "D:\开发 项目\ugreen"
+python scripts/dev.py setup --profile desktop
+python scripts/dev.py doctor --profile desktop
+git diff --exit-code
+```
+
+新检出先运行 doctor 也可以，但尚未准备的资源工具和 SDK 会显示缺失。doctor 只检查平台、实际工具路径和版本，失败返回非零及中文安装指引，不下载；setup 允许恢复依赖并按 Go 默认 `GOTOOLCHAIN=auto` 下载所需工具链，可重复执行，不改系统环境变量、产品配置或已跟踪源码。installer 使用同一命令，将范围改为 `installer`。
+
+Linux/macOS：
+
+```bash
+python3.15 scripts/dev.py setup --profile analyzer
+python3.15 scripts/dev.py doctor --profile analyzer
+go test ./internal/analyzer
+go vet ./internal/analyzer
+git diff --exit-code
+```
+
+工具查找统一为：验收脚本的显式路径参数 → `GO` / `DOTNET` / `GOVERSIONINFO` / `ISCC` → PATH → 仓库 `envs/` → Windows 常规安装目录。相对覆盖路径按仓库根目录解释，显式错误路径直接报错。多个版本共存时可在当前终端设置，例如 `$env:DOTNET = 'D:\开发 工具\dotnet\dotnet.exe'`；不要持久更改用户或机器环境。仓库内对应路径为 `envs/go/bin/go`、`envs/dotnet/dotnet`、`envs/tools/goversioninfo`、`envs/inno/ISCC.exe`（Windows 可执行文件带 `.exe`）。
+
+setup 总将 goversioninfo 安装到 `envs/tools`；若覆盖变量或 PATH 指向旧工具，准备后 doctor 仍会报版本不符，需要修正当前终端选择。Go doctor 可使用已缓存的项目工具链，缓存缺失时提示运行 setup；`GOTOOLCHAIN=local` 会阻止 setup 自动补充旧启动器缺少的工具链。
+
+## 构建与验证
+
+继续使用唯一产品构建入口，不另建包装脚本。构建前从托盘“退出”正常结束正在使用对应产物目录的开发实例，避免文件被锁。以下 Windows 命令在仓库目录执行：
+
+```powershell
+python -m unittest discover -s scripts -p test_dev.py
 python build_release.py --no-deploy
+python build_release.py --winui --no-deploy
+python scripts/verify_winui_cli.py
 ```
 
-构建前从托盘菜单的“退出”正常结束正在使用交付 EXE 的本地实例，避免 Windows 锁定文件而无法替换。
-脚本运行 Go 测试和静态检查，生成 Windows 版本、图标及 manifest 资源，校验版本后替换 `release\UGREEN-NasDiag.exe`。
-`release\backup` 按数字版本保留最近 8 个归档。此入口不部署、不发布、不推送。
+默认构建执行全部 Go 测试和静态检查，生成图标、manifest、版本资源并校验 CLI 与 Windows 版本，替换 `release/UGREEN-NasDiag.exe`；数字版本归档在 `release/backup`，保留最近 8 个版本。WinUI 构建额外运行 .NET 分析器及隔离检查，生成 `dev-data/winui/app` 整个自包含目录，必须保留全部运行文件。CLI 烟测覆盖帮助、版本、相对目录分析和退出码 0/1/2/3。
 
-维护版本只需修改 `internal/buildinfo/version.go` 中的 `Version`；命令行、报告和 Windows 版本资源使用同一版本。
-`GO` 和 `GOVERSIONINFO` 可指向明确的本地工具路径；脚本同时支持 PATH 和项目内 `envs\tools\goversioninfo.exe`。
-
-## 从源码运行
+安装器沿用原命令，不增加专用工作流：
 
 ```powershell
-go run ./cmd/diag-tools
-go run ./cmd/diag-tools -d "D:\测试 日志包.tgz" -o "D:\测试 输出"
-go test ./...
-go vet ./...
+python scripts/dev.py setup --profile installer
+python scripts/dev.py doctor --profile installer
+python build_release.py --installer --no-deploy --release-notes '@docs/releases/v1.0.6.md'
 ```
 
-正式运行配置位于 `%APPDATA%\ugreen-tgz-monitor`。开发时为启动进程临时指定独立 APPDATA，运行结束恢复终端环境：
+`--installer` 会清空专用 `dev-data/winui/app` 产物目录再重建，生成 `release/UGREEN-NasDiag-<版本>-Setup.exe` 和本地 `latest.json`，并检查安装包信息；不能在产物目录存放配置或诊断数据。此过程只生成本地交付材料。进一步的隔离安装生命周期验收使用 `python scripts/verify_winui_installer.py`，会使用随机 AppId、测试注册表键和临时目录；更新验收见 [在线更新说明](WINUI_UPDATES.md)。
+
+产品版本仍由 `internal/buildinfo/version.go` 维护；正式发布同步 WinUI 项目版本和更新说明，并按 [共同维护指南](../CONTRIBUTING.md) 完成授权和发布检查。
+
+## 隔离启动与数据
+
+开发运行 WinUI 时显式使用独立数据目录：
+
+```powershell
+& .\dev-data\winui\app\UGREEN-NasDiag.exe --data-dir "$PWD\dev-data\monitor-dev"
+```
+
+旧版源码启动及 CLI 验证为测试进程临时指定独立 APPDATA，结束恢复：
 
 ```powershell
 $devPreviousAppData = $env:APPDATA
 try {
-    $env:APPDATA = "$PWD\dev-data\monitor-dev"
+    $env:APPDATA = "$PWD\dev-data\legacy-data"
     go run ./cmd/diag-tools
+    # CLI 使用复制的测试输入与独立输出；需要时替换上面的 GUI 命令。
+    # go run ./cmd/diag-tools -d "$PWD\dev-data\fixtures\测试 包.tgz" -o "$PWD\dev-data\analysis-output"
 } finally {
     $env:APPDATA = $devPreviousAppData
 }
 ```
 
-独立配置仅用于隔离监控记录和日志；自启写入 HKCU 属于系统交互，验收使用单元测试的独立测试键与快捷方式，不在开发窗口中开启真实自启。
-新配置默认不添加监控目录，不开启自启、清理和快捷键。按需要只添加测试目录，退出时使用“退出”，关闭窗口默认隐藏到托盘。
+`--data-dir` 隔离配置和处理记录；外部规则还会读取 `%APPDATA%/ugreen-Log-Analyzer`，需要纯内置规则验收时同样隔离 APPDATA。CLI 参数不能与 GUI 的 `--data-dir` 混用。不在开发窗口开启真实自启或文件关联；系统集成验证使用已有独立注册表键、AppId、快捷方式和临时目录。只添加测试监控目录，退出使用“退出”，关闭窗口可能只是隐藏到托盘。
 
-## 实现边界
+`envs/`、`dev-data/`、`release/`、`bin/`、`obj/` 及 `DEVELOPMENT.local.md` 已忽略。新环境重新下载工具和依赖，不复制这些目录。真实诊断包、报告、缓存和验收产物不入库；本机工具路径可写在 `DEVELOPMENT.local.md`，不能成为其它 AI 必需的说明。
 
-- `internal/analyzer.Analyze(ctx, options)` 在调用进程内执行，返回实际输出目录、报告路径、文件/命中数和耗时；内部错误不退出进程。
-- 单次任务隔离 gzip 明文副本清单、计数和同步对象。取消涵盖解压、日志读取、SQLite 查询与报告写入；任务返回前等待内部工作结束。
-- 监控器只有一个分析 worker。坏包告警后跳过，普通失败按原有规则重试；30 分钟超时通过取消执行，不结束应用进程。
-- 当前监控使用 Windows 递归通知、候选稳定检查及低频后台核对，真实状态通过 `monitor_status` 传递。分析器 `OnWarning` 分流界面警告，详细文件日志及 CLI 保留。实现和最新实测范围见 [WINUI_MONITORING.md](WINUI_MONITORING.md)。
-- 清理与分析共享操作锁，保护在用、排队和待重试路径。日志文件夹输入保存原始路径识别，避免把其中的 HTML 报告当作可删除副本。
-- 所有控件、COM、拖放和托盘操作固定在 UI 线程。Windigo 的拖放接口补充 IUnknown/IDropTarget 查询，并固定可重入 COM 数据缓冲；使用 HGLOBAL 句柄读取文件路径。
-- CLI 直接调用分析接口；GUI 单实例共用旧端口。报告/目录通过 Windows Shell 打开，分析不调用第二个 EXE。
+## 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| 缺少工具、版本过旧或预发行 | 按 doctor 的官方链接安装稳定版，检查输出的实际路径；修正当前终端覆盖变量或 PATH |
+| .NET 提示找不到兼容 SDK | 安装 `global.json` 要求的 SDK，不是只装 Runtime；`dotnet --list-sdks` 检查，再设置正确的 DOTNET |
+| 缺少 SDK 工具或 goversioninfo | 运行 setup；NuGet 恢复 Windows SDK 构建工具，无需手工引用本机 Kits；doctor 检查最终选择 |
+| 依赖下载失败 | 检查网络及 Go/NuGet 官方源连通性，按环境配置代理后重复 setup；不禁用 TLS 或下载校验 |
+| 非 Windows 或 ARM 上执行 desktop/installer | 改用 analyzer；完整桌面开发需 Windows x64 |
+| 中文、空格路径或从其它目录调用失败 | 使用完整脚本路径和引号，例如 `python 'D:\开发 项目\ugreen\scripts\dev.py' doctor --profile desktop` |
+| 构建产物无法替换 | 从托盘退出使用该产物的实例；不要结束其它用户实例或删除数据目录 |
+| 准备后源码变化 | 检查 diff，保留已有改动；setup 不使用 `go get`、`go mod tidy` 或更新包命令，缺失声明应作为仓库修复处理 |
+
+## 当前实现与验收边界
+
+- `internal/analyzer.Analyze(ctx, options)` 在 Go 核心进程或旧 CLI 进程内执行；单次任务隔离解包清单、计数和同步对象，取消返回前等待内部工作结束。
+- 队列只有一个分析 worker；坏包告警跳过，普通失败按原规则重试。清理与分析共享操作保护，不删除源数据、活动任务或无法确认归属的文件。
+- WinUI/C# 管理 UI、COM、托盘及系统集成，通过 JSON 行管道调用隐藏核心；CLI 参数透传核心并保留调用者目录。监控细节见 [监控说明](WINUI_MONITORING.md)，历史恢复与操作资格见 [会话规则](WINUI_SESSION.md)。
+- Windows CI 保留旧版兼容构建，增加环境回归、WinUI/.NET 检查及 CLI 烟测；Linux/macOS CI 原生执行分析器测试和静态检查。CI 环境准备后检查已跟踪文件无变化。
+- `actions/setup-python` 尚未收录 Python 3.15 稳定包时，CI 从 Python 官方 HTTPS 地址准备 3.15.0：Windows 使用安装器，Linux/macOS 编译源码到 runner 临时目录，不降级或采用预发行。
+- 真实窗口、鼠标拖放、托盘、通知、高对比度及跨显示器 DPI 按影响单独验收。交叉编译和模拟 DPI 消息不能替代原生平台或实际显示器验证；记录日期及覆盖范围。
+
+## 新版能力采用（2026-10-10）
+
+按性能与稳定性优先采用适用能力，保留现有操作流程：
+
+| 更新 | 项目中的收益与采用方式 |
+| --- | --- |
+| Go 1.27.2 | 标准库、编译器及运行时修复随重新构建生效；涉及 JSON 管道、报告模板、文件和 HTTPS 路径，见 [官方补丁说明](https://go.dev/doc/devel/release#go1.27.2) |
+| compress 1.20.1 | 现有 gzip 路径直接采用新版 flate 修复与优化，包括截断 Huffman 数据返回意外 EOF；见 [发行说明](https://github.com/klauspost/compress/releases/tag/v1.20.1) |
+| SQLite 1.60.1 + libc 1.77.1 | 采用上游 WAL 内存映射读取错误保护、参数绑定优化和 Linux 内存操作优化；libc 与 SQLite 要求匹配。复杂自定义页缓存没有当前性能证据，不额外实现；见 [变更记录](https://gitlab.com/cznic/sqlite/-/blob/v1.60.1/CHANGELOG.md) |
+| .NET 10.0.12 / SDK 10.0.401 | 自包含目录重建并包含更新后的运行时；WinUI 本身已是最新稳定组件，不将运行时补丁描述为新增桌面功能 |
+| Inno 7.1 | doctor 使用新的只读 `--version`；安装器启用 `SetupArchitecture=x64`，采用原生 x64 引擎和高熵 ASLR，沿用原 AppId、当前用户安装及数据保护。见 [官方修订记录](https://jrsoftware.org/files/is-whatsnew.htm) |
+
+上述上游性能结论不等于本项目实测提速比例；使用相同源码、规则和隔离样本对比后才能报告量化结果。已有 2026-10-07 性能记录保留在 [耗时与性能说明](WINUI_PERFORMANCE.md)。
+
+## 本次环境迁移验证（2026-10-10）
+
+| 检查 | 实际结果与范围 |
+| --- | --- |
+| 环境回归 | 16 项通过；覆盖缺失工具、错误覆盖路径、Go 缓存与禁止下载、Python/.NET 版本、平台/架构限制、SDK 恢复、旧 Inno 拒绝、中文空格路径及重复准备 |
+| 最新版本核对 | `go list -m -u all` 无待升级模块；两个 .NET 项目的 `--outdated --include-transitive` 无待升级稳定包 |
+| Windows 构建 | 全部 Go 测试及 vet、旧版兼容构建、WinUI 构建和隔离 .NET 检查通过；WinUI 零警告、零错误 |
+| 全新检出 | 本地 Git 新检出叠加本次未提交源码，目录含中文和空格，使用空 Go/NuGet 缓存；从非仓库目录首次及重复执行 installer setup/doctor 均通过，准备和构建后已跟踪源码无变化 |
+| CLI | 干净构建的 6 个烟测场景及连续 20 次非仓库目录版本调用通过；首次本机增量产物曾有一次启动失败，后续重跑与干净构建未复现 |
+| 安装器 | Inno 7.1 原生 x64 构建与 40 项隔离生命周期验收通过；另用真实 Inno 6 x86 安装器验证向 x64 覆盖升级，沿用登记和中文空格目录，配置/处理记录原字节保留，升级后 CLI 和 x64 卸载通过。测试安装已正常卸载 |
+| Linux | 现有 Ubuntu WSL 中 Go 1.27.2 原生分析器测试及 vet 通过；WSL 下载源 TLS 超时后复用本次已恢复的模块源码缓存。此环境未安装 Python 3.15，未执行原生 Linux 的完整 setup/doctor |
+| macOS | darwin/arm64 分析器交叉编译及 vet 通过；没有原生 macOS 执行结果 |
+| CI | 工作流通过 actionlint；本次未推送，GitHub 托管的 Windows/Linux/macOS 作业尚未运行 |
+
+环境、构建、CLI 和安装结果保存在本机忽略目录 `dev-data/environment-portability-*/`，不要求其它电脑持有这些产物。本次不新增真实窗口、鼠标拖放、托盘或跨显示器 DPI 验收，也未在 Windows 10 实机运行；以下历史记录保持原日期和覆盖范围。
+
+以下为历史验收事实，保留当时版本和范围，不表示最新依赖已经通过相同实机验收。
 
 ## 已完成的检查（2026-10-05）
 
@@ -105,7 +203,7 @@ try {
 
 新版主窗口、设置、异常及 DPI 验收截图保存在本机忽略目录 `dev-data/ui-review/`。DPI 消息验证不等同于真实跨显示器切换；系统高对比度实机显示、实际跨显示器切换仍待验收。所有 GUI 验证使用隔离配置和测试包，不开启真实用户自启。
 
-## 迁移状态与剩余验收
+## 迁移状态与剩余验收（截至 2026-10-06）
 
 实际鼠标拖入和真实诊断包分析已由使用者实机确认通过。旧 Python 运行与独立构建、预览和说明入口已退出维护，历史版本通过 Git 查阅；已有本地构建产物不删除。
 
@@ -120,5 +218,6 @@ try {
 ## 共同维护与自动检查
 
 任务分支、PR 审查、代码约定及发布分工见 [共同维护指南](../CONTRIBUTING.md)。
-针对 `main` 的 PR 和 `main` 推送会在 Windows CI 中使用 `go.mod` 声明的 Go 版本、Python 3.12 和 goversioninfo v1.7.0 执行 `python build_release.py --no-deploy`。
-自动检查涵盖 Go 测试、静态检查、EXE 构建及版本资源；Windows 人工交互与跨显示器 DPI 验收另行记录。
+`Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
+
+完整检查包括 Windows 旧版兼容/WinUI 构建、.NET 检查及 CLI 烟测，以及 Linux/macOS 分析器原生测试和静态检查。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。

@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly ReportOpener _reportOpener = new();
     private bool _syncSettings, _exiting, _allowClose, _starting;
+    private Task? _historyRefresh;
     private readonly HashSet<string> _startupCompletions = [];
     private sealed record RuntimeFolderStatus(string Path, string State, string Mode, string Error);
     private RuntimeFolderStatus[] _monitorFolders = [];
@@ -47,11 +48,11 @@ public sealed partial class MainWindow
             _system.Shortcut += () =>
             {
                 if (Settings.ShortcutAction == 1) ShowRuntimeWindow();
-                else if (Tasks.Where(t => t.State == TaskState.Succeeded).OrderByDescending(t => t.Time).FirstOrDefault() is { } task) OpenTaskFolder(task);
-                else { AppendLog("本次运行还没有可打开的结果。"); ShowRuntimeWindow(); }
+                else if (Tasks.Where(t => t.State == TaskState.Succeeded).OrderByDescending(t => t.SortTime).FirstOrDefault() is { } task) OpenTaskFolder(task);
+                else { AppendLog("还没有可打开的结果。"); ShowRuntimeWindow(); }
             };
         }
-        catch (Exception ex) { AppendLog($"系统集成启动失败：{ex.Message}"); Feedback(ex.Message); }
+        catch (Exception ex) { App.Diagnostics?.Write("系统集成启动失败", ex); AppendLog($"系统集成启动失败：{ex.Message}"); Feedback(ex.Message); }
         _ = StartCoreAsync();
     }
     public void ShowRuntimeWindow()
@@ -63,6 +64,7 @@ public sealed partial class MainWindow
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
         Activate(); WindowsIntegration.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         RequestLogScroll();
+        _ = RefreshRuntimeHistoryAsync();
     }
     private void RuntimeClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
@@ -76,17 +78,21 @@ public sealed partial class MainWindow
     {
         if (_exiting) return;
         _exiting = true;
+        App.Diagnostics?.Write("开始退出程序");
         _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
         await _saveGate.WaitAsync(); _saveGate.Release();
         if (_core != null) await _core.DisposeAsync();
         _system?.Dispose(); App.Instance?.Dispose();
+        App.Diagnostics?.Write("已完成分析服务及托盘清理，准备关闭窗口");
         _allowClose = true; Close();
     }
     private async Task StartCoreAsync()
     {
         if (_starting || _exiting) return;
         _starting = true;
+        // 初始化可能先推送历史事件；只登记启动服务之前已有的窗口任务。
+        var retainedTasks = Tasks.ToArray();
         _monitorStatusReceived = false;
         _monitorFolders = [];
         UpdateMonitorStatus();
@@ -98,6 +104,7 @@ public sealed partial class MainWindow
             _core.Disconnected += reason => DispatcherQueue.TryEnqueue(() =>
             {
                 _serviceInterrupted = true;
+                App.Diagnostics?.Write($"分析服务中断：{reason}");
                 _settingsWindow?.CompleteCleanup("分析服务已停止，请恢复服务后重新核对清理结果。");
                 foreach (var task in Tasks.Where(t => t.State is TaskState.Running or TaskState.Waiting))
                 { task.StopTiming(); task.State = TaskState.Interrupted; task.Error = reason; task.Refresh(); }
@@ -109,13 +116,15 @@ public sealed partial class MainWindow
             ApplyCoreConfig(state.GetProperty("config"));
             if (!_monitorStatusReceived && state.TryGetProperty("monitor_status", out var monitor)) ApplyMonitorStatus(monitor);
             // 恢复的是当前窗口内存任务的登记，不恢复队列；新核心继续按任务 ID 校验删除。
-            foreach (var retained in Tasks.ToArray())
+            foreach (var retained in retainedTasks)
             {
                 try
                 {
                     var restored = await _core.RequestAsync("restore", new { task = new {
                         id = retained.Id, source = retained.Source, output = retained.Output, directory = retained.IsDirectoryInput,
                         time = retained.Time.ToUniversalTime(), state = retained.State.ToString().ToLowerInvariant(),
+                        extracted_at = retained.ExtractedAt?.ToUniversalTime(), historical = retained.Historical, suppress_auto_open = retained.SuppressAutoOpen,
+                        output_state = retained.OutputState,
                         stage = retained.Stage, error = retained.Error, summary = retained.Summary,
                         elapsed_ms = retained.ElapsedMilliseconds, attempt = retained.Attempt,
                         report_state = retained.ReportState.ToString().ToLowerInvariant(),
@@ -127,13 +136,15 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex) { AppendLog($"任务登记失败，文件已保留：{retained.Name}；{ex.Message}"); }
             }
+            // 登记后再取最终快照，避免把已经被合并的初始化历史重新加回列表。
+            if (retainedTasks.Length > 0) state = await _core.RequestAsync("snapshot");
             foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
             foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
             _serviceInterrupted = false;
             await _core.RequestAsync("monitor", new { enabled = Settings.MonitorEnabled });
             UpdateMonitorStatus(); RefreshEmptyState();
         }
-        catch (Exception ex) { _serviceInterrupted = true; AppendLog($"启动分析服务失败：{ex.Message}"); Feedback(ex.Message); UpdateMonitorStatus(); }
+        catch (Exception ex) { App.Diagnostics?.Write("分析服务启动失败", ex); _serviceInterrupted = true; AppendLog($"启动分析服务失败：{ex.Message}"); Feedback(ex.Message); UpdateMonitorStatus(); }
         finally
         {
             // 首次任务事件可能早于 initialize 回复，完成后动作须等真实配置加载完毕，
@@ -228,6 +239,11 @@ public sealed partial class MainWindow
         var previous = task.State;
         task.State = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
         task.CoreCanDelete = data.TryGetProperty("can_delete", out var canDelete) ? canDelete.GetBoolean() : null;
+        task.Time = data.GetProperty("time").GetDateTime().ToLocalTime();
+        task.ExtractedAt = data.TryGetProperty("extracted_at", out var extracted) && extracted.ValueKind == JsonValueKind.String ? extracted.GetDateTime().ToLocalTime() : null;
+        task.Historical = data.TryGetProperty("historical", out var historical) && historical.GetBoolean();
+        task.SuppressAutoOpen = data.TryGetProperty("suppress_auto_open", out var suppressAutoOpen) && suppressAutoOpen.GetBoolean();
+        task.OutputState = data.TryGetProperty("output_state", out var outputState) ? outputState.GetString() ?? "available" : "available";
         task.Stage = Text("stage"); task.Error = Text("error"); task.Summary = Text("summary"); task.Output = Text("output");
         // 兼容缺少计时字段的旧快照；新核心同时提供失败、重试及处理中累计值。
         task.UpdateTiming(data.TryGetProperty("elapsed_ms", out var elapsed) ? elapsed.GetInt64() : task.ElapsedMilliseconds,
@@ -246,14 +262,12 @@ public sealed partial class MainWindow
             foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
             { old.ReportState = ReportState.Uncertain; old.Refresh(); }
         // 恢复后的核心不持有旧会话任务，前端仍需把保留的旧结果标记为已更新。
-        if (task.State == TaskState.Succeeded && task.ReportState == ReportState.Available && (isNew || previous != TaskState.Succeeded))
+        if (!task.Historical && task.State == TaskState.Succeeded && task.ReportState == ReportState.Available && (isNew || previous != TaskState.Succeeded))
             foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
             { old.ReportState = ReportState.Updated; old.Refresh(); }
-        task.Refresh(); SortTasks(); RefreshEmptyState();
-        UpdateDurationTimer();
-        UpdateFloatingBall();
-        if (task.State == TaskState.Failed && previous != TaskState.Failed) ReportShellTaskFailure(task.Source, task.Error);
-        if (task.State == TaskState.Succeeded && (isNew || previous != TaskState.Succeeded))
+        task.Refresh(); RequestTaskRefresh();
+        if (!task.Historical && task.State == TaskState.Failed && previous != TaskState.Failed) ReportShellTaskFailure(task.Source, task.Error);
+        if (!task.Historical && task.State == TaskState.Succeeded && (isNew || previous != TaskState.Succeeded))
         {
             _shellTaskSources.Remove(task.Source);
             if (_starting) _startupCompletions.Add(task.Id);
@@ -262,6 +276,7 @@ public sealed partial class MainWindow
     }
     private void OpenCompletedTask(TaskItem task)
     {
+        if (task.SuppressAutoOpen) return;
         if (Settings.CompletionMode is 1 or 3) OpenTaskReport(task);
         if (Settings.CompletionMode is 2 or 3) OpenTaskFolder(task);
     }
@@ -313,6 +328,7 @@ public sealed partial class MainWindow
     }
     private static bool CheckReport(TaskItem task)
     {
+        if (task.OutputState == "unavailable") return false;
         if (!File.Exists(task.Report))
         {
             if (task.ReportState != ReportState.Cleaned) task.ReportState = ReportState.Missing;
@@ -323,11 +339,31 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         task.ReportState = ReportState.Uncertain; task.Refresh(); return false;
     }
-    private void OpenTaskFolder(TaskItem task)
+    private async void OpenTaskFolder(TaskItem task)
     {
         if (IsPreview) { Feedback($"示例文件夹：{task.Output}"); return; }
+        await RefreshRuntimeHistoryAsync();
+        if (task.OutputState == "unavailable") { Feedback("解压目录暂不可访问，请检查磁盘、网络或访问权限。"); return; }
         if (!Directory.Exists(task.Output)) { Feedback("解压文件夹不存在，请重新分析。"); return; }
         OpenRuntimePath(task.Output);
+    }
+    /// <summary>窗口激活时后台核验历史；并发激活共用一次刷新，不增加轮询计时器。</summary>
+    private Task RefreshRuntimeHistoryAsync()
+    {
+        if (!RuntimeReady || IsPreview) return Task.CompletedTask;
+        // 打开目录也等待正在进行的核验，避免激活事件与用户点击并发时读取旧状态。
+        if (_historyRefresh is { IsCompleted: false }) return _historyRefresh;
+        return _historyRefresh = RefreshHistoryCoreAsync();
+    }
+    private async Task RefreshHistoryCoreAsync()
+    {
+        try
+        {
+            var state = await CoreRequestAsync("snapshot");
+            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
+            RequestTaskRefresh();
+        }
+        catch (Exception ex) { AppendLog($"刷新任务记录失败：{ex.Message}"); }
     }
     private void OpenRuntimePath(string path)
     {
@@ -374,6 +410,7 @@ public sealed partial class MainWindow
         next["autostart"] = Settings.Autostart; next["close_to_tray"] = Settings.CloseMode == 0;
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
+        next["recent_count"] = Settings.RecentCount;
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
         next["update_check"] = Settings.UpdateCheck;
         next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
@@ -453,6 +490,8 @@ public sealed partial class MainWindow
             Settings.CompletionMode = Array.IndexOf(new[] { "none", "report", "folder", "both" }, c["open_mode"]?.GetValue<string>() ?? "report");
             if (Settings.CompletionMode < 0) Settings.CompletionMode = 1;
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
+            var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
+            Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;

@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,18 +9,32 @@ import (
 
 const mcuVersionTerm = `\bmcu_ver\s*:\s*([0-9]+)\b`
 
-// 本次需求指定 DH4300 Plus 的最新 MCU 版本；不应用于其它型号，也不建议降级。
-const latestMCUVersion = 15
-
 var mcuVersionPattern = regexp.MustCompile("(?i)" + mcuVersionTerm)
 
 // ensureMCUVersionRule 为旧规则库补齐基础硬件版本信息，只修改加载后的内存配置。
 // 用户已有 mcu_ver 规则时沿用其标签、上下文与严重程度，不重复添加或写回 rules.json。
-func ensureMCUVersionRule(cfg *Config) {
+func ensureMCUVersionRule(cfg, defaults *Config) {
+	var source *FileGroup
+	var base Keyword
+	for i := range defaults.Files {
+		g := &defaults.Files[i]
+		for _, keyword := range g.Keywords {
+			if g.Name == "syslog" && keyword.Term == mcuVersionTerm {
+				source, base = g, keyword
+				break
+			}
+		}
+		if source != nil {
+			break
+		}
+	}
+	if source == nil {
+		return
+	}
 	target := -1
 	for i := range cfg.Files {
 		g := &cfg.Files[i]
-		if g.Name != "syslog" {
+		if g.Name != source.Name {
 			continue
 		}
 		for _, keyword := range g.Keywords {
@@ -29,18 +42,15 @@ func ensureMCUVersionRule(cfg *Config) {
 				return
 			}
 		}
-		if target < 0 && g.Category == "系统日志" {
+		if target < 0 && g.Category == source.Category {
 			target = i
 		}
 	}
 	if target < 0 {
-		cfg.Files = append(cfg.Files, FileGroup{Name: "syslog", Category: "系统日志"})
+		cfg.Files = append(cfg.Files, FileGroup{Name: source.Name, Category: source.Category})
 		target = len(cfg.Files) - 1
 	}
-	cfg.Files[target].Keywords = append(cfg.Files[target].Keywords, Keyword{
-		Term: mcuVersionTerm, Result: "MCU版本", Regex: true,
-		ContextDirection: "down", SearchDirection: "up",
-	})
+	cfg.Files[target].Keywords = append(cfg.Files[target].Keywords, base)
 }
 
 // recordLatestMCUVersion 将 MCU 视为当前版本快照，只保留日志时间最新的原文及来源。
@@ -78,8 +88,12 @@ func mcuVersionTime(ts string) time.Time {
 }
 
 // 按保留的最新记录给出版本提示，避免历史版本误导当前升级判断。
-func mcuVersionAdvice(model, line string) string {
-	if modelKey(model) != "DH4300+" {
+func mcuVersionAdvice(model, line string, rule *MCURule) string {
+	if rule == nil {
+		return ""
+	}
+	latest, known := rule.LatestVersions[modelKey(model)]
+	if !known {
 		return ""
 	}
 	match := mcuVersionPattern.FindStringSubmatch(line)
@@ -90,13 +104,26 @@ func mcuVersionAdvice(model, line string) string {
 	if err != nil {
 		return ""
 	}
-	prefix := fmt.Sprintf("MCU版本：%d；当前最新版本：%d。", version, latestMCUVersion)
+	template := rule.AboveTemplate
 	switch {
-	case version < latestMCUVersion:
-		return prefix + "需要升级至15。"
-	case version == latestMCUVersion:
-		return prefix + "已是最新版本。"
-	default:
-		return prefix + "日志版本高于当前已知最新版本，请核对最新发布信息。"
+	case version < latest:
+		template = rule.BelowTemplate
+	case version == latest:
+		template = rule.EqualTemplate
+	}
+	return strings.NewReplacer("{version}", strconv.Itoa(version), "{latest}", strconv.Itoa(latest)).Replace(template)
+}
+
+// applyMCUVersionAdvice 在证据归并和型号确认完成后生成建议，渲染时不再读取规则。
+// 参数无效或型号未知时只保留版本原文；已有用户规则的标签及建议保持原样。
+func applyMCUVersionAdvice(cats []*CategoryResult, model string, rule *MCURule) {
+	for _, cat := range cats {
+		for _, result := range cat.Rules {
+			if strings.Contains(strings.ToLower(result.Term), "mcu_ver") {
+				for _, group := range result.Groups {
+					group.Advice = mcuVersionAdvice(model, group.First.Line, rule)
+				}
+			}
+		}
 	}
 }

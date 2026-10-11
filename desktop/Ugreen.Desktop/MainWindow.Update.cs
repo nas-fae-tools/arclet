@@ -112,9 +112,10 @@ public sealed partial class MainWindow
         }
     }
 
-    public async Task<string> ScanWatchFolderAsync(string root)
+    public async Task<string> ScanWatchFolderAsync(string root, string[]? paths = null)
     {
-        var result = await CoreRequestAsync("scan_folder", new { root });
+        var result = paths == null ? await CoreRequestAsync("scan_folder", new { root }) :
+            await CoreRequestAsync("scan_folder", new { root, mode = "selected", paths });
         return $"扫描完成：发现 {result.GetProperty("found").GetInt32()} 个包，加入 {result.GetProperty("queued").GetInt32()} 个任务，跳过 {result.GetProperty("skipped").GetInt32()} 个包";
     }
     public string WatchFolderStatus(string path)

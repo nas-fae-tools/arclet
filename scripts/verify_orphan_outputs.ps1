@@ -135,7 +135,7 @@ try {
     Assert-Preview ([bool](Find-Name '已跳过 1 项。')) '混选仅源包显示跳过数量'
     Save-Preview '03-mixed-source-confirm'
     Invoke-Element (Find-Name '删除')
-    Wait-Orphan { !(Test-Path -LiteralPath $archive) -and (Task-Count) -eq 1 } '仅源包实际删除文件并保留目录任务'
+    Wait-Orphan { !(Test-Path -LiteralPath $archive) -and (Task-Count) -eq 2 } '仅源包实际删除文件并保留两个解压结果'
     Assert-Preview (Test-Path -LiteralPath $batch) '混选仅源包保留解压目录'
     Send-PreviewKey 0x1B
 
@@ -157,7 +157,7 @@ try {
     Wait-Orphan { !(Test-Path -LiteralPath $batch) -and !(Test-Path -LiteralPath $withReport) -and !(Test-Path -LiteralPath $withoutReport) } '确认清理实际删除三种无源包目录'
     Assert-Preview (Test-Path -LiteralPath $ordinary) '普通目录继续保留'
     Close-Settings
-    Wait-Orphan { Find-Name '报告已清理' } '目录清理同步保留任务的报告状态'
+    Wait-Orphan { (Task-Count) -eq 1 } '目录清理移除缺失结果，保留监控目录外的解压结果'
     Save-Preview '05-cleanup-result'
     Stop-Preview
     @{status='passed';input_method='real-core-enqueue';drag_drop='not verified';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'orphan-outputs-results.json') -Encoding UTF8

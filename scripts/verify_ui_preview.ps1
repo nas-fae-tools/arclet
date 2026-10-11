@@ -454,7 +454,7 @@ try {
     Assert-Preview ($minimize -and [Math]::Abs($settings.Current.BoundingRectangle.Right - $minimize.Current.BoundingRectangle.Left) -le 1 -and [Math]::Abs($settings.Current.BoundingRectangle.Top + $settings.Current.BoundingRectangle.Height/2 - $minimize.Current.BoundingRectangle.Top - $minimize.Current.BoundingRectangle.Height/2) -le 1) '设置紧邻最小化且与系统按钮垂直对齐'
     # 实际鼠标拖动标题栏空白区；恢复窗口位置，避免后续截图与布局检查受影响。
     $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
-    $caption = (Find-Name 'NAS诊断助手').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$textCondition).Current.BoundingRectangle
+    $caption = (Find-Id 'MainTitleBar').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$textCondition).Current.BoundingRectangle
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-1),0,0,0,0,0x13)
     [void][PreviewWindowNative]::MovePointer([int]($caption.Right + 32),[int]($caption.Top + $caption.Height/2))
     Start-Sleep -Milliseconds 100
@@ -474,7 +474,7 @@ try {
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr](-2),0,0,0,0,0x13)
     Start-Sleep -Milliseconds 250
     Assert-Preview (!(Find-Id 'MoreButton')) '宽度足够时不显示多余的更多按钮'
-    Assert-Preview ($analyze.Current.BoundingRectangle.Top -ge (Find-Name 'NAS诊断助手').Current.BoundingRectangle.Bottom) '分析操作移至标题栏下方'
+    Assert-Preview ($analyze.Current.BoundingRectangle.Top -ge (Find-Id 'MainTitleBar').Current.BoundingRectangle.Bottom) '分析操作移至标题栏下方'
     Assert-Preview (!(Find-Id 'AnalyzeDirectory')) '单一分析入口不再拆分文件与文件夹选项'
     Save-Preview 'analysis-button'
     Set-MonitorMenu $true
@@ -524,7 +524,7 @@ try {
     Start-Sleep -Milliseconds 200
     Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '选中任务不展开详情或改变列表高度'
     Show-TaskMenu (Find-Task 'NAS_001.tgz')
-    Assert-Preview ([bool](Find-Name '打开文件夹') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
+    Assert-Preview ([bool](Find-Name '打开解压目录') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
     Save-Preview 'task-menu'
     Send-PreviewKey 0x1B
     $completed = Find-Task 'NAS_001.tgz'
@@ -551,6 +551,7 @@ try {
     $logStayedInPlace = $true
     $collapseSamples = @()
     $stableSamples = 0
+    $previousBottom = $null
     foreach ($sample in 1..6) {
         Start-Sleep -Milliseconds 50
         $logRect = New-Object PreviewWindowNative+Rect
@@ -559,10 +560,13 @@ try {
         $afterRect = New-Object PreviewWindowNative+Rect
         [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$afterRect)
         $stable = $logRect.Bottom -eq $afterRect.Bottom -and $logRect.Right -eq $afterRect.Right
-        $collapseSamples += [ordered]@{sample=$sample;top=$logRect.Top;left=$logRect.Left;window_height=$logRect.Bottom-$logRect.Top;list_height=$listHeight;expected_list_height=$height;stable_window=$stable}
+        $layoutSettled = $stable -and $logRect.Bottom -eq $previousBottom
+        $collapseSamples += [ordered]@{sample=$sample;top=$logRect.Top;left=$logRect.Left;window_height=$logRect.Bottom-$logRect.Top;list_height=$listHeight;expected_list_height=$height;stable_window=$stable;stable_layout=$layoutSettled}
         $logStayedInPlace = $logStayedInPlace -and $logRect.Top -eq $logOrigin.Top -and $logRect.Left -eq $logOrigin.Left -and $afterRect.Top -eq $logOrigin.Top -and $afterRect.Left -eq $logOrigin.Left
-        # 窗口和 UIA 分别读取；中途发生原生缩窗时不能把两帧组合成一次布局断言。
-        if ($stable) { $stableSamples++; $logStayedInPlace = $logStayedInPlace -and [Math]::Abs($listHeight - $height) -le 1 }
+        # 原生缩窗早于 XAML 下一次布局；尺寸刚变化后的首组 UIA 采样也可能仍是上一帧。
+        # 连续两组窗口尺寸相同后再断言列表高度，仍要求至少三组稳定布局及最终窗口高度通过。
+        if ($layoutSettled) { $stableSamples++; $logStayedInPlace = $logStayedInPlace -and [Math]::Abs($listHeight - $height) -le 1 }
+        $previousBottom = $afterRect.Bottom
     }
     if (!$logStayedInPlace) { $collapseSamples | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $OutputDirectory 'collapse-failure.json') -Encoding UTF8 }
     Assert-Preview ($logStayedInPlace -and $stableSamples -ge 3) '收起日志动画期间窗口顶边与任务列表保持原位，不提前压缩列表'
@@ -583,9 +587,9 @@ try {
     Assert-SettingsFit '常规'
     Save-Preview 'settings-general'
     Invoke-Element (Find-Id 'OpenHelp')
-    Assert-Preview ([bool](Find-Name '使用说明') -and [bool](Find-Name '关闭')) '设置底部提供原生使用说明'
+    Assert-Preview ([bool](Find-Id 'CloseUsageHelp')) '设置底部提供原生说明浮层'
     Save-Preview 'usage-help'
-    Invoke-Element (Find-Name '关闭')
+    Invoke-Element (Find-Id 'CloseUsageHelp')
     Toggle-Element (Find-Id 'AutostartSwitch')
     Select-Section '自动监控'
     Assert-Preview ([bool](Find-Id 'AddWatchFolder')) '文件夹管理位于自动监控设置'

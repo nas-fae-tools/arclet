@@ -1,137 +1,68 @@
 # NAS诊断助手
 
-`UGREEN-NasDiag` 提供日志包监控、串行分析和 HTML 诊断报告，统一版本从 **1.0.0** 开始。
-桌面采用 **WinUI 3 + C#**，由隐藏的 Go 核心执行分析；支持 Windows 10 22H2 / Windows 11 x64。
-当前用户安装包附带 .NET 10 和 Windows App SDK 2.5.1，无需另装 Python、WebView2 或应用运行时。
+`UGREEN-NasDiag` 监控并串行分析绿联 NAS 日志包，生成带原文与来源的 HTML 诊断报告。
+桌面产品支持 **Windows 10 22H2 / Windows 11 x64**；Linux/macOS 仅支持 Go 分析器开发与测试。
 
-WinUI 已完成[界面预览](docs/WINUI_PREVIEW.md)、[核心接入](docs/WINUI_CORE.md)、[会话规则](docs/WINUI_SESSION.md)和[安装交付](docs/WINUI_INSTALLER.md)。旧版 Windigo 单 EXE 仍由默认构建入口生成，WinUI 使用 `--winui` 或 `--installer` 构建；两类产物保持独立。
+## AI 接手入口
 
-本次任务显示实际处理耗时，排队、等待写入和自动重试间隔不计入；计时规则、性能实测及截图见[耗时与性能记录](docs/WINUI_PERFORMANCE.md)。
+先读开发规范，再按任务选择源码、专题文档和验证范围。
 
-## 安装与使用
+| 入口 | 用途 |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | 开发规范、安全边界、模块文档与验证矩阵 |
+| [开发指南](docs/DEVELOPMENT.md) | 工具准备、构建、隔离启动、检查与故障处理 |
+| [共同维护指南](CONTRIBUTING.md) | 分支、提交、PR、版本与正式发布 |
+| [使用指南](docs/USAGE.md) | 安装、监控、诊断、CLI、清理及兼容行为 |
 
-运行 `release\UGREEN-NasDiag-1.0.6-Setup.exe`，按向导安装。默认路径为 `%LOCALAPPDATA%\Programs\NasDiag`，无需管理员权限；从开始菜单打开“NAS诊断助手”。升级或卸载前从托盘完全退出程序，安装器不会强制中断任务。
+专题文档保留了不同阶段的实现与验收记录，按日期区分历史记录和当前行为；本次改动的验证需重新执行。
 
-- 点击“分析…”在系统浏览窗口混选多个日志包及存放日志包的文件夹，再点击系统“打开”按钮。双击文件夹仍用于浏览。所选文件夹递归查找文件名包含 `diag_`（不区分大小写）的 `.tgz`、`.tgz*.temp` 和 `.tar.gz`，兼容 `zymmdiag_`、备注及重复下载名称；排除链接及每个所选根目录下的 `Temp`。完整扫描成功后按路径去重，每包独立入队。手动选择的文件夹无需加入监控清单。
-- 拖入日志包或日志文件夹可手动重复分析，不受启动时间和已处理记录限制。改名后不含 `diag_` 的日志包可直接选文件或拖入文件分析；命令行分析也支持任意文件名。
-- 在“设置 → 自动监控”中添加或移除监控文件夹。启动及新增监控文件夹先建立监听并登记已有日志包，随后递归处理新增或变化、文件名包含 `diag_`（不区分大小写）的 `.tgz`、`.tgz*.temp`、`.tar.gz`，排除根目录下的 `Temp` 和链接。Windows 原生事件发现文件，每 2 秒仅检查候选包，连续至少 6 秒大小和修改时间不变且可读取后入队。正常监听每 60 秒核对；监听不可用时每 10 秒兼容轮询，并定期恢复。停机新增包不补扫，移除不删除文件，已有文件可手动分析。
-- 分析任务串行执行；普通失败间隔 60 秒重试，最多重试 3 次。损坏、不完整包告警后跳过，不重试。
-- 主窗口显示实际监控状态和本次任务，完全退出后清空列表；隐藏到托盘保留任务。成功任务点击“打开报告”、双击或按 Enter 打开，行菜单可打开文件夹或重新分析。运行日志位于底部，默认收起，只显示开始、完成摘要、失败、重试及重要状态变化。“自动滚动”放在展开后的日志标题右侧，每次启动默认开启。日志支持上下跨屏拖选及 Ctrl+A / Ctrl+C；选中文字时暂缓跟随，关闭开关后保留阅读位置，详细信息仍写入 `monitor.log`。
-- “选择”开启多选，提供全选、移除任务和删除文件。移除任务保留文件；日志包任务删除默认源日志包和解压文件夹，下拉可选择范围，源包不存在时仍可删除解压结果。名称包含 `diag_`（不区分大小写）的目录任务仅可删除解压文件夹，混选“仅源包”时跳过目录任务。确认时直接列出路径并标明已不存在的目标；无源包目录可能是唯一日志副本。失败项仅提供“删除”；活动任务、其它目录输入及包含它们的父目录继续受保护。
-- 设置使用“常规 / 外观 / 自动监控 / 快捷键 / 关于与更新”导航，普通有效设置自动保存；快捷键组合编辑后点击“应用”，冲突时保留原组合。
-- 隐藏到托盘时默认显示正面 3D 悬浮球：就绪机器人、工作能量球、监控暂停休眠舱、异常警戒盾和拖入接收舱共五种机械形态。就绪时随机眨眼、漂浮和歪头，悬停有姿态反馈，并通过简短气泡实时汇报任务、阶段、耗时与排队数量；拖动冻结变形，关闭系统动画后直接显示静态形态。单击打开主窗口，拖动记住位置；Explorer 拖入日志包或已解压目录后加入分析队列，暂停自动监控后仍可手动分析。右键可关闭，在“设置 → 常规”重新开启。设计及实机验收详见[悬浮球设计与交互](docs/WINUI_FLOATING_BALL.md)。
-- 安装时默认勾选“添加资源管理器右键菜单”，升级保留选择。单选日志包或文件夹可“用 NAS诊断助手分析”，后台启动或交给现有实例；多选隐藏入口。文件夹递归查找文件名包含 `diag_` 的日志包，完成后沿用用户设置，详见[资源管理器右键分析](docs/WINUI_EXPLORER_MENU.md)。
-- WinUI 的“外观”提供默认、曜石、柔光、星绘主题，主窗口、设置、按钮和任务列表共用背景。支持导入 PNG/JPG，自定义背景在切换主题和重启后保留；高对比度使用系统配色，退出后恢复所选外观，详见[主题与背景](docs/WINUI_APPEARANCE.md)。
-- 损坏或不完整包在任务内显示原因和处理建议，同时任务栏闪烁 6 次、托盘变橙并发送系统气泡，不弹模态窗口、不抢焦点；普通失败继续按原规则重试。主动唤起主窗口或经过 120 秒恢复普通图标，新告警重新计时。隐藏到托盘时没有任务栏按钮，依靠橙色图标和气泡提醒；气泡实际显示受 Windows 通知设置控制。
-- 新安装默认完成后打开报告，最新结果在前；可在常规设置中选择“不自动打开”。已有配置沿用打开方式和顺序，包括“不自动打开”。自启、快捷键和自动清理默认关闭。“自动监控”中每行提供扫描、清理和移除；暂停后仍可操作。扫描补分析未处理或已变化的包，跳过相同大小及修改时间的成功记录和活动任务。手动清理忽略保留天数，确认后删除该目录可清理的解压结果、报告及对应源包，默认取消；未分析、已替换或无法确认对应关系的源包保留。手动和自动清理都识别名称包含 `diag_` 的目录，无需源包、报告或处理记录，并兼容原有源包及报告识别；名称含 `diag_` 的普通目录也会列入候选。只处理最外层候选，自动清理按目录修改时间判断过期，保留源包和已登记的目录输入；手动可删除符合名称规则的目录输入自身。两种清理都保护监控根目录、其它目录输入及活动任务。
-- “关于与更新”提供版本、自动检查开关和检查更新；发现新版后才显示更新说明和安装操作。发布者固定更新目录为 `https://nasdiag.linyue.vip/nasdiag/`，由 VPS Docker 静态服务提供公开读取，客户端不包含发布凭据。安装版下载校验后等待现有任务结束再覆盖安装，更新重启补扫启用的监控目录；开发目录使用普通安装向导。发布流程、服务器部署和验收范围见[监控目录与在线更新](docs/WINUI_UPDATES.md)。
+## 架构与源码
 
-分析器保留原有规则、诊断算法和报告布局：异常关机/开关机时间线、pstore 复位原因、HDD/NVMe SMART、盘位映射、LVM 卷组/存储空间映射、应用版本及系统/应用日志规则。
+**WinUI 3/C# 前端 ⇄ UTF-8 JSON 行管道 ⇄ 隐藏的 Go 核心**。前端负责窗口与系统集成，核心负责分析、队列、监控、持久记录和文件操作资格。协议见[核心接入](docs/WINUI_CORE.md#管道协议)，历史与报告归属见[会话规则](docs/WINUI_SESSION.md)。
 
-“内存信息”读取 `cmd/dmidecode.log` 的完整 DMI type 16/17 原文，显示来源和真实行号，不推断时间。最大支持容量、内存条容量及空槽分别保留；文件缺失或平台不支持时省略该项，不影响其它诊断。旧默认 syslog 内存规则只在加载后的内存中替换，不改写用户规则文件。
+| 源码入口 | 职责 |
+| --- | --- |
+| [desktop/Ugreen.Desktop/](desktop/Ugreen.Desktop/) | 当前 WinUI 前端、托盘、快捷键、外观和更新客户端 |
+| [desktop/Ugreen.Desktop.Tests/](desktop/Ugreen.Desktop.Tests/) | .NET 隔离检查 |
+| [cmd/diag-tools/](cmd/diag-tools/) | Go 核心服务、CLI 与旧版窗口启动入口 |
+| [internal/analyzer/](internal/analyzer/) | 分析引擎、内置规则、HTML 报告与回归测试 |
+| [internal/monitor/](internal/monitor/) | 配置、处理记录、目录发现、串行队列、重试与清理 |
+| [internal/bridge/](internal/bridge/) | 管道请求与事件、任务历史、报告归属和操作保护 |
+| [internal/desktop/](internal/desktop/) | 旧 Windigo/Win32 桌面兼容 |
+| [internal/updater/](internal/updater/) | 已下载安装包的退出交接与覆盖安装 |
+| [installer/](installer/) | 当前用户 Inno Setup 安装包 |
+| [scripts/](scripts/) | 环境准备及 CLI、桌面、安装和更新验收 |
 
-“系统日志 → MCU版本”识别 syslog 的 `mcu_ver:13` 等版本，只展示日志时间最新的一条记录，保留其原文、时间与来源；重复和历史版本不再分别展示。仅硬件型号确认是 **DH4300 Plus** 时根据这条记录提示当前最新版本 **15**：低于 15 需要升级、15 已是最新，高于 15 提示核对发布信息。其它及未知型号不套用该升级建议，设备名称不能代替硬件型号。旧外部规则缺少 MCU 项时只在内存中补齐，已有 MCU 规则沿用，磁盘上的规则不改写。
+统一版本维护在 [internal/buildinfo/version.go](internal/buildinfo/version.go)，发布时同步 [WinUI 项目版本](desktop/Ugreen.Desktop/Ugreen.Desktop.csproj)。工具与依赖版本以项目声明和开发指南为准，不在首页重复维护。
 
-“系统日志 → DXP4800 Plus SATA控制器未识别”检查 syslog 中最新的 `lspci` 快照。仅型号确认是 **DXP4800 Plus**、PCI 清单完整且非空、未发现 SATA 控制器时标红提示“内置 SATA 机械硬盘无法识别”；正常参考为 ASM1164 `[1b21:1164]`，不固定 PCI 地址。处理建议为正常关机并断开电源后，清洁 SATA Board 接口的金手指 PIN，重新连接后开机复核；若仍未恢复，联系售后进一步排查。历史正常记录不能掩盖最新缺失，恢复后的最新正常记录不再告警；采集缺失、失败或截断不推断硬件故障。报告保留清单原文、来源和行号，优先使用 `SYS INFO START` 采集时间；旧外部规则也可获得此项诊断，不改写用户规则文件。
+## 最短开发路径
 
-存储故障的主标签按问题类型区分展示字段：SATA 链路/连接类只显示盘位、块设备与 SN（如 `ATA1 sda SN ZJV1FETM`），I/O 错误与文件系统错误显示卷组、挂载点、文件系统、盘位与 SN（如 `pool1 /volume1 ATA1 EXT4 SN ZJV1FETM`），NVMe 命中一律附带 PCI 稳定锚与 SN（如 `NVME2 PCI 05:00.0 SN A0059T`），外接 USB 存储保留 `外接 USB 存储（sdX）` 原文而不退化成裸设备名；内核 ATA 等关联依据保留在悬停信息中。规则可在 `rules.json` 用 `label` 字段指定样式（`sata` / `pool`），留空沿用精简标签。只有相同问题、相同日期、相同硬盘、相同盘位、相同卷组和挂载点的记录才能合并计数；换盘、换位、不同卷及不同错误码分别显示。映射在逐条扫描前建立，兼容旧版 EXT4 和多卷，dm 号复用时按历史挂载记录回查。跨日志来源只去掉确切重复的事件，保留独有报错；展示上限只精简上下文，所有故障定位仍独立保留。journal 短时间戳按包内日志的年份及时区解析，无法确认报错时刻的设备记录独立保留，映射缺失时显示原设备名。
-
-默认报告路径是 `<实际输出文件夹>\report\report.html`：日志包使用其旁的同名解压文件夹，日志文件夹使用自身；命令行 `-o` 可以指定报告输出位置。HTML 报告的布局保持现有实现。
-设置窗口底部的“使用说明”可查看帮助。旧版 `release\UGREEN-NasDiag.exe` 使用原生 Win32 界面，显示“最近结果”，保留原有帮助、气泡提醒和日志复制入口。
-
-## 命令行
+Windows x64：按开发指南安装基础工具后，在仓库根目录执行：
 
 ```powershell
-$diagProgram = "$env:LOCALAPPDATA\Programs\NasDiag\UGREEN-NasDiag.exe"
-& $diagProgram -version
-& $diagProgram -d "D:\诊断包\NAS 日志.tgz" -open
-& $diagProgram -d "D:\已解压 日志" -o "D:\分析结果" -n 500 -clean-gz
-& $diagProgram --silent
-```
-
-| 参数 | 行为 |
-|---|---|
-| `-d` | 分析日志文件夹或日志包；无分析参数时启动窗口 |
-| `-o` | 报告输出文件夹；日志包同时解压到该文件夹 |
-| `-n` | 每条规则最大展开条目数，默认 500 |
-| `-clean-gz` | 删除本次创建的 gzip 明文副本，保留原压缩日志和原有明文 |
-| `-open` | 成功后通过系统默认浏览器打开报告 |
-| `-version` | 输出统一版本和构建日期 |
-| `--silent` / `-s` | 静默启动窗口，仅显示托盘 |
-
-退出码：成功/帮助 `0`，分析失败 `1`，参数错误 `2`，日志包不完整或损坏 `3`。
-命令行模式保留标准输出/错误管道，脚本可捕获日志和退出码；窗口模式不弹出控制台。
-单次任务默认 30 分钟超时，取消后等待内部解压、扫描工作结束再处理下一任务；退出程序也会先取消当前任务。
-
-## 旧版兼容
-
-继续使用 `%APPDATA%\ugreen-tgz-monitor\` 的 `config.json`、`processed.json` 和 UTF-8 轮转日志 `monitor.log`（2 MB、3 份备份）。
-保留旧配置字段及成功/失败处理记录；`extractor` 可读取、保存，但不执行其指定程序。
-目录分析记录增加 `output_dir`，以便最近结果打开实际目录；源日志包记录增加可选 `mtime_ns`，配合大小去重。旧记录仍可读取，原 `time` 继续表示处理时间。本次任务与报告归属信息不写入处理记录。
-
-外部 `rules.json` 优先级：**EXE 同目录 → `%APPDATA%\ugreen-Log-Analyzer\` → 内置规则**。规则库、蓝色/橙色图标和 DPI manifest 编译进 EXE。
-
-窗口模式复用旧版单实例端口 `127.0.0.1:53217`。重复启动新版显示已有窗口；旧版运行时提示先退出旧版。
-普通启动不会改写自启入口；用户主动开启或更新自启时，复用旧 `ugreen-TGZ-Monitor` 注册表值/快捷方式并移除重复入口。安装时迁移已启用的旧入口及旧 EXE 旁的规则，已有有效设置优先；新安装不开启自启。升级保留设置、规则和处理记录，卸载只移除本安装的自启入口和程序组件，保留用户数据及诊断文件。
-
-软件展示名为“NAS诊断助手”，主程序为 `UGREEN-NasDiag.exe`。改名升级沿用原 AppId 和原安装目录，自启迁移到新程序；仅迁移指向本安装旧前端的快捷方式，并清理本安装的已知旧前端组件。其它位置的旧程序、用户规则和诊断文件保留。
-
-## 开发与构建
-
-需要 Go **1.27.1+**、Windows x64、`goversioninfo` 和 Python 3（只用标准库编排构建；EXE 运行不依赖 Python）。
-项目工具链版本以根目录 `go.mod` 为准；开启默认 `GOTOOLCHAIN=auto` 的 Go 启动器会按需获取对应工具链。
-
-```powershell
-go mod download
-New-Item -ItemType Directory -Force envs\tools
-$env:GOBIN = "$PWD\envs\tools"
-go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
-python build_release.py --no-deploy
-```
-
-构建脚本按 `GO` / `GOVERSIONINFO` 环境变量、PATH、项目 `envs\tools` 查找工具；仅当前构建进程设置 Windows x64 和 `CGO_ENABLED=0`。
-构建会执行 `go test ./...`、`go vet ./...`，生成并校验 Windows 版本资源和命令行版本后替换 `release\UGREEN-NasDiag.exe`。
-按数字版本归档到 `release\backup`，保留最近 8 个版本。默认只在项目内构建，不部署、推送或发布。
-
-WinUI 构建还需要 .NET 10 SDK 和 Windows SDK；安装包还需要 Inno Setup 6.5+。使用同一入口：
-
-```powershell
+git status --short --branch
+python scripts/dev.py setup --profile desktop
+python scripts/dev.py doctor --profile desktop
 python build_release.py --winui --no-deploy
-python build_release.py --installer --no-deploy
+& .\dev-data\winui\app\UGREEN-NasDiag.exe --data-dir "$PWD\dev-data\monitor-dev"
 ```
 
-`--winui` 生成 `dev-data\winui\app` 整个自包含目录，复制运行时须保留整个目录；`--installer` 同时生成 `release\UGREEN-NasDiag-<版本>-Setup.exe` 和 `release\latest.json` 更新清单，可用 `--release-notes '说明'` 或 `--release-notes @文件路径` 指定更新说明。两者都会执行 Go 测试、`go vet`、.NET 静态分析及隔离自启/安装迁移检查，并重新生成 Go 核心版本资源。Inno 编译器按 `ISCC` 环境变量、PATH、`envs\inno` 和标准安装目录查找。
+开发启动使用独立数据目录；CLI、旧版入口和纯内置规则验收还需按[隔离说明](docs/DEVELOPMENT.md#隔离启动与数据)设置测试进程的 `APPDATA`。Linux/macOS 使用 `analyzer` 范围，命令见[准备依赖与检查](docs/DEVELOPMENT.md#准备依赖与检查)。
 
-`--installer` 会先清空并重建专用产物目录 `dev-data\winui\app`，避免旧依赖残留进安装包；构建前退出从该目录运行的程序，配置、规则及诊断文件应放在独立数据目录。WinUI 按需引用组件，安装包采用 LZMA2 最大压缩，仍包含完整所需运行时，可离线运行。体积对比与后续方案见[安装包体积优化](docs/WINUI_PACKAGE_SIZE.md)。
+[build_release.py](build_release.py) 是唯一产品构建入口，本地构建不部署或发布：
 
-统一版本在 [internal/buildinfo/version.go](internal/buildinfo/version.go) 维护。源码启动与检查：
+| 构建选项 | 产物 |
+| --- | --- |
+| `--winui` | 当前桌面的完整自包含目录 `dev-data/winui/app/` |
+| `--installer` | WinUI 安装包 `release/UGREEN-NasDiag-<版本>-Setup.exe` 与 `release/latest.json` |
+| 默认构建 | 旧 Windigo 单 EXE `release/UGREEN-NasDiag.exe` |
 
-```powershell
-go run ./cmd/diag-tools
-go run ./cmd/diag-tools -d "D:\测试 日志"
-go test ./...
-go vet ./...
-```
+安装器需准备 `installer` 范围，会清空并重建专用 WinUI 产物目录；配置和诊断数据放在独立目录。运行或复制 WinUI 产物须保留整个自包含目录。
 
-`go run` 使用 Windows 默认界面资源；交付 EXE 必须使用统一构建入口以包含版本、图标和 PerMonitorV2 manifest。
-验证时为测试进程单独设置 `APPDATA`，监控、清理和自启测试使用独立目录/测试注册表键，避免影响实际用户数据。
+按 [AGENTS.md 的模块矩阵](AGENTS.md#架构与阅读入口)选择验证；完整构建与隔离验收命令见[构建与验证](docs/DEVELOPMENT.md#构建与验证)。CI 见 [windows-ci.yml](.github/workflows/windows-ci.yml)，真实桌面交互按影响单独验收。
 
-## 代码结构
+## 使用与下载
 
-```text
-cmd/diag-tools/       单一窗口/命令行入口、Windows manifest
-internal/analyzer/   原 Go 分析引擎、内置规则及回归测试
-internal/monitor/    兼容配置、目录扫描、串行队列、重试和清理
-internal/desktop/    原生窗口、OLE 拖放、托盘、快捷键和自启
-internal/bridge/     Go 核心的 JSON 管道、本次任务及操作保护
-internal/buildinfo/  统一版本信息
-desktop/            WinUI 前端、系统集成和隔离检查
-installer/          当前用户 Inno Setup 安装包及中文向导
-scripts/            UI、CLI、安装生命周期和显示验收
-build_release.py     唯一维护的构建入口
-```
+[最新正式版](https://github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/releases/latest) · [使用指南](docs/USAGE.md) · [导出问题诊断日志](docs/DIAGNOSTIC_LOGS.md)
 
-统一使用根目录的 Go 模块和构建入口。原 Python 监控器及两个工具的独立构建入口已退出维护，旧源码由 Git 历史保留。
-旧版 tag 及 Release 不变；后续正式发布统一使用 `vX.Y.Z`，正式发布需另行授权。
-开发与验收说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。实际鼠标拖入及真实诊断包分析已由使用者实机确认通过；实际跨显示器 DPI 切换仍待验证。
-共同维护流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。针对 `main` 的 PR 和 `main` 推送会运行 Windows 自动测试、静态检查、构建及版本校验。
+下载 `UGREEN-NasDiag-<版本>-Setup.exe` 安装；安装包包含所需应用运行时，无需开发工具。
