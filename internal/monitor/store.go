@@ -33,9 +33,13 @@ type Config struct {
 	// 所以设置界面一直写着「保留源包」，默认值也必须与之一致。
 	CleanSources bool   `json:"clean_sources"`
 	UpdateCheck  bool   `json:"update_check"`
-	HotkeyAction string `json:"hotkey_action"`
-	RecentCount  int    `json:"recent_count"`
-	RecentSort   string `json:"recent_sort"`
+	// 局域网更新源（可选）：形如 http://192.168.1.10:8788/nasdiag/ 的公开只读目录。
+	// 只在配置文件中预置，界面不提供输入项；局域网走明文传输，清单必须带签名（见 UpdateClient）。
+	// 与云端源并存：客户端按版本取最高、优先局域网、失败回落云端。
+	LANUpdateSource string `json:"lan_update_source,omitempty"`
+	HotkeyAction    string `json:"hotkey_action"`
+	RecentCount     int    `json:"recent_count"`
+	RecentSort      string `json:"recent_sort"`
 	// WinUI 外观独立于分析配置；背景只保存用户数据目录内的图片相对路径。
 	UITheme      string `json:"ui_theme,omitempty"`
 	UIBackground string `json:"ui_background,omitempty"`

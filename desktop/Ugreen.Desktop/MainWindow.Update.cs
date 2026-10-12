@@ -9,7 +9,30 @@ namespace Ugreen.Desktop;
 /// </summary>
 public sealed partial class MainWindow
 {
-    internal UpdateClient Updates { get; } = new();
+    private UpdateClient? _updates;
+    internal UpdateClient Updates => _updates ??= CreateUpdates();
+
+    /// <summary>
+    /// 局域网更新源（配置文件 lan_update_source 预置，界面不提供输入项）排在云端之前：
+    /// 同版本时优先局域网，省公网流量；地址无效时只忽略该源，绝不阻断启动或云端更新。
+    /// </summary>
+    private UpdateClient CreateUpdates()
+    {
+        var sources = new List<UpdateSource>();
+        var lan = Settings.LANUpdateSource?.Trim() ?? "";
+        if (lan.Length > 0)
+        {
+            try { sources.Add(new UpdateSource(lan, "局域网")); }
+            catch (Exception ex) { AppendLog($"局域网更新源地址无效，已忽略该来源：{ex.Message}"); }
+        }
+        sources.Add(new UpdateSource(UpdateClient.PublisherBaseUrl, "云端"));
+        try { return new UpdateClient(sources); }
+        catch (Exception ex)
+        {
+            AppendLog($"更新源配置无效，仅使用云端来源：{ex.Message}");
+            return new UpdateClient(UpdateClient.PublisherBaseUrl);
+        }
+    }
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(24) };
     private CancellationTokenSource? _updateCancellation;
     private bool _updatesInitialized, _updateWaiting, _updateScanStarted;
@@ -20,7 +43,10 @@ public sealed partial class MainWindow
 
     private void InitializeUpdates()
     {
-        if (_updatesInitialized || IsPreview) return;
+        if (_updatesInitialized || IsPreview || !RuntimeReady) return;
+        // 设置窗口可能在核心配置到达前读取过状态；配置就绪后重新构造，不能固化成云端单源。
+        _updates?.Dispose();
+        _updates = CreateUpdates();
         _updatesInitialized = true;
         Updates.Changed += () => DispatcherQueue.TryEnqueue(() => _settingsWindow?.RefreshUpdateState());
         _updateTimer.Tick += (_, _) => { if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false); };
@@ -44,6 +70,12 @@ public sealed partial class MainWindow
     internal async Task CheckUpdatesAsync(bool manual)
     {
         if (UpdateInProgress) return;
+        // 核心配置加载前不发起请求，避免初始化释放仍被手动检查使用的默认单源客户端。
+        if (!RuntimeReady && !IsPreview)
+        {
+            if (manual) Feedback("分析服务尚未就绪，请稍后检查更新。");
+            return;
+        }
         _installationStatus = null;
         if (IsPreview) { _installationStatus = "界面预览不会连接更新服务"; _settingsWindow?.RefreshUpdateState(); return; }
         try

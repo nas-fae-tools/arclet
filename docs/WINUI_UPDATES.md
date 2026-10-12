@@ -14,13 +14,49 @@
 
 ## 更新源与发布
 
-生产客户端唯一地址常量为 `desktop/Ugreen.Desktop/UpdateClient.cs` 中的 `PublisherBaseUrl`，固定为 `https://nasdiag.linyue.vip/nasdiag/`，随程序编译。设置没有地址输入项，客户端不携带凭据。
+本节是双源更新、签名、NAS 同步和发版验收的**单一权威规范**。代码合入 `main` 与正式发布分别处理；另一位开发者拉取最新 `main` 后，每次发布新版都必须同步 NAS 和原云端，不能只发布 GitHub Release。提交、合并、标签或本地安装包均不代表三端发布完成。
 
-更新文件直接保存在 VPS 的专用目录，由 Docker 内的 Nginx 静态服务只读提供，Nexo 的 Caddy 负责公开 HTTPS 入口。仅允许 GET/HEAD 读取 `latest.json` 及版本安装包，禁止上传和目录浏览；发布者通过 SSH 上传文件，客户端不包含发布账号、密码或 Token。域名和路径应长期可用；迁移服务器需继续服务原地址，否则旧客户端无法发现后续版本。
+### 客户端真实行为
 
-部署文件为 `deploy/updates/compose.yml` 和 `nginx.conf`。专用栈目录为 `/opt/stacks/nasdiag-updates`，端口仅映射到 `127.0.0.1:8787`，发布目录只读挂载到容器。Nexo 新增公开反代：`nasdiag.linyue.vip` → `http://127.0.0.1:8787`，启用 HTTPS 和强制 HTTPS。容器无需 WebDAV 或其它下载认证凭据。安装包约 83 MiB，每次完整下载计入 VPS 的流量额度。
+- 原云端固定为 `https://nasdiag.linyue.vip/nasdiag/`（`desktop/Ugreen.Desktop/UpdateClient.cs` 的 `PublisherBaseUrl`），必须继续服务，不能被 NAS 替代，否则旧客户端无法发现新版。
+- **v1.0.11 起**支持配置 NAS 源 `http://192.168.101.41:8788/nasdiag/`；v1.0.10 客户端不支持双源，添加字段不会使其接入 NAS，需先经云端更新或手动安装 v1.0.11。
+- 按局域网、云端顺序检查所有来源，在高于当前客户端的有效版本中取最高版本；同版本优先 LAN，并非始终选 NAS。命中来源下载失败或超时后，尝试其它来源的**同一版本、同一清单所指安装包**，不会改为较低版本。
+- 每个来源独立限时：清单检查默认 5 秒，安装包下载默认 5 分钟；一个来源超时不耗尽另一个来源额度，用户主动取消则终止操作，不继续回落。
+- 回落不绕过信任策略：从旧 HTTPS 无签名清单选中的包不能回落到明文 HTTP NAS；两端使用同一份有效签名清单才能避免这个限制。安装包都须通过长度、SHA-256、PE 版本与描述校验，下载及重定向限定在对应源目录内。
 
-宿主机文件布局：
+### 客户端配置合并
+
+关闭客户端后，在其实际数据目录的 `config.json`（默认 `%APPDATA%\ugreen-tgz-monitor\config.json`）现有 JSON 对象中**合并添加或更新**以下字段，保留其它设置、监控目录等所有已有字段；不能用只含该字段的文件替换整个配置。下面仅为字段片段，不是完整配置文件：
+
+```json
+"lan_update_source": "http://192.168.101.41:8788/nasdiag/"
+```
+
+注意与相邻字段间的逗号，保持有效 JSON，重启客户端后生效。设置界面不提供地址输入项，程序保存其它设置时保留该字段。地址须为公开只读 http/https 目录，以斜杠结尾，无凭据、查询串或片段；空值、无效地址或不可达不会阻断云端更新。「关于与更新」显示实际命中的来源（局域网/云端）。
+
+### 信任与凭据交接
+
+NAS 使用明文 HTTP，清单必须含有效 `sig`：ECDSA P-256 / SHA-256，签名覆盖 `version`、`package`、`size`、`sha256`、`notes`，格式为 IEEE P1363（r‖s 各 32 字节），客户端公钥为 `UpdateClient.ManifestPublicKey`。原云端兼容旧 HTTPS 无签名清单；任何来源一旦带签名就必须验签通过。**优先保证 NAS 使用签名清单，后续建议云端复用同一份签名清单**，不是要求旧云端立即停服。
+
+私钥和 SSH 凭据由维护者私下提供；仓库、发布说明及交接记录绝不写密码、私钥内容或私钥本机绝对路径。没有私钥就联系维护者为最终清单签名，再用内置公钥验证；禁止临时生成新钥替换公钥，禁止关闭验签。不得将发布凭据放入客户端。SHA-256 只能检测字节完整性，不能代替签名或 HTTPS 的身份保证。
+
+### NAS 与云端部署位置
+
+NAS 的三个路径视图指向同一发布目录，按协议使用对应路径，不能混用：
+
+| 入口 | 地址或路径 |
+|---|---|
+| LAN 只读更新源 | `http://192.168.101.41:8788/nasdiag/` |
+| NAS SSH | `192.168.101.41`，端口 `22`，用户 `ugreen`（用户名不是秘密） |
+| SSH shell 发布目录 | `/volume1/docker/nasdiag-updates-lan/data/nasdiag` |
+| SFTP 发布目录 | `/docker/nasdiag-updates-lan/data/nasdiag` |
+| SMB 发布目录 | `\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag` |
+
+NAS 部署材料及启动排错见 [LAN 部署 README](../deploy/updates-lan/README.md)。只提供 GET/HEAD，不允许上传或目录浏览，不把 8788 映射到公网。保留容器非 root 用户 `101:101`、只读挂载与最小权限；若读取失败，只调整发布目录中文件读取及必要父目录遍历权限，不能改成 root 或扩大权限到全 NAS。
+
+原云端文件直接保存在 VPS 专用目录，由 Docker Nginx 只读提供，Nexo 的 Caddy 负责公开 HTTPS。部署文件为 `deploy/updates/compose.yml` 和 `nginx.conf`；专用栈 `/opt/stacks/nasdiag-updates`，端口仅映射 `127.0.0.1:8787`，反代 `nasdiag.linyue.vip` → `http://127.0.0.1:8787`，启用并强制 HTTPS。服务只放行 GET/HEAD，无需 WebDAV 或下载凭据。域名和路径须长期可用；安装包约 83 MiB，完整下载计入 VPS 流量。
+
+原云端历史布局示例（不代表当前版本）：
 
 ```text
 /opt/stacks/nasdiag-updates/
@@ -31,18 +67,35 @@
     1.0.0/UGREEN-NasDiag-1.0.0-Setup.exe
 ```
 
-版本由 `internal/buildinfo/version.go` 维护。统一入口生成安装包和清单：
+### 发布顺序与强制检查清单
+
+每次发版由一位负责人执行并记录版本、日期、来源与实际结果。以下是必做检查，不是已通过的声明；任一项未完成，都应明确标记待办，不能宣布三端同步完成。
+
+- [ ] 相关代码经 PR/CI 和授权合入 `main`；发布者拉取最新 `main`，确认工作区、发布提交及统一版本（`internal/buildinfo/version.go`、WinUI 项目版本、release notes），不夹带其他人的未提交改动。
+- [ ] 用唯一产品构建入口生成最终安装包和清单；核对版本、`package`、长度、SHA-256、PE 版本与描述，完成本版相关测试及隔离安装/更新验收。
 
 ```powershell
 python build_release.py --installer --no-deploy --release-notes '本版更新说明'
 # 较长的纯文本说明可使用 --release-notes @notes.txt
+# 已由维护者私下提供密钥时签名；无密钥则请维护者签名，不运行 keygen
+python scripts/sign_manifest.py sign --key "<维护者私下提供的私钥路径>" --manifest release/latest.json
+python scripts/sign_manifest.py verify --manifest release/latest.json
 ```
 
-生成的 `release/latest.json` 包含 `version`、`package`、`size`、`sha256`、`notes`。`package` 是相对于固定目录的路径，例如 `1.0.1/UGREEN-NasDiag-1.0.1-Setup.exe`。客户端仅接受数字形式的三段正式版本，且只提示高于当前版本的更新；包名须与清单版本一致，下载及重定向限定在固定目录中。
+清单含 `version`、`package`、`size`、`sha256`、`notes`（签名后含 `sig`）；`package` 如 `1.0.11/UGREEN-NasDiag-1.0.11-Setup.exe`。客户端仅接受 X.Y.Z 三段正式版本，包名必须与版本一致。签名后不要改字段；变更需重新签名与验证。
 
-通过 SSH/SFTP 先上传安装包到对应版本子目录的临时文件名，完成后原子改名为清单中的文件名；验证匿名下载，再将清单以临时文件名上传，最后原子替换 `latest.json`，避免客户端看到尚未完成上传的新版本。静态服务不会公开临时文件。已经发布的版本安装包不覆盖，修改内容需增加版本号。构建只生成本地发布材料，不上传文件、不推送代码，也不自动发布。
+- [ ] 发布前读取两端现有 `latest.json` 并检查已有同版本包：**同版本不同哈希不可覆盖**，改包必须增加版本号；**不得降级 `latest`**。目标端已是更高版本时仅补齐缺失历史包，不替换其清单；相同包可跳过。保留旧标签、Release、历史包及 Git 历史。
+- [ ] NAS 先验证最终清单签名，再同步；两端均先上传安装包为版本目录内临时文件，回读核对长度和 SHA-256 后原子改名，再匿名下载验证；最后上传临时清单并原子替换 `latest.json`。同版本的 GitHub、云端、LAN 安装包必须字节一致。云端暂用兼容的无签名清单时也须保持五个内容字段一致。
+- [ ] **GitHub Release 独立验收**：标签对应发布提交，Release 非草稿，更新说明与安装包附件齐全；实际下载安装包，核对版本、长度、SHA-256 与最终清单一致。
+- [ ] **原云端独立验收**：`https://nasdiag.linyue.vip/nasdiag/` 匿名 GET/HEAD 清单及整包下载可用，`latest` 指向应发布版本且未降级，清单与包一致；带签名时验签通过，以实际客户端完成下载、完整性与 PE 校验。
+- [ ] **LAN 独立验收**：`http://192.168.101.41:8788/nasdiag/` 匿名 GET/HEAD 清单及整包下载可用，签名通过内置公钥校验，`latest` 未降级，包与 GitHub/云端一致；以支持双源的客户端验证最高版本、同版本 LAN 优先、来源失败/独立超时回落及无效签名拒绝。
+- [ ] 交接给另一位开发者三端版本与哈希、验收日期/证据和未完成项；重申每次新版都要同步 NAS，不能以“已合 main”或“已发 Release”替代。
 
-下载流式写入 `.part` 文件，核对长度、SHA-256 和安装包 PE 版本与描述后才替换为安装包。SHA-256 检测实际下载字节是否损坏，不能单独证明发布者身份；相同长度及正确版本资源的文件仍可能损坏，Git、版本号和普通源码测试无法确认每次用户下载的字节，发布者需保护 HTTPS 服务及发布环境。
+`scripts/publish_lan.py` 可经 SMB 同步：先写包 `.part` 并回读 SHA-256，再改名包和清单。脚本发布前强制使用客户端公钥验签，并拒绝同版本不同哈希覆盖及 `latest` 降级；仍需完成上述三端真实下载验收。SSH/SFTP 手工上传也须遵循同一流程。静态服务不公开临时文件；构建只生成本地材料，不部署、不推送、不自动发布。客户端下载流式写入 `.part`，全部校验通过后才替换为安装包。
+
+### 未完成的同步事实
+
+**2026-10-12（用户提供的交接事实，非本次远程验收）**：原云端历史清单仍为 **v1.0.7**，后续版本尚未同步，属于未完成项。发布负责人需按上述流程补齐并分别验收原云端与 NAS；本记录不能表述为新版已三端同步，也不能由下面的 2026-10-07 历史成功记录推断当前状态。
 
 ## 安装交接
 
