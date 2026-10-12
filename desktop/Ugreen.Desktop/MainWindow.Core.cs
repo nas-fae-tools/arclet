@@ -87,7 +87,7 @@ public sealed partial class MainWindow
         if (_appearanceWork != null)
         {
             try { await _appearanceWork; }
-            catch (Exception ex) { AppendLog($"退出前结束外观导入：{ex.Message}"); }
+            catch (Exception ex) { AppendLog($"退出前结束外观操作：{ex.Message}"); }
         }
         await _saveGate.WaitAsync(); _saveGate.Release();
         if (_core != null) await _core.DisposeAsync();
@@ -464,7 +464,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -475,9 +475,18 @@ public sealed partial class MainWindow
         {
             next = CandidateConfig(shortcut);
             if (background != null) next["ui_background"] = background;
+            if (theme != null) next["ui_theme"] = theme;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (theme != null)
+            {
+                // 当前主题删除前先持久化默认选择，成功后才通知外观，避免重复自动保存。
+                _syncSettings = true;
+                try { Settings.ThemeId = theme; }
+                finally { _syncSettings = false; }
+                UpdateFloatingBall();
+            }
             if (background != null)
             {
                 // 在保存队列释放前发布新背景，避免其它设置保存到尚未提交的图片副本。

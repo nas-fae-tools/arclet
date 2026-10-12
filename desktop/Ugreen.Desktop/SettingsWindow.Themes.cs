@@ -9,13 +9,14 @@ using Windows.Storage.Pickers;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 主题导入的确认与文件选择归设置窗口；后台验证、安装和退出等待由主窗口持有。
+/// 主题导入、删除的确认与文件选择归设置窗口；后台操作和退出等待由主窗口持有。
 /// AI 指引仅使用离线文本和模板，不调用在线服务。浮层关闭后恢复入口焦点。
 /// </summary>
 public sealed partial class SettingsWindow
 {
     private readonly List<ToggleButton> _importedCards = [];
     private ContentDialog? _themeReplaceDialog;
+    private ContentDialog? _themeDeleteDialog;
     private static string ThemeHelpFile(string name) => Path.Combine(AppContext.BaseDirectory, "Assets", "ThemeKit", name);
 
     private async void ImportTheme_Click(object sender, RoutedEventArgs e)
@@ -41,6 +42,29 @@ public sealed partial class SettingsWindow
         try { return await _themeReplaceDialog.ShowAsync() == ContentDialogResult.Primary; }
         finally { _themeReplaceDialog = null; }
     }
+    private async void DeleteTheme_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } button) return;
+        var index = _importedCards.FindIndex(c => (string)c.Tag == id);
+        var removed = await _owner.DeleteThemeAsync(id, ConfirmThemeDeleteAsync);
+        if (_closed) return;
+        if (!removed) button.Focus(FocusState.Programmatic);
+        else if (_importedCards.Count > 0) _importedCards[Math.Clamp(index, 0, _importedCards.Count - 1)].Focus(FocusState.Programmatic);
+        else ImportTheme.Focus(FocusState.Programmatic);
+    }
+    private async Task<bool> ConfirmThemeDeleteAsync(ThemeDefinition theme)
+    {
+        if (_closed) return false;
+        var content = $"删除“{theme.Name}”？原始主题包会保留，可再次导入。";
+        if (Settings.ThemeId == theme.Id) content += "\n删除后切回“默认 · 跟随系统”，保留自定义背景和透明度。";
+        _themeDeleteDialog = new ContentDialog {
+            XamlRoot = SettingsRoot.XamlRoot, RequestedTheme = SettingsShell.ActualTheme,
+            Title = "删除主题？", Content = content,
+            PrimaryButtonText = "删除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+        };
+        try { return await _themeDeleteDialog.ShowAsync() == ContentDialogResult.Primary; }
+        finally { _themeDeleteDialog = null; }
+    }
     private void RebuildImportedThemes()
     {
         if (_closed) return;
@@ -64,21 +88,29 @@ public sealed partial class SettingsWindow
             content.Children.Add(new TextBlock { Text = theme.Manifest.Mode == "dark" ? "导入主题 · 深色" : "导入主题 · 浅色", Style = (Style)Application.Current.Resources["Description"] });
             var card = new ToggleButton { Tag = theme.Id, Content = content, Style = (Style)SettingsShell.Resources["ThemeCardStyle"], IsChecked = Settings.ThemeId == theme.Id };
             AutomationProperties.SetName(card, theme.Name); AutomationProperties.SetAutomationId(card, "Theme_" + theme.Id[8..]);
-            ToolTipService.SetToolTip(card, theme.Name); Grid.SetColumn(card, column);
+            ToolTipService.SetToolTip(card, theme.Name);
             card.Checked += ThemeCard_Click; card.Unchecked += ThemeCard_Click;
-            row!.Children.Add(card); _importedCards.Add(card);
-            if (theme.Manifest.Background is { } background) _ = LoadImportedThumbnailAsync(theme, background, thumbnail);
+            // 删除按钮与选择按钮是同级控件，保留原生键盘操作，点击删除不会切换主题。
+            var container = new Grid(); Grid.SetColumn(container, column); container.Children.Add(card);
+            var delete = new Button { Tag = theme.Id, Style = (Style)SettingsShell.Resources["FolderActionButton"],
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8),
+                Content = new FontIcon { Glyph = "\uE74D", FontSize = 16 } };
+            AutomationProperties.SetName(delete, "删除主题：" + theme.Name);
+            AutomationProperties.SetAutomationId(delete, "DeleteTheme_" + theme.Id[8..]);
+            ToolTipService.SetToolTip(delete, "删除主题：" + theme.Name); delete.Click += DeleteTheme_Click;
+            container.Children.Add(delete); row!.Children.Add(container); _importedCards.Add(card);
+            if (theme.Manifest.Background is { } background) _ = LoadImportedThumbnailAsync(theme, background, thumbnail, card);
         }
         UpdateAppearanceFields();
     }
-    private async Task LoadImportedThumbnailAsync(ThemeDefinition theme, string path, Image image)
+    private async Task LoadImportedThumbnailAsync(ThemeDefinition theme, string path, Image image, ToggleButton card)
     {
         try
         {
             var bitmap = await WindowAppearance.LoadBitmapAsync(theme.Asset(path), 480);
-            if (!_closed && _importedCards.Any(c => (string)c.Tag == theme.Id)) image.Source = bitmap;
+            if (!_closed && _importedCards.Contains(card)) image.Source = bitmap;
         }
-        catch (Exception ex) { if (!_closed) Feedback($"主题预览不可用：{ex.Message}"); }
+        catch (Exception ex) { if (!_closed && _importedCards.Contains(card)) Feedback($"主题预览不可用：{ex.Message}"); }
     }
     private void UpdateThemedLogo()
     {

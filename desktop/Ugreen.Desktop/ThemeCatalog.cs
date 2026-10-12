@@ -37,7 +37,7 @@ internal sealed record ThemeDefinition(string Id, string Directory, ThemeManifes
 
 /// <summary>
 /// 主窗口和设置共享主题目录。后台准备只写本次暂存目录；确认后才交换目录并通知 UI。
-/// 失败恢复旧目录，退出等待整个导入结束；原始 ZIP 和其它用户文件不属于清理范围。
+/// 失败恢复旧目录，退出等待导入或删除结束；原始 ZIP 和其它用户文件不属于清理范围。
 /// </summary>
 internal sealed class ThemeCatalog
 {
@@ -62,6 +62,50 @@ internal sealed class ThemeCatalog
 
     public ThemeDefinition? Find(string id) => Imported.FirstOrDefault(t => t.Id == id && File.Exists(Path.Combine(t.Directory, "theme.json")));
     public ThemeDefinition? FindPackage(string id) => Imported.FirstOrDefault(t => t.Manifest.Id == id);
+
+    /// <summary>
+    /// 仅移除已登记的程序目录，拒绝目录及其内部链接。先改名再通知，避免清理失败留下可选的残缺主题；
+    /// 磁盘工作放到后台，列表与反馈回到调用线程。返回 false 表示已移除卡片但仍有文件残留。
+    /// </summary>
+    public async Task<bool> RemoveAsync(string id)
+    {
+        var theme = Imported.FirstOrDefault(t => t.Id == id);
+        if (theme == null || !id.StartsWith("package:", StringComparison.Ordinal) || Normalize(id) != id)
+            throw new IOException("主题未登记，请重新打开设置后重试。");
+        var directory = Path.Combine(_root, id[8..]);
+        if (!string.Equals(directory, theme.Directory, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("主题目录无效，不能删除。");
+        var backup = Path.Combine(_root, ".previous-" + Guid.NewGuid().ToString("N"));
+        await Task.Run(() => {
+            RejectLink(_root); RejectTreeLinks(directory);
+            System.IO.Directory.Move(directory, backup);
+        });
+        Imported = Imported.Where(t => t.Id != id).ToArray(); Changed?.Invoke();
+        try
+        {
+            await Task.Run(() => {
+                RejectLink(_root); RejectTreeLinks(backup);
+                System.IO.Directory.Delete(backup, true);
+            });
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _report?.Invoke($"主题已移除，但文件未完全清理：{ex.Message}；残留位置：{backup}。请解除文件占用或检查目录权限后清理。");
+            return false;
+        }
+    }
+
+    // 不使用递归枚举选项：每个目录在进入之前检查，避免先遍历链接目标再发现越界。
+    private static void RejectTreeLinks(string directory)
+    {
+        RejectLink(directory);
+        foreach (var path in System.IO.Directory.EnumerateFileSystemEntries(directory))
+        {
+            RejectLink(path);
+            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) RejectTreeLinks(path);
+        }
+    }
 
     private void Reload()
     {

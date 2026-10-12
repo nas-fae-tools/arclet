@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 外观沿用核心的配置保存与回退，不另建配置文件。导入期间禁止重复操作，
+/// 外观沿用核心的配置保存与回退，不另建配置文件。导入和删除期间禁止重复操作，
 /// 新图片副本验证后才更新共享模型，配置成功后才回收上一张程序副本。
 /// 预览使用程序输出目录内的独立数据，不读取或改写正式用户的图片与配置。
 /// </summary>
@@ -73,6 +73,43 @@ public sealed partial class MainWindow
             // 导入不更改所选主题；替换沿用程序 ID，因此当前选中的旧卡片可即时刷新。
             Themes.Install(prepared, duplicate);
             _settingsWindow?.ShowRuntimeFeedback("已导入，点击主题应用");
+        }
+        finally { AppearanceBusy = false; _settingsWindow?.RefreshRuntimeState(); }
+    }
+
+    internal Task<bool> DeleteThemeAsync(string id, Func<ThemeDefinition, Task<bool>> confirmDelete)
+    {
+        if (AppearanceBusy || !RuntimeReady) return Task.FromResult(false);
+        var work = DeleteThemeCoreAsync(id, confirmDelete);
+        _appearanceWork = work;
+        return work;
+    }
+    private async Task<bool> DeleteThemeCoreAsync(string id, Func<ThemeDefinition, Task<bool>> confirmDelete)
+    {
+        AppearanceBusy = true; _settingsWindow?.RefreshRuntimeState();
+        var switched = false;
+        try
+        {
+            var theme = Themes.Imported.FirstOrDefault(t => t.Id == id) ?? throw new IOException("主题已不存在，请重新打开设置。");
+            if (!await confirmDelete(theme) || _exiting) return false;
+            if (Settings.ThemeId == id)
+            {
+                if (!IsPreview) await SaveSettingsAsync(theme: "system");
+                else Settings.ThemeId = "system";
+                switched = true;
+            }
+            // 保存失败不能移除主题；清理失败由目录服务报告，不能用成功反馈覆盖残留提示。
+            if (await Themes.RemoveAsync(id))
+            {
+                var message = switched ? "主题已删除，当前使用默认主题" : "主题已删除";
+                AppendLog(message); _settingsWindow?.ShowRuntimeFeedback(message);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAppearanceIssue(switched ? $"主题未删除，当前已使用默认主题：{ex.Message}" : $"删除主题失败：{ex.Message}");
+            return false;
         }
         finally { AppearanceBusy = false; _settingsWindow?.RefreshRuntimeState(); }
     }
