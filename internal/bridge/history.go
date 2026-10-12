@@ -11,8 +11,32 @@ import (
 
 func outputKey(path string) string { return strings.ToLower(filepath.Clean(path)) }
 
+// forgetCleanedOutputs 只在实际删除范围内核对已结束任务。被折叠的失败和中断也需移除，
+// 否则最新行消失后旧行会重新出现；源包、去重记录、活动任务及待重试任务仍保留。
+func (s *Server) forgetCleanedOutputs(outputs []string) {
+	var removed []string
+	s.mu.Lock()
+	for id, task := range s.tasks {
+		if task.State == "waiting" || task.State == "running" || task.waitingRetry {
+			continue
+		}
+		for _, output := range outputs {
+			rel, err := filepath.Rel(outputKey(output), outputKey(task.Output))
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && monitor.OutputState(task.Output) == "missing" {
+				delete(s.tasks, id)
+				removed = append(removed, id)
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range removed {
+		s.send(message{Event: "removed", Data: id})
+	}
+}
+
 // refreshHistory 合并已登记结果与本次任务，只移除确认缺失或被隐藏的历史结果。
-// 失败、等待和处理中任务保持独立；新增历史事件带来源标记，不触发完成后的自动打开。
+// 失败、等待和处理中任务在核心保持独立，由前端按输出目录聚合展示；历史事件不触发自动打开。
 func (s *Server) refreshHistory() {
 	if !s.initialized {
 		return

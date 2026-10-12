@@ -39,7 +39,7 @@ $watch = Join-Path $testRoot '监控 目录\较长的诊断日志包文件夹名
 [void][IO.Directory]::CreateDirectory($data)
 [void][IO.Directory]::CreateDirectory($watch)
 $configPath = Join-Path $data 'config.json'
-$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false} | ConvertTo-Json
+$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;clean_sources=$true;update_check=$false} | ConvertTo-Json
 [IO.File]::WriteAllText($configPath,$initialConfig,(New-Object Text.UTF8Encoding $false))
 $fixture = @'
 import io, tarfile, os, sys
@@ -322,20 +322,20 @@ try {
         $core = Core-Process
         Stop-Process -Id $core.ProcessId
         Wait-Core { (Find-Id 'RecoverService') -and (Find-Name '已中断') } '核心中断将等待任务标记已中断'
-        Assert-Preview ((Task-Count) -eq 4) '核心中断保留结果、失败和中断任务'
-        Assert-Preview ([bool](Find-Name '未命中规则')) 'Go 与 .NET 报告文件信息一致，中断核对后成功报告仍可用'
+        Assert-Preview ((Task-Count) -eq 3) '核心中断保留三个不同目录，同目录只展示中断任务'
+        Assert-Preview ((Find-Name '重试 diag_session.tar.gz') -and !(Find-Name '打开报告 diag_session.tar.gz')) '中断时仅提供当前任务重试，不显示旧成功报告入口'
         Save-Preview '12-session-interrupted'
     } finally { $locked.Dispose() }
     Invoke-Element (Find-Id 'RecoverService')
     Wait-Core { !(Find-Id 'RecoverService') } '恢复核心重新初始化监控'
     Start-Sleep -Seconds 9
-    Assert-Preview ((Task-Count) -eq 4 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
+    Assert-Preview ((Task-Count) -eq 3 -and (Find-Name '已中断')) '恢复不补扫、不自动恢复未完成任务'
     $previousProcessedTime = (Read-Processed $writing).time
     Assert-IconButton (Find-Name '重试 diag_session.tar.gz') '重试 diag_session.tar.gz'
     Invoke-Element (Find-Name '重试 diag_session.tar.gz')
-    Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 4 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功，替换同目录旧结果'
+    Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 3 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '中断任务由用户重试并成功，替换同目录旧结果'
 
-    Assert-Preview ((Task-Count) -eq 4) '新核心成功覆盖报告后，旧成功结果不再重复展示'
+    Assert-Preview ((Task-Count) -eq 3) '新核心成功覆盖报告后，旧成功与中断记录不再重复展示'
 
     # 原子替换即使保持时间及大小，前端在核心中断核对时仍需阻止旧任务打开。
     $replacement = $sessionReport + '.replacement'
@@ -357,10 +357,11 @@ try {
     $retainedFailed.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
     Invoke-Element (Find-Name '删除 diag_retained-broken.tgz')
     Invoke-Element (Find-Name '删除')
-    Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 3 } '恢复后失败任务仍可按原任务编号受保护删除'
+    Wait-Core { !(Test-Path $retainedBroken) -and (Task-Count) -eq 2 } '恢复后失败任务仍可按原任务编号受保护删除'
     Assert-Preview ((Test-Path $writing) -and (Test-Path $sessionReport)) '恢复任务的删除不影响其它任务源文件和报告'
     Toggle-Monitor
     Wait-Core { !(Read-Config).monitor_enabled } '手动目录管理前暂停监控'
+    Assert-Preview ((Read-Config).clean_sources) '隔离清理验收显式开启同时删除源日志包'
     $unprocessed = Join-Path $watch 'diag_unprocessed.tgz'
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
     [void](Open-Settings)
@@ -376,7 +377,7 @@ try {
     Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
     Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动清理保留从未分析过的日志包'
     Close-Settings
-    Wait-Core { (Task-Count) -eq 1 -and (Find-Name '已中断') } '目录清理后移除缺失结果，保留本次中断任务'
+    Wait-Core { (Task-Count) -eq 0 } '目录清理后移除所有相关终态，旧中断记录不重新出现'
     [void](Open-Settings)
     Select-Section '目录管理'
     Invoke-Element (Find-Id 'RemoveWatchFolder')

@@ -102,12 +102,89 @@ internal static class ThemeTests
         }
         await Rejected(expanded, "拒绝超过256MiB解包内容");
         check(catalog.Imported.Count == 2 && !Directory.EnumerateDirectories(Path.Combine(root, "data", "themes"), ".import-*").Any(), "所有失败保留旧主题且不留下暂存资源");
+        await RunDeletionAsync(root, aiZip, check);
 
         async Task Rejected(string package, string message)
         {
             try { using var accepted = await catalog.PrepareAsync(package); throw new Exception(message + " 未拒绝"); }
             catch (Exception ex) when (ex is IOException or JsonException or ArgumentException or System.Runtime.InteropServices.COMException) { check(true, message); }
         }
+    }
+    // 删除测试使用另一份目录，文件锁与只读属性分别覆盖移动失败和移动后清理失败。
+    private static async Task RunDeletionAsync(string root, string source, Action<bool, string> check)
+    {
+        var data = Path.Combine(root, "delete-data");
+        var reports = new List<string>();
+        var catalog = new ThemeCatalog(data, reports.Add);
+        using (var prepared = await catalog.PrepareAsync(source)) catalog.Install(prepared, null);
+        var theme = catalog.Imported.Single();
+        var otherSource = Package(root, "delete-other.zip", [("theme.json", Json(Manifest("other")), 0)]);
+        using (var prepared = await catalog.PrepareAsync(otherSource)) catalog.Install(prepared, null);
+        var other = catalog.FindPackage("other")!;
+        var original = File.ReadAllBytes(source);
+        foreach (var id in new[] { "system", "package:../escape", "package:" + Guid.NewGuid().ToString("N") })
+        {
+            try { await catalog.RemoveAsync(id); throw new Exception("非法删除未被拒绝"); }
+            catch (IOException) { check(Directory.Exists(theme.Directory), "拒绝未登记主题ID：" + id); }
+        }
+        using (var locked = new FileStream(theme.Asset("theme.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { await catalog.RemoveAsync(theme.Id); throw new Exception("文件锁未阻止主题移除"); }
+            catch (IOException) { }
+            check(catalog.Find(theme.Id) != null && Directory.Exists(theme.Directory), "目录移动失败保留完整主题与卡片数据");
+        }
+
+        // Windows 目录联接无需符号链接权限；根目录和包内目录均不得指向其它用户文件。
+        var outside = Path.Combine(root, "protected"); Directory.CreateDirectory(outside);
+        var sentinel = Path.Combine(outside, "keep.txt"); File.WriteAllText(sentinel, "保留");
+        var link = Path.Combine(theme.Directory, "linked");
+        Junction(link, outside);
+        try
+        {
+            try { await catalog.RemoveAsync(theme.Id); throw new Exception("包内链接未被拒绝"); }
+            catch (IOException) { check(File.ReadAllText(sentinel) == "保留" && catalog.Find(theme.Id) != null, "删除拒绝包内链接并保留链接目标"); }
+        }
+        finally { Directory.Delete(link); }
+        var moved = theme.Directory + "-saved"; Directory.Move(theme.Directory, moved);
+        Junction(theme.Directory, outside);
+        try
+        {
+            try { await catalog.RemoveAsync(theme.Id); throw new Exception("主题目录链接未被拒绝"); }
+            catch (IOException) { check(File.Exists(sentinel), "删除重新核对主题目录链接"); }
+        }
+        finally { Directory.Delete(theme.Directory); Directory.Move(moved, theme.Directory); }
+        var themesRoot = Path.Combine(data, "themes");
+        Directory.Move(themesRoot, themesRoot + "-saved"); Junction(themesRoot, outside);
+        try
+        {
+            try { await catalog.RemoveAsync(theme.Id); throw new Exception("主题根目录链接未被拒绝"); }
+            catch (IOException) { check(File.Exists(sentinel), "删除重新核对主题根目录链接"); }
+        }
+        finally { Directory.Delete(themesRoot); Directory.Move(themesRoot + "-saved", themesRoot); }
+
+        check(await catalog.RemoveAsync(theme.Id), "主题文件完整删除成功");
+        check(!Directory.Exists(theme.Directory) && catalog.Find(theme.Id) == null && new ThemeCatalog(data).Imported.Count == 1, "删除后目录、列表和重启一致");
+        check(File.ReadAllBytes(source).SequenceEqual(original) && Directory.Exists(other.Directory), "删除保护原始主题包与其它主题");
+        using (var prepared = await catalog.PrepareAsync(source)) catalog.Install(prepared, null);
+        var deletedId = theme.Id;
+        theme = catalog.FindPackage("ai-mint")!;
+        check(theme.Id != deletedId && catalog.Imported.Count == 2, "删除后允许重新导入同一作者ID并生成新的程序ID");
+        File.SetAttributes(theme.Asset("theme.json"), FileAttributes.ReadOnly);
+        check(!await catalog.RemoveAsync(theme.Id), "移动成功后的清理失败不会报告完整删除");
+        check(catalog.Find(theme.Id) == null && new ThemeCatalog(data).Imported.Count == 1, "清理失败的残留不会恢复为可选主题");
+        var residual = Directory.EnumerateDirectories(Path.Combine(data, "themes"), ".previous-*").Single();
+        check(reports.Single().Contains(residual) && reports.Single().Contains("未完全清理"), "清理失败日志包含残留位置与明确原因");
+        File.SetAttributes(Path.Combine(residual, "theme.json"), FileAttributes.Normal);
+        Directory.Delete(residual, true);
+        check(!Directory.EnumerateDirectories(Path.Combine(data, "themes"), ".previous-*").Any(), "正常删除不遗留临时目录");
+    }
+    private static void Junction(string link, string target)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (var argument in new[] { "/c", "mklink", "/J", link, target }) start.ArgumentList.Add(argument);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd(); process.WaitForExit();
+        if (process.ExitCode != 0) throw new IOException("无法创建目录联接测试：" + output);
     }
     private static ThemeManifest Manifest(string id, string name = "测试主题") => new() {
         SchemaVersion = 1, Id = id, Name = name, Mode = "light", Colors = new ThemeColors { Accent = "#167D74", Background = "#F2F8F5" }

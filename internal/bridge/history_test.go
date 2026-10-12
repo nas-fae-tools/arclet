@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,68 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
 )
+
+// 同一目录只展示一行后，移除或删除这一行必须连带移除被折叠的旧终态，不能让它们重新出现。
+func TestResultRemovalDoesNotRevealEarlierFailures(t *testing.T) {
+	for _, operation := range []string{"remove", "delete", "clean_done"} {
+		t.Run(operation, func(t *testing.T) {
+			data, source := seedHistory(t)
+			store, err := monitor.NewStore(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			engine := monitor.NewEngine(store, func(monitor.Event) {})
+			defer engine.Stop()
+			output := analyzer.ArchiveOutputDirectory(source)
+			s := &Server{initialized: true, store: store, engine: engine, writer: json.NewEncoder(io.Discard), tasks: map[string]*Task{
+				"earlier-failure": {ID: "earlier-failure", Source: source, Output: output, State: "failed", store: store},
+				"latest":          {ID: "latest", Source: source, Output: output, State: "interrupted", store: store},
+				"sibling":         {ID: "sibling", Source: source + ".other.tgz", Output: output + "-other", State: "failed", store: store},
+			}}
+			if operation == "clean_done" {
+				if err := os.RemoveAll(output); err != nil {
+					t.Fatal(err)
+				}
+				s.event(monitor.Event{Kind: "clean_done", Paths: []string{output}})
+			} else if _, err := s.handle(request{Method: operation, TaskIDs: []string{"latest"}, Scope: 1}); err != nil {
+				t.Fatal(err)
+			}
+			for _, task := range s.tasks {
+				if outputKey(task.Output) == outputKey(output) {
+					t.Fatal("旧终态在结果移除后仍会重新显示", task)
+				}
+			}
+			if s.tasks["sibling"] == nil {
+				t.Fatal("误移除了同前缀的相邻结果")
+			}
+			_, sourceErr := os.Stat(source)
+			if sourceErr != nil {
+				t.Fatal("移除记录或删除解压目录误删源包", sourceErr)
+			}
+		})
+	}
+}
+
+func TestResultRemovalPreservesPendingRetry(t *testing.T) {
+	data, source := seedHistory(t)
+	store, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	output := analyzer.ArchiveOutputDirectory(source)
+	s := &Server{store: store, writer: json.NewEncoder(io.Discard), tasks: map[string]*Task{
+		"latest": {ID: "latest", Source: source, Output: output, State: "succeeded"},
+		"retry":  {ID: "retry", Source: output + ".tar.gz", Output: output, State: "failed", waitingRetry: true},
+	}}
+	if _, err := s.handle(request{Method: "remove", TaskIDs: []string{"latest"}}); err == nil {
+		t.Fatal("仍有自动重试时允许移除整个结果")
+	}
+	if len(s.tasks) != 2 || store.Records()[outputKey(source)].Hidden {
+		t.Fatal("拒绝移除仍改变了任务或隐藏记录")
+	}
+}
 
 func historyTasks(t *testing.T, m wireMessage) []Task {
 	t.Helper()

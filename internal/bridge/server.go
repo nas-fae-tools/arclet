@@ -126,6 +126,7 @@ func (s *Server) event(ev monitor.Event) {
 	}
 	if ev.Kind == "clean_done" {
 		s.refreshReports(ev.Paths)
+		s.forgetCleanedOutputs(ev.Paths)
 		s.refreshHistory()
 	}
 	if ev.Kind == "log" {
@@ -152,6 +153,14 @@ func (s *Server) event(ev monitor.Event) {
 		s.tasks[ev.TaskID] = t
 	}
 	t.SuppressAutoOpen = ev.SuppressAutoOpen
+	// 新任务获准入队时，引擎已取消同来源的旧自动重试；同步旧快照的活动标记。
+	if ev.Kind == "queued" || ev.Kind == "deferred" {
+		for _, old := range s.tasks {
+			if old != t && contains([]string{ev.Path}, old.Source) {
+				old.waitingRetry = false
+			}
+		}
+	}
 	archiveChanged := []*Task{}
 	switch ev.Kind {
 	case "queued", "deferred", "started", "done", "failed", "alert", "skipped", "interrupted":
@@ -453,6 +462,7 @@ func (s *Server) handle(r request) (any, error) {
 				cleaned = []string{task.Output}
 			}
 			s.refreshReports(cleaned)
+			s.forgetCleanedOutputs(cleaned)
 			s.refreshHistory()
 			deleted = append(deleted, id)
 		}
@@ -463,7 +473,7 @@ func (s *Server) handle(r request) (any, error) {
 		for _, id := range r.TaskIDs {
 			if t := s.tasks[id]; t != nil && (t.State == "succeeded" || t.State == "interrupted" || t.Historical && t.State == "failed") {
 				for _, active := range s.tasks {
-					if (active.State == "waiting" || active.State == "running") && contains([]string{t.Output}, active.Output) {
+					if (active.State == "waiting" || active.State == "running" || active.waitingRetry) && contains([]string{t.Output}, active.Output) {
 						s.mu.Unlock()
 						return nil, fmt.Errorf("该解压目录仍有任务等待或处理，暂不能移除")
 					}
@@ -477,7 +487,7 @@ func (s *Server) handle(r request) (any, error) {
 		}
 		removed := []string{}
 		for id, task := range s.tasks {
-			if contains(outputs, task.Output) && (task.Historical || task.State == "succeeded" || task.State == "interrupted") {
+			if contains(outputs, task.Output) && task.State != "waiting" && task.State != "running" && !task.waitingRetry {
 				delete(s.tasks, id)
 				removed = append(removed, id)
 			}

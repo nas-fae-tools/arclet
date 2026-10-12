@@ -27,6 +27,7 @@
     <Compile Include="../Ugreen.Desktop/ShellAnalysisInput.cs" Link="ShellAnalysisInput.cs"/>
     <Compile Include="../Ugreen.Desktop/InstanceGate.cs" Link="InstanceGate.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
+    <Compile Include="../Ugreen.Desktop/TaskPresentation.cs" Link="TaskPresentation.cs"/>
     <Compile Include="../Ugreen.Desktop/UpdateClient.cs" Link="UpdateClient.cs"/>
     <Compile Include="../Ugreen.Desktop/BackgroundFile.cs" Link="BackgroundFile.cs"/>
     <Compile Include="../Ugreen.Desktop/ThemeCatalog.cs" Link="ThemeCatalog.cs"/>
