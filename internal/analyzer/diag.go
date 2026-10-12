@@ -674,6 +674,19 @@ var (
 	// `unmount` 收紧为大写 `Unmounting `（关机流程 "Unmounting /volume1..." 形态，
 	// 开机服务描述行是小写 unmount 在句中，不再误命中）。
 	shutdownTailRe = regexp.MustCompile(`shutdown:|acpid: exiting|Got SIGTERM, quitting|Leaving mDNS|stopping restart-manager|Processing signal 'terminated'|mainloop: Interrupted system call|port_close_start|exiting\.|blkdeactivate|System halted|Power down|Unmounting |power-fail shutdown|upsmon|upsd`)
+
+	// shutdownContradictRe v2.3.86（用户提报 diag_H43001J63M003464_2610101449：
+	// 193 次开机只标了 22 次异常）：与"正在关机"相矛盾的运行期证据——服务/模块又开始启动。
+	// 关机流程一旦开始就不会再有服务拉起；出现启动行说明前面那些"退出类"日志只是
+	// 服务重启，不是关机尾巴。实测该包每次开机 avahi-daemon 都会走
+	// "Files changed, reloading" → "Got SIGTERM, quitting" → "Leaving mDNS…" → "exiting."
+	// → "avahi-daemon 0.8 starting up" → "Joining mDNS multicast group"，前半段被
+	// shutdownTailRe 当成关机尾巴，172/193 次开机因此被无条件豁免（开机前根本没有关机流程）。
+	//
+	// 不能把 `Inserted module`（内核模块加载）算作矛盾证据：UPS 优雅关机用例
+	// （TestExtractBootEventsUPSGracefulShutdown）里横幅前就有少量启动期噪声行，
+	// 那种场景必须继续豁免。
+	shutdownContradictRe = regexp.MustCompile(`starting up|Server startup complete|Joining mDNS multicast group|Registering new address record|Successfully activated service|Starting |Started |Reached target (?:Multi-User|Basic System|Local File Systems)`)
 )
 
 // parseBootTs 解析 syslog 行首 ISO 时间戳，兼容带/不带冒号两种时区写法
@@ -982,6 +995,12 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 				// 用**时间**判定会话是否在标记后仍持续运行（这才是"标记后还在跑"的本质）。
 				if containsAny(line, "shutdown", "acpid:", "SIGTERM", "Leaving mDNS", "restart-manager", "terminated", "Interrupted system call", "port_close_start", "exiting.", "blkdeactivate", "System halted", "Power down", "Unmounting ", "ups") && shutdownTailRe.MatchString(line) {
 					shutdownTailAge++
+				}
+				// v2.3.86：服务/模块又开始启动 → 前面的"退出类"日志只是服务重启，
+				// 不是关机尾巴，累计与挂起位一并作废（关机流程中不会有服务拉起）。
+				if shutdownContradictRe.MatchString(line) {
+					shutdownTailAge = 0
+					shutdownTailPending = false
 				}
 				if strings.Contains(line, "Booting Linux on physical CPU") && bootOnRe.MatchString(line) {
 					if untsMarkerPending { // 横幅紧随无时间戳关机证据 → 视同尾部标记
