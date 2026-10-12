@@ -158,8 +158,8 @@
                                     <Image Source="{x:Bind InputIcon}" Width="24" Height="24" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                                    <!-- 名称以示例宽度为上限；识别出的序列号完整保留，悬停显示真实文件名。 -->
-                                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontSize="14" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}" AutomationProperties.AutomationId="TaskName"/>
+                                    <!-- 名称使用中间列的实际宽度，完整显示并按需换行，不挤占右侧操作。 -->
+                                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" TextTrimming="None" FontSize="14" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}" AutomationProperties.AutomationId="TaskName"/>
                                     <!-- 状态与时间合并成辅助信息行；普通完成隐藏整个状态段及分隔符。 -->
                                     <Grid SizeChanged="TaskMetadata_SizeChanged">
                                         <Grid.ColumnDefinitions>

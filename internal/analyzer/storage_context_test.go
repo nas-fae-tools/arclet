@@ -489,6 +489,77 @@ func TestStorageIdentityNvmeHistoryRegression(t *testing.T) {
 	}
 }
 
+// 只允许完整裸控制器查实际 namespace；冲突不选 map 中偶然遇到的设备。
+func TestNvmeControllerNamespaceFallbackBoundaries(t *testing.T) {
+	base := lineTsNano("2026-07-20T10:00:00+08:00")
+	event := ugSlotEvent{ts: base + 2, slot: "nvme2", sn: "SYNTH-A"}
+	for _, tc := range []struct {
+		name, token, block, slot, sn string
+		extra                        map[string][]ugSlotEvent
+	}{
+		{"唯一非n1", "nvme0", "nvme0n7", "nvme2", "SYNTH-A", nil},
+		{"多namespace一致", "nvme0", "nvme0", "nvme2", "SYNTH-A", map[string][]ugSlotEvent{"nvme0n2": {event}}},
+		{"槽位冲突", "nvme0", "nvme0", "", "", map[string][]ugSlotEvent{"nvme0n2": {{ts: base + 3, slot: "nvme3", sn: "SYNTH-A"}}}},
+		{"SN冲突", "nvme0", "nvme0", "", "", map[string][]ugSlotEvent{"nvme0n2": {{ts: base + 3, slot: "nvme2", sn: "SYNTH-B"}}}},
+		{"SN缺失冲突", "nvme0", "nvme0", "", "", map[string][]ugSlotEvent{"nvme0n2": {{ts: base + 3, slot: "nvme2"}}}},
+		{"未来namespace不参与", "nvme0", "nvme0n7", "nvme2", "SYNTH-A", map[string][]ugSlotEvent{"nvme0n2": {{ts: base + 200, slot: "nvme3", sn: "SYNTH-FUTURE"}}}},
+		{"无时刻namespace不参与", "nvme0", "nvme0n7", "nvme2", "SYNTH-A", map[string][]ugSlotEvent{"nvme0n2": {{slot: "nvme3", sn: "SYNTH-UNTIMED"}}}},
+		{"别的控制器不参与", "nvme0", "nvme0n7", "nvme2", "SYNTH-A", map[string][]ugSlotEvent{"nvme01n2": {{ts: base + 3, slot: "nvme3", sn: "SYNTH-B"}}, "nvme1n2": {event}}},
+		{"分区及后缀不参与", "nvme0", "nvme0n7", "nvme2", "SYNTH-A", map[string][]ugSlotEvent{"nvme0n2p1": {{ts: base + 3, slot: "nvme3", sn: "SYNTH-B"}}, "nvme0n2bad": {event}}},
+		{"精确键优先", "nvme0", "nvme0", "nvme4", "SYNTH-EXACT", map[string][]ugSlotEvent{"nvme0": {{ts: base + 3, slot: "nvme4", sn: "SYNTH-EXACT"}}}},
+		{"精确键未来不回退", "nvme0", "nvme0", "", "", map[string][]ugSlotEvent{"nvme0": {{ts: base + 200, slot: "nvme4", sn: "SYNTH-FUTURE"}}}},
+		{"精确键空也不回退", "nvme0", "nvme0", "", "", map[string][]ugSlotEvent{"nvme0": nil}},
+		{"namespace不借兄弟", "nvme0n1", "nvme0n1", "", "", nil},
+		{"分区不借namespace", "nvme0n7p1", "nvme0n7p1", "", "", nil},
+		{"非完整token", "nvme0bad", "nvme0bad", "", "", nil},
+		{"SATA不回退", "sda", "sda", "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := &devMap{
+				ugSlot:       map[string][]ugSlotEvent{"nvme0n7": {event}},
+				nvmePci:      map[int][]nvmePciEvent{0: {{ts: base + 1, pci: "0000:56:00.0"}}},
+				poolBySerial: map[string][]string{"SYNTH-A": {"pool1"}, "SYNTH-B": {"pool2"}},
+			}
+			for key, evs := range tc.extra {
+				dm.ugSlot[key] = evs
+			}
+			for range 30 {
+				slot, sn, ok := dm.ugSlotAt(tc.token, base+100)
+				if slot != tc.slot || sn != tc.sn || ok != (tc.slot != "") {
+					t.Fatalf("历史映射=%s/%s/%v，期望%s/%s", slot, sn, ok, tc.slot, tc.sn)
+				}
+				if got := dm.blockDevAt(tc.token, base+100); got != tc.block {
+					t.Fatalf("块设备=%s，期望%s", got, tc.block)
+				}
+			}
+			if tc.sn == "" && dm.diskPoolLabel(tc.token, base+100) != "" {
+				t.Fatal("冲突或无历史SN不能猜池")
+			}
+			if tc.name == "多namespace一致" {
+				label := devIdentityLabel(tc.token, "2026-07-20T10:01:00+08:00 kernel: nvme nvme0: I/O error", "", "x86", 4, dm)
+				if strings.Contains(label, "nvme0n7") || strings.Contains(label, "nvme0n2") || !strings.Contains(label, "SN SYNTH-A") {
+					t.Errorf("多namespace应保留一致身份但不能假装唯一块设备：%s", label)
+				}
+			}
+			if tc.name == "唯一非n1" {
+				dm.nvmePci = nil
+				label := devIdentityLabel(tc.token, "2026-07-20T10:01:00+08:00 kernel: nvme nvme0: I/O error", "", "x86", 4, dm)
+				if !strings.Contains(label, "nvme0n7") || !strings.Contains(label, "SN SYNTH-A") {
+					t.Errorf("无PCI也应显示真实namespace历史：%s", label)
+				}
+			}
+		})
+	}
+	// 无时间戳仍沿用精确键的最新记录语义，而有时间戳不得借无时刻记录。
+	dm := &devMap{ugSlot: map[string][]ugSlotEvent{"nvme0n7": {{slot: "nvme2", sn: "SYNTH-UNTIMED"}}}}
+	if slot, sn, ok := dm.ugSlotAt("nvme0", 0); !ok || slot != "nvme2" || sn != "SYNTH-UNTIMED" {
+		t.Errorf("无时间戳回查语义不一致：%s/%s/%v", slot, sn, ok)
+	}
+	if _, _, ok := dm.ugSlotAt("nvme0", base+100); ok {
+		t.Error("有错误时刻不能借无时刻namespace记录")
+	}
+}
+
 // 同一池有多个 LV 时，文件系统错误只展示对应 LV；物理盘 I/O 错误则列出
 // 该盘所在池的全部卷，不能把第二个 LV 覆盖到第一个 dm 设备上。
 func TestStorageContextMultipleVolumes(t *testing.T) {

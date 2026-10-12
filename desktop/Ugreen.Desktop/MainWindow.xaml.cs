@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Text.RegularExpressions;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -133,9 +132,9 @@ public sealed partial class MainWindow : Window
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
     }
     /// <summary>
-    /// 名称独占主行，以示例文件名的实际字体宽度为上限，并给右侧操作保留空间。
-    /// 状态移到辅助信息行后，不再挤占名称宽度；列的实际宽度用于窄窗口省略。
-    /// 显示文本与任务真实名称分开，打开、删除、日志和无障碍名称都使用原名。
+    /// 名称独占主行，使用中间列的实际宽度，完整显示并按需换行。
+    /// 状态与时间保留辅助信息行的测量，右侧操作继续使用独立列。
+    /// 日志包、目录输入与历史记录均显示原名，不丢弃前缀、时间或后缀。
     /// </summary>
     private void TaskTitle_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTaskTitle(sender as FrameworkElement);
     private void TaskTitle_Loaded(object sender, RoutedEventArgs e)
@@ -150,7 +149,7 @@ public sealed partial class MainWindow : Window
     }
     private void TaskRow_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        // 模板首次绑定或复用晚于 SizeChanged；等绑定完成再格式化，避免原名覆盖省略结果。
+        // 模板首次绑定或复用晚于 SizeChanged；等绑定完成再同步原名与可用宽度。
         sender.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             UpdateTaskTitle(sender);
@@ -161,19 +160,10 @@ public sealed partial class MainWindow : Window
     {
         while (element != null && element.Name != "TaskRow") element = element.Parent as FrameworkElement;
         if (element is not Grid row || row.DataContext is not TaskItem task || row.Children[1] is not StackPanel text || text.Children[0] is not TextBlock name) return;
-        var measuring = new TextBlock { FontFamily = name.FontFamily, FontSize = name.FontSize, FontWeight = name.FontWeight };
-        double Measure(string value)
-        {
-            measuring.Text = value;
-            measuring.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            return measuring.DesiredSize.Width;
-        }
-        name.MaxWidth = Math.Max(0, Math.Min(Measure(NameWidthExample), row.ColumnDefinitions[1].ActualWidth));
-        name.Text = task.IsDirectoryInput ? task.Name : FormatTaskName(task.Name, name.MaxWidth, Measure);
-        // 极窄窗口中，完整序列号可换行显示；普通名称仍由原生控件省略，不猜测序列号。
-        var wrapSerial = name.Text != task.Name && Measure(name.Text) > name.MaxWidth;
-        name.TextWrapping = wrapSerial ? TextWrapping.Wrap : TextWrapping.NoWrap;
-        name.TextTrimming = wrapSerial ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        name.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth);
+        name.Text = task.Name;
+        name.TextWrapping = TextWrapping.Wrap;
+        name.TextTrimming = TextTrimming.None;
         if (row.FindName("TaskStageText") is TextBlock stage && row.FindName("TaskTimeLabel") is TextBlock time &&
             row.FindName("TaskDuration") is StackPanel duration)
         {
@@ -184,26 +174,6 @@ public sealed partial class MainWindow : Window
                 (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - 40);
         }
     }
-    /// <summary>仅识别 diag_序列号_十位时间格式。先省略前缀与扩展名，再省略部分时间，始终保留完整序列号。</summary>
-    private static string FormatTaskName(string filename, double width, Func<string, double> measure)
-    {
-        if (measure(filename) <= width) return filename;
-        var match = StandardPackageName().Match(filename);
-        if (!match.Success) return filename;
-        var serial = match.Groups[1].Value;
-        var time = match.Groups[2].Value;
-        var compact = $"{serial}_{time}";
-        if (measure(compact) <= width) return compact;
-        // 保留时间末尾至少四位，便于区分同一设备在一天内导出的不同日志包。
-        for (var length = time.Length - 1; length >= 4; length--)
-        {
-            compact = $"{serial}_…{time[^length..]}";
-            if (measure(compact) <= width) return compact;
-        }
-        return serial;
-    }
-    [GeneratedRegex(@"^diag_([A-Z0-9]+)_([0-9]{10})(?=[_.])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex StandardPackageName();
     /// <summary>两个入口编辑同一份完成后设置；监控暂停时手动分析仍可使用。</summary>
     private void UpdateCompletionOptions()
     {
@@ -261,6 +231,19 @@ public sealed partial class MainWindow : Window
                 var generating = Example("diag_EC661JJ36230BF38_2609141400.tgz", TaskState.Running, 23);
                 generating.Stage = "正在生成诊断报告";
                 Tasks.Add(generating);
+                // 目录与历史采用真实任务字段，名称验收覆盖已解压记录，不执行文件操作。
+                var directory = Example("diag_EC661JJ36230BF38_2609141415_已解压完整诊断日志目录", TaskState.Succeeded, 1);
+                directory.Output = directory.Source;
+                directory.IsDirectoryInput = true;
+                directory.CoreCanArchive = false;
+                Tasks.Add(directory);
+                var history = Example("diag_EC661JJ36230BF38_2609141430_历史已解压完整诊断日志目录", TaskState.Succeeded, 0);
+                history.Output = history.Source;
+                history.IsDirectoryInput = true;
+                history.Historical = true;
+                history.ExtractedAt = history.Time.AddDays(-1);
+                history.CoreCanArchive = false;
+                Tasks.Add(history);
             }
         }
         if (state is "missing" or "updated" or "cleaned" or "uncertain")
