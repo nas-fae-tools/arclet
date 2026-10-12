@@ -93,9 +93,58 @@ python scripts/sign_manifest.py verify --manifest release/latest.json
 
 `scripts/publish_lan.py` 可经 SMB 同步：先写包 `.part` 并回读 SHA-256，再改名包和清单。脚本发布前强制使用客户端公钥验签，并拒绝同版本不同哈希覆盖及 `latest` 降级；仍需完成上述三端真实下载验收。SSH/SFTP 手工上传也须遵循同一流程。静态服务不公开临时文件；构建只生成本地材料，不部署、不推送、不自动发布。客户端下载流式写入 `.part`，全部校验通过后才替换为安装包。
 
+### GitHub 正式 Release 自动同步 VPS
+
+`.github/workflows/publish-vps.yml` 是独立发布任务，监听 `release.published`，跳过草稿和预发行版；普通 Windows CI 仍只构建和测试，不部署。新任务不创建 Release、不重新构建或签名，直接授权下载私有仓库 Release 的 `latest.json` 与 `UGREEN-NasDiag-X.Y.Z-Setup.exe`。**先在草稿中补齐最终安装包与已签名清单，再发布正式 Release**；缺少附件或签名会失败，补齐后需手动重试。
+
+任务核对标签提交已合入 `main`、标签/Go 统一版本及版本说明，验证下载长度、SHA-256、清单签名和安装包 PE 信息；发布工具从最新 `main` 获取。唯一构建入口会以 `-p:Version` 覆盖 WinUI 项目默认值，历史标签的默认值未同步时提示差异，仍以最终安装包 PE 版本校验为准，不阻断正确历史包的补同步；后续发版继续同步项目默认值。GitHub 保持私有，Release 验收的是授权下载，不能称为匿名公开下载；面向普通用户的公开下载及更新入口仍为 VPS HTTPS 地址。
+
+维护者只需一次性准备：
+
+| 配置位置 | 名称 | 内容 |
+|---|---|---|
+| Repository Variables | `VPS_SSH_HOST` | 现有 VPS 的主机名或 IP |
+| Repository Variables | `VPS_SSH_PORT` | 实际 SSH 端口，必须显式填写 |
+| Repository Variables | `VPS_SSH_USER` | 专用非 root 发布账号，例如 `nasdiag-publisher` |
+| Repository Secrets | `VPS_SSH_PRIVATE_KEY` | 该账号专用、无需交互输入口令的 SSH 私钥 |
+| Repository Secrets | `VPS_SSH_KNOWN_HOSTS` | 已通过可信记录或 VPS 控制台核实的完整主机公钥记录；非 22 端口使用 `[主机]:端口` 格式 |
+
+VPS 需有 OpenSSH/SFTP 和 Python 3.8+；远程只运行标准库文件操作，不安装发布服务。给专用账号配置对应 `authorized_keys`，只授予 `/opt/stacks/nasdiag-updates/data/nasdiag` 创建文件/版本目录、改名清单及必要的已有版本目录写权限；父目录须可遍历，Nginx 用户 `101:101` 须可读取。保留静态容器、只读挂载、回环端口和 HTTPS 反代。安装包及清单临时文件位于发布目录内且不被 Nginx 公开；SSH 主机密钥严格校验，不临时信任 `ssh-keyscan` 的结果。清单签名私钥继续由现有签名流程保管，不放进此任务。
+
+上传顺序为：远程预检 → 临时安装包及回读校验 → 原子就位且不覆盖同名包 → 生产客户端匿名下载候选安装包 → 临时清单 → 文件锁内重新核对最新版本并原子替换 → 生产客户端读取真实公网清单并再次下载验收。候选验收只以 Release 清单替代 `latest` 响应，不代表清单已经公开；第二次验收完全使用真实网络。一次正常同步会从 VPS 完整下载安装包两次，应计入流量预算。
+
+目标已有相同包时跳过上传并重新验收；同版本不同内容拒绝覆盖。已有更高 `latest` 时只补齐历史安装包，保留较高清单并验收其实际版本。文件锁只协调本脚本的清单切换；维护者手工操作 VPS 时仍须遵守单一发布负责人约定，避免与运行中的任务同时写文件。
+
+首次补同步、附件补齐或失败恢复，在 **Actions → 同步 VPS 更新源 → Run workflow** 选择 `main` 并填写正式标签，也可执行：
+
+```powershell
+gh workflow run publish-vps.yml --ref main -f tag=v1.0.11
+```
+
+工作流合入 `main` 前的旧标签/已有 Release 使用此手动入口补同步。普通成员通过 GitHub 页面或个人授权 CLI 发布 Release 可触发自动同步；其它 Actions 使用默认 `GITHUB_TOKEN` 发布 Release **不会自动触发后续 release 工作流**，须在原发布任务内显式执行上述 `workflow_dispatch`（调用方需要 `actions: write`），或直接调用同一发布脚本。VPS 同步任务本身仅需 `contents: read`，不增加 PAT 或 GitHub 写权限。
+
+失败时先看任务日志中的具体阶段及 `vps-publication-results` 的 `result.json`。上传或候选验收失败保留旧清单及已完整就位的版本包；清单已切换而最终验收失败时不会自动降级，应先核对公开状态，再修正故障并用同一标签重试。脚本只清理本次随机命名的临时文件；运行被强制取消留下的临时文件不公开，维护者核对其归属后清理。GitHub 并发组不会中断正在执行的同步；快速连续触发时 GitHub 可能替换尚未开始的等待运行，被取消版本需用手动入口补齐。
+
+任务摘要分别记录 GitHub 授权下载、VPS 匿名下载、实际版本/哈希及 **NAS 待手动同步与验收**。负责人继续从同一 Release 下载两份附件，用 `scripts/publish_lan.py` 同步 NAS，并完成前述 LAN 客户端验收；不能把此任务成功表述为三端发布完成。
+
+本地隔离回归与只读客户端验收入口：
+
+```powershell
+python -m pip install -r scripts/requirements-publish.txt
+python -m unittest discover -s scripts -p 'test_publish_vps*.py'
+dotnet build desktop/Ugreen.Desktop.Tests -c Release -p:RunAnalyzersDuringBuild=true
+dotnet desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll --verify-update-source 'https://nasdiag.linyue.vip/nasdiag/' '<从目标源获取的清单文件>'
+```
+
+该客户端入口使用新建 TEMP 目录，不安装软件、不读取真实用户配置或写自启。发布脚本回归使用模拟 GitHub/SSH 与真实隔离文件操作，不能代替已配置凭据后的 GitHub Actions/VPS 实际运行。
+
+2026-10-12，本机 Windows 验证：Python 3.15 发布回归 21 项通过、1 项因账号不能创建符号链接而跳过；环境脚本回归 16 项、全部 Go 测试与 `go vet` 通过；.NET 构建/静态分析 0 警告、0 错误，含真实安装包的隔离 .NET 检查通过。Ubuntu WSL 另验证了 Linux 原子包就位、真实 `flock` 并发不降级和符号链接拒绝。
+
+本次授权下载 GitHub v1.0.11 附件，长度、SHA-256、签名及生产客户端 PE 校验通过；用真实 OpenSSH/SFTP、真实安装包和生产 .NET 客户端在回环 SSH/HTTP 环境验证了上传、候选下载、原子清单切换、真实源下载及错误主机密钥拒绝，未遗留本次 `.part`。隔离证据见 [联调结果](../dev-data/vps-publish/local-integration.json)。另对现有公网 HTTPS v1.0.7 完成只读清单检查与整包客户端下载校验。**尚未运行 GitHub Actions，也未向生产 VPS 上传 v1.0.11 或切换清单**；维护者配置权限与 Variables/Secrets、工作流合入 `main` 后，须手动补同步并记录实际公网验收结果。
+
 ### 未完成的同步事实
 
-**2026-10-12（用户提供的交接事实，非本次远程验收）**：原云端历史清单仍为 **v1.0.7**，后续版本尚未同步，属于未完成项。发布负责人需按上述流程补齐并分别验收原云端与 NAS；本记录不能表述为新版已三端同步，也不能由下面的 2026-10-07 历史成功记录推断当前状态。
+**2026-10-12（本次只读公网客户端验收确认）**：原云端清单仍为 **v1.0.7**，后续版本尚未同步，属于未完成项。发布负责人需按上述流程补齐并分别验收原云端与 NAS；本记录不能表述为新版已三端同步，也不能由下面的 2026-10-07 历史成功记录推断当前状态。
 
 ## 安装交接
 
