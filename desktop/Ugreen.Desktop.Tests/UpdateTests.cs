@@ -14,6 +14,14 @@ internal static class UpdateTests
         static UpdateManifest Manifest(string version, byte[] data) => new(version, version + $"/UGREEN-NasDiag-{version}-Setup.exe", data.Length, Convert.ToHexString(SHA256.HashData(data)), "测试更新说明");
         static HttpResponseMessage Json(UpdateManifest manifest) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(manifest), Encoding.UTF8, "application/json") };
         var newer = Manifest("1.0.10", [1,2,3]);
+        // 发布后必须验收指定的最终清单，不能把服务器上的另一个有效版本当作同步成功。
+        var unexpected = newer with { Notes = "服务器仍在提供另一份说明" };
+        using (var client = new UpdateClient(source, "0.0.0", new Handler(_ => Json(unexpected))))
+        {
+            try { await ReleaseVerification.VerifyAsync(client, newer, Path.Combine(directory, "publication-mismatch")); throw new Exception("验收接受了另一份清单"); }
+            catch (IOException error) when (error.Message.Contains("清单不一致")) { Check(true, "发布验收拒绝同版本不同内容的实际清单，且不下载错误安装包"); }
+            Check(!Directory.Exists(Path.Combine(directory, "publication-mismatch")), "清单不匹配时不创建下载目录");
+        }
         using (var client = new UpdateClient(source,"1.0.9",new Handler(_=>Json(newer))))
         { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10","更新按数字版本比较，不误用字符串排序"); }
         using (var client = new UpdateClient(source,"1.0.10",new Handler(_=>Json(newer))))
@@ -96,6 +104,9 @@ internal static class UpdateTests
             await client.CheckAsync();
             var downloaded=await client.DownloadAsync(Path.Combine(directory,"download"),CancellationToken.None);
             Check(File.Exists(downloaded)&&!File.Exists(downloaded+".part")&&client.Progress==100,"真实安装包下载校验及临时文件完成后替换通过");
+            using var publicationClient = new UpdateClient(source, "0.0.0", new Handler(Response));
+            await ReleaseVerification.VerifyAsync(publicationClient, manifest, Path.Combine(directory, "publication"));
+            Check(publicationClient.Progress == 100, "发布验收通过生产客户端下载真实安装包并完成 PE 校验");
             try {UpdateClient.VerifyInstaller(downloaded,"999.0.0");throw new Exception("接受错误安装包版本");}catch(IOException){Check(true,"拒绝与清单版本不同的真实安装包");}
             // 改动包尾字节保持长度及 PE 版本不变，只有对下载内容的校验才能识别损坏。
             var damaged=(byte[])data.Clone(); damaged[^1]^=1;

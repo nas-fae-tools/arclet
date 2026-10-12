@@ -2,6 +2,24 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is [var verificationMode, var verificationInput, var verificationManifest] &&
+    verificationMode is "--verify-release-installer" or "--verify-update-source" or "--verify-update-candidate")
+{
+    try
+    {
+        if (verificationMode == "--verify-release-installer")
+            ReleaseVerification.VerifyInstaller(verificationInput, verificationManifest);
+        else
+            await ReleaseVerification.RunAsync(verificationInput, verificationManifest, verificationMode == "--verify-update-candidate");
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine("发布验收失败：" + error.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 if (args is ["--floating-ball-art", var artworkDirectory])
 {
     FloatingBallTests.GenerateArtwork(Path.GetFullPath(artworkDirectory));

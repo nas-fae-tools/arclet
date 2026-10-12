@@ -9,7 +9,7 @@
 | 工具 | 本次稳定版本与声明 | 官方安装入口 |
 | --- | --- | --- |
 | Git | 安装当前稳定版，用于检出和检查改动 | [Git](https://git-scm.com/downloads) |
-| Python | 3.15.0+，`scripts/dev.py`；只使用标准库 | [Python](https://www.python.org/downloads/) |
+| Python | 3.15.0+，构建和环境脚本只使用标准库；发布验签另见 `scripts/requirements-publish.txt` | [Python](https://www.python.org/downloads/) |
 | Go | 1.27.2+，`go.mod`；CI 读取同一声明 | [Go](https://go.dev/doc/install) |
 | .NET SDK | 10.0.401，`global.json`；允许稳定 10.0 系列功能带升级 | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) |
 | Windows SDK 编译工具 | 10.0.28000.2705，桌面项目的 `Microsoft.Windows.SDK.BuildTools` 引用 | [官方 NuGet 包](https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools)；由 setup 恢复 |
@@ -223,3 +223,5 @@ try {
 `Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
 
 完整检查仅在 Windows x64 执行环境回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。CI 还从官方签名安装器准备 Inno Setup 7.1 x64，经统一入口构建版本安装包并执行隔离安装生命周期验收，保存安装包、清单和验收结果为候选产物，不自动创建 Release 或更新生产源。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
+
+Windows CI 另运行发布脚本隔离回归，验签依赖按 `scripts/requirements-publish.txt` 安装。正式 Release 的独立 VPS 同步任务、维护者配置与恢复入口集中见[在线更新发布规范](WINUI_UPDATES.md#github-正式-release-自动同步-vps)；它直接复用 Release 附件，不改变本地构建和普通 CI 的不部署约定。
