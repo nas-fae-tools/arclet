@@ -41,8 +41,14 @@ func replaceLegacyMemoryRule(cfg *Config) {
 
 var memoryHandle = regexp.MustCompile(`^Handle\s+[^,]+,\s*DMI type (\d+),`)
 
-// memoryBlocks 以 DMI Handle 为边界保留配置类型的原文，不猜容量、不截断 DIMM，
-// 也不从 syslog 回溯时间。每块保存实际行号，复用原报告的来源及原文展示。
+// reMemoryPrint dmidecode 打印横幅（一次 dmidecode 执行的输出以此为第一行）。
+var reMemoryPrint = regexp.MustCompile(`^#\s*dmidecode\b`)
+
+// memoryBlocks 以「一次 dmidecode 打印」为单位保留配置类型原文（用户定规则，2026-10-12）：
+// 同一次打印里的 type 16 与全部 type 17 属于同一条内存信息，必须合在一个子项里展示
+// （此前每块 DMI 各占一个子项，一块内存条被拆成多行）；只有日志里出现多次打印
+// （多条横幅，如采集脚本重复执行）才拆成多个子项。
+// 不猜容量、不截断 DIMM，也不从 syslog 回溯时间；每块保存实际行号，复用原报告的来源及原文展示。
 func memoryBlocks(text, source string, rule *MemoryRule) *RuleResult {
 	if rule == nil {
 		return nil
@@ -50,35 +56,73 @@ func memoryBlocks(text, source string, rule *MemoryRule) *RuleResult {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	term := strings.TrimSuffix(filepath.Base(rule.Source), filepath.Ext(rule.Source))
 	r := &RuleResult{Term: term, Result: rule.Result, Groups: map[string]*MatchGroup{}}
-	for i := 0; i < len(lines); i++ {
-		m := memoryHandle.FindStringSubmatch(strings.TrimSpace(lines[i]))
-		if len(m) == 0 {
+	for _, span := range memoryPrintSpans(lines) {
+		// 一次打印内的全部内存配置块合成一个子项：从首个命中块到最后一个命中块结束。
+		first, last := -1, -1
+		for i := span[0]; i < span[1]; i++ {
+			m := memoryHandle.FindStringSubmatch(strings.TrimSpace(lines[i]))
+			if len(m) == 0 {
+				continue
+			}
+			dmiType, err := strconv.Atoi(m[1])
+			if err != nil || !slices.Contains(rule.DMITypes, dmiType) {
+				continue
+			}
+			end := i + 1
+			for end < span[1] && !memoryHandle.MatchString(strings.TrimSpace(lines[end])) {
+				end++
+			}
+			// 命令被截断到 Handle 行时不把它当成有效内存信息。
+			if end <= i+1 {
+				continue
+			}
+			if first < 0 {
+				first = i
+			}
+			last = end
+			i = end - 1
+		}
+		if first < 0 {
 			continue
 		}
-		dmiType, err := strconv.Atoi(m[1])
-		if err != nil || !slices.Contains(rule.DMITypes, dmiType) {
-			continue
-		}
-		end := i + 1
-		for end < len(lines) && !memoryHandle.MatchString(strings.TrimSpace(lines[end])) {
-			end++
-		}
-		last := end
-		for last > i+1 && strings.TrimSpace(lines[last-1]) == "" {
+		for last > first+1 && strings.TrimSpace(lines[last-1]) == "" {
 			last--
 		}
 		// 命令被截断到 Handle 行时不把它当成有效内存信息。
-		if last > i+1 {
-			hit := Match{File: source, LineNo: i + 1, Line: lines[i], Context: append([]string(nil), lines[i+1:last]...)}
-			r.Groups[fmt.Sprintf("%s:%d", source, i+1)] = &MatchGroup{Norm: lines[i], Date: "未知日期", Count: 1, First: hit, Last: hit}
-			r.Total++
+		if last <= first+1 {
+			continue
 		}
-		i = end - 1
+		hit := Match{File: source, LineNo: first + 1, Line: lines[first], Context: append([]string(nil), lines[first+1:last]...)}
+		r.Groups[fmt.Sprintf("%s:%d", source, first+1)] = &MatchGroup{Norm: lines[first], Date: "未知日期", Count: 1, First: hit, Last: hit}
+		r.Total++
 	}
 	if r.Total == 0 {
 		return nil
 	}
 	return r
+}
+
+// memoryPrintSpans 按 dmidecode 横幅切分打印区间 [start,end)。
+// 无横幅（被截断的旧日志包）时整份文件算一次打印，行为与旧版一致。
+func memoryPrintSpans(lines []string) [][2]int {
+	var spans [][2]int
+	start := -1
+	for i, line := range lines {
+		if !reMemoryPrint.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		if start >= 0 {
+			spans = append(spans, [2]int{start, i})
+		}
+		start = i
+	}
+	if start >= 0 {
+		spans = append(spans, [2]int{start, len(lines)})
+	}
+	if len(spans) == 0 {
+		spans = append(spans, [2]int{0, len(lines)})
+	}
+	return spans
 }
 
 func collectMemoryInfo(root string, rule *MemoryRule, s *session) *RuleResult {

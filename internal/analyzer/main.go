@@ -277,7 +277,9 @@ func normalizeLine(line string) string {
 // v2.3.69：加 dm-\d+（LVM 设备）——BTRFS 报错只给 "device dm-0"，不提取就分不了组、
 // 也没机会翻译成卷组。注意排在 sd[a-z]+ 之前无所谓（\b 边界已隔开），但要避免
 // 误吃 "dmsda" 之类：\bdm-\d+\b 只认带连字符的数字形式。
-var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|sd[a-z]+\d*|eth\d+|nvme\d+)\b`)
+// v2.3.86：加 bcache\d+（UGOS 存储池的 bcache 卷）——"EXT4-fs error (device bcache0)"
+// 这类文件系统错误只有 bcache 设备名，不提取就既分不了组也标不出卷组（用户提报 EC752）。
+var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|bcache\d+|sd[a-z]+\d*|eth\d+|nvme\d+)\b`)
 
 // rePartSuffix 分区后缀：nvme0n1p2 / mmcblk0p1 → 归到盘级（nvme0n1 / mmcblk0），同盘各分区不拆组
 var rePartSuffix = regexp.MustCompile(`(?i)^(nvme\d+n\d+|mmcblk\d+)p\d+$`)
@@ -390,6 +392,26 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 			}
 		}
 		return "盘位 " + strings.ToUpper(slot)
+	}
+	// v2.3.86（用户定规则，2026-10-12）：bcache 设备（"EXT4-fs error (device bcache0)"）
+	// ——bcache 的后端就是存储池的 LVM 卷（"Caching dm-2 as bcache0"），文件系统错误
+	// 必须落到卷组/挂载点/文件系统上，并带上该池唯一成员盘的盘位与 SN
+	// （用户提报 EC752：ext4 报错标签整条为空，既无卷组也无盘位）。
+	if strings.HasPrefix(d, "bcache") && dm != nil {
+		backend := d
+		if mapped := dm.bcacheDm[d]; mapped != "" {
+			backend = mapped
+		}
+		if lbl := dm.poolLabelAt(backend, dm.eventNano(firstLine)); lbl != "" {
+			pool := dm.poolByBlock[backend]
+			if pool == "" {
+				pool = dm.dmToPool[backend]
+			}
+			if member := dm.poolMemberIdentity(pool, dm.eventNano(firstLine), firstLine, lastLine, arch, bayCount); member != "" {
+				return lbl + "；" + member
+			}
+			return lbl
+		}
 	}
 	switch {
 	case d == "":
@@ -547,6 +569,30 @@ type devMap struct {
 	poolVolumes  map[string][]poolInfo      // 一个池可有多个 volume，不能被最后一行覆盖
 	dmVolume     map[string]poolInfo        // dm-N 对应的具体 LV/挂载点，来自 UUID 或 lsblk
 	dmHistory    map[string][]dmVolumeEvent // dm 号会跨启动复用，卷组和 LV 必须按报错时刻回查
+	// v2.3.86（用户定规则，2026-10-12）：I/O 与文件系统错误必须能标出卷组/挂载点/文件系统，
+	// 而 storage_db 可能为空或成员表缺失（盘已掉线）。补三条日志侧证据：
+	//   ① storage_manager 写进 kern.log/syslog 的 lsblk 树：物理盘 → md/dm → ug_..._poolN-...，
+	//      树的父子关系直接给出「哪块物理盘属于哪个卷组」；
+	//   ② "[DM]: deactivating dm device ug_..._pool1-volume1_bcache_data (dm-2)"：dm-N ↔ 卷组；
+	//   ③ "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"：bcacheN ↔ dm-N。
+	poolByBlock map[string]string   // 块设备（sda/md1/dm-2）→ pool 名
+	poolMembers map[string][]poolMemberSnapshot // pool 名 → 各次 lsblk 拓扑快照的成员盘
+	bcacheDm    map[string]string   // bcacheN → 缓存的后端 dm-N
+	// pendingMounts EXT4 挂载行（设备 ↔ fsuuid）——storage_db 无 fsuuid 表时靠 blkid 行配对，
+	// 与行序无关，扫完全部证据文件后统一结算。
+	pendingMounts []mountEvidence
+}
+
+// mountEvidence 一条 EXT4 挂载行的设备与 fsuuid（dm-N / bcacheN）。
+type mountEvidence struct {
+	dev  string
+	uuid string
+}
+
+// poolMemberSnapshot 一次 lsblk 树给出的卷组成员快照（池可能在重建后换盘，成员要按时刻回查）。
+type poolMemberSnapshot struct {
+	ts      int64
+	members []string
 }
 
 // poolInfo 一个卷组的展示信息（来自 storage_db 的 pool / volume 表）
@@ -3102,7 +3148,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				tb.WriteString(`<tr><td style="cursor:pointer;white-space:nowrap" title="点击复制时间戳" onclick="copyText('bts` + strconv.Itoa(i) + `')"><span id="bts` + strconv.Itoa(i) + `">` + html.EscapeString(e.Time) + `</span></td><td` + cls + `>` + html.EscapeString(kindTxt) + `</td><td style="font-size:12px;color:#555;word-break:break-word">` + html.EscapeString(detail) + `</td></tr>`)
 			}
 			tb.WriteString(`</table></div>
-<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 独立列于「内核崩溃日志」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
+<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 归入「内核服务」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
 			sum := fmt.Sprintf("共 %d 次开机、%d 次关机·重启", bootN+abnN, offN)
 			// v2.3.27：存在异常关机时，开关机记录折叠条整体标红（重大故障快速定位）
 			// v2.3.43：存在疑似恶意关机服务时，加琥珀色警示标记

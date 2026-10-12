@@ -1173,3 +1173,89 @@ func TestCompactStorageLabelKeepsBothSerials(t *testing.T) {
 		t.Fatalf("悬停信息丢了换盘证据：%q", detail)
 	}
 }
+
+// v2.3.86（用户定规则，2026-10-12）：同一次掉盘会被内核用多条 SCSI 命令轮流探测，
+// 命令名不是问题特征——同一块盘同一时刻的 Synchronize Cache(10) / Start/Stop Unit
+// 必须归并成同一条记录（用户提报 EC752JJ312503BE5 报告里 7785/7787 显示成两条）。
+func TestStorageProblemMergesScsiCommandVariants(t *testing.T) {
+	sync := "2026-10-12T09:03:38.095379+08:00 DXP4800PLUS-3BE kernel: [330985.084996] sd 0:0:0:0: [sda] Synchronize Cache(10) failed: Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK"
+	startStop := "2026-10-12T09:03:38.095381+08:00 DXP4800PLUS-3BE kernel: [330985.085065] sd 0:0:0:0: [sda] Start/Stop Unit failed: Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK"
+	read10 := "2026-10-12T09:03:38.095381+08:00 DXP4800PLUS-3BE kernel: [330985.085065] sd 0:0:0:0: [sda] Read(10) failed: Result: hostbyte=DID_BAD_TARGET driverbyte=DRIVER_OK"
+	first := storageProblem(sync)
+	for _, line := range []string{startStop, read10} {
+		if got := storageProblem(line); got != first {
+			t.Fatalf("同一故障的命令变体未归一化：\n期望 %s\n实际 %s", first, got)
+		}
+	}
+	// 不同失败结论（DID_OK / DID_BAD_TARGET）必须保持独立，不能借命令归一化被合并。
+	ok := "2026-10-12T09:03:37.951754+08:00 DXP4800PLUS-3BE kernel: [330984.943274] sd 0:0:0:0: [sda] tag#25 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=16s"
+	if storageProblem(ok) == first {
+		t.Fatal("不同 Result 的失败被错误合并")
+	}
+	// 设备名在问题文本里本来就归一化成 <DEV>，盘位区分由分组 key 的设备身份负责：
+	// 归一化不能把不同盘位也一起吃掉。
+	other := "2026-10-12T09:03:37.951754+08:00 DXP4800PLUS-3BE kernel: [330984.943274] sd 1:0:0:0: [sdb] tag#25 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=16s"
+	if devKeys(other) == devKeys(ok) {
+		t.Fatal("不同盘位的设备身份被归一化吃掉")
+	}
+}
+
+// v2.3.86（用户定规则，2026-10-12）：storage_db 为空（盘已掉线，成员表不可得）时，
+// I/O 与文件系统错误仍必须标出卷组/挂载点/文件系统/盘位/SN。
+// 证据全部来自 storage_manager 写进日志的原文——lsblk 树（物理盘 → md → ug_..._pool1-…）、
+// [DM] 设备名、bcache 后端与 blkid/挂载行。原文形态取自 EC752JJ312503BE5 真实诊断包。
+func TestPoolEvidenceFromLogsWithoutStorageDB(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"log", "cmd", "appLog"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ioLine := "2026-10-12T09:03:37.951754+08:00 DXP4800PLUS-3BE kernel: [330984.943274] sd 0:0:0:0: [sda] tag#25 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=16s"
+	fsLine := "2026-10-12T09:03:42.395520+08:00 DXP4800PLUS-3BE kernel: [330989.385208] EXT4-fs error (device bcache0): __ext4_find_entry:1620: inode #4718593: comm (_serv.sh): reading directory lblock 0"
+	files := map[string]string{
+		"log/kern.log": "2026-10-08T11:00:00.000000+08:00 DXP4800PLUS-3BE kernel: [    0.000000] x86/split lock detection: #AC\n" +
+			"2026-10-08T11:00:01.000000+08:00 DXP4800PLUS-3BE kernel: scsi host0: ahci-dwc\n" +
+			"2026-10-08T11:00:01.000000+08:00 DXP4800PLUS-3BE kernel: ata1: SATA max UDMA/133\n" +
+			"2026-10-08T11:00:02.000000+08:00 DXP4800PLUS-3BE kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n" +
+			"SYS INFO2 [power off]\n" +
+			"lsblk\n" +
+			"NAME                                     MAJ:MIN RM   SIZE RO TYPE  MOUNTPOINTS\n" +
+			"sda                                        8:0    0   7.3T  0 disk  \n" +
+			"├─sda1                                     8:1    0  15.3G  0 part  \n" +
+			"└─sda2                                     8:2    0   7.3T  0 part  \n" +
+			"  └─md1                                    9:1    0   7.3T  0 raid1 \n" +
+			"    └─ug_TEST_pool1-volume1 253:0    0   7.3T  0 lvm   /home\n" +
+			"                                                                    /volume1\n" +
+			"df -lh\n" +
+			ioLine + "\n" +
+			fsLine + "\n",
+		"log/syslog": "2026-10-12T09:03:38.095381+08:00 DXP4800PLUS-3BE kernel: [330985.085065] bcache: bch_cached_dev_attach() Caching dm-2 as bcache0 on set b3103340-703f-406c-8055-9a3469b00717\n" +
+			"2026-10-12T09:03:41.000000+08:00 DXP4800PLUS-3BE kernel: [330988.000000] EXT4-fs (bcache0): mounted filesystem 9a667a8c-18ce-4dd7-ae12-94ca9f9738bd r/w with ordered data mode.\n" +
+			"/dev/mapper/ug_TEST_pool1-volume1: LABEL=\"pool1\" UUID=\"9a667a8c-18ce-4dd7-ae12-94ca9f9738bd\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n" +
+			"/dev/mapper/ug_TEST_pool1-volume1 on /volume1 type ext4 (rw,nosuid,nodev,noatime)\n",
+		"log/journal-5days.log": "2026-10-12T10:27:09.000000+08:00 DXP4800PLUS-3BE storageStop[1124619]:   [DM]: deactivating dm device ug_TEST_pool1-volume1_bcache_data (dm-2)... done\n",
+		"appLog/storage_serv_ugvolume.slog": "INFO 2026-10-08 11:00:01 storage_serv/job/ugvolume/ugvolume.go:209 slot[ata1]#011disk[HDD]sda#011model[TOSHIBA HDWG780UZSVA]#011sn[26X2A2GDFVKJ]#011wwn[5000039e98e07a6c]\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, nil)
+	if dm.poolByBlock["sda"] != "pool1" {
+		t.Fatalf("lsblk 树未给出物理盘所属卷组：%v", dm.poolByBlock)
+	}
+	if dm.poolByBlock["bcache0"] != "pool1" {
+		t.Fatalf("bcache 后端未追到卷组：%v", dm.poolByBlock)
+	}
+	for _, tc := range []struct{ name, line string }{
+		{"物理盘 I/O 错误", ioLine},
+		{"文件系统错误（bcache 设备）", fsLine},
+	} {
+		got := compactDevGroupLabel(devKeys(tc.line), tc.line, "", "x86", 4, dm, labelStylePool)
+		if got != "pool1 /volume1 ATA1 EXT4 SN 26X2A2GDFVKJ" {
+			t.Errorf("%s 主标签 = %q，期望 pool1 /volume1 ATA1 EXT4 SN 26X2A2GDFVKJ", tc.name, got)
+		}
+	}
+}

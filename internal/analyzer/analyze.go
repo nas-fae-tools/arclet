@@ -266,8 +266,10 @@ collect:
 	if sataController != nil {
 		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
 	}
-	cats = addDiagnosticInfo(cats, shutdown.notice, "系统日志")
-	cats = addDiagnosticInfo(cats, shutdown.panic, "内核崩溃日志")
+	// v2.3.86（用户定规则，2026-10-12）：删除「系统报告异常关机」独立卡片——通知证据已并入
+	// 开关机记录的异常标记（AbnormalEvidence 保留通知时间与来源），不再单独刷一条大项。
+	// 内核崩溃（pstore Kernel panic）不再单列「内核崩溃日志」大项，并入「内核服务」子项。
+	cats = addDiagnosticInfo(cats, shutdown.panic, "内核服务")
 	applyMCUVersionAdvice(cats, model, cfg.diagnostics.MCU)
 	if ctx.Err() != nil {
 		return result, ctx.Err()

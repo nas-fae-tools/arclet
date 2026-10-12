@@ -6,7 +6,6 @@ import (
 	"html"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -45,10 +44,14 @@ func TestShutdownEvidenceRealGRPCFormat(t *testing.T) {
 	}
 	installDiagnosticRules(t, `{}`)
 	report := diagnosticReport(t, root, Options{})
-	for _, want := range []string{shutdownNotificationResult, "appLog/entry_serv.slog : 23782", html.EscapeString(strings.TrimSuffix(line, "\n")), "通知时间：2026-10-10T14:48:38+08:00"} {
+	// v2.3.86：通知不再单独成卡，证据并入开关机记录的异常标记（保留通知时间与来源）。
+	for _, want := range []string{shutdownNotificationResult, "appLog/entry_serv.slog:23782", "通知时间：2026-10-10T14:48:38+08:00"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("真实格式报告缺少 %q", want)
 		}
+	}
+	if strings.Contains(report, "data-t=\"abnormal_shutdown") {
+		t.Error("异常关机通知不应再作为独立卡片展示")
 	}
 }
 
@@ -144,13 +147,17 @@ func TestShutdownEvidenceReport(t *testing.T) {
 		"pstore/klog_20261010_144753.log": strings.Repeat("context\n", 3824) + panicLine + "\nCPU: 0 PID: 1 Comm: systemd-shutdow\n",
 	})
 	report := diagnosticReport(t, root, Options{})
-	for _, want := range []string{"系统报告异常关机（通知时间，不是故障发生时间）", "内核崩溃日志", "appLog/entry_serv.slog : 1", "pstore/klog_20261010_144753.log : 3825", html.EscapeString(panicLine), "systemd-shutdow"} {
+	// v2.3.86：异常关机不再单独成卡，通知证据并入开关机记录的异常标记；内核崩溃并入「内核服务」。
+	for _, want := range []string{"系统报告异常关机（通知时间，不是故障发生时间）", "内核服务", "appLog/entry_serv.slog:1", "pstore/klog_20261010_144753.log : 3825", html.EscapeString(panicLine), "systemd-shutdow"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("报告缺少 %q", want)
 		}
 	}
-	if !regexp.MustCompile(`系统报告异常关机（通知时间，不是故障发生时间）[\s\S]*?<span class="cnt">1 条</span>`).MatchString(report) {
-		t.Error("同生成秒的多个消息/历史重发应只计一个通知事件")
+	if n := strings.Count(report, "系统报告异常关机（通知时间，不是故障发生时间）"); n != 1 {
+		t.Errorf("同生成秒的多个消息/历史重发应只计一个通知事件，实际出现 %d 次", n)
+	}
+	if strings.Contains(report, "data-t=\"abnormal_shutdown") || strings.Contains(report, ">内核崩溃日志</h2>") {
+		t.Error("异常关机不应再作为独立卡片，内核崩溃日志不应再单独成项")
 	}
 	if strings.Contains(report, "<script>alert(1)</script>") || strings.Contains(report, "上次会话无正常关机流程，疑似直接断电/死机断电") {
 		t.Error("原文未转义或通知详情被硬写成断电")
@@ -174,7 +181,7 @@ func TestShutdownEvidencePstoreIndependent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := diagnosticFixture(t, "DH4300 Plus", map[string]string{"log/syslog": shutdownTail + shutdownBoot, "pstore/klog_20261010_144753.log": tc.text})
 			report := diagnosticReport(t, root, Options{})
-			if strings.Contains(report, ">内核崩溃日志</h2>") != tc.reported {
+			if strings.Contains(report, ">内核服务</h2>") != tc.reported {
 				t.Fatal("pstore 独立证据展示错误")
 			}
 			for _, e := range extractBootEvents(root) {
