@@ -539,11 +539,13 @@ func appChineseName(base string) string {
 
 // BootEvent 一次开机/关机·重启事件（来源 syslog 类日志行首时间戳）
 type BootEvent struct {
-	Time     string // 行首 ISO 时间戳（原样）
-	Kind     string // 开机 / 关机·重启
-	Detail   string // 补充说明（内核启动 / 重启标记）
-	Abnormal bool   // v2.3.5：该开机对应的上一会话无正常关机流程（异常断电/死机断电）
-	Risk     bool   // v2.3.43：疑似恶意关机服务（shutdown.service Auto Shutdown），另一种颜色警示
+	Time             string // 行首 ISO 时间戳（原样）
+	Kind             string // 开机 / 关机·重启
+	Detail           string // 补充说明（内核启动 / 重启标记）
+	Abnormal         bool   // v2.3.5：该开机对应的上一会话无正常关机流程（异常断电/死机断电）
+	Risk             bool   // v2.3.43：疑似恶意关机服务（shutdown.service Auto Shutdown），另一种颜色警示
+	AbnormalEvidence string // 明确通知证据（纯文本，含通知时间及来源，不推断故障发生时刻）
+	sourceRoot       string // 包内日志所属目录，禁止跨嵌套设备来源关联通知
 
 	// v2.3.20 判定快照（不渲染）：该开机行之前最后一条日志的时间、最近一次关机·重启标记的时间
 	// v2.3.26：snapTailMarker——开机横幅前 tailMarkerLines 行内（文件顺序）存在关机/重启
@@ -813,6 +815,11 @@ var (
 // 同一时刻事件跨文件去重；按时间降序返回（最新在前）
 func extractBootEvents(root string, runs ...*session) []BootEvent {
 	task := taskSession(runs)
+	shutdown := collectShutdownEvidence(root, task)
+	return extractBootEventsWithNotifications(root, shutdown.notifications, task)
+}
+
+func extractBootEventsWithNotifications(root string, notifications []shutdownNotification, task *session) []BootEvent {
 
 	syslogDir := findSubDir(root, "log", task)
 	scanDirs := []string{}
@@ -823,11 +830,12 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 	}
 	seen := map[string]bool{}
 	var evs []BootEvent
+	var sourceRoot string
 	add := func(ts, kind, detail string) bool {
 		if ts == "" {
 			return false
 		}
-		k := kind + "\x00" + ts
+		k := sourceRoot + "\x00" + kind + "\x00" + ts
 		if seen[k] {
 			return false
 		}
@@ -865,6 +873,7 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 		}
 		e := &evs[len(evs)-1]
 		e.snapLastMark = lastMarkerT
+		e.sourceRoot = sourceRoot
 		// v2.3.66：命中关机退出证据（宽窗口）同样算尾部标记。判据用 shutdownTailAge>0
 		// 而非 shutdownTailWindow 行距——UPS 尾巴里 SIGTERM/退出类日志本身就密集，
 		// 出现即足够说明"在关机流程中"，不必再等行数攒够。
@@ -934,6 +943,10 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			f, err := task.open(path)
 			if err != nil {
 				continue
+			}
+			sourceRoot = filepath.Dir(path)
+			if strings.EqualFold(filepath.Base(sourceRoot), "log") {
+				sourceRoot = filepath.Dir(sourceRoot)
 			}
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -1066,9 +1079,14 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 	// v2.3.7：近距离开机合并——ARM 同一次开机同时命中 "Booting Linux on physical CPU"
 	// 与 "Linux version" 两条标记（时间差毫秒级），按时间正序扫描，与前一条开机间隔
 	// 5 秒内的视为同一次开机丢弃后者（窗口必须小：实测存在 60~90 秒间隔的真实连续重启）
-	sort.Slice(evs, func(i, j int) bool { return evs[i].Time < evs[j].Time })
+	sort.SliceStable(evs, func(i, j int) bool {
+		ti, _ := parseBootTs(evs[i].Time)
+		tj, _ := parseBootTs(evs[j].Time)
+		return ti.Before(tj)
+	})
 	var merged []BootEvent
-	var lastT time.Time
+	// 各来源独立归并，其他来源的开关机不能吞掉本源横幅或重置基准。
+	lastBootTimes := map[string]time.Time{}
 	for _, e := range evs {
 		if task.ctx.Err() != nil {
 			break
@@ -1079,14 +1097,15 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			merged = append(merged, e) // 解析失败无法比较，保守保留
 			continue
 		}
+		lastT := lastBootTimes[e.sourceRoot]
 		if e.Kind == "开机" && !lastT.IsZero() && t.Sub(lastT) < 5*time.Second {
 			continue // 同一次开机的重复标记
 		}
 		merged = append(merged, e)
 		if e.Kind == "开机" {
-			lastT = t
+			lastBootTimes[e.sourceRoot] = t
 		} else {
-			lastT = time.Time{} // 关机事件重置基准，避免跨关机误合并
+			delete(lastBootTimes, e.sourceRoot) // 本源关机事件重置基准
 		}
 	}
 	evs = merged
@@ -1327,8 +1346,14 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			evs[i].Abnormal = true
 		}
 	}
-	// 降序返回（最新在前）
-	sort.Slice(evs, func(i, j int) bool { return evs[i].Time > evs[j].Time })
+	// 明确的新通知独立覆盖流程豁免，但不改动常规启发式判定。
+	applyShutdownNotifications(evs, notifications)
+	// 降序返回（最新在前），按绝对时刻兼容混合 offset。
+	sort.SliceStable(evs, func(i, j int) bool {
+		ti, _ := parseBootTs(evs[i].Time)
+		tj, _ := parseBootTs(evs[j].Time)
+		return ti.After(tj)
+	})
 	return evs
 }
 

@@ -215,6 +215,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	var memory *RuleResult
 	var sataController *RuleResult
 	var boots []BootEvent
+	var shutdown shutdownEvidence
 	var appMain int
 	var diskDiag []ReportKeyword
 	// 信息采集只写各自结果，最多四路并行；设备快照先读取，供盘位映射使用。
@@ -230,7 +231,10 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 			memory = collectMemoryInfo(root, cfg.diagnostics.Memory, task)
 			sataController = collectSATAControllerInfo(root, model, cfg.diagnostics.SATAController, task)
 		}},
-		{"开关机记录", func() { boots = extractBootEvents(root, task) }},
+		{"开关机记录", func() {
+			shutdown = collectShutdownEvidence(root, task)
+			boots = extractBootEventsWithNotifications(root, shutdown.notifications, task)
+		}},
 		{"应用版本", func() { appRows, appDesc, _, appMain, _ = buildAppVersionRows(root, cfg, task) }},
 		{"磁盘诊断", func() { diskDiag = buildDiskDiag(root, task) }},
 	}
@@ -262,6 +266,8 @@ collect:
 	if sataController != nil {
 		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
 	}
+	cats = addDiagnosticInfo(cats, shutdown.notice, "系统日志")
+	cats = addDiagnosticInfo(cats, shutdown.panic, "内核崩溃日志")
 	applyMCUVersionAdvice(cats, model, cfg.diagnostics.MCU)
 	if ctx.Err() != nil {
 		return result, ctx.Err()

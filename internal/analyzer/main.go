@@ -3079,6 +3079,9 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					if e.pstoreReason != "" && !pstoreReasonNormal(e.pstoreReason) {
 						detail += "；pstore 复位原因 " + e.pstoreReason + "（软件原因不可得，佐证非正常关机）"
 					}
+					if e.AbnormalEvidence != "" {
+						detail = e.AbnormalEvidence
+					}
 					abnN++
 				} else if e.Risk {
 					// v2.3.45：恶意关机服务合并到开机行（同异常关机标在开机上的模式），琥珀色警示
@@ -3099,7 +3102,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				tb.WriteString(`<tr><td style="cursor:pointer;white-space:nowrap" title="点击复制时间戳" onclick="copyText('bts` + strconv.Itoa(i) + `')"><span id="bts` + strconv.Itoa(i) + `">` + html.EscapeString(e.Time) + `</span></td><td` + cls + `>` + html.EscapeString(kindTxt) + `</td><td style="font-size:12px;color:#555;word-break:break-word">` + html.EscapeString(detail) + `</td></tr>`)
 			}
 			tb.WriteString(`</table></div>
-<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
+<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 独立列于「内核崩溃日志」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
 			sum := fmt.Sprintf("共 %d 次开机、%d 次关机·重启", bootN+abnN, offN)
 			// v2.3.27：存在异常关机时，开关机记录折叠条整体标红（重大故障快速定位）
 			// v2.3.43：存在疑似恶意关机服务时，加琥珀色警示标记
