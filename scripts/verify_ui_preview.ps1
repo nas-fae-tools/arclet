@@ -1,6 +1,7 @@
 ﻿param(
     [string]$PreviewExe = "$PSScriptRoot/../dev-data/winui-preview/app/UGREEN-NasDiag.exe",
-    [string]$OutputDirectory = "$PSScriptRoot/../dev-data/winui-preview/screenshots"
+    [string]$OutputDirectory = "$PSScriptRoot/../dev-data/winui-preview/screenshots",
+    [switch]$NamesOnly
 )
 
 # 在交互式 Windows 桌面上验证真实 WinUI 控件；截图只截取预览窗口。
@@ -48,6 +49,9 @@ $script:Root = $null
 $script:PreviewHandle = [IntPtr]::Zero
 $script:MainHandle = [IntPtr]::Zero
 $script:Screenshots = New-Object 'System.Collections.Generic.List[string]'
+$script:NameEvidence = New-Object 'System.Collections.Generic.List[object]'
+# 专项结果单独保存，不覆盖默认完整验收记录；两种入口调用同一名称验收。
+$resultName = if ($NamesOnly) { '../validation-names.json' } else { '../validation.json' }
 
 function Assert-Preview([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
@@ -455,7 +459,120 @@ function Verify-FolderHelp([string]$Kind, [string]$Text, [string]$Screenshot) {
     if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0); Start-Sleep -Milliseconds 200 }
 }
 
+function Assert-FullTaskName([string]$Expected, [string]$Scenario, [bool]$RequireWrap = $false) {
+    $task = Find-Task $Expected
+    $task.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $title = Find-TaskPart $task 'TaskName'
+    $range = $title.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
+    Assert-Preview ($range.GetText(-1) -eq $Expected -and $title.Current.Name -eq $Expected) "$Scenario 名称文本与原名完全一致：$Expected"
+    $bounds = $title.Current.BoundingRectangle
+    $viewport = (Find-Id 'TaskList').Current.BoundingRectangle
+    $archive = Find-TaskPart $task 'ArchiveTask'
+    Assert-Preview ($archive -and !$archive.Current.IsOffscreen -and (Find-TaskPart $task 'TaskTime') -and !(Find-TaskPart $task 'TaskTime').Current.IsOffscreen -and (Find-TaskPart $task 'TaskDuration') -and !(Find-TaskPart $task 'TaskDuration').Current.IsOffscreen) "$Scenario 归档槽、时间与耗时完整可见：$Expected"
+    Assert-Preview (!$title.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -lt $archive.Current.BoundingRectangle.Left -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Scenario 完整名称位于视口内且不覆盖操作：$Expected"
+    if ((Find-TaskPart $task 'TaskInputIcon').Current.Name -in @('已完成','未命中规则')) {
+        $action = Find-TaskPart $task 'TaskAction'
+        Assert-Preview ($action -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled) "$Scenario 报告按钮仍完整可用：$Expected"
+    }
+    # UIA Name 和整段文本即使被省略也可能完整；逐字符核对实际字形边界，记录各行证据并留截图。
+    $lineTops = New-Object 'System.Collections.Generic.HashSet[double]'
+    for ($index = 0; $index -lt $Expected.Length; $index++) {
+        $character = $range.Clone()
+        $character.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,$character,[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
+        [void]$character.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,[System.Windows.Automation.Text.TextUnit]::Character,$index)
+        [void]$character.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,[System.Windows.Automation.Text.TextUnit]::Character,1)
+        $rectangles = $character.GetBoundingRectangles()
+        if ($character.GetText(-1) -ne $Expected.Substring($index,1) -or $rectangles.Length -eq 0) {
+            throw "$Scenario 字符缺少可见边界，位置 ${index}：$Expected"
+        }
+        # .NET UIA 返回 Rect[]，不是原生接口的扁平 double[]；逐个读取真实矩形。
+        foreach ($rectangle in $rectangles) {
+            $left = $rectangle.Left; $top = $rectangle.Top
+            $width = $rectangle.Width; $height = $rectangle.Height
+            if ($width -le 0 -or $height -le 0 -or $left -lt $bounds.Left-1 -or $left+$width -gt $bounds.Right+1 -or $top -lt $bounds.Top-1 -or $top+$height -gt $bounds.Bottom+1) {
+                throw "$Scenario 字符被裁切或越界，位置 ${index}：$Expected；控件=$bounds；字符=($left,$top,$width,$height)"
+            }
+            [void]$lineTops.Add([Math]::Round($top,1))
+        }
+    }
+    Assert-Preview ($lineTops.Count -ge 1 -and (!$RequireWrap -or $lineTops.Count -gt 1)) "$Scenario 全部字符可见，实际行数 $($lineTops.Count)：$Expected"
+    foreach ($id in @('ArchiveTask','TaskAction','DeleteTask')) {
+        $button = Find-TaskPart $task $id
+        if (!$button -or $button.Current.IsOffscreen) { continue }
+        $buttonBounds = $button.Current.BoundingRectangle
+        Assert-IconButton $button $button.Current.Name
+        Assert-Preview ($buttonBounds.Left -gt $bounds.Right -and $buttonBounds.Right -le $task.Current.BoundingRectangle.Right+1 -and $buttonBounds.Top -ge $viewport.Top-1 -and $buttonBounds.Bottom -le $viewport.Bottom+1) "$Scenario 按钮未被名称遮挡且完整可见：$id / $Expected"
+    }
+    foreach ($id in @('TaskTime','TaskDuration','TaskStatus')) {
+        $metadata = Find-TaskPart $task $id
+        if (!$metadata -or $metadata.Current.IsOffscreen) { continue }
+        Assert-Preview ($metadata.Current.BoundingRectangle.Top -ge $bounds.Bottom -and $metadata.Current.BoundingRectangle.Right -lt $archive.Current.BoundingRectangle.Left) "$Scenario 状态时间保留辅助行与操作空间：$id / $Expected"
+    }
+    $script:NameEvidence.Add([ordered]@{
+        scenario=$Scenario; name=$Expected; text=$range.GetText(-1); characters=$Expected.Length
+        bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
+        lineCount=$lineTops.Count; lineTops=@($lineTops | Sort-Object)
+        lineRectangles=@($range.GetBoundingRectangles())
+    })
+}
+
+function Verify-TaskNames {
+    $standardName = 'diag_EC661JJ36230BF38_2609141322.tgz'
+    $extendedName = 'diag_EC661JJ36230BF38_2609141345_完整诊断日志包.tgz'
+    $unknownName = '客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz'
+    $generatingName = 'diag_EC661JJ36230BF38_2609141400.tgz'
+    $directoryName = 'diag_EC661JJ36230BF38_2609141415_已解压完整诊断日志目录'
+    $historyName = 'diag_EC661JJ36230BF38_2609141430_历史已解压完整诊断日志目录'
+    $cases = @($standardName,$extendedName,$unknownName,$generatingName,$directoryName,$historyName)
+    Start-Preview '--preview-theme light --preview-state names --preview-width 900 --preview-height 600'
+    foreach ($name in $cases) {
+        Assert-FullTaskName $name '宽窗口'
+        Assert-Preview ($script:NameEvidence[$script:NameEvidence.Count-1].lineCount -eq 1) "宽窗口利用可用名称列，不按示例宽度提前换行：$name"
+        Save-Preview ("filenames-wide-" + [Array]::IndexOf($cases,$name))
+    }
+    $extendedTask = Find-Task $extendedName
+    $extendedTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    Verify-Tooltip (Find-TaskPart $extendedTask 'TaskName') $extendedName 'filename-hover'
+    Show-TaskMenu $extendedTask
+    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 200
+    Invoke-Element (Find-Id 'DeleteBoth')
+    Assert-Preview ((Find-Id 'DeleteName').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $extendedName) '删除确认仍显示真实完整文件名'
+    Save-Preview 'delete-long-name'
+    Invoke-Element (Find-Name '取消')
+    Start-Preview '--preview-theme light --preview-state names'
+    foreach ($name in $cases) {
+        Assert-FullTaskName $name '默认窗口'
+        Save-Preview ("filenames-default-" + [Array]::IndexOf($cases,$name))
+        if ($name -eq $extendedName) { Save-Preview 'filenames' }
+    }
+    Start-Preview '--preview-theme light --preview-state names --preview-width 560 --preview-height 500'
+    Toggle-Element (Find-Id 'SelectionMode')
+    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,0,0,534,500,0x16)
+    Start-Sleep -Milliseconds 300
+    foreach ($name in $cases) {
+        Assert-FullTaskName $name '窄窗口多选' ($name -in @($extendedName,$unknownName,$directoryName,$historyName))
+        Save-Preview ("filenames-small-" + [Array]::IndexOf($cases,$name))
+    }
+    $generatingTask = Find-Task $generatingName
+    $generatingTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Start-Sleep -Milliseconds 200
+    $generatingTitle = Find-TaskPart $generatingTask 'TaskName'
+    Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '完整名称换行后真实处理阶段仍可见'
+    $narrowDuration = Find-TaskPart $generatingTask 'TaskDuration'
+    $narrowTime = Find-TaskPart $generatingTask 'TaskTime'
+    $narrowArchive = Find-TaskPart $generatingTask 'ArchiveTask'
+    Assert-Preview (!$narrowDuration.Current.IsOffscreen -and $narrowDuration.Current.BoundingRectangle.Left -gt $narrowTime.Current.BoundingRectangle.Right -and $narrowDuration.Current.BoundingRectangle.Right -lt $narrowArchive.Current.BoundingRectangle.Left) '窄窗口多选优先省略阶段，保留耗时与操作空间'
+    Save-Preview 'filenames-small'
+    $nameBounds = $generatingTitle.Current.BoundingRectangle
+    Start-Sleep -Milliseconds 800
+    Assert-Preview ($generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $generatingName -and $generatingTitle.Current.BoundingRectangle -eq $nameBounds) '完整名称保持静态，没有滚动动画'
+}
+
 try {
+    if (!$NamesOnly) {
     Start-Preview '--preview-theme light'
     Assert-Preview ([bool](Find-Id 'TaskList')) '真实 WinUI 任务列表已加载'
     Assert-Preview ([bool](Find-Name '界面预览 · 示例数据')) '示例数据明确标注'
@@ -992,51 +1109,9 @@ try {
     $failedTask.SetFocus()
     Start-Sleep -Milliseconds 200
     Verify-Tooltip (Find-TaskPart $failedTask 'FailureReason') $fullError 'failure-reason-hover'
-    Start-Preview '--preview-theme light --preview-state names'
-    $standardName = 'diag_EC661JJ36230BF38_2609141322.tgz'
-    $extendedName = 'diag_EC661JJ36230BF38_2609141345_完整诊断日志包.tgz'
-    $standardTask = Find-Task $standardName
-    $standardTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
-    Start-Sleep -Milliseconds 200
-    $standardTitle = Find-TaskPart $standardTask 'TaskName'
-    Assert-Preview ($standardTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $standardName) '示例长度的标准日志包完整显示'
-    $maximumNameWidth = $standardTitle.Current.BoundingRectangle.Width
-    $extendedTask = Find-Task $extendedName
-    $extendedTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
-    Start-Sleep -Milliseconds 200
-    $extendedTitle = Find-TaskPart $extendedTask 'TaskName'
-    $compactTitle = $extendedTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-    Assert-Preview ($compactTitle -eq 'EC661JJ36230BF38_2609141345' -and $extendedTitle.Current.Name -eq $extendedName) '超长标准名称保留完整序列号与时间，无障碍名称仍为完整文件名'
-    Save-Preview 'filenames'
-    Verify-Tooltip $extendedTitle $extendedName 'filename-hover'
-    Show-TaskMenu $extendedTask
-    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Start-Sleep -Milliseconds 200
-    Invoke-Element (Find-Id 'DeleteBoth')
-    Assert-Preview ((Find-Id 'DeleteName').Current.Name -eq $extendedName) '标题省略后删除确认仍显示真实完整文件名'
-    Save-Preview 'delete-long-name'
-    Invoke-Element (Find-Name '取消')
-    $unknownTask = Find-Task '客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz'
-    $unknownTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
-    Start-Sleep -Milliseconds 200
-    $unknownTitle = Find-TaskPart $unknownTask 'TaskName'
-    Assert-Preview ($unknownTitle.Current.BoundingRectangle.Width -le $maximumNameWidth + 1 -and $unknownTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq '客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz') '非标准长名称采用相同宽度上限，不猜测序列号'
-    Start-Preview '--preview-theme light --preview-state names --preview-width 560'
-    Toggle-Element (Find-Id 'SelectionMode')
-    [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,0,0,534,500,0x16)
-    Start-Sleep -Milliseconds 300
-    $generatingTask = Find-Task 'diag_EC661JJ36230BF38_2609141400.tgz'
-    $generatingTitle = Find-TaskPart $generatingTask 'TaskName'
-    $narrowTitle = $generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
-    $narrowArchive = Find-TaskPart $generatingTask 'ArchiveTask'
-    Assert-Preview ($narrowTitle.Contains('EC661JJ36230BF38_2609141400') -and $generatingTitle.Current.Name -eq 'diag_EC661JJ36230BF38_2609141400.tgz' -and $generatingTitle.Current.BoundingRectangle.Right -lt $narrowArchive.Current.BoundingRectangle.Left) '窄窗口多选保留完整序列号与时间，名称不覆盖操作槽'
-    Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '省略名称后真实处理阶段仍可见'
-    $narrowDuration = Find-TaskPart $generatingTask 'TaskDuration'
-    $narrowTime = Find-TaskPart $generatingTask 'TaskTime'
-    Assert-Preview (!$narrowDuration.Current.IsOffscreen -and $narrowDuration.Current.BoundingRectangle.Left -gt $narrowTime.Current.BoundingRectangle.Right -and $narrowDuration.Current.BoundingRectangle.Right -lt $narrowArchive.Current.BoundingRectangle.Left) '窄窗口多选优先省略阶段，保留耗时与操作空间'
-    Save-Preview 'filenames-small'
-    Start-Sleep -Milliseconds 800
-    Assert-Preview ($generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $narrowTitle) '名称保持静态，没有滚动动画'
+    }
+    Verify-TaskNames
+    if (!$NamesOnly) {
     Start-Preview '--preview-theme light --preview-state shortcut-error'
     $handle = Find-Window '设置'
     Switch-Root $handle
@@ -1044,13 +1119,14 @@ try {
     Save-Preview 'shortcut-conflict'
     Assert-Preview ([bool](Find-Name 'Ctrl + Alt + F9 已被占用，请换一个组合。')) '快捷键冲突就地提示'
     Assert-Preview ([bool](Find-Name '当前组合：Ctrl + Alt + O')) '冲突不替换原可用组合'
+    }
     [ordered]@{
-        status='passed'
+        status='passed'; namesOnly=[bool]$NamesOnly; nameEvidence=$script:NameEvidence.ToArray()
         time=(Get-Date).ToString('o'); os=[Environment]::OSVersion.Version.ToString()
         dpi=[PreviewWindowNative]::GetDpiForWindow($script:MainHandle)
         checks=$script:Checks.ToArray(); screenshots=$script:Screenshots.ToArray()
         limits=@('本脚本使用示例数据，不执行真实分析、文件删除或安装；安装后核心另行验证', '本脚本验证 100% DPI；其它缩放及高对比度见 verify_winui_display.ps1，Windows 10 和跨屏仍需实测')
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory '../validation.json') -Encoding UTF8
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory $resultName) -Encoding UTF8
     Write-Output "预览验收通过：$($script:Checks.Count) 项；真实截图：$($script:Screenshots.Count) 张。"
 } catch {
     $failure = $_
@@ -1058,8 +1134,9 @@ try {
     try { Save-Preview 'validation-failure' } catch { Write-Output '无法截取失败时的界面' }
     # 失败也覆盖本次记录，避免后续查看者误读上一轮成功的 JSON。
     [ordered]@{
-        status='failed'; time=(Get-Date).ToString('o'); error=$failure.Exception.Message
+        status='failed'; namesOnly=[bool]$NamesOnly; nameEvidence=$script:NameEvidence.ToArray()
+        time=(Get-Date).ToString('o'); error=$failure.Exception.Message
         checks=$script:Checks.ToArray(); screenshots=$script:Screenshots.ToArray()
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory '../validation.json') -Encoding UTF8
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory $resultName) -Encoding UTF8
     throw $failure
 } finally { Stop-Preview }

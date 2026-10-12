@@ -25,7 +25,8 @@ internal static class ReportOpenerTests
             if (!exists) return ReportActivation.NotFound;
             if (refresh) refreshed++;
             return ReportActivation.Activated;
-        }, _ => { exists = true; opened++; });
+        }, _ => { exists = true; opened++; }, (_, _, verify) =>
+        { verify(); return exists ? ReportActivation.Activated : ReportActivation.NotFound; });
         await opener.OpenAsync(path, info);
         await opener.OpenAsync(path, info);
         check(opened == 1 && refreshed == 0, "首次打开后复用同一报告，未变化时不刷新");
@@ -61,9 +62,17 @@ internal static class ReportOpenerTests
         await Task.WhenAll(repeated.Append(first));
         check(repeated.All(task => task == first) && activations == 1, "同一报告连续点击共用一次打开请求");
         var fallbacks = 0;
-        var unsupported = new ReportOpener((_, _, _, _) => ReportActivation.NotFound, _ => fallbacks++);
+        var lookupCount = 0;
+        var confirmations = 0;
+        var unsupported = new ReportOpener((_, _, _, _) => { lookupCount++; return ReportActivation.NotFound; },
+            _ => fallbacks++, (_, _, verify) => { verify(); confirmations++; return ReportActivation.NotFound; });
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => unsupported.OpenAsync(path, latest)));
         check(fallbacks == 1, "无法识别的浏览器仍可正常打开，并发请求只回退一次");
+        check(lookupCount == 1 && confirmations > 0, "Shell后重试只读确认，不重复主动查找改变窗口状态");
+        check(!BrowserReportTabs.MayProbeMinimizedWindow(true, true, true), "Shell后确认即使有目标线索也不恢复最小化窗口");
+        check(!BrowserReportTabs.MayProbeMinimizedWindow(false, false, false), "无目标线索的最小化浏览器不被恢复再缩回");
+        check(BrowserReportTabs.MayProbeMinimizedWindow(false, true, false), "已经路径核对的报告窗口保留后台最小化复用");
+        check(BrowserReportTabs.MayProbeMinimizedWindow(false, false, true), "目标标题窗口仍须恢复后核对完整路径");
 
         var changedDuringLookup = new ReportOpener((_, _, _, verify) =>
         { File.AppendAllText(path, "changed again"); verify(); return ReportActivation.Activated; }, _ => throw new Exception("查找期间被替换的报告被打开"));

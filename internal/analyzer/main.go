@@ -954,9 +954,40 @@ func (dm *devMap) ugSlotAt(dev string, ts int64) (slot, sn string, ok bool) {
 	if dm == nil {
 		return "", "", false
 	}
-	evs := dm.ugSlot[strings.ToLower(dev)]
+	_, slot, sn, ok = dm.ugSlotEvidenceAt(strings.ToLower(dev), ts)
+	return slot, sn, ok
+}
+
+var reNvmeController = regexp.MustCompile(`^nvme\d+$`)
+
+// ugSlotEvidenceAt 仅在精确键不存在时回查同控制器的真实 namespace 键，
+// 不硬拼 n1。候选沿用精确键的时间/启动/重探测检查；冲突不猜，多项一致也不任选块设备。
+func (dm *devMap) ugSlotEvidenceAt(dev string, ts int64) (block, slot, sn string, ok bool) {
+	evs, exact := dm.ugSlot[dev]
+	if !exact && reNvmeController.MatchString(dev) {
+		count := 0
+		for key := range dm.ugSlot {
+			m := reNvmeNamespace.FindStringSubmatch(key)
+			if m == nil || m[2] != "" || key != dev+m[1] {
+				continue // 完整 namespace 且控制器名完全一致，分区和相似前缀不参与。
+			}
+			b, s, serial, valid := dm.ugSlotEvidenceAt(key, ts)
+			if !valid {
+				continue
+			}
+			if count > 0 && (s != slot || serial != sn) {
+				return "", "", "", false
+			}
+			block, slot, sn = b, s, serial
+			count++
+		}
+		if count > 1 {
+			block = dev // 身份一致不等于 namespace 唯一，保留裸控制器避免随机选盘。
+		}
+		return block, slot, sn, count > 0
+	}
 	if len(evs) == 0 {
-		return "", "", false
+		return "", "", "", false
 	}
 	var e ugSlotEvent
 	if ts <= 0 {
@@ -964,15 +995,15 @@ func (dm *devMap) ugSlotAt(dev string, ts int64) (slot, sn string, ok bool) {
 	} else {
 		i := sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
 		if i == 0 {
-			return "", "", false // 比最早记录还早，无有效对应（回退其他来源）
+			return "", "", "", false // 比最早记录还早，无有效对应（回退其他来源）
 		}
 		e = evs[i-1]
 	}
 	// 明确 USB 身份与旧内部盘记录冲突时，标签、SN 与池关联一起拒绝旧映射。
-	if (ts > 0 && e.ts <= 0) || dm.usbDevAt(dev, ts) || dm.identityChanged(strings.ToLower(dev), e.ts, ts) {
-		return "", "", false
+	if (ts > 0 && e.ts <= 0) || dm.usbDevAt(dev, ts) || dm.identityChanged(dev, e.ts, ts) {
+		return "", "", "", false
 	}
-	return e.slot, e.sn, e.slot != ""
+	return dev, e.slot, e.sn, e.slot != ""
 }
 
 // nvmePciAt 回查报错时刻控制器 unit 对应的 PCI 地址（取该时刻之前最近一次
@@ -1131,8 +1162,13 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 			if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
 				unit, _ := strconv.Atoi(m[1])
 				if pci, known := dm.nvmePciAt(unit, ts); known {
-					if s, sn, valid := dm.ugSlotAt(tk, ts); valid {
-						return slotLbl(s, sn, "PCI "+pciShort(pci)), true
+					if block, s, sn, valid := dm.ugSlotEvidenceAt(tk, ts); valid {
+						detail := "PCI " + pciShort(pci)
+						if reNvmeNamespace.MatchString(block) {
+							// 只显示历史证据确定的 namespace，不把裸控制器假装成 n1。
+							detail = "块设备 " + block + "，" + detail
+						}
+						return slotLbl(s, sn, detail), true
 					}
 					sn := ""
 					if ts <= 0 {
@@ -1161,6 +1197,9 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 						return slotLbl(s, sn, "PCI "+pciShort(pci)), true
 					}
 				}
+			}
+			if reNvmeController.MatchString(tk) {
+				tk = dm.blockDevAt(tk, ts)
 			}
 			return slotLbl(s, sn, tk), true
 		}
@@ -1302,8 +1341,6 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 	tr := tar.NewReader(gz)
 	n := 0
 	truncated := false
-	// v2.3.41：1MB 写缓冲（io.Copy 默认 32KB，对百 MB 级日志成员太小）
-	copyBuf := make([]byte, 1<<20)
 	for {
 		if err := task.ctx.Err(); err != nil {
 			return n, false, err
@@ -1342,18 +1379,27 @@ func extractArchive(arc, outDir string, runs ...*session) (int, bool, error) {
 			if err != nil {
 				return n, false, fmt.Errorf("文件创建失败 %s: %w", dst, err)
 			}
-			if _, err := io.CopyBuffer(out, contextReader{task.ctx, tr}, copyBuf); err != nil {
-				out.Close()
-				if task.ctx.Err() != nil {
-					return n, false, task.ctx.Err()
-				}
-				if _, ok := err.(*os.PathError); ok {
-					return n, false, fmt.Errorf("文件写入失败 %s: %w", dst, err)
+			// 聚合小块写入，避免 *os.File.ReadFrom 绕过 CopyBuffer 的缓冲。
+			writer := bufio.NewWriterSize(out, 256<<10)
+			// 隐藏 ReadFrom，避免源端坏包错误被缓冲器缓存并混入 Flush 错误。
+			_, copyErr := io.Copy(struct{ io.Writer }{writer}, contextReader{task.ctx, tr})
+			// 必须先 Flush 再关闭，之后才能提交内层解压。
+			flushErr := writer.Flush()
+			closeErr := out.Close()
+			if task.ctx.Err() != nil {
+				return n, false, task.ctx.Err()
+			}
+			if flushErr != nil {
+				return n, false, fmt.Errorf("文件写入失败 %s: %w", dst, flushErr)
+			}
+			if closeErr != nil {
+				return n, false, fmt.Errorf("文件关闭失败 %s: %w", dst, closeErr)
+			}
+			if copyErr != nil {
+				if _, ok := copyErr.(*os.PathError); ok {
+					return n, false, fmt.Errorf("文件写入失败 %s: %w", dst, copyErr)
 				}
 				return n, true, nil
-			}
-			if err := out.Close(); err != nil {
-				return n, false, err
 			}
 			n++
 			if strings.HasSuffix(strings.ToLower(dst), ".gz") {
@@ -1480,13 +1526,26 @@ func decompressOne(gzPath string, force bool, runs ...*session) bool {
 		task.warningf("创建明文副本失败 %s: %v", out, err)
 		return false
 	}
-	if _, err := io.CopyBuffer(outF, contextReader{task.ctx, gz}, make([]byte, 1<<20)); err != nil {
-		outF.Close()
+	writer := bufio.NewWriterSize(outF, 256<<10)
+	// 隐藏 ReadFrom，避免空缓冲时再次委托给 *os.File 的小块写入。
+	_, copyErr := io.Copy(struct{ io.Writer }{writer}, contextReader{task.ctx, gz})
+	flushErr := writer.Flush()
+	closeErr := outF.Close()
+	err = copyErr
+	if err == nil {
+		err = flushErr
+	}
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = task.ctx.Err()
+	}
+	if err != nil {
 		os.Remove(out)
 		task.warningf("解压失败 %s: %v", gzPath, err)
 		return false
 	}
-	outF.Close()
 	task.createdGzMu.Lock()
 	task.createdGzCopies = append(task.createdGzCopies, out)
 	task.createdGzMu.Unlock()

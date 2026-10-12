@@ -360,6 +360,88 @@ func TestScanDevEvidenceUgSlot(t *testing.T) {
 	}
 }
 
+// 裸控制器错误与 UGOS namespace 历史键必须走同一条有效性链；证据全部为合成文本。
+func TestScanDevEvidenceNvmeControllerNamespace(t *testing.T) {
+	root := t.TempDir()
+	kern := "2026-07-20T10:00:00+08:00 kernel: Linux version 6.1\n" +
+		"2026-07-20T10:00:01+08:00 kernel: nvme nvme0: pci function 0000:56:00.0\n" +
+		"2026-07-20T10:00:01+08:00 kernel: nvme nvme1: pci function 0000:57:00.0\n" +
+		"2026-07-20T20:00:00+08:00 kernel: Linux version 6.1\n" +
+		"2026-07-20T20:00:01+08:00 kernel: nvme nvme0: pci function 0000:57:00.0\n" +
+		"2026-07-20T20:00:01+08:00 kernel: nvme nvme1: pci function 0000:56:00.0\n" +
+		"2026-07-20T22:00:00+08:00 kernel: nvme nvme1: pci function 0000:56:00.0\n"
+	ug := "INFO 2026-07-20 10:00:02 slot[nvme2]#011disk[NVME]nvme0n1#011sn[SYNTH-A]\n" +
+		"INFO 2026-07-20 10:00:02 slot[nvme3]\tdisk[NVME]nvme1n7\tsn[SYNTH-B]\n" +
+		"INFO 2026-07-20 20:00:02 slot[nvme3]#011disk[NVME]nvme0n1#011sn[SYNTH-B]\n" +
+		"INFO 2026-07-20 20:00:02 slot[nvme2]\tdisk[NVME]nvme1n7\tsn[SYNTH-A]\n" +
+		"INFO 2026-07-20 22:00:02 slot[nvme2]#011disk[NVME]nvme1n7#011sn[]\n" +
+		"INFO 2026-07-20 23:00:00 slot[nvme2]#011disk[NVME]nvme1n7#011sn[SYNTH-FUTURE]\n"
+	for name, body := range map[string]string{"kern.log": kern, "ugvolume.log": ug} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := &devMap{
+		serialByDev:  map[string]string{"nvme1n7": "SYNTH-CURRENT"},
+		snByPci:      map[string]string{"0000:56:00.0": "SYNTH-CURRENT"},
+		slotByPci:    map[string]string{"0000:56:00.0": "nvme2"},
+		poolBySerial: map[string][]string{"SYNTH-A": {"pool1"}, "SYNTH-B": {"pool2"}, "SYNTH-CURRENT": {"pool9"}},
+		poolInfo:     map[string]poolInfo{"pool1": {Pool: "pool1", MntPoint: "/volume1", FS: "ext4"}},
+	}
+	dm.sdByHost, dm.nvmePci, dm.ugSlot = scanDevEvidence(root, dm)
+	if len(dm.ugSlot["nvme0n1"]) != 2 || len(dm.ugSlot["nvme1n7"]) != 4 || len(dm.ugSlot["nvme0"]) != 0 {
+		t.Fatalf("扫描必须保留真实 namespace 键：%v", dm.ugSlot)
+	}
+	for _, tc := range []struct{ dev, stamp, slot, sn, block string }{
+		{"nvme0", "2026-07-20T12:00:00+08:00", "nvme2", "SYNTH-A", "nvme0n1"},
+		{"nvme1", "2026-07-20T12:00:00+08:00", "nvme3", "SYNTH-B", "nvme1n7"},
+		{"nvme0", "2026-07-20T20:00:01.500+08:00", "", "", "nvme0"},
+		{"nvme0", "2026-07-20T21:00:00+08:00", "nvme3", "SYNTH-B", "nvme0n1"},
+		{"nvme1", "2026-07-20T21:00:00+08:00", "nvme2", "SYNTH-A", "nvme1n7"},
+		{"nvme1", "2026-07-20T22:00:01+08:00", "", "", "nvme1"},
+		{"nvme1", "2026-07-20T22:30:00+08:00", "nvme2", "", "nvme1n7"},
+	} {
+		t.Run(tc.dev+tc.stamp, func(t *testing.T) {
+			ts := lineTsNano(tc.stamp)
+			slot, sn, ok := dm.ugSlotAt(tc.dev, ts)
+			if slot != tc.slot || sn != tc.sn || ok != (tc.slot != "") {
+				t.Errorf("历史映射=%s/%s/%v，期望%s/%s", slot, sn, ok, tc.slot, tc.sn)
+			}
+			if got := dm.blockDevAt(tc.dev, ts); got != tc.block {
+				t.Errorf("实际块设备=%s，期望%s", got, tc.block)
+			}
+			if got := dm.serialAt(tc.dev, ts); got != tc.sn {
+				t.Errorf("历史SN=%s，期望%s（不能借当前或未来SN）", got, tc.sn)
+			}
+			if tc.sn == "" && dm.diskPoolLabel(tc.dev, ts) != "" {
+				t.Error("历史SN未知时不能借旧池或当前池")
+			}
+		})
+	}
+	line := "2026-07-20T12:00:00+08:00 kernel: nvme nvme0: I/O error"
+	detail := devGroupLabel(devKeys(line), line, "", "x86", 4, dm)
+	for _, want := range []string{"nvme0n1", "盘位 nvme2", "PCI 56:00.0", "SN SYNTH-A", "pool1", "/volume1", "ext4"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("详细标签%q缺少%s", detail, want)
+		}
+	}
+	if got := compactDevGroupLabel("nvme0", line, "", "x86", 4, dm, labelStylePool); got != "pool1 /volume1 NVME2 EXT4 nvme0n1 PCI 56:00.0 SN SYNTH-A" {
+		t.Errorf("I/O标签丢失namespace或池信息：%q", got)
+	}
+	timeout := "2026-07-20T12:00:00+08:00 kernel: nvme nvme0: I/O 6 QID 0 timeout, reset controller"
+	if got := compactDevGroupLabel("nvme0", timeout, "", "x86", 4, dm, labelStyleSATA); got != "NVME2 nvme0n1 PCI 56:00.0 SN SYNTH-A" {
+		t.Errorf("超时标签应保留身份但不显示池：%q", got)
+	}
+	before := dm.locationKey("nvme0", line)
+	after := dm.locationKey("nvme1", "2026-07-20T21:00:00+08:00 kernel: nvme nvme1: I/O error")
+	if before != after {
+		t.Errorf("同盘同位置跨启动重编号应保持身份：%q / %q", before, after)
+	}
+	if before == dm.locationKey("nvme0", "2026-07-20T21:00:00+08:00 kernel: nvme nvme0: I/O error") || before == dm.locationKey("nvme0n1", line) {
+		t.Error("不能将另一块盘或明确namespace错误并入控制器错误")
+	}
+}
+
 // v2.3.69 回归（用户提报 EC671JJ192402DDE，截图里 279 条 BTRFS 报错全标着 "device dm-0"）：
 // BTRFS 报错只给 LVM 设备号 dm-N，不给盘位也不给卷组名，用户无法判断是哪个池。
 // 证据：内核开机打印 "BTRFS: device label pool1 ... /dev/dm-0 scanned by (udev-worker)"。

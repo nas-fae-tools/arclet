@@ -20,6 +20,7 @@ internal sealed class BrowserReportTabs : IDisposable
     private readonly HashSet<object> _objects = new(ReferenceEqualityComparer.Instance);
     private readonly Stopwatch _budget = Stopwatch.StartNew();
     private bool _matched;
+    private static readonly Dictionary<string, nint> ConfirmedWindows = new(StringComparer.OrdinalIgnoreCase);
 
     private BrowserReportTabs()
     {
@@ -32,10 +33,22 @@ internal sealed class BrowserReportTabs : IDisposable
     internal static ReportActivation TryActivate(string path, string title, bool refresh, Action verify, string? previousTitle = null)
     {
         BrowserReportTabs? tabs = null;
-        try { using (tabs = new BrowserReportTabs()) return tabs.Activate(path, title, refresh, verify, previousTitle); }
+        try { using (tabs = new BrowserReportTabs()) return tabs.Activate(path, title, refresh, verify, previousTitle, false); }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
         { return tabs?._matched == true ? ReportActivation.CannotActivate : ReportActivation.NotFound; }
     }
+
+    // Shell 后仅确认当前可见标签，不恢复窗口、不切候选，也不抢前台。
+    internal static ReportActivation TryConfirm(string path, string title, Action verify)
+    {
+        BrowserReportTabs? tabs = null;
+        try { using (tabs = new BrowserReportTabs()) return tabs.Activate(path, title, false, verify, null, true); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        { return tabs?._matched == true ? ReportActivation.CannotActivate : ReportActivation.NotFound; }
+    }
+
+    internal static bool MayProbeMinimizedWindow(bool confirmOnly, bool knownWindow, bool titleMatches) =>
+        !confirmOnly && (knownWindow || titleMatches);
 
     internal static string? DefaultBrowser()
     {
@@ -44,7 +57,7 @@ internal sealed class BrowserReportTabs : IDisposable
         return AssocQueryStringW(0, 2, ".html", null, executable, ref length) == 0 ? executable.ToString() : null;
     }
 
-    private ReportActivation Activate(string path, string title, bool refresh, Action verify, string? previousTitle)
+    private ReportActivation Activate(string path, string title, bool refresh, Action verify, string? previousTitle, bool confirmOnly)
     {
         var browser = DefaultBrowser();
         if (string.IsNullOrEmpty(browser)) return ReportActivation.NotFound;
@@ -65,10 +78,21 @@ internal sealed class BrowserReportTabs : IDisposable
         {
             if (_budget.Elapsed > TimeSpan.FromSeconds(3)) break;
             var minimized = IsIconic(window);
+            if (minimized)
+            {
+                var caption = new StringBuilder(1024);
+                GetWindowTextW(window, caption, caption.Capacity);
+                var windowTitle = caption.ToString();
+                bool known;
+                lock (ConfirmedWindows) known = ConfirmedWindows.TryGetValue(path, out var confirmed) && confirmed == window;
+                var titleMatches = MatchesTitle(windowTitle, title) ||
+                    (previousTitle != null && MatchesTitle(windowTitle, previousTitle));
+                if (!MayProbeMinimizedWindow(confirmOnly, known, titleMatches)) continue;
+            }
             try
             {
-                // Edge 最小化时会撤掉标签栏的 UIA 子树。先无激活地恢复以核对，
-                // 未找到目标时在 finally 恢复最小化状态，不能把空树当作标签已关闭。
+                // 仅有目标标题或之前已核对完整路径的窗口允许临时恢复。
+                // 无关最小化窗口及Shell后的只读确认不得有恢复/缩回副作用。
                 if (minimized)
                 {
                     ShowWindowAsync(window, 4);
@@ -96,8 +120,8 @@ internal sealed class BrowserReportTabs : IDisposable
                     // 上次显示的就是旧标题时才走兜底。同一输出从日志包改用解压目录分析时，
                     // 旧页面仍显示旧对象名，靠 previousTitle 覆盖。
                     var legacy = title == LegacyTitle || previousTitle == LegacyTitle;
-                    if (MatchesTitle(name, title) || (legacy && MatchesTitle(name, LegacyTitle)) ||
-                        (previousTitle != null && MatchesTitle(name, previousTitle)))
+                    if ((!confirmOnly || selected) && (MatchesTitle(name, title) || (legacy && MatchesTitle(name, LegacyTitle)) ||
+                        (previousTitle != null && MatchesTitle(name, previousTitle))))
                     {
                         // 先核对当前标签，避免同名候选切换期间地址栏尚未更新造成误认。
                         if (selected) candidates.Insert(0, tab);
@@ -111,7 +135,8 @@ internal sealed class BrowserReportTabs : IDisposable
                     if (selection == null || previous == null) continue;
                     try
                     {
-                        if (selection.CurrentIsSelected != 1) selection.Select();
+                        if (confirmOnly && selection.CurrentIsSelected != 1) continue; // 用户切走时只读确认立即放弃。
+                        if (!confirmOnly && selection.CurrentIsSelected != 1) selection.Select();
                         var addressWait = Stopwatch.StartNew();
                         do
                         {
@@ -120,16 +145,26 @@ internal sealed class BrowserReportTabs : IDisposable
                         } while (addressWait.Elapsed < TimeSpan.FromMilliseconds(500));
                         if (!_matched) continue;
                         verify();
+                        lock (ConfirmedWindows) ConfirmedWindows[path] = window;
+                        if (confirmOnly) return ReportActivation.Activated; // 只确认，不切换/刷新/前台操作。
                         if (IsIconic(window)) ShowWindowAsync(window, 9);
                         if (!SetForegroundWindow(window) && GetForegroundWindow() != window) return ReportActivation.CannotActivate;
                         if (refresh && !Reload(root)) return ReportActivation.CannotActivate;
                         return ReportActivation.Activated;
                     }
-                    finally { if (!_matched && previous.CurrentIsSelected != 1) previous.Select(); }
+                    finally { if (!confirmOnly && !_matched && previous.CurrentIsSelected != 1) previous.Select(); }
                 }
             }
             catch (COMException) { if (_matched) return ReportActivation.CannotActivate; }
-            finally { if (minimized && !_matched) ShowWindowAsync(window, 6); }
+            finally
+            {
+                if (!_matched)
+                {
+                    lock (ConfirmedWindows)
+                        if (ConfirmedWindows.TryGetValue(path, out var confirmed) && confirmed == window) ConfirmedWindows.Remove(path);
+                }
+                if (!confirmOnly && minimized && !_matched) ShowWindowAsync(window, 6);
+            }
         }
         return ReportActivation.NotFound;
     }
@@ -201,6 +236,7 @@ internal sealed class BrowserReportTabs : IDisposable
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] private static extern int AssocQueryStringW(uint flags, uint kind, string association, string? extra, StringBuilder output, ref uint length);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, nint data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(nint window, StringBuilder text, int length);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int command);

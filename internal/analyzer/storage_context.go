@@ -291,6 +291,11 @@ func (dm *devMap) diskPoolLabel(dev string, ts int64) string {
 }
 
 func (dm *devMap) blockDevAt(token string, ts int64) string {
+	if dm != nil && reNvmeController.MatchString(token) {
+		if block, _, _, ok := dm.ugSlotEvidenceAt(token, ts); ok {
+			return block // 只用有效历史的唯一 namespace；多项一致时仍是裸控制器。
+		}
+	}
 	if strings.HasPrefix(token, "bayata") {
 		// 反查当时最新的物理槽位记录，设备名可能已经被复用或挪到其他槽位。
 		slot := strings.TrimPrefix(token, "bay")
@@ -441,6 +446,9 @@ func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, d
 	default:
 		// 默认与 pool 样式都以卷组、挂载点、盘位、文件系统为底，差别只在 SN（见下）。
 		parts = appendChipFields(parts, location[0], location[1], location[2], location[3])
+		if identity.nvme {
+			parts = appendChipFields(parts, identity.block) // NVMe 保留已证实的 namespace，不改变 SATA 样式。
+		}
 	}
 	if len(parts) == 0 {
 		if dev == "" {

@@ -16,11 +16,14 @@ internal sealed class ReportOpener
     private readonly SemaphoreSlim _browserGate = new(1, 1);
     private readonly Func<string, string, bool, Action, ReportActivation> _activate;
     private readonly Action<string> _open;
+    private readonly Func<string, string, Action, ReportActivation> _confirm;
 
-    internal ReportOpener(Func<string, string, bool, Action, ReportActivation>? activate = null, Action<string>? open = null)
+    internal ReportOpener(Func<string, string, bool, Action, ReportActivation>? activate = null, Action<string>? open = null,
+        Func<string, string, Action, ReportActivation>? confirm = null)
     {
         _activate = activate ?? ((path, title, refresh, verify) => BrowserReportTabs.TryActivate(path, title, refresh, verify,
             _shown.TryGetValue(path, out var shown) ? shown.Title : null));
+        _confirm = confirm ?? ((path, title, verify) => BrowserReportTabs.TryConfirm(path, title, verify));
         _open = open ?? (path =>
         {
             using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
@@ -77,14 +80,14 @@ internal sealed class ReportOpener
         _open(path);
         // Shell 返回不代表标签已创建；短暂等待实际标签，连续点击仍合并到本次操作。
         // 未能识别时不记“已显示版本”，下次首次复用会刷新，避免保留旧内容。
-        // 等待窗口不能长：每轮都要重扫一遍浏览器标签，旧报告标题相同时会逐个切换核对，
-        // 轮次越多越像在来回跳（用户提报）。
+        // 确认只读当前标签：不能重用主动激活查找，否则每轮恢复/缩回无关窗口，
+        // 会在自动打开后反复缩放。Shell 本身负责显示，确认不切标签或改变窗口状态。
         var wait = Stopwatch.StartNew();
         while (wait.Elapsed < TimeSpan.FromSeconds(1))
         {
             Thread.Sleep(100);
             Verify(path, info);
-            activation = _activate(path, title, false, () => Verify(path, info));
+            activation = _confirm(path, title, () => Verify(path, info));
             if (activation == ReportActivation.Activated) { _shown[path] = (info, title); break; }
             if (activation == ReportActivation.CannotActivate) break;
         }

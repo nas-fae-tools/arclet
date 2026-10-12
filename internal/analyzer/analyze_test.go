@@ -277,6 +277,153 @@ func TestAnalyzeWorkerPanicAndCancelExtraction(t *testing.T) {
 	}
 }
 
+func TestExtractArchiveBytesAndInnerGzip(t *testing.T) {
+	payload := bytes.Repeat([]byte("日志\x00\xff\r\n"), (1<<20)/10+37)
+	gzPath := filepath.Join(t.TempDir(), "source.gz")
+	writeGzip(t, gzPath, payload)
+	compressed, err := os.ReadFile(gzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string][]byte{
+		"logs/plain.bin": payload,
+		"logs/inner.gz":  compressed,
+		"small.txt":      []byte("短文件\n"),
+		"empty.txt":      {},
+	}
+	arc := filepath.Join(t.TempDir(), "bytes.tgz")
+	if err := os.WriteFile(arc, archiveBytes(t, members), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(out, "logs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "logs", "inner"), []byte("旧截断副本"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	task := taskSession(nil)
+	n, incomplete, err := extractArchive(arc, out, task)
+	if err != nil || incomplete || n != len(members) {
+		t.Fatalf("解包结果: n=%d incomplete=%v err=%v", n, incomplete, err)
+	}
+	for name, want := range members {
+		got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("成员字节不一致 %s: len=%d want=%d err=%v", name, len(got), len(want), err)
+		}
+	}
+	plain := filepath.Join(out, "logs", "inner")
+	got, err := os.ReadFile(plain)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("内层明文未完整重建: len=%d want=%d err=%v", len(got), len(payload), err)
+	}
+	if len(task.createdGzCopies) != 1 || task.createdGzCopies[0] != plain {
+		t.Fatalf("明文清单错误: %v", task.createdGzCopies)
+	}
+}
+
+func TestDecompressOneIntegrityAndForce(t *testing.T) {
+	payload := bytes.Repeat([]byte("完整日志\r\n"), (1<<20)/10+37)
+	gzPath := filepath.Join(t.TempDir(), "source.gz")
+	writeGzip(t, gzPath, payload)
+	valid, err := os.ReadFile(gzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCRC := bytes.Clone(valid)
+	badCRC[len(badCRC)-8] ^= 0xff
+	for _, tc := range []struct {
+		name string
+		data []byte
+		ok   bool
+	}{
+		{"success", valid, true},
+		{"bad_crc", badCRC, false},
+		{"truncated_body", valid[:len(valid)/2], false},
+		{"truncated_tail", valid[:len(valid)-4], false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "inner.gz")
+			if err := os.WriteFile(p, tc.data, 0644); err != nil {
+				t.Fatal(err)
+			}
+			plain := strings.TrimSuffix(p, ".gz")
+			old := []byte("旧截断副本")
+			if err := os.WriteFile(plain, old, 0644); err != nil {
+				t.Fatal(err)
+			}
+			task := taskSession(nil)
+			if decompressOne(p, false, task) {
+				t.Fatal("非 force 覆盖了已有明文")
+			}
+			got, err := os.ReadFile(plain)
+			if err != nil || !bytes.Equal(got, old) || len(task.createdGzCopies) != 0 {
+				t.Fatalf("已有副本被修改或登记: %q %v %v", got, err, task.createdGzCopies)
+			}
+			if ok := decompressOne(p, true, task); ok != tc.ok {
+				t.Fatalf("force 返回 %v，期望 %v", ok, tc.ok)
+			}
+			if tc.ok {
+				got, err := os.ReadFile(plain)
+				if err != nil || !bytes.Equal(got, payload) {
+					t.Fatalf("明文字节不一致: len=%d want=%d err=%v", len(got), len(payload), err)
+				}
+				if len(task.createdGzCopies) != 1 || task.createdGzCopies[0] != plain {
+					t.Fatalf("成功明文未登记: %v", task.createdGzCopies)
+				}
+			} else {
+				if _, err := os.Stat(plain); !os.IsNotExist(err) {
+					t.Fatalf("失败留下不完整明文: %v", err)
+				}
+				if len(task.createdGzCopies) != 0 {
+					t.Fatalf("失败明文被登记: %v", task.createdGzCopies)
+				}
+			}
+			got, err = os.ReadFile(p)
+			if err != nil || !bytes.Equal(got, tc.data) {
+				t.Fatalf("原始内层 gz 被修改: %v", err)
+			}
+		})
+	}
+}
+
+// 按读检查次数取消，避免依赖调度或计时；仅用于同步解压测试。
+type cancelReadContext struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *cancelReadContext) Err() error {
+	c.checks++
+	if c.checks == 6 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestDecompressOneCancelDuringCopy(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "cancel.gz")
+	writeGzip(t, p, bytes.Repeat([]byte(sampleLog), (2<<20)/len(sampleLog)+1))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	task := taskSession(nil)
+	task.ctx = &cancelReadContext{Context: ctx, cancel: cancel}
+	if decompressOne(p, true, task) || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("读中取消未中止解压")
+	}
+	if _, err := os.Stat(strings.TrimSuffix(p, ".gz")); !os.IsNotExist(err) {
+		t.Fatalf("取消留下不完整明文: %v", err)
+	}
+	if len(task.createdGzCopies) != 0 {
+		t.Fatalf("取消明文被登记: %v", task.createdGzCopies)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatalf("取消后输入句柄未释放: %v", err)
+	}
+}
+
 func TestArchiveMembersStayInsideOutput(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	root := t.TempDir()
