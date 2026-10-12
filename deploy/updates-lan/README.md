@@ -26,6 +26,21 @@
 
 ⚠️ 不要把 8788 映射到公网；这个服务只在局域网使用。
 
+**推荐用一键脚本（会先检查文件是否齐、再启动）**：把本目录整体拷到 NAS 共享目录后
+
+```bash
+cd /volume1/docker/nasdiag-updates-lan && sh setup.sh
+```
+
+### 常见错误
+
+| 报错 | 原因与修法 |
+|---|---|
+| `not a directory: Are you trying to mount a directory onto a file (or vice-versa)?` | `nginx.conf` 在 NAS 上不存在（或名字不对），Docker 把缺失的挂载源**自动建成了同名目录**。删掉这个空目录再放真正的文件：`rmdir nginx.conf`，然后重新执行 `sh setup.sh`。 |
+| 目录里明明是 `nginx.conf`，Docker 还是说找不到 | Windows 资源管理器默认隐藏扩展名，实际存成了 `nginx.conf.txt`。用 `ls -la` 确认是 `-rw-` 文件且名字没有 `.txt`。 |
+| 下载安装包返回 403 | 容器以 uid 101 读文件，NAS 上的文件权限过严。执行 `chmod -R a+rX data`（或在 compose 里去掉 `user: "101:101"`）。 |
+| 启动后 `curl` 返回 404 | 正常：还没同步安装包。等发布脚本执行后 `latest.json` 才存在。 |
+
 自检：
 
 ```bash
