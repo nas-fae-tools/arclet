@@ -37,6 +37,10 @@ function Theme-Card([string]$Id) {
     }
     return $card
 }
+function Theme-Delete([string]$Id) {
+    [void](Theme-Card $Id)
+    return Find-Id ('DeleteTheme_' + $Id.Substring(8))
+}
 function Set-Transparency([int]$Value) {
     Scroll-Appearance $true
     (Find-Id 'BackgroundTransparency').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).SetValue($Value)
@@ -60,6 +64,14 @@ try {
     Assert-Preview ((Read-ThemeConfig).ui_theme -eq 'obsidian') '导入只添加卡片，不自动应用'
     $directory = @(Get-ChildItem -LiteralPath (Join-Path $data 'themes') -Directory | Where-Object {$_.Name -match '^[a-f0-9]{32}$'})[0]
     $packageId = 'package:' + $directory.Name
+    (Theme-Delete $packageId).SetFocus(); Send-PreviewKey 0x20
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '深色外观下键盘打开主题删除确认'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq 'obsidian') '点击删除按钮不会应用主题'
+    Wait-Appearance { [Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消' } '主题删除确认默认聚焦取消'
+    Save-Preview 'theme-delete-dark-confirm'
+    Send-PreviewKey 0x1B
+    Wait-Appearance { (Find-Id ('DeleteTheme_' + $packageId.Substring(8))).Current.HasKeyboardFocus } 'Esc取消删除并恢复按钮焦点'
+    Assert-Preview (Test-Path -LiteralPath $directory.FullName) '取消删除保留主题目录'
     Toggle-Element (Theme-Card $packageId)
     Wait-Appearance { (Read-ThemeConfig).ui_theme -eq $packageId } '点击导入卡片实际保存程序主题ID'
     Assert-Preview ((Theme-Card $packageId).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '导入卡片正确选中'
@@ -182,8 +194,84 @@ try {
         [void][ThemeCaptureNative]::ShowWindow($settingsHandle,0)
         Switch-Root $script:MainHandle; Save-Preview 'package-high-contrast-main'
         [void][ThemeCaptureNative]::ShowWindow($settingsHandle,4); Switch-Root $settingsHandle
+        Invoke-Element (Theme-Delete $aiId)
+        Wait-Appearance { [bool](Find-Name '删除主题？') } '高对比度下主题删除确认可访问'
+        Save-Preview 'theme-delete-high-contrast-confirm'
+        Invoke-Element (Find-Name '删除')
+        Wait-Appearance { !(Find-Id ('Theme_' + $aiId.Substring(8))) -and !(Test-Path -LiteralPath $aiDirectory.FullName) } '删除非当前主题移除目录和卡片'
+        Assert-Preview ((Read-ThemeConfig).ui_theme -eq $packageId) '删除非当前主题保留当前主题'
+        Wait-Appearance { (Find-Id ('Theme_' + $packageId.Substring(8))).Current.HasKeyboardFocus } '删除后焦点转到相邻主题'
     } finally { [BallAccessibilityNative]::SetContrast($contrast,($contrast.Flags -band 1) -ne 0) }
     Wait-Appearance { (Find-Id 'BackgroundStatus').Current.Name -notlike '*高对比度*' } '退出高对比度恢复导入主题'
+
+    # 当前主题删除先保存默认选择，失败不能删除；目录锁失败后保持已经保存的默认选择。
+    Select-BackgroundFile $background
+    Wait-Appearance { [bool](Read-ThemeConfig).ui_background } '删除验收准备独立自定义背景'
+    $deleteBackground = (Read-ThemeConfig).ui_background
+    Set-Transparency 61
+    Wait-Appearance { (Read-ThemeConfig).ui_background_transparency -eq 61 } '删除验收透明度保存'
+    Move-Item -LiteralPath $config -Destination $backup
+    [void][IO.Directory]::CreateDirectory($config)
+    Invoke-Element (Theme-Delete $packageId)
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '当前主题删除显示确认'
+    $deleteName = (Get-Content -LiteralPath (Join-Path $directory.FullName 'theme.json') -Raw -Encoding UTF8 | ConvertFrom-Json).name
+    $deleteContent = ('删除“{0}”？原始主题包会保留，可再次导入。' -f $deleteName) + "`n" + '删除后切回“默认 · 跟随系统”，保留自定义背景和透明度。'
+    Assert-Preview ([bool](Find-Name $deleteContent)) '当前主题确认显示名称、默认回退及背景保留说明'
+    Save-Preview 'theme-delete-current-confirm'
+    Invoke-Element (Find-Name '删除')
+    Wait-Appearance { (Find-Id 'SettingsFeedback').Current.Name -like '*删除主题失败*' } '当前主题配置保存失败停止删除'
+    Assert-Preview ((Test-Path -LiteralPath $directory.FullName) -and (Theme-Card $packageId).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [Windows.Automation.ToggleState]::On) '保存失败保留当前主题目录和选中态'
+    Remove-Item -LiteralPath $config -Force; Move-Item -LiteralPath $backup -Destination $config
+    $themeLock = [IO.File]::Open((Join-Path $directory.FullName 'theme.json'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        Invoke-Element (Theme-Delete $packageId)
+        Wait-Appearance { [bool](Find-Name '删除主题？') } '目录占用验收打开确认'
+        Invoke-Element (Find-Name '删除')
+        Wait-Appearance { (Find-Id 'SettingsFeedback').Current.Name -like '*主题未删除，当前已使用默认主题*' } '目录移动失败明确说明已切回默认'
+        Assert-Preview ((Read-ThemeConfig).ui_theme -eq 'system' -and (Test-Path -LiteralPath $directory.FullName) -and [bool](Theme-Card $packageId)) '目录移动失败保留完整主题卡片'
+    } finally { $themeLock.Dispose() }
+    Toggle-Element (Theme-Card $packageId)
+    Wait-Appearance { (Read-ThemeConfig).ui_theme -eq $packageId } '移动失败后原主题仍可应用'
+    Invoke-Element (Theme-Delete $packageId)
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '关闭设置验收打开确认'
+    Close-Settings
+    $settingsHandle = Open-Settings; Select-Section '外观'
+    Wait-Appearance { (Find-Id 'ImportTheme').Current.IsEnabled } '关闭设置取消确认并释放外观任务'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq $packageId -and (Test-Path -LiteralPath $directory.FullName)) '关闭设置不删除主题'
+    Invoke-Element (Theme-Delete $packageId)
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '退出验收打开确认'
+    Switch-Root $script:MainHandle
+    $script:Root.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Assert-Preview ($script:PreviewProcess.WaitForExit(10000)) '确认期间退出取消删除并等待外观任务结束'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq $packageId -and (Test-Path -LiteralPath $directory.FullName)) '确认期间退出保留主题及配置'
+    Start-Preview "--data-dir `"$data`""
+    $settingsHandle = Open-Settings; Select-Section '外观'
+    Wait-Appearance { (Find-Id 'ImportTheme').Current.IsEnabled } '重启后可以继续删除主题'
+    Invoke-Element (Theme-Delete $packageId)
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '再次确认删除当前主题'
+    Invoke-Element (Find-Name '删除')
+    Wait-Appearance { (Find-Id 'SettingsFeedback').Current.Name -eq '主题已删除，当前使用默认主题' } '当前主题完整删除并显示默认外观反馈'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq 'system' -and !(Test-Path -LiteralPath $directory.FullName) -and !(Find-Id ('Theme_' + $packageId.Substring(8)))) '当前主题删除后配置目录和卡片一致'
+    Assert-Preview ((Read-ThemeConfig).ui_background -eq $deleteBackground -and (Read-ThemeConfig).ui_background_transparency -eq 61 -and (Test-Path -LiteralPath (Join-Path $data $deleteBackground))) '删除当前主题保留自定义背景副本与透明度'
+    Assert-Preview ((Test-Path -LiteralPath (Join-Path $kit 'full-example.ugtheme')) -and (Test-Path -LiteralPath $background)) '删除不触碰原主题包及原背景'
+    Wait-Appearance { (Find-Id 'ImportTheme').Current.HasKeyboardFocus } '最后一个导入主题删除后焦点回到导入入口'
+    Scroll-Appearance $false; Save-Preview 'theme-delete-default-settings'
+    [void][ThemeCaptureNative]::ShowWindow($settingsHandle,0)
+    Switch-Root $script:MainHandle; Save-Preview 'theme-delete-default-main'
+    [void][ThemeCaptureNative]::ShowWindow($settingsHandle,4); Switch-Root $settingsHandle
+    Close-Settings; Stop-Preview
+    Start-Preview "--data-dir `"$data`""
+    $settingsHandle = Open-Settings; Select-Section '外观'
+    Wait-Appearance { (Find-Id 'ImportTheme').Current.IsEnabled } '删除后重启等待就绪'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq 'system' -and !(Find-Id ('Theme_' + $packageId.Substring(8)))) '删除后重启不恢复旧主题卡片'
+    Select-BackgroundFile (Join-Path $kit 'full-example.ugtheme') 'ImportTheme'
+    Wait-Appearance { (Find-Id 'SettingsFeedback').Current.Name -like '*已导入*' } '删除后同一作者主题可以再次导入'
+    $directory = @(Get-ChildItem -LiteralPath (Join-Path $data 'themes') -Directory | Where-Object {$_.Name -match '^[a-f0-9]{32}$'})[0]
+    $packageId = 'package:' + $directory.Name
+    Toggle-Element (Theme-Card $packageId)
+    Wait-Appearance { (Read-ThemeConfig).ui_theme -eq $packageId } '重新导入的主题可以应用'
+    Scroll-Appearance $true; Invoke-Element (Find-Id 'ResetBackground')
+    Wait-Appearance { ![bool](Read-ThemeConfig).ui_background } '删除验收结束恢复包内背景'
 
     # 设置最后值后立即关闭程序，覆盖300ms尚未到期的退出提交。
     Set-Transparency 73
