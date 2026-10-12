@@ -140,11 +140,24 @@ dotnet desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugre
 
 2026-10-12，本机 Windows 验证：Python 3.15 发布回归 21 项通过、1 项因账号不能创建符号链接而跳过；环境脚本回归 16 项、全部 Go 测试与 `go vet` 通过；.NET 构建/静态分析 0 警告、0 错误，含真实安装包的隔离 .NET 检查通过。Ubuntu WSL 另验证了 Linux 原子包就位、真实 `flock` 并发不降级和符号链接拒绝。
 
-本次授权下载 GitHub v1.0.11 附件，长度、SHA-256、签名及生产客户端 PE 校验通过；用真实 OpenSSH/SFTP、真实安装包和生产 .NET 客户端在回环 SSH/HTTP 环境验证了上传、候选下载、原子清单切换、真实源下载及错误主机密钥拒绝，未遗留本次 `.part`。隔离证据见 [联调结果](../dev-data/vps-publish/local-integration.json)。另对现有公网 HTTPS v1.0.7 完成只读清单检查与整包客户端下载校验。**尚未运行 GitHub Actions，也未向生产 VPS 上传 v1.0.11 或切换清单**；维护者配置权限与 Variables/Secrets、工作流合入 `main` 后，须手动补同步并记录实际公网验收结果。
+2026-10-12 的隔离验收：授权下载 GitHub v1.0.11 附件，长度、SHA-256、签名及生产客户端 PE 校验通过；用真实 OpenSSH/SFTP、真实安装包和生产 .NET 客户端在回环 SSH/HTTP 环境验证了上传、候选下载、原子清单切换、真实源下载及错误主机密钥拒绝，未遗留本次 `.part`。隔离证据见 [联调结果](../dev-data/vps-publish/local-integration.json)。另对当时的公网 HTTPS v1.0.7 完成只读清单检查与整包客户端下载校验。当时尚未运行 GitHub Actions 或向生产 VPS 上传 v1.0.11；上线后的实际结果见下节。
 
-### 未完成的同步事实
+### 当前同步状态（2026-10-13）
 
-**2026-10-12（本次只读公网客户端验收确认）**：原云端清单仍为 **v1.0.7**，后续版本尚未同步，属于未完成项。发布负责人需按上述流程补齐并分别验收原云端与 NAS；本记录不能表述为新版已三端同步，也不能由下面的 2026-10-07 历史成功记录推断当前状态。
+自动化经 [PR #22](https://github.com/nas-fae-tools/ugreen-nas-diag-tools/pull/22) 合入 `main`；首次生产运行在 SSH 预检失败，未上传安装包、未切换 v1.0.7 清单。Windows 临时身份准备及安全错误提示经 [PR #23](https://github.com/nas-fae-tools/ugreen-nas-diag-tools/pull/23) 修复，其 [Windows CI](https://github.com/nas-fae-tools/ugreen-nas-diag-tools/actions/runs/38278009408) 全部通过，包含 24 项发布回归、原生 OpenSSH 私钥读取、Go、WinUI/.NET、CLI 和隔离安装验收。
+
+维护者已配置三项连接 Variables 和两项 SSH Secrets。专用账号 `nasdiag-publisher` 仅属自身组，业务写权限限于更新目录，无 sudo/Docker 权限；发布公钥使用 `restrict`，实际 SSH 转发请求被拒绝。Nginx 读取权限保持可用，服务配置未改动或重启。
+
+从 `main` 手动输入 `v1.0.11` 的 [补同步任务](https://github.com/nas-fae-tools/ugreen-nas-diag-tools/actions/runs/38323512926) 已成功；结果附件为 `vps-publication-results/result.json`。沿用原标签提交 `5d0208643a8c69dcb354622b0345f04d17acbb69`、正式 Release 和签名附件，未重建、重新签名或修改 Release。安装包长度 **65,527,067 字节**，SHA-256 为 `13763f62b348a45b978531521224deee811ab31e9f0b660e6aea3ee5dbf068ec`。
+
+| 来源 | 实际结果 |
+| --- | --- |
+| GitHub 私有 Release | v1.0.11；授权下载、签名、长度、SHA-256 和 PE 版本检查通过 |
+| VPS 公网 HTTPS | `latest` 已从 v1.0.7 更新至 v1.0.11；候选包与真实更新源分别通过生产 `UpdateClient` 验签、整包下载、长度、SHA-256 和 PE 校验；独立 GET 清单与 GitHub 附件逐字节一致，清单/包 HEAD 均为 HTTP 200 |
+| VPS 历史与服务 | 历史版本保留，无本次 `.part` 遗留，更新容器 healthy；同版本冲突、不可降级、重复执行和中断恢复沿用隔离回归覆盖 |
+| NAS / LAN | **待负责人手动同步同一份 v1.0.11 附件并独立验收**；本次未操作或验收 NAS，不能表述为三端完成 |
+
+正式 Release 自动触发配置已随 `main` 启用；本次实测使用手动补同步入口，未额外发布新版本来测试 `release.published`。本机实际证据见 [分端结果](../dev-data/vps-publish/run-38323512926/result.json)、[公网只读核对](../dev-data/vps-publish/public-verification.json) 和 [VPS 目录与权限复核](../dev-data/vps-publish/production-after-retry.json)。
 
 ## 安装交接
 
