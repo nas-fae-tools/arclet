@@ -161,6 +161,59 @@ func (dm *devMap) identityChanged(dev string, since, until int64) bool {
 	return false
 }
 
+// earlyUGSlot 选中证据来自下一条 UGOS 槽位记录，但必须由本次启动的首 Attached
+// 和错误时已生效的同 host 注册/设备绑定共同证明；不能豁免 identityChanged。
+func (dm *devMap) earlyUGSlot(dev string, ts int64, next ugSlotEvent) bool {
+	if ts <= 0 || next.ts <= ts || next.slot == "" || dm.bootAt(ts) != dm.bootAt(next.ts) {
+		return false
+	}
+	boot := dm.bootAt(ts)
+	if boot <= 0 {
+		return false // 两端未观察到 boot 不等于已证明同一次启动，不能借未来 SN。
+	}
+	lives := dm.deviceLife[dev]
+	first := sort.Search(len(lives), func(i int) bool { return lives[i].ts >= boot })
+	if first == len(lives) {
+		return false
+	}
+	life := lives[first]
+	if life.ts <= 0 || life.ts > next.ts {
+		return false
+	}
+	kinds := dm.hostKinds[life.host]
+	j := sort.Search(len(kinds), func(i int) bool { return kinds[i].ts > ts })
+	if j == 0 || kinds[j-1].ts <= 0 || kinds[j-1].ts < boot || kinds[j-1].kind != "sata" {
+		return false
+	}
+	registered := kinds[j-1].ts
+	if life.ts < registered {
+		return false
+	}
+	// 覆盖段中已有上一代 Attached，不能把重新注册后的记录当成首枚举。
+	if first > 0 && lives[first-1].ts >= registered {
+		return false
+	}
+	bindings := dm.sdHistory[life.host]
+	b := sort.Search(len(bindings), func(i int) bool { return bindings[i].ts > ts })
+	if b == 0 || bindings[b-1].ts < registered || bindings[b-1].dev != dev {
+		return false
+	}
+	if dm.identityChanged(dev, ts, next.ts) {
+		return false
+	}
+	for host, events := range dm.sdHistory {
+		for _, binding := range events {
+			if binding.ts < registered || binding.ts > next.ts {
+				continue
+			}
+			if (host == life.host && binding.dev != dev) || (host != life.host && binding.dev == dev) {
+				return false // 同次注册内发生换设备或迁移，不用未来记录倒填。
+			}
+		}
+	}
+	return true
+}
+
 // bindingActiveBefore 查询新注册之前该host仍有效的设备；同名设备在另一host
 // 有更新绑定时，旧host不能再终止它。只看此前证据，不使用未来Attached倒推。
 func (dm *devMap) bindingActiveBefore(host int, dev string, at int64) bool {
@@ -275,12 +328,22 @@ func (dm *devMap) serialAt(dev string, ts int64) string {
 
 // diskPoolLabel 只通过实际 SN 查询池成员；不按 sd 字母或 pool/volume 编号猜关联。
 // 掉线盘虽已不在 sysinfo 中，仍可由 UGOS 历史 SN 和 storage_db 成员表定位。
+// v2.3.86：storage_db 为空或成员表缺失时（盘已掉线，pool.members 不可得），回退到
+// 日志内嵌 lsblk 树给出的物理盘/dm 归属——那是"这块盘属于哪个卷组"的直接证据。
 func (dm *devMap) diskPoolLabel(dev string, ts int64) string {
 	var labels []string
 	seen := map[string]bool{}
 	for _, token := range strings.Split(strings.ToLower(dev), "+") {
 		block := dm.blockDevAt(token, ts)
-		for _, pool := range dm.poolBySerial[dm.serialAt(block, ts)] {
+		pools := dm.poolBySerial[dm.serialAt(block, ts)]
+		// dm-N / bcacheN 的卷组由 devIdentityLabel 按报错时刻回查（同一个 dm 号可能先后
+		// 属于不同池），这里只给物理盘补日志侧证据，避免把其它时刻的池也贴上。
+		if len(pools) == 0 && !isPoolScopedDev(block) {
+			if pool := dm.poolByBlock[block]; pool != "" {
+				pools = []string{pool}
+			}
+		}
+		for _, pool := range pools {
 			if !seen[pool] {
 				seen[pool] = true
 				labels = append(labels, dm.poolStorageLabel(pool, nil, ""))
@@ -289,6 +352,35 @@ func (dm *devMap) diskPoolLabel(dev string, ts int64) string {
 	}
 	return strings.Join(labels, "；")
 }
+
+// isPoolScopedDev 卷内设备（LVM 的 dm-N、bcache 设备）：它们的卷组归属必须按时刻回查，
+// 不能套用"最后一次映射"。
+func isPoolScopedDev(dev string) bool {
+	d := strings.ToLower(dev)
+	return strings.HasPrefix(d, "dm-") || strings.HasPrefix(d, "bcache")
+}
+
+// poolMemberIdentity v2.3.86：卷组在报错时刻的拓扑快照里唯一确定的成员物理盘身份
+// （盘位/块设备/SN）。多成员（RAID）或证据不足时返回空——只显示能确证的盘位，不按编号猜。
+func (dm *devMap) poolMemberIdentity(pool string, ts int64, firstLine, lastLine, arch string, bayCount int) string {
+	var disks []string
+	for _, member := range dm.poolMembersAt(pool, ts) {
+		if rePoolMemberDisk.MatchString(member) && !slices.Contains(disks, member) {
+			disks = append(disks, member)
+		}
+	}
+	if len(disks) != 1 {
+		return ""
+	}
+	lbl := devIdentityLabel(disks[0], firstLine, lastLine, arch, bayCount, dm)
+	if strings.HasPrefix(lbl, "盘位 ") {
+		return lbl
+	}
+	return ""
+}
+
+// rePoolMemberDisk lsblk 树里的物理盘名（md/dm 等虚拟层不算成员物理盘）。
+var rePoolMemberDisk = regexp.MustCompile(`^(?:sd[a-z]+\d*|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?)$`)
 
 func (dm *devMap) blockDevAt(token string, ts int64) string {
 	if dm != nil && reNvmeController.MatchString(token) {
@@ -376,7 +468,8 @@ var (
 	// v2.3.85：外接 USB 存储不属于任何内部盘位，详细标签给出「外接 USB 存储（sdX）」。
 	// 主标签必须保留这段原文，否则精简后只剩裸设备名，丢掉「外接」这个关键结论
 	// （用户提报 DXP6800 Ultra 六盘位机型，sd 6:0:0:0 的 sdg 只显示成 "sdg"）。
-	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（[^）]*）)?`)
+	// 型号可带中文括号，不能在 descriptor 的第一个右括号截断外接主标签。
+	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（(?:[^（）]|（[^（）]*）)*）)?`)
 )
 
 // chipIdentity 主标签需要的物理身份字段。
@@ -433,6 +526,11 @@ func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, d
 	detail := devGroupLabel(dev, firstLine, "", arch, bayCount, dm)
 	location := compactLocation(detail)
 	identity := chipIdentityOf(detail)
+	// v2.3.86（用户定规则，2026-10-12）：文件系统错误自带文件系统类型（EXT4-fs / BTRFS），
+	// 即使卷组映射缺失也必须显示对应文件系统，不能只留一个裸设备名。
+	if location[3] == "" && style != labelStyleSATA {
+		location[3] = fsTypeFromLine(firstLine)
+	}
 
 	var parts []string
 	switch {
@@ -480,33 +578,42 @@ func appendChipFields(dst []string, values ...string) []string {
 	return dst
 }
 
-// eventTime 用包内的完整时间戳推断近五天 journal 的年份和时区，不能用生成报告
-// 的当前日期。无法推断时返回零值，归并会保守保留各条记录而不套用最新盘位。
+// fsTypeFromLine 从报错行提取文件系统类型（EXT4-fs / BTRFS / XFS）；无则空串。
+// 只认内核文件系统报错的固定写法，不从设备名或卷组名推测。
+func fsTypeFromLine(line string) string {
+	low := strings.ToLower(line)
+	switch {
+	case strings.Contains(low, "ext4-fs") || strings.Contains(low, "ext4_"):
+		return "EXT4"
+	case strings.Contains(low, "btrfs"):
+		return "BTRFS"
+	case strings.Contains(low, "xfs"):
+		return "XFS"
+	}
+	return ""
+}
+
+// eventTime 优先使用 journal 的同日期完整消息精确锚；无时区应用时间按历史日期
+// 的唯一 offset 解析。歧义返回零值，保留事件而不借用最新盘位或猜测时间漂移。
 func (dm *devMap) eventTime(line string) time.Time {
 	if _, t, ok := extractLineTimestamp(line); ok {
 		return t
 	}
 	if stamp := reAppTimestamp.FindString(line); stamp != "" {
-		zone := time.Local
-		if dm != nil && !dm.logTime.IsZero() {
-			zone = dm.logTime.Location()
+		zone := dm.dateLocation(stamp[:10])
+		if zone == nil {
+			return time.Time{}
 		}
 		if t, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", stamp, zone); err == nil {
 			return t
 		}
 	}
-	if dm != nil && !dm.logTime.IsZero() {
-		if stamp := reSysTs.FindString(line); stamp != "" {
-			t, err := time.ParseInLocation("2006 Jan 2 15:04:05", fmt.Sprintf("%d %s", dm.logTime.Year(), strings.Join(strings.Fields(stamp), " ")), dm.logTime.Location())
-			if err == nil {
-				if t.After(dm.logTime.Add(24 * time.Hour)) {
-					t = t.AddDate(-1, 0, 0)
-				}
-				return t
-			}
+	if dm != nil {
+		if t, ok := dm.journalTimes[line]; ok {
+			return t
 		}
 	}
-	return time.Time{}
+	return dm.shortEventTime(line)
 }
 
 func (dm *devMap) eventNano(line string) int64 {
@@ -519,7 +626,7 @@ func (dm *devMap) eventNano(line string) int64 {
 var (
 	reAppTimestamp = regexp.MustCompile(`\b20\d\d-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?`)
 	reStorageRef   = regexp.MustCompile(`(?i)\bpool\d+\b|/?\bvolume\d+\b|\bSN\s+[^\s，）;]+|sn\[[^\]]*\]|slot\[[^\]]*\]`)
-	reStorageDev   = regexp.MustCompile(`^(?:bayata|ata|sd|nvme|mmcblk|md|dm-)`)
+	reStorageDev   = regexp.MustCompile(`^(?:bayata|ata|sd|nvme|mmcblk|md|dm-|bcache)`)
 	// 只抹去请求序号、地址和计数；操作类型、错误码、状态位等问题特征必须保留。
 	reStorageCounter = regexp.MustCompile(`(?i)\b(sector|logical block|lblock|block|inode|ino|tag|phys_seg|prio class|I/O|QID)(?:\s+#?|#)[0-9]+(?:\s+\([0-9a-f]+\))?`)
 	reCommandAge     = regexp.MustCompile(`\bcmd_age=\d+s\b`)
@@ -555,12 +662,22 @@ func storageProblem(line string) string {
 	s := rePid.ReplaceAllString(logMessage(line), "[#]")
 	s = reScsiAddress.ReplaceAllString(s, "sd <HOST>")
 	s = reDevTok.ReplaceAllString(s, "<DEV>")
+	// v2.3.86（用户定规则，2026-10-12）：SCSI 命令失败行只保留「命令失败」这一结论。
+	// 同一次掉盘会被内核用多条命令轮流探测（Synchronize Cache(10) / Start/Stop Unit /
+	// Read(10)…），命令名不是问题特征——不抹掉就会把同一秒、同一块盘的同一故障拆成
+	// 多个子项（用户提报 EC752JJ312503BE5：kern.log 7785/7787 显示成两条同名记录）。
+	s = reScsiFailedCmd.ReplaceAllString(s, "${1}<CMD> failed: Result:")
 	s = rePhysicalBay.ReplaceAllString(s, "<DEV>")
 	s = reStorageCounter.ReplaceAllString(s, "$1 #")
 	s = reCommandAge.ReplaceAllString(s, "cmd_age=#s")
 	s = reSuppressed.ReplaceAllString(s, "# callbacks suppressed")
 	return strings.TrimSpace(s)
 }
+
+// reScsiFailedCmd 归一化「<命令> failed: Result: …」里的命令名（只匹配命令式失败行，
+// 不含 tag#N FAILED Result: 形式——那条本来就不带命令名）。
+// 形如：sd <HOST>: [<DEV>] Synchronize Cache(10) failed: Result: hostbyte=… driverbyte=…
+var reScsiFailedCmd = regexp.MustCompile(`(?i)(\bsd <HOST>:?\s+\[?<DEV>\]?\s+)[^:]*?\s+failed:\s*Result:`)
 
 // locationKey 每个设备都核对 SN、物理盘位、PCI、卷组和具体卷；多设备日志不能
 // 只取第一块盘。设备名仅在身份不足时兜底，显式 pool/volume/SN 也不能被数字归一化吞掉。
@@ -571,7 +688,7 @@ func (dm *devMap) locationKey(dev, line string) string {
 		if token == "" {
 			continue
 		}
-		if dm == nil {
+		if dm == nil || (ts == 0 && hitTimeKey(line) != "") {
 			parts = append(parts, token)
 			continue
 		}
@@ -640,13 +757,15 @@ func (dm *devMap) eventKey(line, file string, lineNo int, context []string) stri
 	if stamp == "" {
 		return fmt.Sprintf("%s:%d:%s", file, lineNo, line)
 	}
-	if t := dm.eventTime(line); !t.IsZero() {
-		prefix := "iso:"
-		if !reISO.MatchString(stamp) && !reAppTimestamp.MatchString(line) {
-			prefix = "short:"
-		}
-		stamp = prefix + t.UTC().Format(time.RFC3339Nano)
+	t := dm.eventTime(line)
+	if t.IsZero() {
+		return fmt.Sprintf("%s:%d:%s", file, lineNo, line)
 	}
+	prefix := "iso:"
+	if !reISO.MatchString(stamp) && !reAppTimestamp.MatchString(line) {
+		prefix = "short:"
+	}
+	stamp = prefix + t.UTC().Format(time.RFC3339Nano)
 	info := ""
 	if !isStorageLine(line, devKeys(line)) {
 		info = strings.Join(stripTsLines(context), "\n")

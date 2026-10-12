@@ -240,7 +240,16 @@ func hitTimeKey(line string) string {
 	if m := reISO.FindString(line); m != "" {
 		return m
 	}
+	if m := reAppTimestamp.FindString(line); m != "" {
+		return m
+	}
 	if m := reSysTs.FindString(line); m != "" {
+		return m
+	}
+	if m := reSlashTs.FindString(line); m != "" {
+		return m
+	}
+	if m := reMDTs.FindString(line); m != "" {
 		return m
 	}
 	return ""
@@ -268,7 +277,9 @@ func normalizeLine(line string) string {
 // v2.3.69：加 dm-\d+（LVM 设备）——BTRFS 报错只给 "device dm-0"，不提取就分不了组、
 // 也没机会翻译成卷组。注意排在 sd[a-z]+ 之前无所谓（\b 边界已隔开），但要避免
 // 误吃 "dmsda" 之类：\bdm-\d+\b 只认带连字符的数字形式。
-var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|sd[a-z]+\d*|eth\d+|nvme\d+)\b`)
+// v2.3.86：加 bcache\d+（UGOS 存储池的 bcache 卷）——"EXT4-fs error (device bcache0)"
+// 这类文件系统错误只有 bcache 设备名，不提取就既分不了组也标不出卷组（用户提报 EC752）。
+var reDevTok = regexp.MustCompile(`(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|bcache\d+|sd[a-z]+\d*|eth\d+|nvme\d+)\b`)
 
 // rePartSuffix 分区后缀：nvme0n1p2 / mmcblk0p1 → 归到盘级（nvme0n1 / mmcblk0），同盘各分区不拆组
 var rePartSuffix = regexp.MustCompile(`(?i)^(nvme\d+n\d+|mmcblk\d+)p\d+$`)
@@ -331,7 +342,7 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 	labelAt := func(dev, line string) string {
 		label := devIdentityLabel(dev, line, "", arch, bayCount, dm)
 		ts := dm.eventNano(line)
-		if dm != nil {
+		if dm != nil && (ts > 0 || hitTimeKey(line) == "") {
 			if storage := dm.diskPoolLabel(dev, ts); storage != "" {
 				label += "；" + storage
 			}
@@ -358,6 +369,9 @@ func devGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devM
 
 // devIdentityLabel 逐 token 核对历史身份，证据不足保留设备标识，不猜盘位或传输。
 func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *devMap) string {
+	if dm != nil && hitTimeKey(firstLine) != "" && dm.eventNano(firstLine) == 0 {
+		dm = nil // 有时间原文却不能安全解析时，不能把未知当无时间并借用最新 SN。
+	}
 	d := strings.ToLower(dev)
 	if strings.Contains(d, "+") {
 		var labels []string
@@ -378,6 +392,26 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 			}
 		}
 		return "盘位 " + strings.ToUpper(slot)
+	}
+	// v2.3.86（用户定规则，2026-10-12）：bcache 设备（"EXT4-fs error (device bcache0)"）
+	// ——bcache 的后端就是存储池的 LVM 卷（"Caching dm-2 as bcache0"），文件系统错误
+	// 必须落到卷组/挂载点/文件系统上，并带上该池唯一成员盘的盘位与 SN
+	// （用户提报 EC752：ext4 报错标签整条为空，既无卷组也无盘位）。
+	if strings.HasPrefix(d, "bcache") && dm != nil {
+		backend := d
+		if mapped := dm.bcacheDm[d]; mapped != "" {
+			backend = mapped
+		}
+		if lbl := dm.poolLabelAt(backend, dm.eventNano(firstLine)); lbl != "" {
+			pool := dm.poolByBlock[backend]
+			if pool == "" {
+				pool = dm.dmToPool[backend]
+			}
+			if member := dm.poolMemberIdentity(pool, dm.eventNano(firstLine), firstLine, lastLine, arch, bayCount); member != "" {
+				return lbl + "；" + member
+			}
+			return lbl
+		}
 	}
 	switch {
 	case d == "":
@@ -489,16 +523,21 @@ func devIdentityLabel(dev, firstLine, lastLine, arch string, bayCount int, dm *d
 // 改为三级锚定：报错行时刻的 nvmeX ↔ PCI（"nvme nvmeX: pci function" 行逐开机记录）
 // → PCI（物理槽位稳定标识）→ sysinfo 快照链（快照开机的设备名 ↔ PCI）换算 UGOS 槽位。
 type devMap struct {
-	arch       string
-	bayCount   int
-	logTime    time.Time                    // 包内完整时间戳的参考年和时区，用于 journal 短时间戳
-	slotByDev  map[string]string            // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
-	sdByHost   map[int]string               // scsi host 号 → 块设备名（内核日志多数票）
-	sdHistory  map[int][]sdHostEvent        // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
-	ataHosts   map[int][]ataHostEvent       // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
-	hostKinds  map[int][]hostKindEvent      // host 注册的传输类型，按启动和重新注册边界回查
-	boots      []int64                      // 明确的内核启动时间，旧设备名映射不能跨启动沿用
-	deviceLife map[string][]deviceLifeEvent // 真正 Attached 的生命周期，不含轮转首条普通错误
+	arch         string
+	bayCount     int
+	journalTimes map[string]time.Time         // 预读 journal 完整行的唯一精确锚；零值表示不能安全关联
+	dateOffsets  map[string]map[int]bool      // 每个日志日期的历史时区，歧义日期不解析无时区 UGOS
+	logTime      time.Time                    // 包内完整时间戳的参考年，用于 journal 短时间戳
+	slotByDev    map[string]string            // 块设备名（小写，sdf/nvme0n1）→ sysinfo slot（如 ata4）
+	sdByHost     map[int]string               // scsi host 号 → 块设备名（内核日志多数票）
+	sdHistory    map[int][]sdHostEvent        // host → 各时刻绑定的设备，避免插拔后设备名复用造成串盘
+	ataHosts     map[int][]ataHostEvent       // 内核 ATA 口 → 实际 SCSI host；USB 先枚举时不能用 ATA-1
+	hostKinds    map[int][]hostKindEvent      // host 注册的传输类型，按启动和重新注册边界回查
+	boots        []int64                      // 明确的内核启动时间，旧设备名映射不能跨启动沿用
+	deviceLife   map[string][]deviceLifeEvent // 真正 Attached 的生命周期，不含轮转首条普通错误
+
+	usbSources       map[string][]usbEvidenceEvent // 同源 USB 枚举消息，整理后释放
+	usbRegistrations []usbRegistration             // USB 地址与 host 注册段；descriptor 不是硬盘 SN
 
 	// v2.3.59：NVMe PCI 锚定
 	nvmePci   map[int][]nvmePciEvent // 控制器号 → 该编号各次开机的 PCI 对应（时间升序）
@@ -530,6 +569,30 @@ type devMap struct {
 	poolVolumes  map[string][]poolInfo      // 一个池可有多个 volume，不能被最后一行覆盖
 	dmVolume     map[string]poolInfo        // dm-N 对应的具体 LV/挂载点，来自 UUID 或 lsblk
 	dmHistory    map[string][]dmVolumeEvent // dm 号会跨启动复用，卷组和 LV 必须按报错时刻回查
+	// v2.3.86（用户定规则，2026-10-12）：I/O 与文件系统错误必须能标出卷组/挂载点/文件系统，
+	// 而 storage_db 可能为空或成员表缺失（盘已掉线）。补三条日志侧证据：
+	//   ① storage_manager 写进 kern.log/syslog 的 lsblk 树：物理盘 → md/dm → ug_..._poolN-...，
+	//      树的父子关系直接给出「哪块物理盘属于哪个卷组」；
+	//   ② "[DM]: deactivating dm device ug_..._pool1-volume1_bcache_data (dm-2)"：dm-N ↔ 卷组；
+	//   ③ "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"：bcacheN ↔ dm-N。
+	poolByBlock map[string]string   // 块设备（sda/md1/dm-2）→ pool 名
+	poolMembers map[string][]poolMemberSnapshot // pool 名 → 各次 lsblk 拓扑快照的成员盘
+	bcacheDm    map[string]string   // bcacheN → 缓存的后端 dm-N
+	// pendingMounts EXT4 挂载行（设备 ↔ fsuuid）——storage_db 无 fsuuid 表时靠 blkid 行配对，
+	// 与行序无关，扫完全部证据文件后统一结算。
+	pendingMounts []mountEvidence
+}
+
+// mountEvidence 一条 EXT4 挂载行的设备与 fsuuid（dm-N / bcacheN）。
+type mountEvidence struct {
+	dev  string
+	uuid string
+}
+
+// poolMemberSnapshot 一次 lsblk 树给出的卷组成员快照（池可能在重建后换盘，成员要按时刻回查）。
+type poolMemberSnapshot struct {
+	ts      int64
+	members []string
 }
 
 // poolInfo 一个卷组的展示信息（来自 storage_db 的 pool / volume 表）
@@ -632,7 +695,7 @@ var reUgSN = regexp.MustCompile(`sn\[([^\]]*)\]`)
 
 // devEvidencePrefixes 参与 host↔设备 证据扫描的内核类日志前缀（.gz 归档不直接读，
 // 其明文副本在主扫描前已由 decompressGzInDir 解出）
-var devEvidencePrefixes = []string{"kern", "syslog", "dmesg", "messages"}
+var devEvidencePrefixes = []string{"kern", "syslog", "dmesg", "messages", "journal"}
 
 // ugEvidenceNames UGOS 槽位时间线日志（v2.3.62）：storage_serv_ugvolume 轮转段 + 根目录 ugvolume.log
 func isUgSlotFile(low string) bool {
@@ -654,6 +717,8 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		dm.ataHosts = map[int][]ataHostEvent{}
 		dm.hostKinds = map[int][]hostKindEvent{}
 		dm.deviceLife = map[string][]deviceLifeEvent{}
+		dm.usbSources = map[string][]usbEvidenceEvent{}
+		dm.usbRegistrations = nil
 	}
 
 	dirs := []string{root}
@@ -736,6 +801,16 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		return rotKey(files[i].path) < rotKey(files[j].path)
 	})
 
+	if dm != nil {
+		var paths []string
+		for _, file := range files {
+			if !file.ug {
+				paths = append(paths, file.path)
+			}
+		}
+		dm.prepareJournalTimes(paths, task)
+	}
+
 	votes := map[int]map[string]int{}
 	lastSeq := map[int]map[string]int{}
 	nvmeEvents := map[int][]nvmePciEvent{}
@@ -767,11 +842,10 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				if sm := reUgSN.FindStringSubmatch(line); sm != nil {
 					ev.sn = strings.TrimSpace(sm[1])
 				}
-				// 无时区时间优先使用内核日志提供的 NAS 时区；缺少包内时间证据时
-				// 才沿用旧版的本机时区解析，兼容仅含盘位记录的旧诊断包。
+				// 只使用该日志日期唯一的时区；歧义记录不能回退本机时区入库。
 				t := dm.eventTime(line)
-				if t.IsZero() {
-					t = parseDiagTSLocal(diagFindTS(line))
+				if t.IsZero() && reAppTimestamp.MatchString(line) {
+					continue
 				}
 				if !t.IsZero() {
 					ev.ts = t.UnixNano()
@@ -784,12 +858,14 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		}
 		var pendingHosts []int
 		lastDev := map[int]string{}
+		usbSource := usbEvidenceSource(file.path)
 		for sc.Scan() {
 			line := sc.Text()
 			if dm != nil {
 				if _, t, ok := extractLineTimestamp(line); ok && t.After(dm.logTime) {
 					dm.logTime = t
 				}
+				dm.recordUSBEvidence(usbSource, line)
 				// USB 与 SATA 可复用同一 host 和 sd 字母，注册证据必须按错误时刻回查。
 				if strings.Contains(line, "Linux version ") {
 					pendingHosts = nil
@@ -893,7 +969,9 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 	}
 	// NVMe 事件按时间升序（稳定排序：文件旧→新、行序即探测序，无时间戳的行排最前仅兜底）
 	if dm != nil {
+		dm.finishUSBEvidence()
 		sort.Slice(dm.boots, func(i, j int) bool { return dm.boots[i] < dm.boots[j] })
+		dm.boots = slices.Compact(dm.boots)
 		for h, evs := range dm.hostKinds {
 			sort.SliceStable(evs, func(i, j int) bool { return evs[i].ts < evs[j].ts })
 			dm.hostKinds[h] = slices.Compact(evs)
@@ -994,8 +1072,17 @@ func (dm *devMap) ugSlotEvidenceAt(dev string, ts int64) (block, slot, sn string
 		e = evs[len(evs)-1]
 	} else {
 		i := sort.Search(len(evs), func(i int) bool { return evs[i].ts > ts })
-		if i == 0 {
-			return "", "", "", false // 比最早记录还早，无有效对应（回退其他来源）
+		if i == 0 || dm.identityChanged(dev, evs[i-1].ts, ts) {
+			if i < len(evs) && dm.earlyUGSlot(dev, ts, evs[i]) {
+				for j := i + 1; j < len(evs) && evs[j].ts == evs[i].ts; j++ {
+					if evs[j].slot != evs[i].slot || evs[j].sn != evs[i].sn {
+						return "", "", "", false // 下一条同刻 UGOS 身份冲突，不随机选 SN。
+					}
+				}
+				// 早期选中的是下一条 UGOS，注册、错误绑定与首 Attached 已证实同代。
+				return dev, evs[i].slot, evs[i].sn, true
+			}
+			return "", "", "", false
 		}
 		e = evs[i-1]
 	}
@@ -1129,7 +1216,7 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 	// 传输证据不依赖 sysinfo/UGOS 表；合成 host token 也先解析后核对 USB。
 	for _, token := range strings.Split(d, "+") {
 		if block := dm.blockDevAt(token, ts); dm.usbDevAt(block, ts) {
-			return "外接 USB 存储（" + block + "）", true
+			return dm.usbStorageLabel(block, ts), true
 		}
 	}
 	slotOfAt := func(dev string) (slot, sn string, ok bool) {
@@ -1156,7 +1243,7 @@ func (dm *devMap) authoritativeLabel(d, firstLine, lastLine, arch string) (strin
 	for _, tk := range toks {
 		if isBlockSd(tk) || strings.HasPrefix(tk, "nvme") || strings.HasPrefix(tk, "mmcblk") {
 			if isBlockSd(tk) && dm.usbDevAt(tk, ts) {
-				return "外接 USB 存储（" + tk + "）", true
+				return dm.usbStorageLabel(tk, ts), true
 			}
 			// 有效 UGOS 优先；否则按当时 PCI 定位，不拼历史 PCI 与当前同名身份。
 			if m := reNvmeUnit.FindStringSubmatch(tk); m != nil {
@@ -1850,18 +1937,20 @@ enqueue:
 			break
 		}
 
-		rr := resIdx[r.groupKey]
-		if rr == nil {
-			continue
+		for _, key := range scsiFailureRuleKeys(r) {
+			rr := resIdx[key]
+			if rr == nil {
+				continue
+			}
+			c, ok := catMap[r.group.Category]
+			if !ok {
+				c = &CategoryResult{Category: r.group.Category}
+				catMap[r.group.Category] = c
+				catOrder = append(catOrder, r.group.Category)
+			}
+			c.Rules = append(c.Rules, rr)
+			c.Total += rr.Total
 		}
-		c, ok := catMap[r.group.Category]
-		if !ok {
-			c = &CategoryResult{Category: r.group.Category}
-			catMap[r.group.Category] = c
-			catOrder = append(catOrder, r.group.Category)
-		}
-		c.Rules = append(c.Rules, rr)
-		c.Total += rr.Total
 	}
 	var out []*CategoryResult
 	for _, cname := range catOrder {
@@ -1966,11 +2055,11 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 	task := taskSession(runs)
 
 	res := map[string]*RuleResult{}
-	getRR := func(cr *compiledRule) *RuleResult {
-		rr := res[cr.groupKey]
+	getRR := func(cr *compiledRule, rrkey, result string) *RuleResult {
+		rr := res[rrkey]
 		if rr == nil {
-			rr = &RuleResult{Term: cr.kw.Term, Result: cr.kw.Result, Advice: cr.kw.Advice, Groups: map[string]*MatchGroup{}, Major: cr.kw.Major, Label: cr.kw.Label}
-			res[cr.groupKey] = rr
+			rr = &RuleResult{Term: cr.kw.Term, Result: result, Advice: cr.kw.Advice, Groups: map[string]*MatchGroup{}, Major: cr.kw.Major, Label: cr.kw.Label}
+			res[rrkey] = rr
 		}
 		return rr
 	}
@@ -1990,7 +2079,10 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 	}
 
 	record := func(cr *compiledRule, line string, lineNo int, keepContext bool, lines []string, i int) {
-		rr := getRR(cr)
+		// 每条命中独立分类，不修改多 worker 共用的 compiledRule。
+		sense, additional := scsiFailureSense(lines, i)
+		rrkey, result := scsiFailureDiagnosis(cr, sense, additional)
+		rr := getRR(cr, rrkey, result)
 		norm := normalizeLine(line)
 		date := extractDate(line)
 		dev := devKeys(line)
@@ -2005,14 +2097,11 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		if isStorageLine(line, dev) && dm.eventTime(line).IsZero() {
 			identity += fmt.Sprintf("\x00未知时刻:%s:%d", path, lineNo)
 		}
-		matchTime := lookupUpstreamTS(lines, i)
-		isMCU := strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver")
-		if isMCU {
-			// MCU 启动行已有精确时间，优先保留本行；不能使用上一行或首行空值。
-			if ownTime := hitTimeKey(line); ownTime != "" {
-				matchTime = ownTime
-			}
+		matchTime := hitTimeKey(line)
+		if matchTime == "" {
+			matchTime = lookupUpstreamTS(lines, i)
 		}
+		isMCU := strings.Contains(strings.ToLower(cr.kw.Term), "mcu_ver")
 		// v2.3.82：上下文提取提前为 First/Last 共用（Last 也要存块内容供"信息一致"对比）
 		var ctx []string
 		if keepContext {
@@ -2041,16 +2130,12 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			recordLatestMCUVersion(rr, Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx})
 			return
 		}
-		// FAILED Result 本身不含介质/命令错误原因，Sense 上下文不同也是不同问题。
-		// 只读取当前设备的 Sense，不把紧邻的另一块盘的报错带入分组。
-		if isStorageLine(line, dev) {
-			for _, contextLine := range ctx {
-				if devKeys(contextLine) == dev {
-					if sense := reStorageSense.FindString(contextLine); sense != "" {
-						norm += "\x00" + sense
-					}
-				}
-			}
+		// 原因分组与 -n/展示上下文无关；外部自定义规则也不能跨请求借用 Sense。
+		if sense != "" {
+			norm += "\x00Sense Key: " + sense
+		}
+		if additional != "" {
+			norm += "\x00Add. Sense: " + additional
 		}
 		key := norm + "\x00" + date + "\x00" + identity
 		rr.Total++
@@ -2104,7 +2189,8 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		// 大日志也需要 Sense 等上下文来区分问题；用有限前后窗口流式读取，
 		// 不能因文件超过 64 MB 就把不同错误原因混到同一组。
 		task.logger.Printf("文件较大，使用流式上下文窗口: %s", path)
-		up, down := 0, 0
+		// 流式扫描也预留诊断小窗口，不能因规则展示上下文为零而丢分类。
+		up, down := 0, scsiSenseWindow
 		for _, cr := range rules {
 			if strings.EqualFold(cr.kw.ContextDirection, "up") {
 				up = max(up, cr.kw.ContextLines)
@@ -3039,6 +3125,9 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					if e.pstoreReason != "" && !pstoreReasonNormal(e.pstoreReason) {
 						detail += "；pstore 复位原因 " + e.pstoreReason + "（软件原因不可得，佐证非正常关机）"
 					}
+					if e.AbnormalEvidence != "" {
+						detail = e.AbnormalEvidence
+					}
 					abnN++
 				} else if e.Risk {
 					// v2.3.45：恶意关机服务合并到开机行（同异常关机标在开机上的模式），琥珀色警示
@@ -3059,7 +3148,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				tb.WriteString(`<tr><td style="cursor:pointer;white-space:nowrap" title="点击复制时间戳" onclick="copyText('bts` + strconv.Itoa(i) + `')"><span id="bts` + strconv.Itoa(i) + `">` + html.EscapeString(e.Time) + `</span></td><td` + cls + `>` + html.EscapeString(kindTxt) + `</td><td style="font-size:12px;color:#555;word-break:break-word">` + html.EscapeString(detail) + `</td></tr>`)
 			}
 			tb.WriteString(`</table></div>
-<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
+<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 归入「内核服务」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
 			sum := fmt.Sprintf("共 %d 次开机、%d 次关机·重启", bootN+abnN, offN)
 			// v2.3.27：存在异常关机时，开关机记录折叠条整体标红（重大故障快速定位）
 			// v2.3.43：存在疑似恶意关机服务时，加琥珀色警示标记

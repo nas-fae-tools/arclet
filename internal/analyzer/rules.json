@@ -16,7 +16,7 @@
     },
     {
       "name": "dmesg.txt",
-      "category": "内核崩溃日志",
+      "category": "内核服务",
       "keywords": [
         {
           "term": "aq_ring_rx_clean.*atlantic",
@@ -192,13 +192,13 @@
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
-          "result": "SATA接触不良或硬盘故障",
+          "result": "I/O 命令失败（原因未明确）",
           "regex": true,
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
           "major": true,
-          "label": "sata"
+          "label": "pool"
         },
         {
           "term": "BUG: kernel NULL pointer dereference",
@@ -477,13 +477,13 @@
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
-          "result": "SATA接触不良或硬盘故障",
+          "result": "I/O 命令失败（原因未明确）",
           "regex": true,
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
           "major": true,
-          "label": "sata"
+          "label": "pool"
         },
         {
           "term": "BUG: kernel NULL pointer dereference",
@@ -688,13 +688,13 @@
         },
         {
           "term": "sd.*FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK",
-          "result": "SATA接触不良或硬盘故障",
+          "result": "I/O 命令失败（原因未明确）",
           "regex": true,
           "context_lines": 3,
           "context_direction": "down",
           "search_direction": "up",
           "major": true,
-          "label": "sata"
+          "label": "pool"
         },
         {
           "term": "segfault at.*sp.*error",

@@ -942,3 +942,68 @@ func TestExtractBootEventsNoPstoreLegacyBehavior(t *testing.T) {
 		t.Errorf("无 pstore 时应维持豁免 3 旧行为（不标异常）: %+v", evs[0])
 	}
 }
+
+// v2.3.86 回归（用户提报 diag_H43001J63M003464_2610101449：193 次开机只标了 22 次异常）：
+// 开机初期 avahi-daemon 会走一轮 "Files changed, reloading" → "Got SIGTERM, quitting" →
+// "Leaving mDNS…" → "avahi-daemon 0.8 exiting." → "starting up" → "Joining mDNS multicast group"。
+// 前半段被 shutdownTailRe 当成"正在关机"，且退出证据累计不做行距衰减、lastMark 为空时又
+// 无条件豁免，于是 172/193 次开机被吞掉——硬死机的会话全都漏判。
+// 判据：关机流程中不会再有服务拉起；出现启动行即作废尾部关机证据。
+func TestExtractBootEventsServiceRestartIsNotShutdownTail(t *testing.T) {
+	boot := func(ts string) string {
+		return ts + " DH4300PLUS-3464 kernel: [    0.000000] Linux version 6.12.30+ #1 SMP\n"
+	}
+	for _, tc := range []struct {
+		name     string
+		tail     string
+		abnormal bool
+	}{
+		{
+			// 开机初期的 avahi 重启（后半段服务又起来了）→ 不是关机尾巴，会话硬死机
+			name: "service_restart_is_not_shutdown",
+			tail: "2026-10-06T05:00:35.000000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: Got SIGTERM, quitting.\n" +
+				"2026-10-06T05:00:35.100000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: Leaving mDNS multicast group on interface eth0.IPv4 with address 192.168.1.2.\n" +
+				"2026-10-06T05:00:35.200000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: avahi-daemon 0.8 exiting.\n" +
+				"2026-10-06T05:00:35.300000+08:00 DH4300PLUS-3464 avahi-daemon[7107]: avahi-daemon 0.8 starting up.\n" +
+				"2026-10-06T05:00:35.400000+08:00 DH4300PLUS-3464 avahi-daemon[7107]: Joining mDNS multicast group on interface eth0.IPv4 with address 192.168.1.2.\n" +
+				"2026-10-06T05:02:00.000000+08:00 DH4300PLUS-3464 earlyoom[4814]: mem fre: 4159 MB, ava: 6419 of 6860 MiB (93.57%)\n",
+			abnormal: true,
+		},
+		{
+			// 真关机尾巴：服务退出后不再起来（会话就此结束）→ 下次开机不标异常
+			name: "graceful_exit_tail_stays_exempt",
+			tail: "2026-10-06T05:20:00.000000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: Got SIGTERM, quitting.\n" +
+				"2026-10-06T05:20:00.100000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: Leaving mDNS multicast group on interface eth0.IPv4 with address 192.168.1.2.\n" +
+				"2026-10-06T05:20:00.200000+08:00 DH4300PLUS-3464 avahi-daemon[4819]: avahi-daemon 0.8 exiting.\n" +
+				"2026-10-06T05:20:00.300000+08:00 DH4300PLUS-3464 kernel: [  120.000000] ttyFIQ ttyFIQ0: tty_port_close_start: tty->count = 1 port count = 2\n",
+			abnormal: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logDir := filepath.Join(dir, "log")
+			if err := os.MkdirAll(logDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			content := boot("2026-10-06T05:00:24.000000+08:00") + tc.tail +
+				boot("2026-10-06T05:22:24.000000+08:00")
+			if err := os.WriteFile(filepath.Join(logDir, "syslog"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			evs := extractBootEvents(dir)
+			var bootEvs []BootEvent
+			for _, e := range evs {
+				if e.Kind == "开机" {
+					bootEvs = append(bootEvs, e)
+				}
+			}
+			if len(bootEvs) != 2 {
+				t.Fatalf("期望 2 次开机，实际 %d: %+v", len(bootEvs), evs)
+			}
+			// 降序：bootEvs[0] 是第二次开机
+			if bootEvs[0].Abnormal != tc.abnormal {
+				t.Errorf("第二次开机 Abnormal=%v，期望 %v: %+v", bootEvs[0].Abnormal, tc.abnormal, bootEvs[0])
+			}
+		})
+	}
+}

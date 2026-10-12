@@ -539,11 +539,13 @@ func appChineseName(base string) string {
 
 // BootEvent 一次开机/关机·重启事件（来源 syslog 类日志行首时间戳）
 type BootEvent struct {
-	Time     string // 行首 ISO 时间戳（原样）
-	Kind     string // 开机 / 关机·重启
-	Detail   string // 补充说明（内核启动 / 重启标记）
-	Abnormal bool   // v2.3.5：该开机对应的上一会话无正常关机流程（异常断电/死机断电）
-	Risk     bool   // v2.3.43：疑似恶意关机服务（shutdown.service Auto Shutdown），另一种颜色警示
+	Time             string // 行首 ISO 时间戳（原样）
+	Kind             string // 开机 / 关机·重启
+	Detail           string // 补充说明（内核启动 / 重启标记）
+	Abnormal         bool   // v2.3.5：该开机对应的上一会话无正常关机流程（异常断电/死机断电）
+	Risk             bool   // v2.3.43：疑似恶意关机服务（shutdown.service Auto Shutdown），另一种颜色警示
+	AbnormalEvidence string // 明确通知证据（纯文本，含通知时间及来源，不推断故障发生时刻）
+	sourceRoot       string // 包内日志所属目录，禁止跨嵌套设备来源关联通知
 
 	// v2.3.20 判定快照（不渲染）：该开机行之前最后一条日志的时间、最近一次关机·重启标记的时间
 	// v2.3.26：snapTailMarker——开机横幅前 tailMarkerLines 行内（文件顺序）存在关机/重启
@@ -672,6 +674,19 @@ var (
 	// `unmount` 收紧为大写 `Unmounting `（关机流程 "Unmounting /volume1..." 形态，
 	// 开机服务描述行是小写 unmount 在句中，不再误命中）。
 	shutdownTailRe = regexp.MustCompile(`shutdown:|acpid: exiting|Got SIGTERM, quitting|Leaving mDNS|stopping restart-manager|Processing signal 'terminated'|mainloop: Interrupted system call|port_close_start|exiting\.|blkdeactivate|System halted|Power down|Unmounting |power-fail shutdown|upsmon|upsd`)
+
+	// shutdownContradictRe v2.3.86（用户提报 diag_H43001J63M003464_2610101449：
+	// 193 次开机只标了 22 次异常）：与"正在关机"相矛盾的运行期证据——服务/模块又开始启动。
+	// 关机流程一旦开始就不会再有服务拉起；出现启动行说明前面那些"退出类"日志只是
+	// 服务重启，不是关机尾巴。实测该包每次开机 avahi-daemon 都会走
+	// "Files changed, reloading" → "Got SIGTERM, quitting" → "Leaving mDNS…" → "exiting."
+	// → "avahi-daemon 0.8 starting up" → "Joining mDNS multicast group"，前半段被
+	// shutdownTailRe 当成关机尾巴，172/193 次开机因此被无条件豁免（开机前根本没有关机流程）。
+	//
+	// 不能把 `Inserted module`（内核模块加载）算作矛盾证据：UPS 优雅关机用例
+	// （TestExtractBootEventsUPSGracefulShutdown）里横幅前就有少量启动期噪声行，
+	// 那种场景必须继续豁免。
+	shutdownContradictRe = regexp.MustCompile(`starting up|Server startup complete|Joining mDNS multicast group|Registering new address record|Successfully activated service|Starting |Started |Reached target (?:Multi-User|Basic System|Local File Systems)`)
 )
 
 // parseBootTs 解析 syslog 行首 ISO 时间戳，兼容带/不带冒号两种时区写法
@@ -813,6 +828,11 @@ var (
 // 同一时刻事件跨文件去重；按时间降序返回（最新在前）
 func extractBootEvents(root string, runs ...*session) []BootEvent {
 	task := taskSession(runs)
+	shutdown := collectShutdownEvidence(root, task)
+	return extractBootEventsWithNotifications(root, shutdown.notifications, task)
+}
+
+func extractBootEventsWithNotifications(root string, notifications []shutdownNotification, task *session) []BootEvent {
 
 	syslogDir := findSubDir(root, "log", task)
 	scanDirs := []string{}
@@ -823,11 +843,12 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 	}
 	seen := map[string]bool{}
 	var evs []BootEvent
+	var sourceRoot string
 	add := func(ts, kind, detail string) bool {
 		if ts == "" {
 			return false
 		}
-		k := kind + "\x00" + ts
+		k := sourceRoot + "\x00" + kind + "\x00" + ts
 		if seen[k] {
 			return false
 		}
@@ -865,6 +886,7 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 		}
 		e := &evs[len(evs)-1]
 		e.snapLastMark = lastMarkerT
+		e.sourceRoot = sourceRoot
 		// v2.3.66：命中关机退出证据（宽窗口）同样算尾部标记。判据用 shutdownTailAge>0
 		// 而非 shutdownTailWindow 行距——UPS 尾巴里 SIGTERM/退出类日志本身就密集，
 		// 出现即足够说明"在关机流程中"，不必再等行数攒够。
@@ -935,6 +957,10 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			if err != nil {
 				continue
 			}
+			sourceRoot = filepath.Dir(path)
+			if strings.EqualFold(filepath.Base(sourceRoot), "log") {
+				sourceRoot = filepath.Dir(sourceRoot)
+			}
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {
@@ -969,6 +995,12 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 				// 用**时间**判定会话是否在标记后仍持续运行（这才是"标记后还在跑"的本质）。
 				if containsAny(line, "shutdown", "acpid:", "SIGTERM", "Leaving mDNS", "restart-manager", "terminated", "Interrupted system call", "port_close_start", "exiting.", "blkdeactivate", "System halted", "Power down", "Unmounting ", "ups") && shutdownTailRe.MatchString(line) {
 					shutdownTailAge++
+				}
+				// v2.3.86：服务/模块又开始启动 → 前面的"退出类"日志只是服务重启，
+				// 不是关机尾巴，累计与挂起位一并作废（关机流程中不会有服务拉起）。
+				if shutdownContradictRe.MatchString(line) {
+					shutdownTailAge = 0
+					shutdownTailPending = false
 				}
 				if strings.Contains(line, "Booting Linux on physical CPU") && bootOnRe.MatchString(line) {
 					if untsMarkerPending { // 横幅紧随无时间戳关机证据 → 视同尾部标记
@@ -1066,9 +1098,14 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 	// v2.3.7：近距离开机合并——ARM 同一次开机同时命中 "Booting Linux on physical CPU"
 	// 与 "Linux version" 两条标记（时间差毫秒级），按时间正序扫描，与前一条开机间隔
 	// 5 秒内的视为同一次开机丢弃后者（窗口必须小：实测存在 60~90 秒间隔的真实连续重启）
-	sort.Slice(evs, func(i, j int) bool { return evs[i].Time < evs[j].Time })
+	sort.SliceStable(evs, func(i, j int) bool {
+		ti, _ := parseBootTs(evs[i].Time)
+		tj, _ := parseBootTs(evs[j].Time)
+		return ti.Before(tj)
+	})
 	var merged []BootEvent
-	var lastT time.Time
+	// 各来源独立归并，其他来源的开关机不能吞掉本源横幅或重置基准。
+	lastBootTimes := map[string]time.Time{}
 	for _, e := range evs {
 		if task.ctx.Err() != nil {
 			break
@@ -1079,14 +1116,15 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			merged = append(merged, e) // 解析失败无法比较，保守保留
 			continue
 		}
+		lastT := lastBootTimes[e.sourceRoot]
 		if e.Kind == "开机" && !lastT.IsZero() && t.Sub(lastT) < 5*time.Second {
 			continue // 同一次开机的重复标记
 		}
 		merged = append(merged, e)
 		if e.Kind == "开机" {
-			lastT = t
+			lastBootTimes[e.sourceRoot] = t
 		} else {
-			lastT = time.Time{} // 关机事件重置基准，避免跨关机误合并
+			delete(lastBootTimes, e.sourceRoot) // 本源关机事件重置基准
 		}
 	}
 	evs = merged
@@ -1327,8 +1365,14 @@ func extractBootEvents(root string, runs ...*session) []BootEvent {
 			evs[i].Abnormal = true
 		}
 	}
-	// 降序返回（最新在前）
-	sort.Slice(evs, func(i, j int) bool { return evs[i].Time > evs[j].Time })
+	// 明确的新通知独立覆盖流程豁免，但不改动常规启发式判定。
+	applyShutdownNotifications(evs, notifications)
+	// 降序返回（最新在前），按绝对时刻兼容混合 offset。
+	sort.SliceStable(evs, func(i, j int) bool {
+		ti, _ := parseBootTs(evs[i].Time)
+		tj, _ := parseBootTs(evs[j].Time)
+		return ti.After(tj)
+	})
 	return evs
 }
 
@@ -1895,6 +1939,27 @@ type diagDiskRec struct {
 	CRC       int64 // id199
 	ErrTotal  int64
 	Attrs     []diagSmartAttr // 完整 SMART 属性表（v1.8.0）
+	Present   map[string]bool // 历史表数值是否实际提供，缺失不能展示为健康零值
+}
+
+func smartHistoryStatusText(status int64) string {
+	switch status {
+	case 1:
+		return "成功"
+	case 6:
+		return "失败"
+	case 0:
+		return "未确认成功（状态0）"
+	default:
+		return fmt.Sprintf("未知状态（原值%d）", status)
+	}
+}
+
+func (r diagDiskRec) historyNumber(key string, value int64) string {
+	if !r.Present[key] {
+		return "-"
+	}
+	return strconv.FormatInt(value, 10)
 }
 
 // diagDiskHist 单块硬盘的完整注册信息 + 历史检测记录（按时间升序）
@@ -2061,30 +2126,39 @@ func parseDiagExtra(extra string, rec *diagDiskRec) {
 	if json.Unmarshal([]byte(extra), &e) != nil {
 		return
 	}
+	rec.Present = make(map[string]bool)
 	if e.ErrorCountTotal != nil {
 		rec.ErrTotal = *e.ErrorCountTotal
+		rec.Present["errors"] = true
 	}
-	rawNum := func(r *json.RawMessage) (int64, string) {
+	rawNum := func(r *json.RawMessage) (int64, string, bool) {
 		if r == nil {
-			return 0, ""
+			return 0, "", false
 		}
 		var n int64
 		if json.Unmarshal(*r, &n) == nil {
-			return n, strconv.FormatInt(n, 10)
+			return n, strconv.FormatInt(n, 10), true
 		}
 		var obj struct {
-			Value  int64  `json:"value"`
+			Value  *int64 `json:"value"`
 			String string `json:"string"`
 		}
 		if json.Unmarshal(*r, &obj) == nil {
-			return obj.Value, obj.String
+			if obj.Value != nil {
+				return *obj.Value, obj.String, true
+			}
+			return 0, obj.String, false
 		}
-		return 0, ""
+		return 0, "", false
 	}
 	rec.Attrs = make([]diagSmartAttr, 0, 20)
 	for _, a := range e.ATASmartAttrs.Table {
-		v, vs := rawNum(a.Raw)
-		switch smartAttrKey(a.Name) {
+		v, vs, present := rawNum(a.Raw)
+		key := smartAttrKey(a.Name)
+		if key != "" {
+			rec.Present[key] = present
+		}
+		switch key {
 		case "rawread":
 			rec.RawRead = v
 		case "realloc":
@@ -2095,7 +2169,7 @@ func parseDiagExtra(extra string, rec *diagDiskRec) {
 			// 温度：优先 string（如 "49 (Min/Max 11/53)"），取首个数字
 			if m := regexp.MustCompile(`^\s*(\d+)`).FindStringSubmatch(vs); len(m) == 2 {
 				rec.Temp = m[1]
-			} else if v != 0 {
+			} else if present {
 				rec.Temp = strconv.FormatInt(v, 10)
 			}
 		case "pending":
@@ -2696,19 +2770,18 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				// 记录按时间升序入库，倒序遍历实现「最新在前」
 				for i := len(h.Records) - 1; i >= 0; i-- {
 					r := h.Records[i]
-					stTxt := "成功"
+					stTxt := smartHistoryStatusText(r.Status)
 					stCls := ""
 					if r.Status == 6 {
-						stTxt = "失败"
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					// v1.8.6：仅 4 项关键属性（重映射/待映射/离线/CRC）raw 非 0 红标；
 					// Raw_Read_Error_Rate 在机械盘非 0 属常态，只展示不告警（*号列）
-					dbB.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td%s>%s</td><td>%d</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td>%s</td><td>%d</td><td>%d</td></tr>`,
+					dbB.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td%s>%s</td><td>%s</td><td%s>%s</td><td%s>%s</td><td%s>%s</td><td%s>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
 						shortTime(r.CreatedAt), runTypeText(r.RunType), stCls, stTxt,
-						r.RawRead, warn(r.Realloc), r.Realloc,
-						warn(r.Pending), r.Pending, warn(r.Offline), r.Offline,
-						warn(r.CRC), r.CRC, orDash(r.Temp), r.POH, r.ErrTotal))
+						r.historyNumber("rawread", r.RawRead), warn(r.Realloc), r.historyNumber("realloc", r.Realloc),
+						warn(r.Pending), r.historyNumber("pending", r.Pending), warn(r.Offline), r.historyNumber("offline", r.Offline),
+						warn(r.CRC), r.historyNumber("crc", r.CRC), orDash(r.Temp), r.historyNumber("poh", r.POH), r.historyNumber("errors", r.ErrTotal)))
 				}
 				dbB.WriteString(`</tbody></table></div>`)
 			} else {
@@ -2807,10 +2880,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				lastTxt := "无记录"
 				if n > 0 {
 					lr := h.Records[n-1]
-					stTxt := "成功"
-					if lr.Status == 6 {
-						stTxt = "失败"
-					}
+					stTxt := smartHistoryStatusText(lr.Status)
 					lastTxt = fmt.Sprintf("最新 %s %s %s", humanTime(lr.CreatedAt), runTypeText(lr.RunType), stTxt)
 				}
 				sb.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">完整记录 %d 条 · %s</span>%s</summary>
@@ -2819,10 +2889,9 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				// 记录按时间升序入库，倒序遍历实现「最新在前」
 				for i := n - 1; i >= 0; i-- {
 					r := h.Records[i]
-					stTxt := "成功"
+					stTxt := smartHistoryStatusText(r.Status)
 					stCls := ""
 					if r.Status == 6 {
-						stTxt = "失败"
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					sb.WriteString(fmt.Sprintf(`<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">%s · %s · <span%s>%s</span> · %d 项属性%s</summary>
