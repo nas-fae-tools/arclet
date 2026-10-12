@@ -22,7 +22,7 @@ python build_release.py --winui --no-deploy
 ## 接入行为
 
 - 主按钮统一混选多个日志包和存放日志包的目录，目录经后台递归扫描后按路径去重，每包独立入队；拖入日志包及已解压日志文件夹继续直接入队。真实阶段、错误和日志通过事件更新现有任务对象。当前改名、MCU 与运行日志的验收见 [NAS诊断助手优化记录](NASDIAG_OPTIMIZATION.md)。
-- 主列表合并本次任务与 `processed.json` 对应的历史目录，默认显示最近 5 条，可调整数量或展开全部。重启只恢复展示；隐藏到托盘和核心中断保留当前窗口任务。
+- 主列表按完整输出目录聚合本次任务与 `processed.json` 对应的历史，每个目录只显示运行、等待或最新结果的一行，重新分析失败也不保留第二行。默认显示最近 5 条结果，可调整数量或展开全部；本次未成功任务始终可见。核心保留独立任务编号及日志，重启只恢复展示；隐藏到托盘和核心中断保留当前窗口任务。
 - 自动监控、立即扫描及“分析已有日志包…”使用核心串行队列；暂停只停止发现，已有队列继续。
 - 设置由核心统一写入。写入失败恢复原值；快捷键候选仅点击“应用”生效，冲突保留旧组合。
 - 完成后四个选项复用 `open_mode=none/report/folder/both`，两个窗口同步，新配置默认 `report`，已有有效设置保持原值。兼容新增可选 `monitor_enabled`，旧配置缺省启用；旧版桌面不使用此新开关。
@@ -42,7 +42,7 @@ python build_release.py --winui --no-deploy
 
 `scan_candidates(root)` 只读返回 `found/skipped/candidates`，每项包含 `path/size/mtime_ns`，按修改时间从新到旧排列。`scan_folder(root, mode="selected", paths=[...])` 只提交明确选择的包；空选择、无效模式、越界、链接、Temp 或文件信息无法读取时拒绝整批，提交时重新核对监控清单及成功/活动记录。两者在后台执行，25 秒扫描超时不提交任务。原 `scan_folder(root)` 保留更新后补扫调用。选择或补扫多个不同包时任务增加可选 `suppress_auto_open=true`，稳定等待、重试、事件和快照保留此标记，WinUI 只更新列表；单包及缺少字段的旧快照继续沿用完成后设置。该标记不写入用户配置或处理记录，也不影响手动打开结果及坏包提醒。本次实测见[按需扫描与轻量说明](WINUI_MONITORING.md#按需扫描与轻量说明2026-10-11)。
 
-`initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。`recent_count` 控制 WinUI 最近结果展示（默认 5，1–20），核心仍返回全部有效历史；`remove` 保存按输出路径生效的隐藏标记。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
+`initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。`recent_count` 控制 WinUI 聚合后的最近结果展示（默认 5，1–20），核心仍返回全部有效历史与独立任务，管道和处理记录格式不变；`remove` 保存按输出路径生效的隐藏标记并移除同目录已结束任务，活动和待重试任务由核心保护。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
 
 ## 验证与阶段边界
 

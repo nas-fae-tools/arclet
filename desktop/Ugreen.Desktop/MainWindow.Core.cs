@@ -142,13 +142,13 @@ public sealed partial class MainWindow
                             size = retained.ReportInfo.Size, write_time = retained.ReportInfo.WriteTime, identity = retained.ReportInfo.Identity
                         }
                     }});
-                    ApplyCoreTask(restored);
+                    ApplyCoreTask(restored, false);
                 }
                 catch (Exception ex) { AppendLog($"任务登记失败，文件已保留：{retained.Name}；{ex.Message}"); }
             }
             // 登记后再取最终快照，避免把已经被合并的初始化历史重新加回列表。
             if (retainedTasks.Length > 0) state = await _core.RequestAsync("snapshot");
-            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
+            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
             foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
             _serviceInterrupted = false;
             await _core.RequestAsync("monitor", new { enabled = Settings.MonitorEnabled });
@@ -198,6 +198,7 @@ public sealed partial class MainWindow
                 if (Tasks.FirstOrDefault(t => t.Id == id) is { } task) task.Log += line + "\n";
                 break;
             case "removed":
+                _taskPresentation.Remove(data.GetString()!);
                 if (Tasks.FirstOrDefault(t => t.Id == data.GetString()) is { } removed) Tasks.Remove(removed);
                 foreach (var result in Tasks.Where(t => t.State == TaskState.Succeeded && t.ReportState == ReportState.Available && !File.Exists(t.Report)))
                 { result.ReportState = ReportState.Missing; result.Refresh(); }
@@ -251,15 +252,19 @@ public sealed partial class MainWindow
         _settingsWindow?.RefreshRuntimeState();
         UpdateFloatingBall();
     }
-    private void ApplyCoreTask(JsonElement data)
+    private void ApplyCoreTask(JsonElement data, bool activityEvent = true)
     {
         string Text(string key) => data.GetProperty(key).GetString() ?? "";
         var id = Text("id");
+        if (_taskPresentation.IsRemoved(id)) return;
         var task = Tasks.FirstOrDefault(t => t.Id == id);
         var isNew = task == null;
         task ??= new TaskItem { Id = id, Source = Text("source"), Output = Text("output"), IsDirectoryInput = data.GetProperty("directory").GetBoolean(), Time = data.GetProperty("time").GetDateTime().ToLocalTime() };
         var previous = task.State;
-        task.State = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
+        var state = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
+        int? attempt = data.TryGetProperty("attempt", out var processingAttempt) ? processingAttempt.GetInt32() : null;
+        if (!isNew && !TaskPresentation.CanApply(previous, task.Attempt, state, attempt, activityEvent)) return;
+        task.State = state;
         task.Source = Text("source");
         task.CoreCanArchive = data.TryGetProperty("can_archive", out var canArchive) && canArchive.GetBoolean();
         task.ArchiveState = data.TryGetProperty("archive_state", out var archiveState) ? archiveState.GetString() ?? "" : "";
@@ -269,12 +274,13 @@ public sealed partial class MainWindow
         task.Time = data.GetProperty("time").GetDateTime().ToLocalTime();
         task.ExtractedAt = data.TryGetProperty("extracted_at", out var extracted) && extracted.ValueKind == JsonValueKind.String ? extracted.GetDateTime().ToLocalTime() : null;
         task.Historical = data.TryGetProperty("historical", out var historical) && historical.GetBoolean();
+        task.PresentationOrder = _taskPresentation.Observe(task.Id, task.State, task.Historical, activityEvent);
         task.SuppressAutoOpen = data.TryGetProperty("suppress_auto_open", out var suppressAutoOpen) && suppressAutoOpen.GetBoolean();
         task.OutputState = data.TryGetProperty("output_state", out var outputState) ? outputState.GetString() ?? "available" : "available";
         task.Stage = Text("stage"); task.Error = Text("error"); task.Summary = Text("summary"); task.Output = Text("output");
         // 兼容缺少计时字段的旧快照；新核心同时提供失败、重试及处理中累计值。
         task.UpdateTiming(data.TryGetProperty("elapsed_ms", out var elapsed) ? elapsed.GetInt64() : task.ElapsedMilliseconds,
-            data.TryGetProperty("attempt", out var attempt) ? attempt.GetInt32() : task.Attempt);
+            attempt ?? task.Attempt);
         if (isNew || Text("log").Length > 0) task.Log = Text("log");
         if (data.TryGetProperty("report_info", out var report) && report.ValueKind == JsonValueKind.Object)
             task.ReportInfo = new ReportInfo(report.GetProperty("size").GetInt64(), report.GetProperty("write_time").GetInt64(), report.GetProperty("identity").GetString()!);
@@ -388,7 +394,7 @@ public sealed partial class MainWindow
         try
         {
             var state = await CoreRequestAsync("snapshot");
-            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task);
+            foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
             RequestTaskRefresh();
         }
         catch (Exception ex) { AppendLog($"刷新任务记录失败：{ex.Message}"); }
@@ -404,7 +410,7 @@ public sealed partial class MainWindow
         try
         {
             await CoreRequestAsync("remove", new { task_ids = targets.Select(t => t.Id).ToArray() });
-            foreach (var task in targets) { Tasks.Remove(task); AppendLog($"已移除任务：{task.Name}，文件保留。"); }
+            foreach (var task in targets) { _taskPresentation.Remove(task.Id); Tasks.Remove(task); AppendLog($"已移除任务：{task.Name}，文件保留。"); }
             RefreshEmptyState();
         }
         catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }

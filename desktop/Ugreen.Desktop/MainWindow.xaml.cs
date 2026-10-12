@@ -13,7 +13,7 @@ using Windows.System;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 紧凑工作台只展示本次任务；普通浏览与批量选择分离，选中不打开详情。
+/// 紧凑工作台按输出目录合并历史与本次任务的展示；普通浏览与批量选择分离，选中不打开详情。
 /// 监控状态菜单与分析共用一行，设置入口位于标题栏，独立窗口共享内存设置。
 /// 预览模式操作示例数据；正式模式由隐藏 Go 核心执行分析、监控和受保护的删除。
 /// </summary>
@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool _showAllRecords;
     private bool _taskRefreshPending;
+    private readonly TaskPresentation _taskPresentation = new();
 
     public MainWindow()
     {
@@ -313,14 +314,30 @@ public sealed partial class MainWindow : Window
     {
         if (!_ready) return;
         var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
-        // 数量只约束最新结果；先选最近 N 个，再应用显示顺序，活动和本次失败项始终可见。
-        var results = Tasks.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
+        string Key(TaskItem task) => TaskPresentation.OutputKey(task.Output, task.Id);
+        var selectedOutputs = selected.Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var focused = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) as DependencyObject;
+        while (focused != null && focused is not ListViewItem) focused = VisualTreeHelper.GetParent(focused);
+        var focusedTask = (focused as ListViewItem)?.Content as TaskItem;
+        // 完整任务仍参与日志、恢复和安全保护；数量与选择只计算按输出目录聚合后的代表项。
+        var ids = TaskPresentation.Select(Tasks.Select(t => new TaskPresentation.Entry(t.Id, t.Output, t.State, t.Historical, t.Time, t.PresentationOrder)))
+            .Select(entry => entry.Id).ToHashSet();
+        var representatives = Tasks.Where(t => ids.Contains(t.Id)).ToArray();
+        var results = representatives.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
         var recent = results.Take(Settings.RecentCount).ToHashSet();
-        var ordered = Tasks.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
+        var ordered = representatives.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
             .OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
             .ThenBy(t => Settings.SortOrder == 1 ? t.SortTime.Ticks : -t.SortTime.Ticks)
             .ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
         _updatingSelection = true;
+        var byOutput = ordered.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
+        var scroll = FindScroll(TaskList);
+        var offset = scroll?.VerticalOffset;
+        var replaced = false;
+        // 用原位置替换代表项，迁移选择与焦点到新的任务 ID，避免先删再添造成行闪动。
+        for (var i = 0; i < VisibleTasks.Count; i++)
+            if (byOutput.TryGetValue(Key(VisibleTasks[i]), out var replacement) && VisibleTasks[i] != replacement)
+            { VisibleTasks[i] = replacement; replaced = true; }
         var desired = ordered.ToHashSet();
         foreach (var removed in VisibleTasks.Where(t => !desired.Contains(t)).ToArray()) VisibleTasks.Remove(removed);
         var visible = VisibleTasks.ToHashSet();
@@ -332,14 +349,29 @@ public sealed partial class MainWindow : Window
         if (_selectionMode)
         {
             var existingSelection = TaskList.SelectedItems.Cast<TaskItem>().ToHashSet();
-            foreach (var task in selected)
-                if (visible.Contains(task) && existingSelection.Add(task)) TaskList.SelectedItems.Add(task);
+            foreach (var task in ordered.Where(t => selectedOutputs.Contains(Key(t))))
+                if (existingSelection.Add(task)) TaskList.SelectedItems.Add(task);
         }
-        else TaskList.SelectedItem = selected.FirstOrDefault(visible.Contains);
+        else TaskList.SelectedItem = ordered.FirstOrDefault(t => selectedOutputs.Contains(Key(t)));
         _updatingSelection = false;
         HistoryToggle.Visibility = !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
         HistoryToggle.Content = _showAllRecords ? $"只显示最近 {Settings.RecentCount} 条" : $"查看全部记录（共 {results.Length} 条）";
+        if (replaced)
+        {
+            TaskList.UpdateLayout();
+            if (focusedTask != null && byOutput.TryGetValue(Key(focusedTask), out var replacement) && focusedTask != replacement)
+                (TaskList.ContainerFromItem(replacement) as ListViewItem)?.Focus(FocusState.Programmatic);
+            if (offset.HasValue) scroll?.ChangeView(null, offset.Value, null, true);
+        }
         RefreshEmptyState();
+
+        static ScrollViewer? FindScroll(DependencyObject root)
+        {
+            if (root is ScrollViewer found) return found;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                if (FindScroll(VisualTreeHelper.GetChild(root, i)) is { } child) return child;
+            return null;
+        }
     }
 
     /// <summary>
@@ -365,11 +397,11 @@ public sealed partial class MainWindow : Window
     private void RefreshEmptyState()
     {
         UpdateEmptyIllustration();
-        EmptyState.Visibility = Tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        TaskList.Visibility = Tasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SelectionModeButton.IsEnabled = Tasks.Count > 0;
-        TaskToolbar.Visibility = _selectionMode && Tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (Tasks.Count == 0) SetSelectionMode(false);
+        EmptyState.Visibility = VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TaskList.Visibility = VisibleTasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SelectionModeButton.IsEnabled = VisibleTasks.Count > 0;
+        TaskToolbar.Visibility = _selectionMode && VisibleTasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (VisibleTasks.Count == 0) SetSelectionMode(false);
         UpdateSelection();
     }
     // 复用外观的 UI 线程通知；高对比度以系统字形代替装饰，不改变空状态的操作入口。
