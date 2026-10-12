@@ -14,7 +14,9 @@ import unittest
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import publish_vps as publisher
 import publish_vps_remote as remote
 import sign_manifest
@@ -316,6 +318,61 @@ class PublicationTests(unittest.TestCase):
                 publisher.validate_manifest(dict(self.manifest, version=value))
         with self.assertRaisesRegex(ValueError, '路径'):
             publisher.validate_manifest(dict(self.manifest, package='../outside.exe'))
+
+    def test_ssh_failures_are_actionable_without_exposing_key_path(self):
+        key = self.directory / 'identity'
+        hosts = self.directory / 'known_hosts'
+        key.write_text('isolated identity', encoding='utf-8')
+        hosts.write_text('isolated host key', encoding='utf-8')
+        transport = publisher.SshPublisher('example.test', '922', 'nasdiag-publisher', key, hosts)
+        private_location = 'C:\\private-credentials\\identity'
+        cases = [('bad permissions', '私钥.*权限'), ('invalid format', '私钥格式'),
+                 ('Host key verification failed', '主机密钥'), ('Permission denied (publickey)', '账号认证'),
+                 ('Connection refused', '连接失败')]
+        for detail, message in cases:
+            with self.subTest(detail=detail):
+                failure = subprocess.CompletedProcess([], 255, b'', f'{private_location}: {detail}'.encode())
+                with patch.object(publisher.subprocess, 'run', return_value=failure), \
+                     patch.object(transport, 'upload') as upload, contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(RuntimeError, message) as error:
+                        publisher.publish(transport, self.materials, self.manifest, self.verify, self.report)
+                self.assertNotIn(private_location, str(error.exception))
+                upload.assert_not_called()
+                self.assertEqual(self.latest(), self.old)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows OpenSSH 私钥权限验证')
+    def test_windows_temporary_identity_can_be_loaded_by_openssh(self):
+        private = Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
+            serialization.NoEncryption()).decode('ascii')
+        environment = {'VPS_SSH_HOST': 'example.test', 'VPS_SSH_PORT': '922',
+                       'VPS_SSH_USER': 'nasdiag-publisher', 'VPS_SSH_PRIVATE_KEY': private,
+                       'VPS_SSH_KNOWN_HOSTS': 'isolated host key', 'GITHUB_STEP_SUMMARY': ''}
+
+        def transport(host, port, user, key, hosts):
+            self.assertNotIn(b'\r', key.read_bytes())
+            loaded = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(key)],
+                                    capture_output=True, timeout=15)
+            self.assertEqual(loaded.returncode, 0, 'Windows OpenSSH 无法读取本次临时身份')
+            return self.transport
+
+        run = subprocess.run
+
+        def command(arguments, **kwargs):
+            if arguments[0] == 'dotnet':
+                return subprocess.CompletedProcess(arguments, 0, b'', b'')
+            return run(arguments, **kwargs)
+
+        arguments = ['publish_vps.py', '--tag', 'v1.0.11', '--verifier', __file__,
+                     '--result', str(self.directory / 'result.json')]
+        with patch.dict(os.environ, environment), patch.object(sys, 'argv', arguments), \
+             patch.object(publisher, 'fetch_release', return_value=(self.manifest, 'a' * 40, 'isolated release')), \
+             patch.object(publisher, 'resolve_tool', return_value='dotnet'), \
+             patch.object(publisher, 'SshPublisher', side_effect=transport) as created, \
+             patch.object(publisher.subprocess, 'run', side_effect=command), \
+             patch.object(publisher, 'publish'), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(publisher.main(), 0)
+        created.assert_called_once()
 
 
 if __name__ == '__main__':

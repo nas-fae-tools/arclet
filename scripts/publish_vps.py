@@ -130,7 +130,21 @@ class SshPublisher:
         try:
             response = json.loads(result.stdout.decode('utf-8'))
         except (ValueError, UnicodeError):
-            raise RuntimeError('SSH 操作失败，请检查主机密钥、发布账号、Python 3 和目录权限') from None
+            # 只识别错误类别，不回显原始 stderr 中的密钥路径或认证细节。
+            error = result.stderr.decode('utf-8', 'replace').lower()
+            if 'bad permissions' in error or 'unprotected private key' in error or 'bad owner' in error:
+                message = 'SSH 私钥权限不正确，请检查临时文件属主和读取权限'
+            elif 'invalid format' in error or 'libcrypto' in error:
+                message = 'SSH 私钥格式无效，请核对 Secret 中完整的 OpenSSH 私钥'
+            elif 'host key verification failed' in error or 'remote host identification has changed' in error:
+                message = 'SSH 主机密钥校验失败，请通过可信入口核实后更新 known_hosts Secret'
+            elif 'permission denied' in error:
+                message = 'SSH 发布账号认证失败，请核对账号、公钥和私钥 Secret 是否匹配'
+            elif 'connection refused' in error or 'connection timed out' in error or 'could not resolve hostname' in error:
+                message = 'SSH 连接失败，请检查主机、端口和网络可达性'
+            else:
+                message = f'SSH 操作失败（退出码 {result.returncode}），请检查远端 Python 3 和目录权限'
+            raise RuntimeError(message) from None
         if result.returncode or 'error' in response:
             raise RuntimeError(response.get('error', 'VPS 文件操作失败，清单切换结果需核对'))
         return response
@@ -217,10 +231,12 @@ def main():
                                 'commit': commit, 'url': url}
             key = directory / 'identity'
             hosts = directory / 'known_hosts'
-            key.write_text(os.environ['VPS_SSH_PRIVATE_KEY'].replace('\r\n', '\n').rstrip() + '\n', encoding='utf-8')
+            key.write_text(os.environ['VPS_SSH_PRIVATE_KEY'].replace('\r\n', '\n').rstrip() + '\n', encoding='utf-8', newline='\n')
             hosts.write_text(os.environ['VPS_SSH_KNOWN_HOSTS'].rstrip() + '\n', encoding='utf-8')
             key.chmod(0o600)
             if os.name == 'nt':
+                # Windows runner 的临时目录可能由管理员创建；OpenSSH 同时检查属主与 ACL。
+                checked(['icacls', str(key), '/setowner', getpass.getuser()], '设置临时 SSH 密钥属主')
                 checked(['icacls', str(key), '/inheritance:r', '/grant:r', f'{getpass.getuser()}:(R)'], '限制临时 SSH 密钥权限')
             publisher = SshPublisher(os.environ['VPS_SSH_HOST'], os.environ['VPS_SSH_PORT'],
                                      os.environ['VPS_SSH_USER'], key, hosts)
