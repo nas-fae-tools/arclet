@@ -18,6 +18,23 @@
 
 更新文件直接保存在 VPS 的专用目录，由 Docker 内的 Nginx 静态服务只读提供，Nexo 的 Caddy 负责公开 HTTPS 入口。仅允许 GET/HEAD 读取 `latest.json` 及版本安装包，禁止上传和目录浏览；发布者通过 SSH 上传文件，客户端不包含发布账号、密码或 Token。域名和路径应长期可用；迁移服务器需继续服务原地址，否则旧客户端无法发现后续版本。
 
+客户端支持**双来源**：云端（上述常量）之外，可在配置文件里预置一个局域网源（`lan_update_source`，见下节）。检查更新时按顺序访问所有来源，取版本最高者；同版本优先局域网，下载失败自动回落其它来源。每个来源都必须是公开只读目录、以斜杠结尾、不带凭据或查询串。
+
+## 局域网更新源（NAS）
+
+局域网内通常在同一个网段，让更新包走本地 NAS 可以省公网流量、也更快。部署材料在 `deploy/updates-lan/`（Docker + Nginx，只读静态目录、只放行 GET/HEAD），发布脚本为 `scripts/publish_lan.py`，完整步骤见该目录 README。
+
+**信任模型**：局域网是明文 HTTP，因此局域网源的清单**必须带签名**（ECDSA P-256 / SHA-256，签名覆盖 `version`、`package`、`size`、`sha256`、`notes`），公钥内置在客户端 `UpdateClient.ManifestPublicKey`。云端保持原样：不带签名仍可用（HTTPS 传输），但一旦带签名就必须验通过；安装包在两端都还要过长度、SHA-256 与 PE 版本校验。签名工具为 `scripts/sign_manifest.py`（`keygen` / `sign` / `verify`），签名格式为 IEEE P1363（P-256 的 r‖s 各 32 字节，与 .NET 默认校验格式一致）。私钥只在发布端保存，绝不入库；丢失私钥需要发布带新公钥的客户端版本。
+
+客户端接入方式（不改界面，只预置配置文件）：
+
+```json
+// %APPDATA%\ugreen-tgz-monitor\config.json
+{ "lan_update_source": "http://192.168.1.10:8788/nasdiag/" }
+```
+
+地址无效或服务不可达时只忽略该来源并写日志，不影响云端更新；「关于与更新」的状态会标注实际命中的来源（局域网/云端）。程序保存其它设置时不会抹掉该字段。
+
 部署文件为 `deploy/updates/compose.yml` 和 `nginx.conf`。专用栈目录为 `/opt/stacks/nasdiag-updates`，端口仅映射到 `127.0.0.1:8787`，发布目录只读挂载到容器。Nexo 新增公开反代：`nasdiag.linyue.vip` → `http://127.0.0.1:8787`，启用 HTTPS 和强制 HTTPS。容器无需 WebDAV 或其它下载认证凭据。安装包约 83 MiB，每次完整下载计入 VPS 的流量额度。
 
 宿主机文件布局：

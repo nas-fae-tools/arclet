@@ -1,50 +1,81 @@
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Ugreen.Desktop;
 
-/// <summary>发布者提供的更新清单只描述当前 Windows 安装包，不承载登录凭据或可执行命令。</summary>
+/// <summary>发布者提供的更新清单只描述当前 Windows 安装包，不承载登录凭据或可执行命令。
+/// Sig 是清单字段的 ECDSA P-256/SHA-256 签名（Base64）；局域网源必须带签名。</summary>
 internal sealed record UpdateManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("package")] string Package,
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("sha256")] string Sha256,
-    [property: JsonPropertyName("notes")] string Notes);
+    [property: JsonPropertyName("notes")] string Notes,
+    [property: JsonPropertyName("sig")] string? Sig = null);
+
+/// <summary>一个更新来源。局域网源允许 http，但此时签名是唯一的信任锚，必须提供并通过校验。</summary>
+internal sealed record UpdateSource(string BaseUrl, string Label)
+{
+    internal bool IsHttps { get; } = BaseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+    /// <summary>非 HTTPS 传输没有发布者身份保证，清单必须带签名。</summary>
+    internal bool RequireSignature => !IsHttps;
+}
 
 /// <summary>
-/// 匿名 HTTPS 更新客户端。正式地址只有一个发布者常量，构造参数仅用于隔离测试。
-/// 不跟随目录之外的重定向，不信任服务器提供的文件名；校验完整下载后才交给安装助手。
+/// 更新客户端：按顺序检查多个来源（局域网优先），取版本最高者，下载失败自动回落其它来源。
+/// 不跟随目录之外的重定向，不信任服务器提供的文件名；校验完整下载与签名后才交给安装助手。
 /// </summary>
 internal sealed class UpdateClient : IDisposable
 {
     // 发布者固定的专用公开只读 HTTPS 目录；上传凭据仅保存在发布端，不进入客户端。
     internal const string PublisherBaseUrl = "https://nasdiag.linyue.vip/nasdiag/";
+    // 清单签名公钥（ECDSA P-256，SubjectPublicKeyInfo，Base64）。私钥只在发布端保存，
+    // 用 scripts/sign_manifest.py 签发；换密钥需要发布带新公钥的客户端版本。
+    internal const string ManifestPublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMEyhL2ngTDXmQ8OX8mteNOHgGb1DmntZMgd155YFhbHPortFXTirpTrjDXnE8dXF741+oJ5+Bbyt0Jz7RoKG/Q==";
     internal static string CurrentVersion => typeof(UpdateClient).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
-    private readonly Uri? _source;
+    private readonly List<UpdateSource> _sources = [];
     private readonly HttpClient _http;
     private readonly Version _current;
+    private readonly string _publicKey;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _availableSource = -1;
     public UpdateManifest? Available { get; private set; }
+    /// <summary>发现新版本时实际命中的来源标签（局域网/云端），供状态文案使用。</summary>
+    public string AvailableSourceLabel { get; private set; } = "";
     public string Status { get; private set; }
     public bool Busy { get; private set; }
     public double Progress { get; private set; }
     public event Action? Changed;
 
-    public UpdateClient(string source = PublisherBaseUrl, string? current = null, HttpMessageHandler? handler = null)
+    public UpdateClient(string source = PublisherBaseUrl, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null)
+        : this(source.Length == 0 ? [] : [new UpdateSource(source, "云端")], current, handler, publicKey) { }
+
+    public UpdateClient(IReadOnlyList<UpdateSource> sources, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null)
     {
-        if (source.Length > 0)
+        foreach (var source in sources)
         {
-            _source = new Uri(source, UriKind.Absolute);
-            if (_source.Scheme != "https" || _source.UserInfo.Length > 0 || _source.Query.Length > 0 || _source.Fragment.Length > 0 || !_source.AbsolutePath.EndsWith('/'))
-                throw new IOException("更新地址必须是没有凭据的公开 HTTPS 目录，并以斜杠结尾。");
+            var uri = ValidateSource(source.BaseUrl);
+            if (uri != null && !_sources.Any(existing => existing.BaseUrl == source.BaseUrl)) _sources.Add(source with { BaseUrl = uri.AbsoluteUri });
         }
         _current = ParseVersion(current ?? CurrentVersion);
+        _publicKey = publicKey ?? ManifestPublicKey;
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("UGREEN-NasDiag/" + CurrentVersion);
-        Status = _source == null ? "发布者尚未配置更新服务" : "尚未检查更新";
+        Status = _sources.Count == 0 ? "发布者尚未配置更新服务" : "尚未检查更新";
+    }
+
+    /// <summary>校验单个来源地址：公开只读目录、无凭据/查询/片段、以斜杠结尾；局域网源允许 http。</summary>
+    private static Uri? ValidateSource(string source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) throw new IOException("更新地址不是有效的绝对地址。");
+        if (uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || !uri.AbsolutePath.EndsWith('/'))
+            throw new IOException("更新地址必须是没有凭据的公开 http/https 目录，并以斜杠结尾。");
+        return uri;
     }
 
     internal static Version ParseVersion(string value)
@@ -54,9 +85,8 @@ internal sealed class UpdateClient : IDisposable
         return version;
     }
     private void Notify(string status) { Status = status; Changed?.Invoke(); }
-    internal Uri PackageUri(UpdateManifest manifest)
+    internal Uri PackageUri(UpdateManifest manifest, UpdateSource source)
     {
-        if (_source == null) throw new IOException("发布者尚未配置更新服务。");
         _ = ParseVersion(manifest.Version);
         if (manifest.Size <= 0 || manifest.Sha256 == null || manifest.Sha256.Length != 64 || !manifest.Sha256.All(Uri.IsHexDigit) || manifest.Notes == null)
             throw new IOException("更新清单缺少有效的安装包大小、校验值或更新说明。");
@@ -65,20 +95,21 @@ internal sealed class UpdateClient : IDisposable
             path.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('/' or '-' or '_' or '.')) ||
             Path.GetFileName(path) != $"UGREEN-NasDiag-{manifest.Version}-Setup.exe")
             throw new IOException("更新安装包路径无效，必须位于发布者更新目录内。");
-        var uri = new Uri(_source, path);
-        RequireSource(uri);
+        var uri = new Uri(new Uri(source.BaseUrl), path);
+        RequireSource(uri, source);
         return uri;
     }
-    private void RequireSource(Uri uri)
+    private static void RequireSource(Uri uri, UpdateSource source)
     {
-        if (_source == null || uri.Scheme != "https" || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || !_source.IsBaseOf(uri))
+        var root = new Uri(source.BaseUrl);
+        if (uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || !root.IsBaseOf(uri))
             throw new IOException("更新服务尝试访问更新目录之外的地址，已停止下载。");
     }
-    private async Task<HttpResponseMessage> ReadAsync(Uri uri, CancellationToken cancellation)
+    private async Task<HttpResponseMessage> ReadAsync(Uri uri, UpdateSource source, CancellationToken cancellation)
     {
         for (var redirects = 0; redirects < 5; redirects++)
         {
-            RequireSource(uri);
+            RequireSource(uri, source);
             var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation);
             if ((int)response.StatusCode is >= 300 and < 400)
             {
@@ -98,36 +129,94 @@ internal sealed class UpdateClient : IDisposable
         }
         throw new IOException("更新服务重定向次数过多。");
     }
+
+    /// <summary>签名覆盖清单的规范化文本（固定字段顺序、\n 连接）；notes 用解析后的字符串，两端一致。</summary>
+    internal static byte[] CanonicalPayload(UpdateManifest manifest) =>
+        Encoding.UTF8.GetBytes($"{manifest.Version}\n{manifest.Package}\n{manifest.Size}\n{manifest.Sha256}\n{manifest.Notes}");
+
+    /// <summary>校验清单签名：非 HTTPS 来源必须带签名；任何来源只要带了签名就必须通过。
+    /// 签名格式为 IEEE P1363（P-256 的 r‖s 各 32 字节），与 .NET 默认校验格式一致。</summary>
+    internal void VerifyManifestSignature(UpdateManifest manifest, UpdateSource source)
+    {
+        if (string.IsNullOrWhiteSpace(manifest.Sig))
+        {
+            if (source.RequireSignature) throw new IOException($"{source.Label}更新源使用明文传输，清单必须带签名。");
+            return;
+        }
+        byte[] signature, key;
+        try
+        {
+            signature = Convert.FromBase64String(manifest.Sig);
+            key = Convert.FromBase64String(_publicKey);
+        }
+        catch (FormatException) { throw new IOException("更新清单签名或公钥不是有效的 Base64。"); }
+        if (signature.Length != 64) throw new IOException("更新清单签名长度不正确。");
+        using var ecdsa = ECDsa.Create();
+        try { ecdsa.ImportSubjectPublicKeyInfo(key, out _); }
+        catch (CryptographicException) { throw new IOException("内置更新公钥无效。"); }
+        if (!ecdsa.VerifyData(CanonicalPayload(manifest), signature, HashAlgorithmName.SHA256))
+            throw new IOException("更新清单签名校验失败，已停止使用该来源。");
+    }
+
+    private async Task<UpdateManifest> ReadManifestAsync(UpdateSource source, CancellationToken cancellation)
+    {
+        using var response = await ReadAsync(new Uri(new Uri(source.BaseUrl), "latest.json"), source, cancellation);
+        if (response.Content.Headers.ContentLength > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
+        using var buffer = new MemoryStream();
+        var bytes = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(bytes, cancellation)) > 0)
+        {
+            if (buffer.Length + read > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
+            buffer.Write(bytes, 0, read);
+        }
+        var manifest = JsonSerializer.Deserialize<UpdateManifest>(buffer.ToArray()) ?? throw new IOException("更新清单为空。");
+        VerifyManifestSignature(manifest, source);
+        _ = PackageUri(manifest, source);
+        return manifest;
+    }
+
     public async Task CheckAsync(CancellationToken cancellation = default)
     {
         if (!await _gate.WaitAsync(0, cancellation)) return;
         Busy = true;
         try
         {
-            Available = null;
-            if (_source == null) { Notify("发布者尚未配置更新服务"); return; }
+            Available = null; AvailableSourceLabel = ""; _availableSource = -1;
+            if (_sources.Count == 0) { Notify("发布者尚未配置更新服务"); return; }
             Notify("正在检查更新…");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
-            using var response = await ReadAsync(new Uri(_source, "latest.json"), timeout.Token);
-            if (response.Content.Headers.ContentLength > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
-            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-            using var buffer = new MemoryStream();
-            var bytes = new byte[8192];
-            int read;
-            while ((read = await stream.ReadAsync(bytes, timeout.Token)) > 0)
+            var failures = new List<string>();
+            Version? best = null;
+            for (var index = 0; index < _sources.Count; index++)
             {
-                if (buffer.Length + read > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
-                buffer.Write(bytes, 0, read);
+                try
+                {
+                    var manifest = await ReadManifestAsync(_sources[index], timeout.Token);
+                    var version = ParseVersion(manifest.Version);
+                    // 局域网源排在前面：同版本时保留先命中的那个（局域网优先，省公网流量）。
+                    if (version > _current && (best == null || version > best))
+                    {
+                        best = version;
+                        Available = manifest;
+                        _availableSource = index;
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { failures.Add($"{_sources[index].Label}：{ex.Message}"); }
             }
-            var manifest = JsonSerializer.Deserialize<UpdateManifest>(buffer.ToArray()) ?? throw new IOException("更新清单为空。");
-            _ = PackageUri(manifest);
-            if (ParseVersion(manifest.Version) > _current)
+            if (Available == null)
             {
-                Available = manifest;
-                Notify($"发现新版本 {manifest.Version} · {manifest.Size / 1048576d:F1} MiB");
+                if (failures.Count == _sources.Count) throw new IOException("检查更新失败：" + string.Join("；", failures));
+                Notify("当前已是最新版本");
             }
-            else Notify("当前已是最新版本");
+            else
+            {
+                AvailableSourceLabel = _sources[_availableSource].Label;
+                Notify($"发现新版本 {Available.Version} · {Available.Size / 1048576d:F1} MiB（{AvailableSourceLabel}更新源）");
+            }
         }
         catch (Exception ex)
         {
@@ -145,36 +234,54 @@ internal sealed class UpdateClient : IDisposable
         try
         {
             var manifest = Available ?? throw new IOException("请先检查可用的新版本。");
-            Directory.CreateDirectory(directory);
-            var target = Path.Combine(directory, $"UGREEN-NasDiag-{manifest.Version}-Setup.exe");
-            temporary = target + ".part";
-            Notify("正在下载安装包…");
-            using var response = await ReadAsync(PackageUri(manifest), cancellation);
-            if (response.Content.Headers.ContentLength is { } size && size != manifest.Size) throw new IOException("安装包长度与更新清单不一致。");
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            await using (var input = await response.Content.ReadAsStreamAsync(cancellation))
-            await using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+            // 命中来源优先，失败再依次尝试其它来源；同一版本必须提供完全相同的安装包。
+            var order = Enumerable.Range(0, _sources.Count).OrderBy(index => index == _availableSource ? 0 : 1).ToArray();
+            var failures = new List<string>();
+            foreach (var index in order)
             {
-                var bytes = new byte[65536]; long total = 0; int count;
-                while ((count = await input.ReadAsync(bytes, cancellation)) > 0)
+                var source = _sources[index];
+                Directory.CreateDirectory(directory);
+                var target = Path.Combine(directory, $"UGREEN-NasDiag-{manifest.Version}-Setup.exe");
+                temporary = target + ".part";
+                Notify($"正在从{source.Label}更新源下载安装包…");
+                try
                 {
-                    total += count;
-                    if (total > manifest.Size) throw new IOException("安装包长度超出更新清单。");
-                    hash.AppendData(bytes, 0, count);
-                    await output.WriteAsync(bytes.AsMemory(0, count), cancellation);
-                    var previousProgress = (int)Progress;
-                    Progress = 100d * total / manifest.Size;
-                    if ((int)Progress != previousProgress) Changed?.Invoke();
+                    using var response = await ReadAsync(PackageUri(manifest, source), source, cancellation);
+                    if (response.Content.Headers.ContentLength is { } size && size != manifest.Size) throw new IOException("安装包长度与更新清单不一致。");
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    await using (var input = await response.Content.ReadAsStreamAsync(cancellation))
+                    await using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+                    {
+                        var bytes = new byte[65536]; long total = 0; int count;
+                        while ((count = await input.ReadAsync(bytes, cancellation)) > 0)
+                        {
+                            total += count;
+                            if (total > manifest.Size) throw new IOException("安装包长度超出更新清单。");
+                            hash.AppendData(bytes, 0, count);
+                            await output.WriteAsync(bytes.AsMemory(0, count), cancellation);
+                            var previousProgress = (int)Progress;
+                            Progress = 100d * total / manifest.Size;
+                            if ((int)Progress != previousProgress) Changed?.Invoke();
+                        }
+                        if (total != manifest.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("安装包下载不完整或校验失败，请重试。");
+                    }
+                    VerifyInstaller(temporary, manifest.Version);
+                    cancellation.ThrowIfCancellationRequested();
+                    File.Move(temporary, target, true);
+                    temporary = "";
+                    Notify($"安装包下载并校验完成（{source.Label}更新源）");
+                    return target;
                 }
-                if (total != manifest.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(manifest.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("安装包下载不完整或校验失败，请重试。");
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    failures.Add($"{source.Label}：{ex.Message}");
+                    try { if (temporary.Length > 0 && File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { }
+                    temporary = "";
+                }
             }
-            VerifyInstaller(temporary, manifest.Version);
-            cancellation.ThrowIfCancellationRequested();
-            File.Move(temporary, target, true);
-            temporary = "";
-            Notify("安装包下载并校验完成");
-            return target;
+            throw new IOException("所有更新源都无法提供安装包：" + string.Join("；", failures));
         }
         catch (Exception ex)
         {

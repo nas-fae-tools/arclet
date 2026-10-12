@@ -9,7 +9,30 @@ namespace Ugreen.Desktop;
 /// </summary>
 public sealed partial class MainWindow
 {
-    internal UpdateClient Updates { get; } = new();
+    private UpdateClient? _updates;
+    internal UpdateClient Updates => _updates ??= CreateUpdates();
+
+    /// <summary>
+    /// 局域网更新源（配置文件 lan_update_source 预置，界面不提供输入项）排在云端之前：
+    /// 同版本时优先局域网，省公网流量；地址无效时只忽略该源，绝不阻断启动或云端更新。
+    /// </summary>
+    private UpdateClient CreateUpdates()
+    {
+        var sources = new List<UpdateSource>();
+        var lan = Settings.LANUpdateSource?.Trim() ?? "";
+        if (lan.Length > 0)
+        {
+            try { sources.Add(new UpdateSource(lan, "局域网")); }
+            catch (Exception ex) { AppendLog($"局域网更新源地址无效，已忽略该来源：{ex.Message}"); }
+        }
+        sources.Add(new UpdateSource(UpdateClient.PublisherBaseUrl, "云端"));
+        try { return new UpdateClient(sources); }
+        catch (Exception ex)
+        {
+            AppendLog($"更新源配置无效，仅使用云端来源：{ex.Message}");
+            return new UpdateClient(UpdateClient.PublisherBaseUrl);
+        }
+    }
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(24) };
     private CancellationTokenSource? _updateCancellation;
     private bool _updatesInitialized, _updateWaiting, _updateScanStarted;

@@ -34,9 +34,41 @@ internal static class UpdateTests
             var response=new HttpResponseMessage(HttpStatusCode.Redirect);response.Headers.Location=new Uri("https://other.test/latest.json");return response;
         })))
         { try {await client.CheckAsync();throw new Exception("接受外部重定向");}catch(IOException){Check(true,"拒绝更新目录之外的重定向");} }
-        foreach (var invalid in new[]{"http://updates.example.test/nasdiag/","https://name:password@updates.example.test/nasdiag/","https://updates.example.test/nasdiag/?token=value"})
+        foreach (var invalid in new[]{"https://name:password@updates.example.test/nasdiag/","https://updates.example.test/nasdiag/?token=value"})
         { try {using var client=new UpdateClient(invalid);throw new Exception("接受凭据地址");}catch(IOException){} }
-        Check(true,"更新源拒绝明文 HTTP、内置凭据及 Token");
+        Check(true,"更新源拒绝内置凭据及 Token");
+        foreach (var invalid in new[]{"http://nas.lan/nasdiag","ftp://nas.lan/nasdiag/"})
+        { try {using var client=new UpdateClient([new UpdateSource(invalid,"局域网")]);throw new Exception("接受无效地址");}catch(IOException){} }
+        Check(true,"更新源要求绝对 http/https 目录并以斜杠结尾");
+
+        // 局域网源走明文 HTTP，签名是唯一的信任锚：无签名拒绝，签名不符拒绝，签名通过才可用。
+        var (testKey,sign)=TestSigner();
+        using (var client=new UpdateClient([new UpdateSource("http://nas.lan.test/nasdiag/","局域网")],"1.0.0",new Handler(_=>Json(newer)),testKey))
+        { try {await client.CheckAsync();throw new Exception("接受无签名明文来源");}catch(IOException){Check(true,"局域网明文来源缺少签名时拒绝");} }
+        var signedLan=newer with { Sig=sign(newer) };
+        using (var client=new UpdateClient([new UpdateSource("http://nas.lan.test/nasdiag/","局域网")],"1.0.0",new Handler(_=>Json(signedLan)),testKey))
+        { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10"&&client.AvailableSourceLabel=="局域网","局域网签名清单可用并标注命中来源"); }
+        using (var client=new UpdateClient([new UpdateSource("http://nas.lan.test/nasdiag/","局域网")],"1.0.0",new Handler(_=>Json(signedLan with { Size=signedLan.Size+1 })),testKey))
+        { try {await client.CheckAsync();throw new Exception("接受篡改清单");}catch(IOException){Check(true,"签名覆盖清单字段，改动即拒绝");} }
+        // 其它密钥签的清单（内容合法但签名不是发布者）在云端同样必须拒绝。
+        var foreignKey=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var foreign=newer with { Sig=Convert.ToBase64String(foreignKey.SignData(UpdateClient.CanonicalPayload(newer),HashAlgorithmName.SHA256)) };
+        using (var client=new UpdateClient([new UpdateSource("https://updates.example.test/nasdiag/","云端")],"1.0.0",new Handler(_=>Json(foreign)),testKey))
+        { try {await client.CheckAsync();throw new Exception("接受他人签名的清单");}catch(IOException){Check(true,"带签名就必须验通过，云端同样适用");} }
+
+        // 双源：取版本最高；同版本优先局域网；局域网清单失败不影响云端。
+        const string lanUrl="http://nas.lan.test/nasdiag/";
+        var higher=Manifest("1.0.11",[7,8,9]) with { Sig=string.Empty };
+        higher=higher with { Sig=sign(higher) };
+        UpdateSource[] both=[new UpdateSource(lanUrl,"局域网"),new UpdateSource(source,"云端")];
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(r=>r.RequestUri!.Host=="nas.lan.test"?Json(higher):Json(newer)),testKey))
+        { await client.CheckAsync(); Check(client.Available?.Version=="1.0.11"&&client.AvailableSourceLabel=="局域网","双源取版本最高并标注命中来源"); }
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(_=>Json(signedLan)),testKey))
+        { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10"&&client.AvailableSourceLabel=="局域网","同版本优先局域网，省公网流量"); }
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(r=>r.RequestUri!.Host=="nas.lan.test"?new(HttpStatusCode.Forbidden):Json(newer)),testKey))
+        { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10"&&client.AvailableSourceLabel=="云端","局域网不可用时回落云端"); }
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(_=>new(HttpStatusCode.Forbidden)),testKey))
+        { try {await client.CheckAsync();throw new Exception("所有来源失败仍提示可更新");}catch(IOException){Check(true,"所有来源都失败时给出中文原因");} }
         foreach (var handler in new[] {
             new Handler(_=>new(HttpStatusCode.Forbidden)),
             new Handler(_=>new(HttpStatusCode.OK){Content=new StringContent("{")}),
@@ -72,6 +104,13 @@ internal static class UpdateTests
             var damagedFolder=Path.Combine(directory,"same-length-corruption");
             try {await damagedClient.DownloadAsync(damagedFolder,CancellationToken.None);throw new Exception("接受同长度损坏包");}catch(IOException){}
             Check(!Directory.EnumerateFiles(damagedFolder).Any(),"同长度且版本信息正确的损坏安装包仍被 SHA-256 拒绝");
+            // 命中局域网后下载失败 → 自动回落云端（同版本、同 SHA-256 才接受）。
+            using var fallbackClient=new UpdateClient(both,"0.0.0",new Handler(request=>request.RequestUri!.Host=="nas.lan.test"
+                ?(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.Forbidden))
+                :(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})));
+            await fallbackClient.CheckAsync();
+            var fallbackPath=await fallbackClient.DownloadAsync(Path.Combine(directory,"fallback"),CancellationToken.None);
+            Check(File.Exists(fallbackPath)&&fallbackClient.Status.Contains("云端"),"局域网下载失败自动回落云端并标注来源");
         }
         var wrong=manifest with { Sha256=new string('0',64) };
         using (var client=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(wrong):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})))
@@ -93,6 +132,23 @@ internal static class UpdateTests
             try {await client.DownloadAsync(folder,cancel.Token);throw new Exception("取消未生效");}catch(OperationCanceledException){}
             Check(!client.Busy&&!Directory.EnumerateFiles(folder).Any(),"取消下载释放操作状态并删除临时文件");
         }
+        // 可选端到端联调：本机起一个真实的局域网更新源（见 deploy/updates-lan/README.md），
+        // 用**内置公钥**校验真实签名清单并下载真实安装包；CI 不设该变量时跳过。
+        if(Environment.GetEnvironmentVariable("NASDIAG_LAN_E2E") is { Length: > 0 } lanSource && installer!=null)
+        {
+            using var client=new UpdateClient([new UpdateSource(lanSource,"局域网")],"0.0.0",null);
+            await client.CheckAsync();
+            Check(client.Available?.Version==version&&client.AvailableSourceLabel=="局域网","局域网源用内置公钥验签后发现新版本");
+            var path=await client.DownloadAsync(Path.Combine(directory,"lan-e2e"),CancellationToken.None);
+            Check(File.Exists(path)&&client.Progress==100,"局域网源下载真实安装包并通过长度、SHA-256、签名与 PE 校验");
+        }
+    }
+    /// <summary>测试用签名者：生成临时 P-256 密钥并返回公钥（注入客户端）与签名函数。</summary>
+    private static (string PublicKey, Func<UpdateManifest, string> Sign) TestSigner()
+    {
+        var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        return (publicKey, manifest => Convert.ToBase64String(key.SignData(UpdateClient.CanonicalPayload(manifest), HashAlgorithmName.SHA256)));
     }
     private sealed class Handler(Func<HttpRequestMessage,HttpResponseMessage> respond) : HttpMessageHandler
     {

@@ -536,6 +536,8 @@ public sealed partial class MainWindow
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
+            // 局域网更新源由配置文件预置（界面无输入项）；地址无效时只忽略该源，不影响云端更新。
+            Settings.LANUpdateSource = c["lan_update_source"]?.GetValue<string>()?.Trim() ?? "";
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";
             Settings.AppliedShortcut = ShortcutLabel(c);
