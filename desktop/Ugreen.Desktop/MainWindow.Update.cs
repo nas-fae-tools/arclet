@@ -43,7 +43,7 @@ public sealed partial class MainWindow
 
     private void InitializeUpdates()
     {
-        if (_updatesInitialized || IsPreview) return;
+        if (_updatesInitialized || IsPreview || !RuntimeReady) return;
         // 设置窗口可能在核心配置到达前读取过状态；配置就绪后重新构造，不能固化成云端单源。
         _updates?.Dispose();
         _updates = CreateUpdates();
@@ -70,6 +70,12 @@ public sealed partial class MainWindow
     internal async Task CheckUpdatesAsync(bool manual)
     {
         if (UpdateInProgress) return;
+        // 核心配置加载前不发起请求，避免初始化释放仍被手动检查使用的默认单源客户端。
+        if (!RuntimeReady && !IsPreview)
+        {
+            if (manual) Feedback("分析服务尚未就绪，请稍后检查更新。");
+            return;
+        }
         _installationStatus = null;
         if (IsPreview) { _installationStatus = "界面预览不会连接更新服务"; _settingsWindow?.RefreshUpdateState(); return; }
         try
