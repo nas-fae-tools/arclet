@@ -1,15 +1,12 @@
 # 局域网更新源（NAS 上的 Docker + Nginx）
 
-客户端默认只查云端（`https://nasdiag.linyue.vip/nasdiag/`）。本目录把**同一个更新目录**再挂一份到
-局域网 NAS 上：客户端按版本取最高、同版本优先局域网、局域网不可用时自动回落云端。两边的清单与
-安装包必须完全一致（同一个 SHA-256），客户端下载后都会校验 SHA-256、签名和 PE 版本。
+本目录提供 NAS 只读静态服务的启动与排错说明。**合入 `main` 后，每次新版都要同步 NAS 与原云端，GitHub Release、云端、LAN 分别验收**；地址、SSH/SFTP/SMB 路径、签名与凭据交接、客户端配置及强制发布清单统一见 [在线更新发布规范](../../docs/WINUI_UPDATES.md#更新源与发布)，以该文档为准。
 
-局域网内是明文 HTTP，所以**清单必须带签名**：客户端内置公钥，签名不通过就拒绝该来源，
-不会把未经验证的安装包交给安装助手。
+客户端未配置 LAN 时仍只查云端；双源需 v1.0.11 起的客户端，v1.0.10 不支持。支持双源时取最高版本、同版本 LAN 优先，失败或独立超时回落同一版本的其它来源；NAS HTTP 必须使用签名清单，云端兼容旧 HTTPS 无签名清单，后续建议复用同一份签名清单。
 
 ## 一、NAS 上起服务
 
-目录布局（放在共享目录里，例如 `/volume1/docker/nasdiag-updates-lan/`）：
+项目目录为 `/volume1/docker/nasdiag-updates-lan/`。历史目录布局示例（1.0.10 仅示意包路径，不表示该版本已部署或客户端支持 LAN）：
 
 ```text
 /volume1/docker/nasdiag-updates-lan/
@@ -20,81 +17,43 @@
     1.0.10/UGREEN-NasDiag-1.0.10-Setup.exe
 ```
 
-在绿联 NAS 的「Docker → 项目」里新建项目，Compose 文件选本目录的 `compose.yml`，
-或 SSH 到 NAS 后 `docker compose up -d`。服务监听 **8788**，只放行 `GET`/`HEAD`，
-目录不可浏览、不能上传，容器以只读方式挂载发布目录。
-
-⚠️ 不要把 8788 映射到公网；这个服务只在局域网使用。
-
-**推荐用一键脚本（会先检查文件是否齐、再启动）**：把本目录整体拷到 NAS 共享目录后
+在绿联 NAS 的「Docker → 项目」里新建项目，Compose 文件选本目录的 `compose.yml`，或通过 SSH 启动。推荐把本目录整体拷到 NAS 共享目录后执行检查并启动：
 
 ```bash
 cd /volume1/docker/nasdiag-updates-lan && sh setup.sh
 ```
 
+服务监听 8788，只放行 GET/HEAD，目录不可浏览、不能上传；保留非 root 用户 `101:101`、只读文件系统和发布目录挂载。不要把 8788 映射到公网。
+
 ### 常见错误
 
 | 报错 | 原因与修法 |
 |---|---|
-| `not a directory: Are you trying to mount a directory onto a file (or vice-versa)?` | `nginx.conf` 在 NAS 上不存在（或名字不对），Docker 把缺失的挂载源**自动建成了同名目录**。删掉这个空目录再放真正的文件：`rmdir nginx.conf`，然后重新执行 `sh setup.sh`。 |
-| 目录里明明是 `nginx.conf`，Docker 还是说找不到 | Windows 资源管理器默认隐藏扩展名，实际存成了 `nginx.conf.txt`。用 `ls -la` 确认是 `-rw-` 文件且名字没有 `.txt`。 |
-| 下载安装包返回 403 | 容器以 uid 101 读文件，NAS 上的文件权限过严。执行 `chmod -R a+rX data`（或在 compose 里去掉 `user: "101:101"`）。 |
-| 启动后 `curl` 返回 404 | 正常：还没同步安装包。等发布脚本执行后 `latest.json` 才存在。 |
+| `not a directory: Are you trying to mount a directory onto a file (or vice-versa)?` | `nginx.conf` 不存在或名字不对，Docker 把缺失挂载源建成同名目录。先确认它确为空目录，再 `rmdir nginx.conf` 并放入真正文件，重新执行 `sh setup.sh`；不要删除未知内容。 |
+| 目录里明明是 `nginx.conf`，Docker 还是说找不到 | Windows 隐藏扩展名，实际可能是 `nginx.conf.txt`。用 `ls -la` 确认是普通文件且名字没有 `.txt`。 |
+| 下载安装包返回 403 | 核查容器 uid 101 对发布文件的读取权限及必要父目录的遍历权限；仅对发布目录调整最小权限/ACL，保留 `user: "101:101"`，不得改成 root、使用全 NAS 递归授权或扩大无关共享权限。 |
+| 启动后 `curl` 返回 404 | 首次未同步时可能没有清单或安装包；核对实际发布目录和文件，按权威规范完成同步，不把服务启动等同发布完成。 |
 
-自检：
-
-```bash
-curl -sS http://<NAS 局域网地址>:8788/nasdiag/latest.json | head
-curl -sSI http://<NAS 局域网地址>:8788/nasdiag/1.0.10/UGREEN-NasDiag-1.0.10-Setup.exe
-```
-
-## 二、发布（先传包、校验、再原子换清单）
-
-发布端（构建出 `release/UGREEN-NasDiag-X.Y.Z-Setup.exe` 与 `release/latest.json` 的机器）：
+自检示例（包的版本与路径须取自实际清单）：
 
 ```bash
-# 1) 签名清单（私钥只在发布端保存，不要入库）
-python scripts/sign_manifest.py sign --key <私钥.pem> --manifest release/latest.json
-
-# 2) 同步到 NAS 发布目录（支持 UNC 路径；先传安装包，校验通过后才替换 latest.json）
-python scripts/publish_lan.py --release release --target "\\\\NAS\\共享目录\\nasdiag-updates-lan\\data\\nasdiag"
+curl -sS http://192.168.101.41:8788/nasdiag/latest.json
+curl -sSI http://192.168.101.41:8788/nasdiag/1.0.11/UGREEN-NasDiag-1.0.11-Setup.exe
 ```
 
-脚本会：把安装包写成 `.part` 再改名为正式文件名 → 回读校验 SHA-256 与清单一致 →
-最后把清单写成 `latest.json.part` 再改名。中途失败不会让客户端看到半成品。
+## 二、同步 NAS
 
-## 三、客户端接入（配置文件预置，界面不提供输入项）
+先按权威规范核对签名、已有同版本包和目标 `latest`，再执行同步；没有私钥就请维护者签名，禁止生成新钥替换公钥或关闭验签。密码、私钥内容和私钥本机绝对路径不得入库。
 
-在客户端机器的配置里加一行即可（数据目录 `%APPDATA%\ugreen-tgz-monitor\config.json`）：
-
-```json
-{
-  "lan_update_source": "http://192.168.1.10:8788/nasdiag/"
-}
+```powershell
+# 验证维护者签发的最终清单；默认使用客户端内置公钥
+python scripts/sign_manifest.py verify --manifest release/latest.json
+# 已完成发布前检查、目标 latest 不更高时，经 SMB 同步同一份发布材料
+python scripts/publish_lan.py --release release --target "\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag"
 ```
 
-- 地址必须是**公开只读目录**、以斜杠结尾、不能带凭据/查询串；`http` 与 `https` 都接受。
-- 留空或写错只会忽略该来源并记一条日志，**不影响云端更新**。
-- 客户端「关于与更新」的状态会显示命中来源（局域网/云端），便于确认走的是哪条线路。
+脚本先写安装包 `.part`、回读 SHA-256 并改名，再原子替换清单；**它目前不会强制验签、阻止同版本不同哈希覆盖或阻止 `latest` 降级**，不能用脚本执行成功代替发布前检查。通过 SSH/SFTP 上传时也须先包后清单、临时文件校验后原子改名，具体路径与规则只按权威规范使用。
 
-批量装机时把这份 `config.json`（或只含该字段的配置）随安装一起放到数据目录即可；
-程序保存其它设置时不会抹掉这个字段。
+## 三、客户端与交接
 
-## 四、信任模型与密钥
-
-| 环节 | 校验 |
-|---|---|
-| 清单来源 | 局域网必须带 `sig`；云端可无签名（HTTPS），但带签名就必须验通过 |
-| 清单内容 | ECDSA P-256 / SHA-256，签名覆盖 `version`、`package`、`size`、`sha256`、`notes` |
-| 安装包 | 长度 + SHA-256 + PE 文件版本与描述（`NAS诊断助手安装包`） |
-
-密钥管理：
-
-```bash
-python scripts/sign_manifest.py keygen --key <私钥.pem>   # 生成密钥对并打印公钥
-```
-
-- 公钥在 `desktop/Ugreen.Desktop/UpdateClient.cs` 的 `ManifestPublicKey`；
-- **私钥只在发布端保存，绝不入库**；丢失私钥只能发布带新公钥的客户端版本；
-- 云端与局域网共用同一对密钥，两个来源的清单都要签名（云端留旧的无签名清单仍可用，
-  但一旦带上签名就必须有效）。
+按 [权威规范](../../docs/WINUI_UPDATES.md#客户端配置合并) 在既有 `config.json` 中合并 `lan_update_source`，不要用只含该字段的文件替换整个配置；先升级至 v1.0.11，重启后检查来源状态。发布完成与否必须依三端独立验收判断，历史 v1.0.7 云端未同步事实及日期见权威文档，不能宣称新版已同步。

@@ -105,12 +105,49 @@ internal static class UpdateTests
             try {await damagedClient.DownloadAsync(damagedFolder,CancellationToken.None);throw new Exception("接受同长度损坏包");}catch(IOException){}
             Check(!Directory.EnumerateFiles(damagedFolder).Any(),"同长度且版本信息正确的损坏安装包仍被 SHA-256 拒绝");
             // 命中局域网后下载失败 → 自动回落云端（同版本、同 SHA-256 才接受）。
+            var signedPackage=manifest with { Sig=sign(manifest) };
             using var fallbackClient=new UpdateClient(both,"0.0.0",new Handler(request=>request.RequestUri!.Host=="nas.lan.test"
-                ?(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.Forbidden))
-                :(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(manifest):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})));
+                ?(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(signedPackage):new(HttpStatusCode.Forbidden))
+                :(request.RequestUri.AbsolutePath.EndsWith("latest.json")?Json(signedPackage):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})),testKey);
             await fallbackClient.CheckAsync();
+            Check(fallbackClient.AvailableSourceLabel=="局域网","下载回落测试先命中有效签名局域网清单");
             var fallbackPath=await fallbackClient.DownloadAsync(Path.Combine(directory,"fallback"),CancellationToken.None);
             Check(File.Exists(fallbackPath)&&fallbackClient.Status.Contains("云端"),"局域网下载失败自动回落云端并标注来源");
+        }
+        // 每源独立限时：LAN 清单/包挂起只回落云端；用户取消仍停止整个操作。
+        using (var timed=new UpdateClient(both,"0.0.0",new AsyncHandler(async (r,t)=>
+        {
+            if(r.RequestUri!.Host=="nas.lan.test") await Task.Delay(Timeout.Infinite,t);
+            return Json(manifest);
+        }),testKey) { SourceCheckTimeout=TimeSpan.FromMilliseconds(100) })
+        {
+            await timed.CheckAsync();
+            Check(timed.AvailableSourceLabel=="云端","局域网清单超时不阻断云端检查");
+        }
+        if(installer!=null)
+        {
+            var signed=manifest with { Sig=sign(manifest) };
+            using var timed=new UpdateClient(both,"0.0.0",new Handler(r=>
+                r.RequestUri!.AbsolutePath.EndsWith("latest.json") ? Json(signed) :
+                r.RequestUri.Host=="nas.lan.test" ? new(HttpStatusCode.OK){Content=new StreamContent(new WaitingStream())} :
+                new(HttpStatusCode.OK){Content=new ByteArrayContent(data)}),testKey)
+                { SourceDownloadTimeout=TimeSpan.FromSeconds(3) };
+            await timed.CheckAsync();
+            var path=await timed.DownloadAsync(Path.Combine(directory,"download-timeout"),CancellationToken.None);
+            Check(File.Exists(path)&&timed.Status.Contains("云端"),"局域网包挂起限时回落云端");
+        }
+        var httpPackageRequests=0;
+        using (var unsigned=new UpdateClient(both,"0.0.0",new Handler(r=>
+        {
+            var isLan=r.RequestUri!.Host=="nas.lan.test";
+            if(r.RequestUri.AbsolutePath.EndsWith("latest.json")) return isLan ? new(HttpStatusCode.NotFound) : Json(manifest);
+            if(isLan) httpPackageRequests++;
+            return new(HttpStatusCode.Forbidden);
+        })))
+        {
+            await unsigned.CheckAsync();
+            try {await unsigned.DownloadAsync(Path.Combine(directory,"unsigned-http-fallback"),CancellationToken.None);throw new Exception("不应成功下载");}catch(IOException){}
+            Check(httpPackageRequests==0,"无签名云端清单不能回落明文局域网下载");
         }
         var wrong=manifest with { Sha256=new string('0',64) };
         using (var client=new UpdateClient(source,"0.0.0",new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("latest.json")?Json(wrong):new(HttpStatusCode.OK){Content=new ByteArrayContent(data)})))
@@ -153,6 +190,10 @@ internal static class UpdateTests
     private sealed class Handler(Func<HttpRequestMessage,HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)=>Task.FromResult(respond(request));
+    }
+    private sealed class AsyncHandler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)=>respond(request,token);
     }
     private sealed class WaitingStream : Stream
     {

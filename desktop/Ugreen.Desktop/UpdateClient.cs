@@ -43,6 +43,9 @@ internal sealed class UpdateClient : IDisposable
     private readonly string _publicKey;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _availableSource = -1;
+    // 每个来源单独限时：局域网失联不能耗尽云端的检查额度；测试可缩短以验证回落。
+    internal TimeSpan SourceCheckTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan SourceDownloadTimeout { get; init; } = TimeSpan.FromMinutes(5);
     public UpdateManifest? Available { get; private set; }
     /// <summary>发现新版本时实际命中的来源标签（局域网/云端），供状态文案使用。</summary>
     public string AvailableSourceLabel { get; private set; } = "";
@@ -186,12 +189,12 @@ internal sealed class UpdateClient : IDisposable
             Available = null; AvailableSourceLabel = ""; _availableSource = -1;
             if (_sources.Count == 0) { Notify("发布者尚未配置更新服务"); return; }
             Notify("正在检查更新…");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
             var failures = new List<string>();
             Version? best = null;
             for (var index = 0; index < _sources.Count; index++)
             {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                timeout.CancelAfter(SourceCheckTimeout);
                 try
                 {
                     var manifest = await ReadManifestAsync(_sources[index], timeout.Token);
@@ -204,6 +207,8 @@ internal sealed class UpdateClient : IDisposable
                         _availableSource = index;
                     }
                 }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                { failures.Add($"{_sources[index].Label}：请求超时，尝试其它来源"); }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { failures.Add($"{_sources[index].Label}：{ex.Message}"); }
             }
@@ -244,21 +249,26 @@ internal sealed class UpdateClient : IDisposable
                 var target = Path.Combine(directory, $"UGREEN-NasDiag-{manifest.Version}-Setup.exe");
                 temporary = target + ".part";
                 Notify($"正在从{source.Label}更新源下载安装包…");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                timeout.CancelAfter(SourceDownloadTimeout);
                 try
                 {
-                    using var response = await ReadAsync(PackageUri(manifest, source), source, cancellation);
+                    // 跨来源下载仍按目标来源的信任策略验签，不能从无签名云端清单回落明文源。
+                    VerifyManifestSignature(manifest, source);
+                    Progress = 0;
+                    using var response = await ReadAsync(PackageUri(manifest, source), source, timeout.Token);
                     if (response.Content.Headers.ContentLength is { } size && size != manifest.Size) throw new IOException("安装包长度与更新清单不一致。");
                     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                    await using (var input = await response.Content.ReadAsStreamAsync(cancellation))
+                    await using (var input = await response.Content.ReadAsStreamAsync(timeout.Token))
                     await using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
                     {
                         var bytes = new byte[65536]; long total = 0; int count;
-                        while ((count = await input.ReadAsync(bytes, cancellation)) > 0)
+                        while ((count = await input.ReadAsync(bytes, timeout.Token)) > 0)
                         {
                             total += count;
                             if (total > manifest.Size) throw new IOException("安装包长度超出更新清单。");
                             hash.AppendData(bytes, 0, count);
-                            await output.WriteAsync(bytes.AsMemory(0, count), cancellation);
+                            await output.WriteAsync(bytes.AsMemory(0, count), timeout.Token);
                             var previousProgress = (int)Progress;
                             Progress = 100d * total / manifest.Size;
                             if ((int)Progress != previousProgress) Changed?.Invoke();
@@ -272,6 +282,12 @@ internal sealed class UpdateClient : IDisposable
                     temporary = "";
                     Notify($"安装包下载并校验完成（{source.Label}更新源）");
                     return target;
+                }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                {
+                    failures.Add($"{source.Label}：下载超时，尝试其它来源");
+                    if (File.Exists(temporary)) File.Delete(temporary);
+                    temporary = "";
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)

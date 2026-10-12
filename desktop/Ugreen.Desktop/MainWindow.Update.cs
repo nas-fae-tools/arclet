@@ -44,6 +44,9 @@ public sealed partial class MainWindow
     private void InitializeUpdates()
     {
         if (_updatesInitialized || IsPreview) return;
+        // 设置窗口可能在核心配置到达前读取过状态；配置就绪后重新构造，不能固化成云端单源。
+        _updates?.Dispose();
+        _updates = CreateUpdates();
         _updatesInitialized = true;
         Updates.Changed += () => DispatcherQueue.TryEnqueue(() => _settingsWindow?.RefreshUpdateState());
         _updateTimer.Tick += (_, _) => { if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false); };
