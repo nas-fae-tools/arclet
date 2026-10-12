@@ -12,6 +12,376 @@ import (
 	"time"
 )
 
+// EC671 的关键原文形态：journal 启动和错误均落在 37 秒，kern 分别为 39.832/39.837。
+// 数值、设备和启动消息必须完整匹配，不能靠固定秒窗口修正。
+func TestStorageJournalExactAnchor(t *testing.T) {
+	root := t.TempDir()
+	boot := "Linux version 6.1.84 #1 SMP"
+	failure := "sd 0:0:0:0: [sda] FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK"
+	kern := "2026-09-30T19:04:39.832000+08:00 NAS kernel: [    0.000000] " + boot + "\n" +
+		"2026-09-30T19:04:39.834000+08:00 NAS kernel: scsi host0: ahci\n" +
+		"2026-09-30T19:04:39.837000+08:00 NAS kernel: " + failure + "\n" +
+		"2026-09-30T19:04:40.100000+08:00 NAS kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n"
+	journal := "Sep 30 19:04:37 NAS kernel: " + boot + "\nSep 30 19:04:37 NAS kernel: " + failure + "\n"
+	for name, body := range map[string]string{"kern.log": kern, "syslog": kern, "journal.log": journal,
+		"ugvolume.log": "INFO 2026-09-29 19:04:53.670 slot[ata2]#011disk[HDD]sda#011sn[OLD]\nINFO 2026-09-30 19:04:53.670 slot[ata5]#011disk[HDD]sda#011sn[NEW]\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, nil)
+	short := "Sep 30 19:04:37 NAS kernel: " + failure
+	precise := "2026-09-30T19:04:39.837000+08:00 NAS kernel: " + failure
+	if got, want := dm.eventNano(short), dm.eventNano(precise); got != want {
+		t.Errorf("精确锚=%d，期望%d", got, want)
+	}
+	if len(dm.boots) != 1 || dm.boots[0] != lineTsNano("2026-09-30T19:04:39.832000+08:00") {
+		t.Errorf("同启动来源未统一：%v", dm.boots)
+	}
+	for _, line := range []string{short, precise} {
+		if sn := dm.serialAt("sda", dm.eventNano(line)); sn != "NEW" {
+			t.Errorf("早期身份=%q，期望NEW", sn)
+		}
+	}
+	events := map[string]int{dm.eventKey(short, "journal", 2, nil): 1, dm.eventKey(precise, "kern", 3, nil): 1}
+	if got := mergedEventCount(events); got != 1 {
+		t.Errorf("锚定后重复计数=%d", got)
+	}
+}
+
+func TestStorageJournalCountKeepsUniqueEvents(t *testing.T) {
+	root := t.TempDir()
+	var kern, journal strings.Builder
+	// 40 个不同扇区各有一份精确/短时间日志，再加 journal 独有的一条，合计 41。
+	for sector := 0; sector < 40; sector++ {
+		message := fmt.Sprintf("I/O error, dev sda, sector %d", sector)
+		fmt.Fprintf(&kern, "2026-09-30T19:04:39.%06d+08:00 NAS kernel: %s\n", 837000+sector, message)
+		fmt.Fprintf(&journal, "Sep 30 19:04:37 NAS kernel: %s\n", message)
+	}
+	journal.WriteString("Sep 30 19:04:37 NAS kernel: I/O error, dev sda, sector 999\n")
+	for name, body := range map[string]string{"kern.log": kern.String(), "journal.log": journal.String(), "ugvolume.log": "INFO 2026-09-30 19:00:00 slot[ata5]#011disk[HDD]sda#011sn[COUNT-SN]\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cats, _, err := scan(root, storageRuleConfig("kern.log", "journal.log"), 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, cat := range cats {
+		total += cat.Total
+	}
+	if total != 41 {
+		t.Errorf("40组重复加1条独有应为41，实际%d", total)
+	}
+}
+
+func TestStorageUnanchoredJournalBootBoundary(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"kern.log":     "2026-09-30T10:00:00+08:00 NAS kernel: scsi host0: ahci\n2026-09-30T10:00:01+08:00 NAS kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n2026-09-30T12:00:00+08:00 NAS kernel: I/O error, dev sda, sector 1\n",
+		"journal.log":  "Sep 30 11:00:00 NAS kernel: Linux version unseen\n",
+		"ugvolume.log": "INFO 2026-09-30 10:00:02 slot[ata2]#011disk[HDD]sda#011sn[OLD]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, nil)
+	if sn := dm.serialAt("sda", lineTsNano("2026-09-30T12:00:00+08:00")); sn != "" {
+		t.Errorf("未锚定boot借旧SN：%s", sn)
+	}
+}
+
+func TestStorageMatchOwnTime(t *testing.T) {
+	root := t.TempDir()
+	body := "2026-09-30T19:04:38+08:00 NAS kernel: Linux version 6.1\n2026-09-30T19:04:39.837+08:00 NAS kernel: I/O error, dev sda, sector 1\n"
+	if err := os.WriteFile(filepath.Join(root, "kern.log"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cats, _, err := scan(root, storageRuleConfig("kern.log"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range cats[0].Rules[0].Groups {
+		if g.First.Time != "2026-09-30T19:04:39.837+08:00" {
+			t.Errorf("本行展示时间被上文替代：%s", g.First.Time)
+		}
+	}
+}
+
+func TestStorageJournalAnchorAmbiguity(t *testing.T) {
+	failure := "sd 0:0:0:0: [sda] FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK"
+	for _, tc := range []struct{ name, extra string }{
+		{"同消息多精确时刻", "2026-09-30T19:04:39.838000+08:00 NAS kernel: " + failure + "\n"},
+		{"跨启动重复消息", "2026-09-30T20:00:00+08:00 NAS kernel: Linux version 6.1.84\n2026-09-30T20:00:01+08:00 NAS kernel: " + failure + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, body := range map[string]string{
+				"kern.log":    "2026-09-30T19:04:39.832000+08:00 NAS kernel: Linux version 6.1.84\n2026-09-30T19:04:39.837000+08:00 NAS kernel: " + failure + "\n" + tc.extra,
+				"journal.log": "Sep 30 19:04:37 NAS kernel: Linux version 6.1.84\nSep 30 19:04:37 NAS kernel: " + failure + "\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			line := "Sep 30 19:04:37 NAS kernel: " + failure
+			if got := dm.eventTime(line); !got.IsZero() {
+				t.Errorf("歧义消息不应定位：%s", got)
+			}
+			dm.ugSlot = map[string][]ugSlotEvent{"sda": {{ts: lineTsNano("2026-09-30T19:00:00+08:00"), slot: "ata2", sn: "OLD"}}}
+			dm.poolBySerial = map[string][]string{"OLD": {"pool1"}}
+			if label := devGroupLabel("sda", line, "", "x86", 4, dm); strings.Contains(label, "SN ") || strings.Contains(label, "pool1") {
+				t.Errorf("未知锚不能借最新身份：%s", label)
+			}
+		})
+	}
+}
+
+func TestStorageJournalShortOccurrenceUniqueness(t *testing.T) {
+	message := "I/O error, dev sda, sector 1"
+	first := "Sep 30 10:00:00 NAS kernel: " + message
+	later := "Sep 30 11:00:00 NAS kernel: " + message
+	for _, tc := range []struct {
+		name, second, copy string
+		wantAnchor         bool
+	}{
+		{"同源不同短时刻", later, "", false},
+		{"同源完全相同行", first, "", false},
+		{"同源重复且另一来源唯一", first, first, false},
+		{"跨来源完整重复", "", first, true},
+		{"跨来源不同短时刻", "", later, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			// review 拒绝用例刻意与精确源错一秒；跨来源完整重复仍验证唯一精确锚。
+			preciseStamp := "09:59:59.837"
+			if tc.wantAnchor {
+				preciseStamp = "10:00:00.837"
+			}
+			precise := "2026-09-30T" + preciseStamp + "+08:00 NAS kernel: " + message
+			files := map[string]string{
+				"kern.log":     precise + "\n",
+				"journal.log":  first + "\n",
+				"ugvolume.log": "INFO 2026-09-30 09:00:00 slot[ata2]#011disk[HDD]sda#011sn[OLD]\nINFO 2026-09-30 10:30:00 slot[ata3]#011disk[HDD]sda#011sn[NEW]\n",
+			}
+			if tc.second != "" {
+				files["journal.log"] += tc.second + "\n"
+			}
+			if tc.copy != "" {
+				files["journal-copy.log"] = tc.copy + "\n"
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			for _, line := range []string{first, tc.second, tc.copy} {
+				if line == "" {
+					continue
+				}
+				got := dm.eventTime(line)
+				if tc.wantAnchor {
+					if got.IsZero() || got.UnixNano() != lineTsNano(precise) {
+						t.Errorf("跨来源完整重复应复用唯一锚：%s", got)
+					}
+				} else {
+					if !got.IsZero() {
+						t.Errorf("短侧重复消息必须统一未知：%s=%s", line, got)
+					}
+					if label := devGroupLabel("sda", line, "", "x86", 4, dm); strings.Contains(label, "SN ") {
+						t.Errorf("短侧歧义借用SN：%s", label)
+					}
+				}
+			}
+			if tc.second != "" {
+				events := map[string]int{dm.eventKey(precise, "kern", 1, nil): 1, dm.eventKey(first, "journal", 1, nil): 1, dm.eventKey(tc.second, "journal", 2, nil): 1}
+				if got := mergedEventCount(events); got != 3 {
+					t.Errorf("歧义事件应保守保留三次：%d", got)
+				}
+			}
+		})
+	}
+}
+
+func TestStorageJournalOriginalSecondFallback(t *testing.T) {
+	message := "I/O error, dev sda, sector 1"
+	for _, tc := range []struct {
+		name, shortStamp, preciseStamp, boot, extra string
+		wantSecond                                  bool
+	}{
+		{"同秒重复保留原秒", "10:00:00", "10:00:00.837", "", "", true},
+		{"同明确启动重复保留原秒", "10:00:00", "10:00:00.837", "Sep 30 09:00:00 NAS kernel: Linux version same\n", "", true},
+		{"误导时序两个短事件晚一秒", "10:00:01", "10:00:00.837", "", "", false},
+		{"同秒但跨启动", "10:00:00", "10:00:00.837", "Sep 30 09:00:00 NAS kernel: Linux version unseen\n", "", false},
+		{"同秒时区歧义", "10:00:00", "10:00:00.837", "", "2026-09-30T12:00:00+00:00 NAS kernel: ordinary message\n", false},
+		{"同秒多精确候选身份未知", "10:00:00", "10:00:00.837", "", "2026-09-30T10:00:00.838+08:00 NAS kernel: " + message + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			short := "Sep 30 " + tc.shortStamp + " NAS kernel: " + message
+			precise := "2026-09-30T" + tc.preciseStamp + "+08:00 NAS kernel: " + message
+			kern := precise + "\n" + tc.extra
+			if strings.Contains(tc.boot, "Linux version same") {
+				kern = "2026-09-30T09:00:00.123+08:00 NAS kernel: Linux version same\n" + kern
+			}
+			for name, body := range map[string]string{
+				"kern.log":     kern,
+				"journal.log":  tc.boot + short + "\n" + short + "\n",
+				"ugvolume.log": "INFO 2026-09-30 09:30:00 slot[ata2]#011disk[HDD]sda#011sn[OLD]\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			got := dm.eventTime(short)
+			if tc.wantSecond {
+				if got.IsZero() || got.UnixNano() != lineTsNano("2026-09-30T10:00:00+08:00") {
+					t.Errorf("必须保留原秒而非精确锚：%s", got)
+				}
+				// 两个精确出现、两个短出现：保留原精度后仍取 max(2,2)，不压成一次。
+				events := map[string]int{dm.eventKey(precise, "kern", 1, nil): 2, dm.eventKey(short, "journal", 1, nil): 2}
+				if count := mergedEventCount(events); count != 2 {
+					t.Errorf("同秒重复计数=%d，期望2", count)
+				}
+			} else {
+				if !got.IsZero() {
+					t.Errorf("误导/冲突不能回退原秒：%s", got)
+				}
+				if label := devGroupLabel("sda", short, "", "x86", 4, dm); strings.Contains(label, "SN ") {
+					t.Errorf("歧义身份借旧SN：%s", label)
+				}
+			}
+		})
+	}
+}
+
+func TestStorageEarlyIdentityRequiresExplicitBoot(t *testing.T) {
+	root := t.TempDir()
+	line := "2026-09-30T19:04:39.837+08:00 NAS kernel: sd 0:0:0:0: [sda] FAILED Result"
+	for name, body := range map[string]string{
+		"kern.log":     "2026-09-30T19:04:39+08:00 NAS kernel: scsi host0: ahci\n" + line + "\n2026-09-30T19:04:41+08:00 NAS kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n",
+		"ugvolume.log": "INFO 2026-09-30 19:04:53.670 slot[ata5]#011disk[HDD]sda#011sn[FUTURE]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, nil)
+	if len(dm.boots) != 0 {
+		t.Fatal("夹具不应含明确启动")
+	}
+	if _, sn, ok := dm.ugSlotAt("sda", lineTsNano(line)); ok || sn != "" {
+		t.Errorf("没有Linux version不能借未来身份：%s/%v", sn, ok)
+	}
+	if sn := dm.serialAt("sda", lineTsNano(line)); sn != "" {
+		t.Errorf("没有明确boot借未来SN：%s", sn)
+	}
+}
+
+func TestStorageJournalAnchorScope(t *testing.T) {
+	for _, withIdentity := range []bool{false, true} {
+		t.Run(fmt.Sprint(withIdentity), func(t *testing.T) {
+			root := t.TempDir()
+			short := "Sep 30 19:04:37 NAS kernel: ordinary kernel message"
+			kern := "2026-09-30T19:04:39.837+08:00 NAS kernel: ordinary kernel message\n"
+			journal := short + "\n"
+			if withIdentity {
+				kern = "2026-09-30T19:04:39.832+08:00 NAS kernel: Linux version 6.1\n" + kern
+				journal = "Sep 30 19:04:37 NAS kernel: Linux version 6.1\n" + journal
+			}
+			for name, body := range map[string]string{"kern.log": kern, "journal.log": journal} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			if _, ok := dm.journalTimes[short]; ok {
+				t.Error("普通kernel消息不应常驻精确锚索引")
+			}
+			if !withIdentity && len(dm.journalTimes) != 0 {
+				t.Errorf("无身份消息不应建立锚：%v", dm.journalTimes)
+			}
+			if got := dm.eventNano(short); got != lineTsNano("2026-09-30T19:04:37+08:00") {
+				t.Errorf("普通消息应按日期时区正常解析，不跟boot错链：%d", got)
+			}
+			events := map[string]int{dm.eventKey(short, "journal", 1, nil): 1, dm.eventKey("2026-09-30T19:04:39.837+08:00 NAS kernel: ordinary kernel message", "kern", 1, nil): 1}
+			if got := mergedEventCount(events); got != 2 {
+				t.Errorf("普通内核去重范围不得扩大：%d", got)
+			}
+		})
+	}
+}
+
+func TestStorageHistoricalDateTimezone(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"kern.log":     "2026-09-28T10:00:00+00:00 NAS kernel: Linux version 6.1\n2026-09-29T10:00:00+08:00 NAS kernel: Linux version 6.1\n2026-09-30T10:00:00+00:00 NAS kernel: Linux version 6.1\n2026-09-30T11:00:00+08:00 NAS kernel: Linux version 6.1\n",
+		"ugvolume.log": "INFO 2026-09-28 10:00:05 slot[ata2]#011disk[HDD]sda#011sn[A]\nINFO 2026-09-29 10:00:05 slot[ata3]#011disk[HDD]sda#011sn[B]\nINFO 2026-09-30 10:00:05 slot[ata4]#011disk[HDD]sda#011sn[C]\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := buildDevMap(root, nil)
+	for _, tc := range []struct{ line, want string }{
+		{"INFO 2026-09-28 10:00:05 slot[ata2]", "2026-09-28T10:00:05Z"},
+		{"INFO 2026-09-29 10:00:05 slot[ata3]", "2026-09-29T02:00:05Z"},
+	} {
+		if got := dm.eventTime(tc.line).UTC().Format(time.RFC3339); got != tc.want {
+			t.Errorf("历史时区=%s，期望%s", got, tc.want)
+		}
+	}
+	if got := dm.eventTime("INFO 2026-09-30 10:00:05 slot[ata4]"); !got.IsZero() {
+		t.Errorf("同日时区歧义应未知：%s", got)
+	}
+	for _, ev := range dm.ugSlot["sda"] {
+		if ev.sn == "C" {
+			t.Error("歧义时区UGOS不能入历史身份")
+		}
+	}
+}
+
+func TestStorageEarlyIdentityProof(t *testing.T) {
+	for _, tc := range []struct {
+		name, middle string
+		want         bool
+	}{
+		{"首Attached晚于错误", "", true},
+		{"H230中间启动", "2026-09-30T19:04:40+08:00 NAS kernel: Linux version 6.1.84\n", false},
+		{"中间重新注册", "2026-09-30T19:04:40+08:00 NAS kernel: scsi host0: ahci\n", false},
+		{"中间迁移", "2026-09-30T19:04:40+08:00 NAS kernel: scsi host1: ahci\n2026-09-30T19:04:40.100+08:00 NAS kernel: sd 1:0:0:0: [sda] Attached SCSI disk\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			kern := "2026-09-30T19:04:38+08:00 NAS kernel: Linux version 6.1.84\n2026-09-30T19:04:39+08:00 NAS kernel: scsi host0: ahci\n2026-09-30T19:04:39.837+08:00 NAS kernel: sd 0:0:0:0: [sda] FAILED Result\n" + tc.middle + "2026-09-30T19:04:41+08:00 NAS kernel: sd 0:0:0:0: [sda] Attached SCSI disk\n"
+			for name, body := range map[string]string{"kern.log": kern, "ugvolume.log": "INFO 2026-09-30 19:04:53.670 slot[ata5]#011disk[HDD]sda#011sn[NEW]\n"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dm := buildDevMap(root, nil)
+			_, sn, ok := dm.ugSlotAt("sda", lineTsNano("2026-09-30T19:04:39.837+08:00"))
+			if ok != tc.want || (ok && sn != "NEW") {
+				t.Errorf("早期绑定=%s/%v，期望%v", sn, ok, tc.want)
+			}
+			if tc.want {
+				next := dm.ugSlot["sda"][0]
+				next.sn = "CONFLICT"
+				dm.ugSlot["sda"] = append(dm.ugSlot["sda"], next)
+				if _, _, ok := dm.ugSlotAt("sda", lineTsNano("2026-09-30T19:04:39.837+08:00")); ok {
+					t.Error("同刻未来UGOS冲突不能倒填")
+				}
+			}
+		})
+	}
+}
+
 // 复现旧版 ARM 包：EXT4 挂载不含 UUID，USB 先注册导致 ATA 口与 SCSI host
 // 不再相差一；sdb 随换位、插拔被另一块盘复用，不能拿当前快照标注历史错误。
 func storageContextFixture(t *testing.T) string {

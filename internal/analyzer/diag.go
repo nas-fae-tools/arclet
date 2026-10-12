@@ -1895,6 +1895,27 @@ type diagDiskRec struct {
 	CRC       int64 // id199
 	ErrTotal  int64
 	Attrs     []diagSmartAttr // 完整 SMART 属性表（v1.8.0）
+	Present   map[string]bool // 历史表数值是否实际提供，缺失不能展示为健康零值
+}
+
+func smartHistoryStatusText(status int64) string {
+	switch status {
+	case 1:
+		return "成功"
+	case 6:
+		return "失败"
+	case 0:
+		return "未确认成功（状态0）"
+	default:
+		return fmt.Sprintf("未知状态（原值%d）", status)
+	}
+}
+
+func (r diagDiskRec) historyNumber(key string, value int64) string {
+	if !r.Present[key] {
+		return "-"
+	}
+	return strconv.FormatInt(value, 10)
 }
 
 // diagDiskHist 单块硬盘的完整注册信息 + 历史检测记录（按时间升序）
@@ -2061,30 +2082,39 @@ func parseDiagExtra(extra string, rec *diagDiskRec) {
 	if json.Unmarshal([]byte(extra), &e) != nil {
 		return
 	}
+	rec.Present = make(map[string]bool)
 	if e.ErrorCountTotal != nil {
 		rec.ErrTotal = *e.ErrorCountTotal
+		rec.Present["errors"] = true
 	}
-	rawNum := func(r *json.RawMessage) (int64, string) {
+	rawNum := func(r *json.RawMessage) (int64, string, bool) {
 		if r == nil {
-			return 0, ""
+			return 0, "", false
 		}
 		var n int64
 		if json.Unmarshal(*r, &n) == nil {
-			return n, strconv.FormatInt(n, 10)
+			return n, strconv.FormatInt(n, 10), true
 		}
 		var obj struct {
-			Value  int64  `json:"value"`
+			Value  *int64 `json:"value"`
 			String string `json:"string"`
 		}
 		if json.Unmarshal(*r, &obj) == nil {
-			return obj.Value, obj.String
+			if obj.Value != nil {
+				return *obj.Value, obj.String, true
+			}
+			return 0, obj.String, false
 		}
-		return 0, ""
+		return 0, "", false
 	}
 	rec.Attrs = make([]diagSmartAttr, 0, 20)
 	for _, a := range e.ATASmartAttrs.Table {
-		v, vs := rawNum(a.Raw)
-		switch smartAttrKey(a.Name) {
+		v, vs, present := rawNum(a.Raw)
+		key := smartAttrKey(a.Name)
+		if key != "" {
+			rec.Present[key] = present
+		}
+		switch key {
 		case "rawread":
 			rec.RawRead = v
 		case "realloc":
@@ -2095,7 +2125,7 @@ func parseDiagExtra(extra string, rec *diagDiskRec) {
 			// 温度：优先 string（如 "49 (Min/Max 11/53)"），取首个数字
 			if m := regexp.MustCompile(`^\s*(\d+)`).FindStringSubmatch(vs); len(m) == 2 {
 				rec.Temp = m[1]
-			} else if v != 0 {
+			} else if present {
 				rec.Temp = strconv.FormatInt(v, 10)
 			}
 		case "pending":
@@ -2696,19 +2726,18 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				// 记录按时间升序入库，倒序遍历实现「最新在前」
 				for i := len(h.Records) - 1; i >= 0; i-- {
 					r := h.Records[i]
-					stTxt := "成功"
+					stTxt := smartHistoryStatusText(r.Status)
 					stCls := ""
 					if r.Status == 6 {
-						stTxt = "失败"
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					// v1.8.6：仅 4 项关键属性（重映射/待映射/离线/CRC）raw 非 0 红标；
 					// Raw_Read_Error_Rate 在机械盘非 0 属常态，只展示不告警（*号列）
-					dbB.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td%s>%s</td><td>%d</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td>%s</td><td>%d</td><td>%d</td></tr>`,
+					dbB.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td%s>%s</td><td>%s</td><td%s>%s</td><td%s>%s</td><td%s>%s</td><td%s>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
 						shortTime(r.CreatedAt), runTypeText(r.RunType), stCls, stTxt,
-						r.RawRead, warn(r.Realloc), r.Realloc,
-						warn(r.Pending), r.Pending, warn(r.Offline), r.Offline,
-						warn(r.CRC), r.CRC, orDash(r.Temp), r.POH, r.ErrTotal))
+						r.historyNumber("rawread", r.RawRead), warn(r.Realloc), r.historyNumber("realloc", r.Realloc),
+						warn(r.Pending), r.historyNumber("pending", r.Pending), warn(r.Offline), r.historyNumber("offline", r.Offline),
+						warn(r.CRC), r.historyNumber("crc", r.CRC), orDash(r.Temp), r.historyNumber("poh", r.POH), r.historyNumber("errors", r.ErrTotal)))
 				}
 				dbB.WriteString(`</tbody></table></div>`)
 			} else {
@@ -2807,10 +2836,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				lastTxt := "无记录"
 				if n > 0 {
 					lr := h.Records[n-1]
-					stTxt := "成功"
-					if lr.Status == 6 {
-						stTxt = "失败"
-					}
+					stTxt := smartHistoryStatusText(lr.Status)
 					lastTxt = fmt.Sprintf("最新 %s %s %s", humanTime(lr.CreatedAt), runTypeText(lr.RunType), stTxt)
 				}
 				sb.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">完整记录 %d 条 · %s</span>%s</summary>
@@ -2819,10 +2845,9 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				// 记录按时间升序入库，倒序遍历实现「最新在前」
 				for i := n - 1; i >= 0; i-- {
 					r := h.Records[i]
-					stTxt := "成功"
+					stTxt := smartHistoryStatusText(r.Status)
 					stCls := ""
 					if r.Status == 6 {
-						stTxt = "失败"
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					sb.WriteString(fmt.Sprintf(`<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">%s · %s · <span%s>%s</span> · %d 项属性%s</summary>

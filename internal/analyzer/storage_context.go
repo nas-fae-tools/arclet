@@ -161,6 +161,59 @@ func (dm *devMap) identityChanged(dev string, since, until int64) bool {
 	return false
 }
 
+// earlyUGSlot 选中证据来自下一条 UGOS 槽位记录，但必须由本次启动的首 Attached
+// 和错误时已生效的同 host 注册/设备绑定共同证明；不能豁免 identityChanged。
+func (dm *devMap) earlyUGSlot(dev string, ts int64, next ugSlotEvent) bool {
+	if ts <= 0 || next.ts <= ts || next.slot == "" || dm.bootAt(ts) != dm.bootAt(next.ts) {
+		return false
+	}
+	boot := dm.bootAt(ts)
+	if boot <= 0 {
+		return false // 两端未观察到 boot 不等于已证明同一次启动，不能借未来 SN。
+	}
+	lives := dm.deviceLife[dev]
+	first := sort.Search(len(lives), func(i int) bool { return lives[i].ts >= boot })
+	if first == len(lives) {
+		return false
+	}
+	life := lives[first]
+	if life.ts <= 0 || life.ts > next.ts {
+		return false
+	}
+	kinds := dm.hostKinds[life.host]
+	j := sort.Search(len(kinds), func(i int) bool { return kinds[i].ts > ts })
+	if j == 0 || kinds[j-1].ts <= 0 || kinds[j-1].ts < boot || kinds[j-1].kind != "sata" {
+		return false
+	}
+	registered := kinds[j-1].ts
+	if life.ts < registered {
+		return false
+	}
+	// 覆盖段中已有上一代 Attached，不能把重新注册后的记录当成首枚举。
+	if first > 0 && lives[first-1].ts >= registered {
+		return false
+	}
+	bindings := dm.sdHistory[life.host]
+	b := sort.Search(len(bindings), func(i int) bool { return bindings[i].ts > ts })
+	if b == 0 || bindings[b-1].ts < registered || bindings[b-1].dev != dev {
+		return false
+	}
+	if dm.identityChanged(dev, ts, next.ts) {
+		return false
+	}
+	for host, events := range dm.sdHistory {
+		for _, binding := range events {
+			if binding.ts < registered || binding.ts > next.ts {
+				continue
+			}
+			if (host == life.host && binding.dev != dev) || (host != life.host && binding.dev == dev) {
+				return false // 同次注册内发生换设备或迁移，不用未来记录倒填。
+			}
+		}
+	}
+	return true
+}
+
 // bindingActiveBefore 查询新注册之前该host仍有效的设备；同名设备在另一host
 // 有更新绑定时，旧host不能再终止它。只看此前证据，不使用未来Attached倒推。
 func (dm *devMap) bindingActiveBefore(host int, dev string, at int64) bool {
@@ -376,7 +429,8 @@ var (
 	// v2.3.85：外接 USB 存储不属于任何内部盘位，详细标签给出「外接 USB 存储（sdX）」。
 	// 主标签必须保留这段原文，否则精简后只剩裸设备名，丢掉「外接」这个关键结论
 	// （用户提报 DXP6800 Ultra 六盘位机型，sd 6:0:0:0 的 sdg 只显示成 "sdg"）。
-	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（[^）]*）)?`)
+	// 型号可带中文括号，不能在 descriptor 的第一个右括号截断外接主标签。
+	reChipExternal = regexp.MustCompile(`外接 USB 存储(?:（(?:[^（）]|（[^（）]*）)*）)?`)
 )
 
 // chipIdentity 主标签需要的物理身份字段。
@@ -480,33 +534,27 @@ func appendChipFields(dst []string, values ...string) []string {
 	return dst
 }
 
-// eventTime 用包内的完整时间戳推断近五天 journal 的年份和时区，不能用生成报告
-// 的当前日期。无法推断时返回零值，归并会保守保留各条记录而不套用最新盘位。
+// eventTime 优先使用 journal 的同日期完整消息精确锚；无时区应用时间按历史日期
+// 的唯一 offset 解析。歧义返回零值，保留事件而不借用最新盘位或猜测时间漂移。
 func (dm *devMap) eventTime(line string) time.Time {
 	if _, t, ok := extractLineTimestamp(line); ok {
 		return t
 	}
 	if stamp := reAppTimestamp.FindString(line); stamp != "" {
-		zone := time.Local
-		if dm != nil && !dm.logTime.IsZero() {
-			zone = dm.logTime.Location()
+		zone := dm.dateLocation(stamp[:10])
+		if zone == nil {
+			return time.Time{}
 		}
 		if t, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", stamp, zone); err == nil {
 			return t
 		}
 	}
-	if dm != nil && !dm.logTime.IsZero() {
-		if stamp := reSysTs.FindString(line); stamp != "" {
-			t, err := time.ParseInLocation("2006 Jan 2 15:04:05", fmt.Sprintf("%d %s", dm.logTime.Year(), strings.Join(strings.Fields(stamp), " ")), dm.logTime.Location())
-			if err == nil {
-				if t.After(dm.logTime.Add(24 * time.Hour)) {
-					t = t.AddDate(-1, 0, 0)
-				}
-				return t
-			}
+	if dm != nil {
+		if t, ok := dm.journalTimes[line]; ok {
+			return t
 		}
 	}
-	return time.Time{}
+	return dm.shortEventTime(line)
 }
 
 func (dm *devMap) eventNano(line string) int64 {
@@ -571,7 +619,7 @@ func (dm *devMap) locationKey(dev, line string) string {
 		if token == "" {
 			continue
 		}
-		if dm == nil {
+		if dm == nil || (ts == 0 && hitTimeKey(line) != "") {
 			parts = append(parts, token)
 			continue
 		}
@@ -640,13 +688,15 @@ func (dm *devMap) eventKey(line, file string, lineNo int, context []string) stri
 	if stamp == "" {
 		return fmt.Sprintf("%s:%d:%s", file, lineNo, line)
 	}
-	if t := dm.eventTime(line); !t.IsZero() {
-		prefix := "iso:"
-		if !reISO.MatchString(stamp) && !reAppTimestamp.MatchString(line) {
-			prefix = "short:"
-		}
-		stamp = prefix + t.UTC().Format(time.RFC3339Nano)
+	t := dm.eventTime(line)
+	if t.IsZero() {
+		return fmt.Sprintf("%s:%d:%s", file, lineNo, line)
 	}
+	prefix := "iso:"
+	if !reISO.MatchString(stamp) && !reAppTimestamp.MatchString(line) {
+		prefix = "short:"
+	}
+	stamp = prefix + t.UTC().Format(time.RFC3339Nano)
 	info := ""
 	if !isStorageLine(line, devKeys(line)) {
 		info = strings.Join(stripTsLines(context), "\n")
