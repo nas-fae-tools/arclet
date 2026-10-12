@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Ugreen.Desktop;
 
-public enum TaskState { Waiting, Running, Succeeded, Failed, Interrupted }
 public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 
 /// <summary>
@@ -26,6 +25,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     public DateTime Time { get; set; } = DateTime.Now;
     public DateTime? ExtractedAt { get; set; }
     public bool Historical { get; set; }
+    internal long PresentationOrder { get; set; } // 只用于同目录列表聚合，不持久化、不替代核心任务编号。
     public bool SuppressAutoOpen { get; set; } // 仅本次扫描多选批次使用，手动打开结果不受影响。
     public string OutputState { get; set; } = "available";
     public bool IsHistoryResult => Historical || State == TaskState.Succeeded;

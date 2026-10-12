@@ -101,7 +101,7 @@ try {
     $expectedTitle = 'NAS诊断助手 v' + $version
     Assert-Preview ($script:Root.Current.Name -eq $expectedTitle -and (Find-Id 'MainTitleBar').Current.Name -eq $expectedTitle) '原生窗口标题与可见标题显示实际程序版本'
     Assert-HistoryOrder @('diag_history_08.tgz','diag_history_07.tgz','diag_history_06.tgz','diag_history_05.tgz','diag_history_04') '先核验去重，再按解压时间选最近五条，处理完成顺序不影响排序'
-    Assert-Preview ((Find-TaskPart (Find-Task 'diag_history_08.tgz') 'TaskStatus').Current.Name -eq '报告需确认') '旧记录缺少文件身份时保留报告归属确认'
+    Assert-Preview ((Find-TaskPart (Find-Task 'diag_history_08.tgz') 'TaskAction').Current.Name -eq '打开报告 diag_history_08.tgz') '旧记录的最新成功报告按现有归属规则恢复可用'
     Assert-Preview ((Find-TaskPart (Find-Task 'diag_history_07.tgz') 'TaskStatus').Current.Name -eq '报告不存在') '报告缺失仍保留存在的解压目录'
     Save-Preview '01-recent-five'
     Assert-Preview ([IO.File]::ReadAllText($processedPath) -eq $originalProcessed) '恢复历史只读取记录，不自动分析或改写处理状态'
@@ -212,19 +212,19 @@ with tarfile.open(sys.argv[1], 'w:gz') as archive:
     }
     Save-Preview '04-hidden-and-missing'
 
-    # 同目录保留历史结果和本次失败：核心恢复只合并初始化占位，不能误删前端保留项。
+    # 内部保留历史与本次失败，界面只显示当前失败；核心恢复不重跑、不显示旧历史行。
     $failedSource = $outputs[6] + '.tgz'
     [IO.File]::WriteAllBytes($failedSource,(New-Object byte[] 32))
     Show-TaskMenu (Find-Task 'diag_history_06.tgz')
     Invoke-Element (Find-Name '重新分析')
-    Wait-History { (Task-Count) -eq 4 -and (Find-Name '删除 diag_history_06.tgz') } '重新分析失败保留历史结果与本次失败任务'
+    Wait-History { (Task-Count) -eq 4 -and (Find-Name '删除 diag_history_06.tgz') -and @(History-Names | Where-Object { $_ -eq 'diag_history_06.tgz' }).Count -eq 1 } '重新分析失败只显示本次失败，最近结果数量由其它目录补足'
     $core = Get-CimInstance Win32_Process -Filter "Name='ugreen-diag-core.exe'" | Where-Object { $_.ParentProcessId -eq $script:PreviewProcess.Id }
     if (!$core) { throw '未找到本测试前端的分析核心' }
     Stop-Process -Id $core.ProcessId
-    Wait-History { [bool](Find-Id 'RecoverService') } '历史与失败共存时提供核心恢复入口'
+    Wait-History { [bool](Find-Id 'RecoverService') } '重新分析失败后提供核心恢复入口'
     Invoke-Element (Find-Id 'RecoverService')
-    Wait-History { !(Find-Id 'RecoverService') -and (Task-Count) -eq 4 } '核心恢复保留两个不同任务且不重复加载历史'
-    Assert-Preview (@(History-Names | Where-Object { $_ -eq 'diag_history_06.tgz' }).Count -eq 2 -and (Read-HistoryRecord $failedSource).status -eq 'incomplete') '同目录历史结果和本次失败独立保留，恢复不自动重跑'
+    Wait-History { !(Find-Id 'RecoverService') -and (Task-Count) -eq 4 } '核心恢复后仍按目录展示，不重复加载历史'
+    Assert-Preview (@(History-Names | Where-Object { $_ -eq 'diag_history_06.tgz' }).Count -eq 1 -and (Read-HistoryRecord $failedSource).status -eq 'incomplete') '同目录只显示本次失败，恢复不自动重跑'
     Save-Preview '05-core-history-recovery'
     Stop-Preview
     @{status='passed';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;version=$version} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'history-results.json') -Encoding UTF8

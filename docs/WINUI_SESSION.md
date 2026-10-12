@@ -6,9 +6,11 @@
 
 本次运行从前端进程启动到完全退出。队列和运行日志索引只保存在内存；任务列表合并本次任务与 `processed.json` 对应的历史目录。重启只恢复展示，不恢复队列、自动打开报告或重放告警；隐藏到托盘、显示窗口及打开设置均保留本次任务。
 
-启动、显示主窗口、任务结束、删除与清理后后台核验已登记目录。优先使用实际 `output_dir`，旧日志包按原规则推导；源包不存在不影响目录结果。确认目录不存在或已变为普通文件时移出列表，去重记录保留；断盘、权限及网络错误保留并提示“暂不可访问”。同一目录只保留最新成功结果，本次排队、运行和失败任务继续独立展示。
+启动、显示主窗口、任务结束、删除与清理后后台核验已登记目录。优先使用实际 `output_dir`，旧日志包按原规则推导；源包不存在不影响目录结果。确认目录不存在或已变为普通文件时移出列表，去重记录保留；断盘、权限及网络错误保留并提示“暂不可访问”。核心与前端内存保留独立任务及日志，主列表按规范化的完整输出目录聚合，同一目录始终只显示一行；不同目录的同名包各自展示，悬停可查看完整源路径和解压目录。
 
-结果按真实 `extracted_at` 排序；直接分析目录保留已知解压时间，旧记录以 `time` 排序并明确标注“处理时间”。“常规 → 最近记录数量”默认 5，范围 1–20，非法输入不保存；先核验、合并后取最近 N 条，再沿用正反显示顺序。超出时可在原列表查看全部记录。数量只限制展示；“移除任务”保存按输出路径生效的隐藏标记，重启仍隐藏，再次分析恢复。行菜单可打开解压目录，悬停显示完整路径和时间，打开前再次核验。
+重新分析获准入队后，当前行显示等待、进度及本次结果；拒绝入队时保留原状态。同目录优先展示运行任务，其次等待任务，再选本会话最新终态，历史仅在没有本次任务时显示。入队和开始的先后顺序只存于窗口内存，不以会变化的处理时间排序；旧快照、报告核验和归档事件不推进顺序，核心恢复沿用此顺序。已知任务的状态转换由任务事件驱动，快照只补充同状态信息；已移除 ID 的迟到快照和事件不再添加记录，新 ID 仍可重新分析。失败或中断后只显示本次状态，不恢复旧成功摘要或旧报告入口。源包归档、源包缺失后改为分析解压目录均延续同一输出归属；行操作使用当前任务 ID，替换时迁移选择和键盘焦点，保留滚动位置。
+
+结果按真实 `extracted_at` 排序；直接分析目录保留已知解压时间，旧记录以 `time` 排序并明确标注“处理时间”。“常规 → 最近记录数量”默认 5，范围 1–20，非法输入不保存；先核验、按目录聚合后取最近 N 条结果，再沿用正反显示顺序，本次等待、运行、失败和中断始终可见。超出时可在原列表查看全部记录；数量和选择只计算聚合后的条目。数量只限制展示；“移除任务”保存按输出路径生效的隐藏标记，并移除同目录已结束的内部任务，重启仍隐藏，再次分析恢复。待重试或活动任务不能随整项移除。实际删除/清理结果目录时也移除其范围内的旧失败和中断，防止旧条目重新出现；仅删除源包仍保留结果。行菜单可打开解压目录，悬停显示完整路径和时间，打开前再次核验。
 
 - 启动及新增监控文件夹同步建立已有文件清单，不自动分析旧包；停机新增包也作为已有文件。首次启动时不可读的文件夹恢复可读后，先建立清单。已有日志包通过明确的手动入口确认后入队。
 - 自动监控统一支持文件名包含 `diag_`（不区分大小写）的 `.tgz`、`.tgz*.temp` 和 `.tar.gz`，兼容 `zymmdiag_`；目录扫描与文件事件使用同一名称规则，直接选文件及命令行分析允许任意文件名。递归监控排除监控根目录下的 `Temp` 和链接。取消原创建时间及 1 KB 门槛，符合名称规则的小型损坏包也能形成失败任务。
@@ -41,11 +43,17 @@ WinUI 的报告按钮、双击、Enter 及完成后自动打开共用标签复�
 
 逐项证据为 `dev-data/winui/history/history-results.json`、`dev-data/winui/verification/core-results.json`、`dev-data/winui/orphan-outputs/orphan-outputs-results.json`、`dev-data/winui/timing/timing-results.json` 与 `dev-data/winui-preview/validation.json`（截图在 `history-regression`）。所有分析和删除使用隔离测试目录；正式配置与诊断源包保持原样。
 
+2026-10-12 重新分析单行展示验收：最终构建通过全部 Windows Go 测试、`go vet` 与 .NET 检查，WinUI 构建 0 警告、0 错误。Windows 11 专业版 26200、96 DPI 真实桌面通过重新分析 24 项、历史记录 49 项、核心回归 112 项；CLI 6 项通过。真实桌面覆盖等待、运行、成功、失败、中断及核心恢复、同名不同目录、源包缺失后目录分析、选择与焦点迁移、实际滚动偏移、移除/删除/清理及重启不重现。自动重试、连续任务优先级和乱序快照另由 .NET 的 21 项展示用例覆盖，归档后重新分析沿用原输出位置由 Go 回归覆盖；未新增归档场景的桌面实测，也未新增 Windows 10、高 DPI 验收。
+
+本次证据为 `dev-data/winui/reanalysis/reanalysis-results.json`、`dev-data/winui/history/history-results.json`、`dev-data/winui/verification/core-results.json`、`dev-data/winui/verification/cli-results.json` 和 `dev-data/winui/reanalysis-build.log`。全部操作使用独立临时数据目录，未改动正式用户配置或日志包。
+
 ```powershell
 python build_release.py --winui --no-deploy
 python scripts/verify_winui_cli.py
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_core.ps1
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_task_history.ps1
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_reanalysis.ps1
+dotnet run --project desktop/Ugreen.Desktop.Tests -c Release
 dotnet run --project desktop/Ugreen.Desktop.Tests -c Release -- --report-browser
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 `
   -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe `
