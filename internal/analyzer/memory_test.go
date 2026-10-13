@@ -85,7 +85,7 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 		{"empty_serial", "", 1, 1},
 		{"missing_serial", "missing", 1, 1},
 		{"multiple_arrays_same_locators", "SYNTHETIC-SAME", 2, 1},
-		// 多次打印（采集脚本重复执行）才拆成多个子项。
+		// 多次打印（采集脚本重复执行）分别保留原始证据，展示仍只有一个内存子项。
 		{"repeated_print", "SYNTHETIC-SAME", 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,7 +100,7 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 			}
 			const memorySource = "cmd/dmidecode.log"
 			text := ""
-			// 每次打印一个子项：该次打印的全部块原文连续保留（从首个块到最后一个块结束）。
+			// 每次打印一段证据：该次打印的全部块原文连续保留（从首个块到最后一个块结束）。
 			type printExpect struct {
 				key     string
 				lineNo  int
@@ -162,7 +162,7 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 			}
 			report := diagnosticReport(t, root, Options{Logger: log.New(&detail, "", 0)})
 			// 每个打印只应有一条定位记录；同一次打印的其余块必须落在同一记录里。
-			if count := strings.Count(report, "首现 "+memorySource+" : "); count != tc.prints {
+			if count := strings.Count(report, "来源 "+memorySource+" : "); count != tc.prints {
 				t.Fatalf("HTML 来源记录数量不符: 实际 %d，期望 %d", count, tc.prints)
 			}
 			for _, block := range blocks {

@@ -11,16 +11,17 @@ import (
 // 外部规则仅覆盖声明的字段；无效项目为 nil，避免使用错误参数输出故障结论。
 // 加载完成后只读使用，不与其它任务共享可变集合。
 type DiagnosticRules struct {
-	Memory         *MemoryRule
-	MCU            *MCURule
-	SATAController *SATAControllerRule
+	Memory              *MemoryRule
+	MemoryCompatibility *MemoryCompatibilityRule
+	MCU                 *MCURule
+	SATAController      *SATAControllerRule
 }
 
 // MemoryRule 选择包内的 DMI 数据，不改变完整块解析及来源证据的保留方式。
 type MemoryRule struct {
 	Source   string `json:"source"`
 	DMITypes []int  `json:"dmi_types"`
-	Category string `json:"category"`
+	Category string `json:"category"` // 兼容旧规则字段；内存展示固定归入系统信息。
 	Result   string `json:"result"`
 }
 
@@ -98,6 +99,8 @@ func parseDiagnosticRules(raw, defaults json.RawMessage) (DiagnosticRules, []str
 	var err error
 	rules.Memory, err = decodeDiagnosticBlock(base["memory"], overrides["memory"], validateMemoryRule)
 	warn("memory", err)
+	rules.MemoryCompatibility, err = decodeDiagnosticBlock(base["memory_compatibility"], overrides["memory_compatibility"], validateMemoryCompatibilityRule)
+	warn("memory_compatibility", err)
 	rules.MCU, err = decodeDiagnosticBlock(base["mcu"], overrides["mcu"], validateMCURule)
 	warn("mcu", err)
 	rules.SATAController, err = decodeDiagnosticBlock(base["sata_controller"], overrides["sata_controller"], validateSATAControllerRule)

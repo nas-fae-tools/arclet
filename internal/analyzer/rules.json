@@ -1217,8 +1217,3578 @@
     "memory": {
       "source": "cmd/dmidecode.log",
       "dmi_types": [16, 17],
-      "category": "系统日志",
+      "category": "系统信息",
       "result": "内存信息"
+    },
+    "memory_compatibility": {
+      "source_url": "https://www.ugnas.com/compatible",
+      "collected_on": "2026-10-13",
+      "models": {
+        "DXP4800": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TDS5DS8G16-56SP46C",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP2800": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "海力士",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "HMCG66MEBSA092N",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "海力士",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "HMCG66AGBSA092N AA",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "海力士",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "HMCG66AGBSA092N BA",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "海力士",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "HMCG66AGBSA095N AA",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP480T Plus": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP4800 Plus": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP6800 Plus": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP6800 Pro": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP8800": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP8800 Plus": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP8800 Pro": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP6800": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R4GA3BB0-CQK0D",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "TEAMGAOUP",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TED516G4800C40D-SBK",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP4800S": [
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TDS5DS8G16-56SP46C",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP4800 Pro": [
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP6800 Ultra": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP8800 Ultra": [
+          {
+            "category": "内存条",
+            "brand": "Acclamator",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "B0DR2PXNMQ",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "Team",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "TED532G5600C46A-SBK",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CQKOL",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R4GA3EB0-CWMOL",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBDAD5S560016G-BAD",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "德明利",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "TDS5DSAG08-48TA40C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS08GS5J4",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "朗科",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "NS32GS5JB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BD8-32",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS6-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KVR56S46BS8-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "GIGASTONE",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "GSTD516G5600",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "KLEVV",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KD5BGSA80-56G460A",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CQKOL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4BB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R1GB4PB0-CWM",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3BB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "M425R2GA3PB0-CWM",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "AD5S560032G-B",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS6HA-8",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "CBD56S46BS8KA-16",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "KHFGS5MA8-C",
+            "capacity": "16GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "KT8GS5PA4-HL",
+            "capacity": "8GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "5600MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB",
+            "capacity": "32GB",
+            "type": "DDR5"
+          },
+          {
+            "category": "内存条",
+            "brand": "金百达",
+            "spec": "4800MHz",
+            "series": "",
+            "model": "Kingbank Technology 32GB.",
+            "capacity": "32GB",
+            "type": "DDR5"
+          }
+        ],
+        "DXP4800 GT": [
+          {
+            "category": "内存条",
+            "brand": "Netac",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "NTCGD4N32SP-08",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA81GS6CJR8N-VK N0 AC",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA82GS6CJR8N-VK N0AD",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA851S6CJR6N-VK N0 AC",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M471A2K43CB1-CTD",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M471A5244CB0-CTD",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "M471A1G44CB0-CWE",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "AD4S266638G19-B",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "AD4S2666716G19-BGN",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CB16GS2666.C8ET",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CT4G4SFS8266.C8FE",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CT8G4SFS8266.C8FP",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CBD26D4S9S8K1C-8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "CBD32D4S2S1KC-4",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19D8/16-SP",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19D8/8-SP",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19S6/4-SP",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KH8GS4AE8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KKTFGS4AEF-H",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KT8GS4AE8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KT8GS4AE8-H",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KT8GS4NE8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KTFGS4NEF",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KTQGS4AEF-S",
+            "capacity": "32GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A1K43BB1-CTDQ",
+            "capacity": "8GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A1K43DB1-CTDQ",
+            "capacity": "8GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A2K43DB1-CTDQ",
+            "capacity": "16GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "海力士",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA82GS7DJR8N-VK",
+            "capacity": "16GB",
+            "type": ""
+          }
+        ],
+        "DXP2800 GT": [
+          {
+            "category": "内存条",
+            "brand": "Netac",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "NTCGD4N32SP-08",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA81GS6CJR8N-VK N0 AC",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA82GS6CJR8N-VK N0AD",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "SK hynix",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA851S6CJR6N-VK N0 AC",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M471A2K43CB1-CTD",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M471A5244CB0-CTD",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "AD4S266638G19-B",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "AD4S2666716G19-BGN",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CB16GS2666.C8ET",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CT4G4SFS8266.C8FE",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "英睿达",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CT8G4SFS8266.C8FP",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "CBD26D4S9S8K1C-8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "CBD32D4S2S1KC-4",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19D8/16-SP",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19D8/8-SP",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金士顿",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KVR26S19S6/4-SP",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KH8GS4AE8",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "3200MHz",
+            "series": "",
+            "model": "KKTFGS4AEF-H",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KTFGS4NEF",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "金泰克",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "KTQGS4AEF-S",
+            "capacity": "32GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A1K43BB1-CTDQ",
+            "capacity": "8GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A1K43DB1-CTDQ",
+            "capacity": "8GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "M474A2K43DB1-CTDQ",
+            "capacity": "16GB",
+            "type": ""
+          },
+          {
+            "category": "ECC内存",
+            "brand": "海力士",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "HMA82GS7DJR8N-VK",
+            "capacity": "16GB",
+            "type": ""
+          }
+        ],
+        "DH2600": [
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB.",
+            "capacity": "16GB",
+            "type": "DDR4"
+          }
+        ],
+        "DH2300": [],
+        "DH4300 Plus": [],
+        "iDX6011 Pro": [],
+        "DX4700": [],
+        "DX4700+": [],
+        "DX4600 Pro": [
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB.",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 4GB",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB.",
+            "capacity": "8GB",
+            "type": "DDR4"
+          }
+        ],
+        "DX4600+": [
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB.",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 4GB",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB.",
+            "capacity": "8GB",
+            "type": "DDR4"
+          }
+        ],
+        "DX4600": [
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "威刚",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB",
+            "capacity": "8GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 16GB.",
+            "capacity": "16GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 4GB",
+            "capacity": "4GB",
+            "type": "DDR4"
+          },
+          {
+            "category": "内存条",
+            "brand": "三星",
+            "spec": "2666MHz",
+            "series": "",
+            "model": "DDR4-2666 8GB.",
+            "capacity": "8GB",
+            "type": "DDR4"
+          }
+        ]
+      }
     },
     "mcu": {
       "latest_versions": {"DH4300 Plus": 15},

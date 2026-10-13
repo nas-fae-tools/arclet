@@ -2646,6 +2646,7 @@ type reportHTMLInput struct {
 	Ignored   int64
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
 	BasicInfo   string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
+	MemoryInfo  string          // 当前内存表格及 DMI 证据的 HTML，不进入异常分类。
 	AppVerRows  string          // 应用 Build 版本表 HTML
 	AppVerDesc  string          // 应用版本说明文字
 	AppVerCount int             // 应用版本表列出的应用服务数（副文本显示用）
@@ -2719,6 +2720,14 @@ h3{font-size:15px;margin:18px 0 8px}
 .smart-table td:first-child{font-family:monospace}
 .smart-table tr.bold td{font-weight:700}
 .smart-table tr.warn td{color:#b91c1c;font-weight:700;background:#fef2f2}
+.memory-scroll{overflow-x:auto;margin:8px 0}
+.memory-table td{white-space:nowrap}
+.memory-table td:first-child{font-family:inherit}
+.memory-warn{color:#9a6700;font-weight:600}
+.memory-notice{color:#9a6700;background:#fff8c5;border:1px solid #eac54f;border-radius:6px;padding:8px 10px;font-size:13px;overflow-wrap:anywhere}
+.memory-raw{margin-top:10px;font-size:13px}
+.memory-raw summary{cursor:pointer;color:var(--muted)}
+.memory-raw pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 details.fold-disk{margin-top:12px;border:1px solid var(--border);border-radius:8px;background:#fff;overflow:hidden}
 details.fold-disk>summary{cursor:pointer;padding:10px 14px;font-weight:700;font-size:13.5px;color:var(--text);list-style:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;user-select:none}
 details.fold-disk>summary::-webkit-details-marker{display:none}
@@ -3095,13 +3104,14 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	}
 
 	// 系统信息（工单模板；v2.2.1：默认折叠，供开 TAPD 单复制；v2.3.15：开关机记录移入本节作子项——它属于系统运行信息，与硬盘诊断不符）
-	if in.BasicInfo != "" || len(in.Boots) > 0 {
+	if in.BasicInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
 		b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
 		if in.BasicInfo != "" {
 			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（开 TAPD 单用，点开后复制）</span></summary><div class="fold-body">` +
 				`<button class="btn ghost" type="button" onclick="copyText('sysinfoText', this)">📋 复制工单模板</button>` +
 				`<pre class="basic-pre" id="sysinfoText">` + html.EscapeString(in.BasicInfo) + `</pre></div></details>`)
 		}
+		b.WriteString(in.MemoryInfo)
 		// 开关机记录（v2.3.0：syslog 内核启动横幅 + 重启标记；v2.3.13：fold-disk 外壳）
 		if len(in.Boots) > 0 {
 			bootN, offN, abnN, riskN := 0, 0, 0, 0
@@ -3178,7 +3188,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	if len(in.DiskDiag) > 0 {
 		b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
 	}
-	if in.BasicInfo != "" {
+	if in.BasicInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
 		b.WriteString(`<a href="#sysinfo">系统信息</a>`)
 	}
 	if in.AppVerRows != "" {
