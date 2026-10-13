@@ -45,9 +45,8 @@ var memoryHandle = regexp.MustCompile(`^Handle\s+[^,]+,\s*DMI type (\d+),`)
 var reMemoryPrint = regexp.MustCompile(`^#\s*dmidecode\b`)
 
 // memoryBlocks 以「一次 dmidecode 打印」为单位保留配置类型原文（用户定规则，2026-10-12）：
-// 同一次打印里的 type 16 与全部 type 17 属于同一条内存信息，必须合在一个子项里展示
-// （此前每块 DMI 各占一个子项，一块内存条被拆成多行）；只有日志里出现多次打印
-// （多条横幅，如采集脚本重复执行）才拆成多个子项。
+// 同一次打印里的 type 16 与全部 type 17 保存在一段连续证据中；多次打印分别保留来源。
+// 报告始终只生成一个内存信息子项，表格取最后一次打印，原始证据由 buildMemoryInfo 展示。
 // 不猜容量、不截断 DIMM，也不从 syslog 回溯时间；每块保存实际行号，复用原报告的来源及原文展示。
 func memoryBlocks(text, source string, rule *MemoryRule) *RuleResult {
 	if rule == nil {
@@ -57,7 +56,7 @@ func memoryBlocks(text, source string, rule *MemoryRule) *RuleResult {
 	term := strings.TrimSuffix(filepath.Base(rule.Source), filepath.Ext(rule.Source))
 	r := &RuleResult{Term: term, Result: rule.Result, Groups: map[string]*MatchGroup{}}
 	for _, span := range memoryPrintSpans(lines) {
-		// 一次打印内的全部内存配置块合成一个子项：从首个命中块到最后一个命中块结束。
+		// 一次打印内的全部内存配置块合成一段证据：从首个命中块到最后一个命中块结束。
 		first, last := -1, -1
 		for i := span[0]; i < span[1]; i++ {
 			m := memoryHandle.FindStringSubmatch(strings.TrimSpace(lines[i]))
@@ -125,15 +124,14 @@ func memoryPrintSpans(lines []string) [][2]int {
 	return spans
 }
 
+// collectMemoryInfo 只读取一个指定文件：根目录下的精确来源优先，否则接受唯一外层目录。
+// 多个嵌套来源不能证明属于同一设备，提示用户指定 source，避免混合不同机器的内存。
 func collectMemoryInfo(root string, rule *MemoryRule, s *session) *RuleResult {
 	if rule == nil {
 		return nil
 	}
-	term := strings.TrimSuffix(filepath.Base(rule.Source), filepath.Ext(rule.Source))
-	result := &RuleResult{Term: term, Result: rule.Result, Groups: map[string]*MatchGroup{}}
 	sourceName := filepath.Base(rule.Source)
-	found := false
-	readFailure := ""
+	var sources []string
 	_ = s.walk(root, func(path string, fi os.FileInfo, err error) error {
 		if err != nil || fi == nil {
 			return nil
@@ -153,37 +151,38 @@ func collectMemoryInfo(root string, rule *MemoryRule, s *session) *RuleResult {
 		if !(strings.EqualFold(source, rule.Source) || strings.HasSuffix(strings.ToLower(source), "/"+strings.ToLower(rule.Source))) {
 			return nil
 		}
-		found = true
-		data, err := s.readFile(path)
-		if err != nil {
-			if readFailure == "" {
-				readFailure = fmt.Sprintf("内存信息读取失败，请检查文件权限：%s；%v", path, err)
-			}
-			return nil
-		}
-		if blocks := memoryBlocks(string(data), source, rule); blocks != nil {
-			result.Total += blocks.Total
-			for key, group := range blocks.Groups {
-				result.Groups[key] = group
-			}
-		}
+		sources = append(sources, source)
 		return nil
 	})
 	if s.ctx.Err() != nil {
 		return nil
 	}
-	if readFailure != "" {
-		s.warningf("%s", readFailure)
-	}
-	if result.Total == 0 {
-		if readFailure != "" {
-			return nil
-		} else if !found {
-			s.warningf("未提供 %s，%s未生成。", rule.Source, rule.Result)
-		} else {
-			s.warningf("%s 未包含有效%s，已省略该项。", rule.Source, rule.Result)
+	for _, source := range sources {
+		if strings.EqualFold(source, rule.Source) {
+			sources = []string{source}
+			break
 		}
+	}
+	if len(sources) == 0 {
+		s.warningf("未提供 %s，%s未生成。", rule.Source, rule.Result)
 		return nil
+	}
+	if len(sources) > 1 {
+		s.warningf("发现多个 %s，请在 diagnostics.memory.source 中指定唯一文件；已省略内存信息。", rule.Source)
+		return nil
+	}
+	source := sources[0]
+	data, err := s.readFile(filepath.Join(root, filepath.FromSlash(source)))
+	if s.ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		s.warningf("内存信息读取失败，请检查文件权限：%s；%v", source, err)
+		return nil
+	}
+	result := memoryBlocks(string(data), source, rule)
+	if result == nil {
+		s.warningf("%s 未包含有效%s，已省略该项。", rule.Source, rule.Result)
 	}
 	return result
 }

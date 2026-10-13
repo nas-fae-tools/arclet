@@ -107,12 +107,12 @@ func TestDiagnosticRulesMemoryOverrides(t *testing.T) {
 		"cmd/dmidecode.log":          "Handle 0x04, DMI type 17, 92 bytes\nMemory Device\nSize: 4 GB\n",
 	})
 	report := diagnosticReport(t, root, Options{})
-	for _, want := range []string{"硬件信息（1）", "内存插槽", "bundle/hardware/memory.txt : 5", "Size: 16 GB"} {
+	for _, want := range []string{`id="sysinfo"`, `id="memory-info"`, "内存插槽", "bundle/hardware/memory.txt : 5", "Size: 16 GB"} {
 		if !strings.Contains(report, want) {
 			t.Fatal("内存参数未生效或真实行号丢失", want)
 		}
 	}
-	for _, unwanted := range []string{"Maximum Capacity: 64 GB", "Mapped Address", "Size: 4 GB"} {
+	for _, unwanted := range []string{"硬件信息（1）", "Maximum Capacity: 64 GB", "Mapped Address", "Size: 4 GB"} {
 		if strings.Contains(report, unwanted) {
 			t.Fatal("混入未配置的来源或 DMI 类型", unwanted)
 		}
