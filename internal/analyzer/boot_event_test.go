@@ -32,8 +32,8 @@ func TestExtractBootEventsPowerKeyShutdown(t *testing.T) {
 		t.Fatalf("期望 3 条事件（2开机+1关机），实际 %d: %+v", len(evs), evs)
 	}
 	// 降序：[08-25 开机, 08-23 关机, 08-20 开机]
-	if evs[1].Kind != "关机·重启" || evs[1].Detail != "正常关机流程（电源键）" {
-		t.Errorf("电源键 shutdown 应识别为正常关机流程（电源键）: %+v", evs[1])
+	if evs[1].Kind != "关机·重启" || evs[1].Detail != "已发起关机流程（电源键）" {
+		t.Errorf("电源键 shutdown 应识别为已发起关机流程（电源键）: %+v", evs[1])
 	}
 	if evs[0].Abnormal {
 		t.Errorf("电源键正常关机后再开机，不应标异常: %+v", evs[0])
@@ -63,8 +63,8 @@ func TestExtractBootEventsKernelPowerkeyMarker(t *testing.T) {
 		t.Fatalf("期望 3 条事件（2开机+1关机），实际 %d: %+v", len(evs), evs)
 	}
 	// 降序：[11:13:44 开机, 11:12:19 关机, 20:08:14 开机]
-	if evs[1].Kind != "关机·重启" || evs[1].Detail != "正常关机流程（电源键）" {
-		t.Errorf("kernel powerkey 行应识别为正常关机流程（电源键）: %+v", evs[1])
+	if evs[1].Kind != "关机·重启" || evs[1].Detail != "已发起关机流程（电源键）" {
+		t.Errorf("kernel powerkey 行应识别为已发起关机流程（电源键）: %+v", evs[1])
 	}
 	if evs[0].Abnormal {
 		t.Errorf("powerkey 正常关机后再开机，不应标异常: %+v", evs[0])
@@ -533,8 +533,8 @@ func TestExtractBootEventsBtnMonitorPowerkey(t *testing.T) {
 		t.Fatalf("期望 3 条事件（2开机+1关机，val:0 松开行不算标记），实际 %d: %+v", len(evs), evs)
 	}
 	// 降序：[11:41 开机, 11:37 关机, 11:27 开机]
-	if evs[1].Kind != "关机·重启" || evs[1].Detail != "正常关机流程（电源键）" {
-		t.Errorf("btn_monitor powerkey 应识别为正常关机流程（电源键）: %+v", evs[1])
+	if evs[1].Kind != "关机·重启" || evs[1].Detail != "已发起关机流程（电源键）" {
+		t.Errorf("btn_monitor powerkey 应识别为已发起关机流程（电源键）: %+v", evs[1])
 	}
 	if evs[0].Abnormal {
 		t.Errorf("btn_monitor 电源键关机后再开机，不应标异常: %+v", evs[0])
@@ -568,8 +568,8 @@ func TestExtractBootEventsBlkdeactivateComplete(t *testing.T) {
 		t.Fatalf("期望 3 条事件（2开机+1关机），实际 %d: %+v", len(evs), evs)
 	}
 	// 降序：[00:26 开机, 00:18 关机, 00:13 开机]
-	if evs[1].Kind != "关机·重启" || evs[1].Detail != "正常关机流程（存储卸载完成）" {
-		t.Errorf("blkdeactivate complete 应识别为正常关机流程（存储卸载完成）: %+v", evs[1])
+	if evs[1].Kind != "关机·重启" || evs[1].Detail != "关机流程推进（存储卸载完成，非整机关机完成）" {
+		t.Errorf("blkdeactivate complete 应识别为关机流程推进（存储卸载完成，非整机关机完成）: %+v", evs[1])
 	}
 	if evs[0].Abnormal {
 		t.Errorf("blkdeactivate complete 正常关机后再开机，不应标异常: %+v", evs[0])
@@ -668,9 +668,10 @@ func TestExtractBootEventsMaliciousShutdownService(t *testing.T) {
 // v2.3.66 回归（用户提报 DH4300PLUS，diag_H43001J59J00551D_202610031147）：
 // 两台 RK3588C 的 UPS 断电优雅关机被误判「疑似直接断电/死机断电」。
 // 两个叠加根因：
-//  ① 指纹不匹配——固件的 shutdown 工具打 `do /sbin/shutdown proc info`（多一段路径），
-//     而 bootOffRe 只认 `do shutdown proc info`，一个关机标记都没收到；
-//  ② 标记距开机横幅 211 行 / 89 行，远超 tailMarkerLines=48，证据落在窗外。
+//
+//	① 指纹不匹配——固件的 shutdown 工具打 `do /sbin/shutdown proc info`（多一段路径），
+//	   而 bootOffRe 只认 `do shutdown proc info`，一个关机标记都没收到；
+//	② 标记距开机横幅 211 行 / 89 行，远超 tailMarkerLines=48，证据落在窗外。
 func TestExtractBootEventsUPSGracefulShutdown(t *testing.T) {
 	build := func(marker string, tailLines int) string {
 		var b strings.Builder
@@ -829,13 +830,201 @@ func TestExtractBootEventsPowerLossAfterNormalReboot(t *testing.T) {
 	}
 }
 
-// v2.3.75 回归（用户提报 diag_HB670EE20240030B_2610041309，2026-10-04T12:10:07 掉电漏判）：
-// 时间线 11:57 正常关机 → 12:05 开机 → 会话仅运行 2min44s（12:07:54 日志戛然而止）→
-// 12:10:07 再次开机。原逻辑两道豁免把它吞掉：
-//   豁免 1（chainPos==2 无条件豁免，隐含前提"链首已打标"不成立）＋
-//   豁免 3（前会话运行短 + 距上次正常关机近 → 误推"人为断电试机"）。
-// pstore/ug_reset_reason.log 实锤：12:10:08 开机复位原因 UNKNOWN（软件原因不可得），
-// 而正常关机（12:05/12:16/12:27 开机）都是 poweroff。
+// 最小复现真实包：NUL 后的启动服务行先于内核横幅，不能让尾部豁免吞掉联合证据。
+func TestExtractBootEventsInterruptedShutdown(t *testing.T) {
+	boot := func(ts string) string {
+		return ts + " NAS kernel: [    0.000000] Linux version 6.18.15\n"
+	}
+	for _, tc := range []struct {
+		name, marker, tail, reason string
+		nul, abnormal              bool
+	}{
+		{"样本", "poweroff: -----do poweroff proc info-----", "", "unknown", true, true},
+		{"无pstore", "poweroff: -----do poweroff proc info-----", "", "", true, false},
+		{"只有NUL", "", "", "", true, false},
+		{"只有unknown", "", "", "unknown", false, false},
+		{"发起加unknown无截断", "poweroff: -----do poweroff proc info-----", "", "unknown", false, false},
+		{"正常重启", "reboot: -----do reboot proc info-----", "kernel: reboot: Restarting system", "normal_reboot", true, false},
+		{"正常关机", "poweroff: -----do poweroff proc info-----", "kernel: reboot: Power down", "poweroff", true, false},
+		{"终态与unknown冲突保守", "poweroff: -----do poweroff proc info-----", "kernel: System halted", "unknown", true, false},
+		{"UPS", "nut-monitor: Executing automatic power-fail shutdown", "storageStop: blkdeactivate complete", "poweroff", true, false},
+		{"UPS中断", "nut-monitor: Executing automatic power-fail shutdown", "", "unknown", true, true},
+		{"卸载不等于整机关机", "poweroff: -----do poweroff proc info-----", "storageStop: blkdeactivate complete", "unknown", true, true},
+		{"仅卸载不代表发起", "storageStop: blkdeactivate complete", "", "unknown", true, false},
+		{"PoweringOff仍非终态", "poweroff: -----do poweroff proc info-----", "systemd[1]: Powering off.", "unknown", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logDir := filepath.Join(dir, "log")
+			if err := os.MkdirAll(logDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			content := boot("2026-10-17T08:00:00.000000+08:00")
+			if tc.marker != "" {
+				content += "2026-10-17T10:06:38.903984+08:00 NAS " + tc.marker + "\n"
+			}
+			content += "2026-10-17T10:06:39.101012+08:00 NAS systemd[1]: Stopping ModemManager.service - Modem Manager...\n"
+			if tc.tail != "" {
+				content += "2026-10-17T10:06:40.000000+08:00 NAS " + tc.tail + "\n"
+			}
+			if tc.nul {
+				content += strings.Repeat("\x00", 3395)
+			}
+			content += "2026-10-17T10:07:47.031567+08:00 NAS systemd[1]: Starting systemd-journal-flush.service\n"
+			content += boot("2026-10-17T10:07:47.024018+08:00")
+			if tc.marker == "" {
+				// 单一证据不附带“两次开机之间无关机标记”的既有独立异常证据。
+				content = boot("2026-10-17T10:07:47.024018+08:00")
+				if tc.nul {
+					content = strings.Repeat("\x00", 3395) + content
+				}
+			}
+			if err := os.WriteFile(filepath.Join(logDir, "syslog"), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason != "" {
+				writePstoreLog(t, dir, "# collected_at: 2026-10-17 10:07:47 CST\n  Reason     "+tc.reason+"\n")
+			}
+			evs := extractBootEvents(dir)
+			if len(evs) == 0 || evs[0].Abnormal != tc.abnormal {
+				t.Fatalf("异常期望 %v，实际 %+v", tc.abnormal, evs)
+			}
+			count := 0
+			for _, e := range evs {
+				if e.Abnormal {
+					count++
+				}
+				if e.Kind == "关机·重启" && (strings.Contains(e.Detail, "正常") || strings.Contains(e.Detail, "电源键")) {
+					t.Errorf("不能推断正常完成或电源键: %+v", e)
+				}
+			}
+			if tc.abnormal {
+				if count != 1 || !strings.Contains(evs[0].AbnormalEvidence, "log/syslog:2") || !strings.Contains(evs[0].AbnormalEvidence, "NUL") || !strings.Contains(evs[0].AbnormalEvidence, "pstore/ug_reset_reason.log:2") {
+					t.Errorf("联合证据需保留来源且只计一次: %+v", evs)
+				}
+			}
+		})
+	}
+}
+
+func TestExtractBootEventsInterruptedShutdownSessionIsolation(t *testing.T) {
+	boot := func(clock string) string {
+		return "2026-10-17T" + clock + ".000000+08:00 NAS kernel: [    0.000000] Linux version 6.18.15\n"
+	}
+	start := "2026-10-17T10:06:38.903984+08:00 NAS poweroff: -----do poweroff proc info-----\n"
+	for _, tc := range []struct {
+		name, content, pstore string
+		want                  int
+	}{
+		{"快速连续启动不复用unknown", boot("08:00:00") + start + strings.Repeat("\x00", 3395) + boot("10:07:47") + boot("10:08:30"), "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n", 1},
+		{"后一次unknown不借前会话截断", boot("08:00:00") + start + "\x00" + boot("10:07:47") + boot("10:08:30"), "# collected_at: 2026-10-17 10:08:30 CST\n  Reason unknown\n", 0},
+		{"等距采集不猜测", boot("08:00:00") + start + "\x00" + boot("10:07:00") + boot("10:09:00"), "# collected_at: 2026-10-17 10:08:00 CST\n  Reason unknown\n", 0},
+		{"冲突采集不猜测", boot("08:00:00") + start + "\x00" + boot("10:07:47"), "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n# collected_at: 2026-10-17 10:07:48 CST\n  Reason poweroff\n", 0},
+		{"终态无时间戳", boot("08:00:00") + start + "reboot: Power down\n\x00" + boot("10:07:47"), "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n", 0},
+		{"截断后恢复业务不是尾部", boot("08:00:00") + start + "\x002026-10-17T10:06:39.000000+08:00 NAS worker: resumed\n" + boot("10:20:00"), "# collected_at: 2026-10-17 10:20:00 CST\n  Reason unknown\n", 0},
+		{"同一行正文NUL不是尾部", boot("08:00:00") + start + "2026-10-17T10:06:39.000000+08:00 NAS worker: binary\x00payload\n" + boot("10:07:47"), "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n", 0},
+		{"两次快速关机独立计数", boot("08:00:00") + start + "\x00" + boot("10:06:45") + "2026-10-17T10:06:48.000000+08:00 NAS poweroff: -----do poweroff proc info-----\n\x00" + boot("10:06:55"), "# collected_at: 2026-10-17 10:06:45 CST\n  Reason unknown\n# collected_at: 2026-10-17 10:06:55 CST\n  Reason unknown\n", 2},
+		{"旧会话发起不能借用", boot("08:00:00") + "2026-10-17T07:59:00.000000+08:00 NAS poweroff: -----do poweroff proc info-----\n\x00" + boot("10:07:47"), "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "syslog"), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writePstoreLog(t, dir, tc.pstore)
+			evs := extractBootEvents(dir)
+			count := 0
+			for _, e := range evs {
+				if e.snapInterrupted != "" && e.Abnormal {
+					count++
+				}
+				if tc.name == "快速连续启动不复用unknown" && strings.Contains(e.Time, "10:08:30") && e.pstoreReason != "" {
+					t.Errorf("unknown 被复用到后续启动: %+v", e)
+				}
+			}
+			if count != tc.want {
+				t.Fatalf("关机中断计数期望 %d，实际 %d: %+v", tc.want, count, evs)
+			}
+		})
+	}
+}
+
+func TestExtractBootEventsInterruptedShutdownSourceIsolation(t *testing.T) {
+	for _, foreignPstore := range []bool{false, true} {
+		t.Run(fmt.Sprint(foreignPstore), func(t *testing.T) {
+			dir := t.TempDir()
+			a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+			for _, p := range []string{a, b} {
+				if err := os.MkdirAll(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := "2026-10-17T10:06:38.903984+08:00 NAS poweroff: -----do poweroff proc info-----\n"
+			boot := "2026-10-17T10:07:47.024018+08:00 NAS kernel: [    0.000000] Linux version 6.18.15\n"
+			contentA, contentB, prRoot := start, "\x00"+boot, b
+			if foreignPstore {
+				contentA, contentB, prRoot = start+"\x00"+boot, "", b
+			}
+			for p, content := range map[string]string{a: contentA, b: contentB} {
+				if err := os.WriteFile(filepath.Join(p, "syslog"), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writePstoreLog(t, prRoot, "# collected_at: 2026-10-17 10:07:47 CST\n  Reason unknown\n")
+			for _, e := range extractBootEvents(dir) {
+				if e.Abnormal || e.AbnormalEvidence != "" {
+					t.Errorf("不能跨设备关联: %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// 真实包留在库外；显式指定目录才运行，避免提交设备日志或依赖本机路径。
+func TestExtractBootEventsInterruptedShutdownRealSample(t *testing.T) {
+	dir := os.Getenv("UGLA_TEST_SHUTDOWN_DIAG")
+	if dir == "" {
+		t.Skip("未指定真实诊断包目录 UGLA_TEST_SHUTDOWN_DIAG")
+	}
+	evs := extractBootEvents(dir)
+	found := false
+	for _, e := range evs {
+		if e.Time != "2026-10-17T10:07:47.024018+08:00" {
+			continue
+		}
+		found = true
+		if !e.Abnormal {
+			t.Fatalf("真实包关机中断漏判: %+v", e)
+		}
+		for _, ref := range []string{"log/syslog:17345", "log/syslog:17377", "log/syslog:17378", "pstore/ug_reset_reason.log:59"} {
+			if !strings.Contains(e.AbnormalEvidence, ref) {
+				t.Errorf("缺少原文位置 %s: %+v", ref, e)
+			}
+		}
+		t.Logf("真实包验证: %s %s", e.Time, e.AbnormalEvidence)
+	}
+	for _, e := range evs {
+		if e.Time == "2026-10-17T10:06:38.903984+08:00" && (e.Abnormal || !strings.Contains(e.Detail, "关机中断联合证据") || strings.Contains(e.Detail, "电源键")) {
+			t.Errorf("真实包关机条目说明或计数错误: %+v", e)
+		}
+	}
+	if !found {
+		t.Fatal("未找到真实包目标开机")
+	}
+	reportPath := filepath.Join(t.TempDir(), "report.html")
+	if err := generateReport(reportPath, reportHTMLInput{Boots: evs}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := string(data)
+	if !strings.Contains(report, "关机流程中断") || !strings.Contains(report, "log/syslog:17345") || strings.Contains(report, "正常关机流程（电源键）") {
+		t.Fatal("真实包时间线报告未正确展示关机中断证据")
+	}
+}
+
 func writePstoreLog(t *testing.T, root string, entries string) {
 	t.Helper()
 	p := filepath.Join(root, "pstore")
@@ -847,6 +1036,7 @@ func writePstoreLog(t *testing.T, root string, entries string) {
 	}
 }
 
+// v2.3.75 回归：正常关机后短会话无标记死亡，unknown 约束旧有豁免 3。
 func buildHB670StyleSyslog(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder

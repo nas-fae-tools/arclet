@@ -544,7 +544,7 @@ type BootEvent struct {
 	Detail           string // 补充说明（内核启动 / 重启标记）
 	Abnormal         bool   // v2.3.5：该开机对应的上一会话无正常关机流程（异常断电/死机断电）
 	Risk             bool   // v2.3.43：疑似恶意关机服务（shutdown.service Auto Shutdown），另一种颜色警示
-	AbnormalEvidence string // 明确通知证据（纯文本，含通知时间及来源，不推断故障发生时刻）
+	AbnormalEvidence string // 异常证据及原文位置（纯文本，不推断具体断电原因）
 	sourceRoot       string // 包内日志所属目录，禁止跨嵌套设备来源关联通知
 
 	// v2.3.20 判定快照（不渲染）：该开机行之前最后一条日志的时间、最近一次关机·重启标记的时间
@@ -563,7 +563,9 @@ type BootEvent struct {
 	snapBootT         time.Time // 解析后的开机时刻
 	snapCrash         bool      // v2.3.57：本次开机前最近 64 行内存在内核崩溃证据（panic/oops/lockup）——
 	// 豁免 1（同链快速开机）据此区分"崩溃后看门狗复位（同一异常，豁免）"与"反复断电（每次独立，照标）"
-	pstoreReason string // v2.3.75：pstore 对齐到的本次开机复位原因（poweroff/normal_reboot/unknown…；空=无 pstore 或旧固件）
+	snapInterrupted string // 同会话发起后 NUL 截断、未见整机终态的原文位置
+	pstoreEvidence  string
+	pstoreReason    string // v2.3.75：pstore 对齐到的本次开机复位原因（poweroff/normal_reboot/unknown…；空=无 pstore 或旧固件）
 }
 
 var (
@@ -604,8 +606,11 @@ var (
 	// 注意 `nut-monitor: Executing automatic power-fail shutdown` 才是"有 UPS 优雅关机"的
 	// 强证据（比 /sbin/shutdown 路径更明确），一并收。
 	bootOffRe = regexp.MustCompile(`do reboot proc info|do poweroff proc info|do shutdown proc info|do /sbin/shutdown proc info|reboot: Power down|reboot: Restarting system|System halted|systemd\[1\]: Powering off|powerkey: stage1 signal PID1 for systemd poweroff|btn_monitor,btn:0,val:1|storageStop: blkdeactivate complete|Executing automatic power-fail shutdown|mainloop: Interrupted system call.*upsd|acpid: exiting`)
-	bootTsRe  = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2})?`)
-	// v2.3.42：无时间戳行的关机完成证据（storageStop 脚本控制台输出无 syslog 前缀）
+	// 发起、推进和整机终态分开；systemd Powering off 与存储卸载都不是完成终态。
+	shutdownStartRe    = regexp.MustCompile(`do (?:reboot|poweroff|shutdown|/sbin/shutdown) proc info|powerkey: stage1 signal PID1 for systemd poweroff|btn_monitor,btn:0,val:1|Executing automatic power-fail shutdown`)
+	shutdownCompleteRe = regexp.MustCompile(`reboot: Power down|reboot: Restarting system|System halted`)
+	bootTsRe           = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2})?`)
+	// v2.3.42：无时间戳的存储卸载证据（非整机关机完成，保留旧尾部豁免）
 	untsMarkerRe = regexp.MustCompile(`blkdeactivate complete`)
 	// v2.3.43：疑似恶意关机服务——正常 UGOS 机器没有 shutdown.service；该服务启动后
 	// 5 分钟执行关机（实测 EC752 包 22:01:34 Started → 22:06:40 storageStop 关机）。
@@ -772,12 +777,13 @@ func containsAny(line string, literals ...string) bool {
 type pstoreRec struct {
 	at     time.Time // collected_at（CST，与开机横幅差 <2s）
 	reason string    // Reason 字段原值：poweroff / normal_reboot / unknown / ...
+	lineNo int       // Reason 原文行号
 }
 
 var pstoreCST = time.FixedZone("CST", 8*3600) // UGREEN NAS 出厂时区固定东八区
 
 // pstoreReasonNormal 判断复位原因是否属于"正常关机/重启"（有软件原因记录）。
-// unknown 及任何其他值都视为非正常（上次会话未走正常关机流程）
+// unknown 等仅表示未确认软件复位原因，不能单独证明异常；调用方仍需其他会话证据。
 func pstoreReasonNormal(r string) bool {
 	return r == "poweroff" || r == "normal_reboot"
 }
@@ -786,16 +792,14 @@ func pstoreReasonNormal(r string) bool {
 func loadPstoreReasons(root string, runs ...*session) []pstoreRec {
 	task := taskSession(runs)
 
-	dir := findSubDir(root, "pstore", task)
-	if dir == "" {
-		return nil
-	}
+	// root 必须是 syslog 的来源目录，不递归借用其他设备的 pstore。
+	dir := filepath.Join(root, "pstore")
 	data, err := task.readFile(filepath.Join(dir, "ug_reset_reason.log"))
 	if err != nil {
 		return nil
 	}
 	var out []pstoreRec
-	for _, line := range strings.Split(string(data), "\n") {
+	for lineNo, line := range strings.Split(string(data), "\n") {
 		if task.ctx.Err() != nil {
 			break
 		}
@@ -808,6 +812,7 @@ func loadPstoreReasons(root string, runs ...*session) []pstoreRec {
 		}
 		if m := rePstoreReason.FindStringSubmatch(line); m != nil && len(out) > 0 && out[len(out)-1].reason == "" {
 			out[len(out)-1].reason = m[1]
+			out[len(out)-1].lineNo = lineNo + 1
 		}
 	}
 	return out
@@ -863,7 +868,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 	// 开机时 ≤ tailMarkerLines 说明标记就贴在本次开机前面
 	linesSinceMarker := 1 << 30
 	// v2.3.38：全量行时间戳（UnixNano）——排序后按时间区间归属会话，供豁免 3 使用
-	var allTS []int64
+	allTSBySource := map[string][]int64{}
 	// v2.3.20：近期日志时间环形缓冲——用于剔除开机横幅前 flushTailWindow 内的回写尾巴
 	var recent []time.Time
 	// v2.3.57：最近 64 行文本环形缓冲——开机横幅时检查"前会话尾部"是否留下内核崩溃证据
@@ -880,6 +885,10 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 	//（实测 HB670EE 包 collected_at 距横幅 <2s；记录内 "Boot Time" 与横幅差 ~85s 是
 	// EFI RTC 未同步的固有偏差，不可用于对齐，必须用 collected_at）
 	pstoreAlignWindow := 5 * time.Minute
+	// 物理尾部证据按来源、开机会话隔离；NUL 后可能先回写启动服务，再打印横幅。
+	var shutdownStart, nulAt, nulNext, lastLogAt, observedBoot time.Time
+	var startRef, nulRef, lastLogRef string
+	shutdownComplete := false
 	addSnap := func(ts string, at time.Time, kind, detail string) bool {
 		if !add(ts, kind, detail) {
 			return false // 跨文件重复事件已存在，不覆盖快照
@@ -887,6 +896,17 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 		e := &evs[len(evs)-1]
 		e.snapLastMark = lastMarkerT
 		e.sourceRoot = sourceRoot
+		if kind == "开机" && (observedBoot.IsZero() || at.Sub(observedBoot) >= 5*time.Second ||
+			(!shutdownStart.IsZero() && !shutdownStart.Before(observedBoot) && shutdownStart.Before(at))) {
+			if !shutdownStart.IsZero() && !nulAt.Before(shutdownStart) && nulAt.Sub(shutdownStart) <= markerQuietWindow && nulAt.Before(at) &&
+				!nulNext.IsZero() && nulNext.Sub(at) <= flushTailWindow && at.Sub(nulNext) <= flushTailWindow && shutdownStart.Before(at) && (observedBoot.IsZero() || !shutdownStart.Before(observedBoot)) && !shutdownComplete {
+				e.snapInterrupted = fmt.Sprintf("关机流程中断（已发起，未见整机关机完成终态）；发起：%s；尾部 NUL 截断：%s", startRef, nulRef)
+			}
+			shutdownStart, nulAt, nulNext = time.Time{}, time.Time{}, time.Time{}
+			startRef, nulRef = "", ""
+			shutdownComplete = false
+			observedBoot = at
+		}
 		// v2.3.66：命中关机退出证据（宽窗口）同样算尾部标记。判据用 shutdownTailAge>0
 		// 而非 shutdownTailWindow 行距——UPS 尾巴里 SIGTERM/退出类日志本身就密集，
 		// 出现即足够说明"在关机流程中"，不必再等行数攒够。
@@ -947,7 +967,12 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			n, _ := strconv.Atoi(strings.TrimPrefix(b, "syslog."))
 			return (1 << 30) - n // N 越大越旧，排越前
 		}
-		sort.Slice(files, func(i, j int) bool { return rotOrder(files[i]) < rotOrder(files[j]) })
+		sort.Slice(files, func(i, j int) bool {
+			if filepath.Dir(files[i]) != filepath.Dir(files[j]) {
+				return filepath.Dir(files[i]) < filepath.Dir(files[j])
+			}
+			return rotOrder(files[i]) < rotOrder(files[j])
+		})
 		for _, path := range files {
 			if task.ctx.Err() != nil {
 				break
@@ -957,17 +982,39 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			if err != nil {
 				continue
 			}
+			previousSource := sourceRoot
 			sourceRoot = filepath.Dir(path)
 			if strings.EqualFold(filepath.Base(sourceRoot), "log") {
 				sourceRoot = filepath.Dir(sourceRoot)
 			}
+			if previousSource != sourceRoot {
+				lastMarkerT = time.Time{}
+				linesSinceMarker = 1 << 30
+				recent, recentText = nil, nil
+				untsMarkerPending, shutdownTailPending = false, false
+				untsMarkerAge, shutdownTailAge = 0, 0
+				shutdownStart, nulAt, nulNext, lastLogAt, observedBoot = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
+				startRef, nulRef, lastLogRef = "", "", ""
+				shutdownComplete = false
+			}
+			rel, _ := filepath.Rel(root, path)
+			lineNo := 0
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {
+				lineNo++
 				line := sc.Text()
+				ref := fmt.Sprintf("%s:%d", filepath.ToSlash(rel), lineNo)
+				if strings.HasPrefix(line, "\x00") && !shutdownStart.IsZero() {
+					nulAt, nulNext = lastLogAt, time.Time{}
+					nulRef = ref + "（截断前末条：" + lastLogRef + "）"
+				}
 				ts, parsed, ok := extractLineTimestamp(line)
 				if !ok {
-					// v2.3.42：无时间戳的关机完成证据（实测 EC752 包 storageStop 控制台输出
+					if shutdownCompleteRe.MatchString(line) {
+						shutdownComplete = true
+					}
+					// v2.3.42：无时间戳的存储卸载证据（实测 EC752 包 storageStop 控制台输出
 					// "/sbin/blkdeactivate complete" 紧贴下一条开机横幅、无任何前缀时间戳，
 					// 直接 continue 会丢失整段关机证据）——挂起待定，tailMarkerLines 内遇到
 					// 开机横幅则视同"横幅前尾部关机标记"豁免，超窗作废
@@ -976,6 +1023,23 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 						untsMarkerAge = 0
 					}
 					continue
+				}
+				if !nulAt.IsZero() && nulNext.IsZero() {
+					nulNext = parsed
+				}
+				lastLogAt, lastLogRef = parsed, ref
+				if shutdownStartRe.MatchString(line) {
+					if shutdownStart.IsZero() {
+						shutdownStart, startRef = parsed, ref
+					}
+				}
+				if shutdownCompleteRe.MatchString(line) {
+					shutdownComplete = true
+				}
+				// 截断前又恢复服务运行，说明不是关机尾部；截断后的启动回写不能清除证据。
+				if nulAt.IsZero() && shutdownContradictRe.MatchString(line) {
+					shutdownStart, startRef = time.Time{}, ""
+					shutdownComplete = false
 				}
 				if untsMarkerPending { // 证据窗按 ts 行数衰减，与尾部标记行距语义一致
 					untsMarkerAge++
@@ -1030,21 +1094,22 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					shutdownTailAge = 0
 					shutdownTailPending = false
 					// v2.3.8：按标记区分关机（poweroff / Powering off / shutdown / powerkey）与重启（reboot），便于排查
-					detail := "系统重启流程"
-					if strings.Contains(line, "power-fail shutdown") ||
-						strings.Contains(line, "do /sbin/shutdown proc info") {
+					detail := "已发起系统重启"
+					if strings.Contains(line, "power-fail shutdown") {
 						// v2.3.66：UPS 断电后由 nut 主动发起的优雅关机（有 FSD 流程），
 						// 与"电源键关机""系统重启"是不同来源，单独标注便于区分是市电断电还是人为按电源
-						detail = "正常关机流程（UPS 断电，nut 优雅关机）"
-					} else if strings.Contains(line, "do poweroff proc info") || strings.Contains(line, "Powering off") ||
-						strings.Contains(line, "do shutdown proc info") ||
-						strings.Contains(line, "powerkey") { // v2.3.42：含 btn_monitor 电源键行
-						detail = "正常关机流程（电源键）"
+						detail = "已发起关机流程（UPS 断电，nut）"
+					} else if containsAny(line, "powerkey:", "btn_monitor,") {
+						detail = "已发起关机流程（电源键）"
+					} else if containsAny(line, "do poweroff proc info", "do shutdown proc info", "do /sbin/shutdown proc info", "Powering off") {
+						detail = "已发起关机流程（未确认完成）"
 					} else if strings.Contains(line, "blkdeactivate complete") {
-						detail = "正常关机流程（存储卸载完成）"
+						detail = "关机流程推进（存储卸载完成，非整机关机完成）"
 					} else if strings.Contains(line, "acpid: exiting") ||
 						strings.Contains(line, "Interrupted system call") {
-						detail = "正常关机流程（服务退出）"
+						detail = "关机流程推进（服务退出）"
+					} else if shutdownCompleteRe.MatchString(line) {
+						detail = "整机关机·重启终态"
 					}
 					// v2.3.24：同一次关机的标记行可能打多遍（RK3588C powerkey 驱动 stage1 连打两行），
 					// 距上一条标记 5 秒内的只收一条（时间正序扫描，真实两次关机间隔必然远大于 5s）
@@ -1059,7 +1124,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					// 改为 30s 归并窗口：覆盖整个 nut 关机流程（含 blkdeactivate 存储卸载），
 					// 而真实的两次关机间隔必然远大于 30s（人手动关机也要几十秒）。
 					const markerDedupWindow = 30 * time.Second
-					if parsed.Sub(lastMarkerT) < markerDedupWindow && !lastMarkerT.IsZero() {
+					if parsed.Sub(lastMarkerT) < markerDedupWindow && !lastMarkerT.IsZero() && (observedBoot.IsZero() || !lastMarkerT.Before(observedBoot)) {
 						lastMarkerT = parsed // 刷新标记时间但不重复收录，仍走下方 recent 追加
 					} else {
 						addSnap(ts, parsed, "关机·重启", detail)
@@ -1071,7 +1136,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					// 改为把 Risk 位合并到本次会话的开机事件上——报告渲染为琥珀色「开机（⚠ 恶意关机服务）」。
 					// 标记行为保留：计入关机标记（其后的真实关机流程仍会正常豁免下一次开机）
 					for i := len(evs) - 1; i >= 0; i-- {
-						if evs[i].Kind == "开机" {
+						if evs[i].sourceRoot == sourceRoot && evs[i].Kind == "开机" {
 							evs[i].Risk = true
 							break
 						}
@@ -1081,9 +1146,9 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 				}
 				{
 					recent = append(recent, parsed)
-					allTS = append(allTS, parsed.UnixNano()) // v2.3.38：全量行时间戳
-					linesSinceMarker++                       // v2.3.26：同步维护距上一条关机标记的行距
-					if len(recent) > 512 {                   // 环形缓冲：只留最近 512 条的时间
+					allTSBySource[sourceRoot] = append(allTSBySource[sourceRoot], parsed.UnixNano())
+					linesSinceMarker++     // v2.3.26：同步维护距上一条关机标记的行距
+					if len(recent) > 512 { // 环形缓冲：只留最近 512 条的时间
 						recent = recent[len(recent)-512:]
 					}
 					recentText = append(recentText, line) // v2.3.57：崩溃证据扫描窗口
@@ -1132,7 +1197,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 	// [本横幅, 下一次开机) 归属会话"，sessionMax = 区间内最大行时间戳。
 	// 物理顺序已被乱序回写破坏（关机块/下次开机的启动行混排在任意位置），
 	// 但行首时间戳数值可靠，按时间归属即还原真实会话
-	if len(allTS) > 0 {
+	for source, allTS := range allTSBySource {
 		sort.Slice(allTS, func(a, b int) bool { return allTS[a] < allTS[b] })
 		var lastBootEv *BootEvent
 		var lastBootNano int64
@@ -1142,7 +1207,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			}
 
 			e := &evs[k]
-			if e.Kind != "开机" {
+			if e.Kind != "开机" || e.sourceRoot != source {
 				continue
 			}
 			if bt, ok := parseBootTs(e.Time); ok {
@@ -1185,44 +1250,88 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 	// 间隔时长不能作为判定依据（v2.3.25 的 24h 分流由此废弃）。
 	// rsyslog 乱序回写场景（H43001 6-02：5-21 的 poweroff 块回写在 6-02 横幅前 22 行）
 	// 也被此豁免覆盖——文件顺序里关机证据就贴在开机前面
-	// v2.3.75：把 pstore 复位原因按 collected_at 就近对齐到各开机事件
-	//（判定循环要用；注意必须在 sort 降序返回之前做）
-	if prs := loadPstoreReasons(root, task); len(prs) > 0 {
-		for i := range evs {
+	// 每份 pstore 仅关联同源唯一最近开机，且采集时刻不能跨入下一会话。
+	// 快速连续启动时不得把同一条 unknown 复用给多个开机；等距、冲突记录均保守不关联。
+	pstoreBySource := map[string][]pstoreRec{}
+	for _, e := range evs {
+		if _, ok := pstoreBySource[e.sourceRoot]; !ok {
+			pstoreBySource[e.sourceRoot] = loadPstoreReasons(e.sourceRoot, task)
+		}
+	}
+	for source, prs := range pstoreBySource {
+		matches := map[int][]pstoreRec{}
+		for _, pr := range prs {
 			if task.ctx.Err() != nil {
 				break
 			}
-
-			if evs[i].Kind != "开机" {
-				continue
-			}
-			bt, ok := parseBootTs(evs[i].Time)
-			if !ok {
-				continue
-			}
-			best, bestD := -1, time.Duration(1<<62)
-			for j, pr := range prs {
-				if task.ctx.Err() != nil {
-					break
+			best, bestD := -1, pstoreAlignWindow+1
+			for i, e := range evs {
+				if e.Kind != "开机" || e.sourceRoot != source {
+					continue
 				}
-
+				bt, ok := parseBootTs(e.Time)
+				if !ok {
+					continue
+				}
 				d := pr.at.Sub(bt)
 				if d < 0 {
 					d = -d
 				}
 				if d < bestD {
-					bestD, best = d, j
+					best, bestD = i, d
+				} else if d == bestD {
+					best = -1
 				}
 			}
-			if best >= 0 && bestD <= pstoreAlignWindow {
-				evs[i].pstoreReason = prs[best].reason
+			if best < 0 || bestD > pstoreAlignWindow {
+				continue
+			}
+			bt, _ := parseBootTs(evs[best].Time)
+			// collected_at 只有秒精度，允许横幅同秒的小数偏差，不借给尚未发生的启动。
+			if bt.Truncate(time.Second).After(pr.at) {
+				continue
+			}
+			crossed := false
+			for i, e := range evs {
+				if i == best || e.Kind != "开机" || e.sourceRoot != source {
+					continue
+				}
+				t, ok := parseBootTs(e.Time)
+				if ok && t.After(bt) && !t.After(pr.at) {
+					crossed = true
+					break
+				}
+			}
+			if !crossed {
+				matches[best] = append(matches[best], pr)
 			}
 		}
+		for i, records := range matches {
+			if len(records) != 1 {
+				continue
+			}
+			pr := records[0]
+			evs[i].pstoreReason = pr.reason
+			rel, _ := filepath.Rel(root, filepath.Join(source, "pstore", "ug_reset_reason.log"))
+			evs[i].pstoreEvidence = fmt.Sprintf("%s:%d（collected_at %s，Reason %s）", filepath.ToSlash(rel), pr.lineNo, pr.at.Format("2006-01-02 15:04:05 MST"), pr.reason)
+		}
 	}
+	// 判定相邻事件也必须同源；返回前仍统一按时间降序展示。
+	sort.SliceStable(evs, func(i, j int) bool {
+		if evs[i].sourceRoot != evs[j].sourceRoot {
+			return evs[i].sourceRoot < evs[j].sourceRoot
+		}
+		ti, _ := parseBootTs(evs[i].Time)
+		tj, _ := parseBootTs(evs[j].Time)
+		return ti.Before(tj)
+	})
 	// v2.3.57：连续无标记开机链位置（遇关机·重启标记重置为 0）——豁免 1/3 只豁免链上
 	// 第 2 个开机；第 3 个起（≥3）不再豁免：反复断电/反复崩溃的每次开机都独立上报
 	chainPos := 0
 	for i := 0; i < len(evs); i++ {
+		if i > 0 && evs[i].sourceRoot != evs[i-1].sourceRoot {
+			chainPos = 0
+		}
 		if evs[i].Kind != "开机" {
 			chainPos = 0 // 关机·重启标记重置链条
 			continue
@@ -1245,6 +1354,19 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 		// 判据用时间间隔（lastMark→本次开机 ≤ markerQuietWindow）：正常关机的尾巴
 		// 与开机横幅之间是秒级~分钟级；而"标记后跑了很久才断电/再开机"会远超这个间隔。
 		// 这样规则 a 就能正常发挥作用，两类场景不再互相吞掉。
+		if evs[i].snapInterrupted != "" && evs[i].pstoreReason == "unknown" {
+			evs[i].Abnormal = true
+			evs[i].AbnormalEvidence = evs[i].snapInterrupted + "；对应启动复位原因：" + evs[i].pstoreEvidence
+			for j := i - 1; j >= 0 && evs[j].sourceRoot == evs[i].sourceRoot; j-- {
+				if evs[j].Kind == "开机" {
+					break
+				}
+				if evs[j].Kind == "关机·重启" {
+					evs[j].Detail += "（后续启动存在关机中断联合证据，异常计于开机条目）"
+				}
+			}
+			continue
+		}
 		if evs[i].snapTailMarker {
 			lm := evs[i].snapLastMark
 			bt := evs[i].snapBootT
@@ -1258,7 +1380,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 				continue
 			}
 		}
-		if i > 0 && evs[i-1].Kind == "开机" {
+		if i > 0 && evs[i-1].sourceRoot == evs[i].sourceRoot && evs[i-1].Kind == "开机" {
 			// v2.3.21：两次开机之间无任何关机·重启标记 → 后一次开机打标
 			// （"这次开机之前的那次会话无正常关机流程"）
 			bt, ok1 := parseBootTs(evs[i].Time)
@@ -1280,7 +1402,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 				if evs[i-1].sessionMax > 0 {
 					run = time.Duration(evs[i-1].sessionMax - pt.UnixNano())
 				}
-				if (chainPos == 2 && (run <= 0 || (i >= 2 && evs[i-2].Kind == "开机"))) || evs[i].snapCrash {
+				if (chainPos == 2 && (run <= 0 || (i >= 2 && evs[i-2].sourceRoot == evs[i].sourceRoot && evs[i-2].Kind == "开机"))) || evs[i].snapCrash {
 					continue
 				}
 			}
@@ -1298,7 +1420,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			if ok2 && chainPos == 2 && evs[i-1].sessionMax > 0 {
 				run := time.Duration(evs[i-1].sessionMax - pt.UnixNano())
 				gapOK := false
-				for j := i - 2; j >= 0; j-- { // 时间序：前次开机之前最近的关机·重启事件
+				for j := i - 2; j >= 0 && evs[j].sourceRoot == evs[i].sourceRoot; j-- { // 时间序：同源前次开机之前最近的关机·重启事件
 					if evs[j].Kind == "关机·重启" {
 						if mt, ok3 := parseBootTs(evs[j].Time); ok3 {
 							g := pt.Sub(mt)
@@ -1330,7 +1452,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			}
 			// 豁免 2：前前一事件是关机·重启标记且距本次开机 ≤ kexecChainWindow——
 			// 正常重启流程后的 kexec 热切换二段开机
-			if i >= 2 && evs[i-2].Kind == "关机·重启" {
+			if i >= 2 && evs[i-2].sourceRoot == evs[i].sourceRoot && evs[i-2].Kind == "关机·重启" {
 				if mt, ok3 := parseBootTs(evs[i-2].Time); ok3 {
 					if ok1 && bt.Sub(mt) <= kexecChainWindow {
 						continue

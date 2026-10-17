@@ -88,6 +88,10 @@ Windows 原生事件发现文件，每 2 秒仅检查候选包，连续至少 6 
 
 开关机时间线保留原有 syslog 会话判定；另独立收集 `entry_serv` 的新产生 `SendMessage, req:` / `abnormal_shutdown` 通知及 `pstore/klog*.log` 中明确的 `Kernel panic - not syncing:` 原文，不依赖外部旧关键词规则。通知时间来自消息生成字段，不是故障发生时间；只有行时间同秒、同来源且唯一位于该次启动区间时，才覆盖正常关机流程豁免。无时区服务日志须由同源当日 syslog 唯一 +08:00 证据验证；历史重发、时间偏差或缺证据只展示独立告警，不关联开机。pstore 崩溃保留文件和行号，文件名不作为故障墙钟或启动关联依据，不据此断言断电。
 
+关机发起与整机关机完成分别取证：`do poweroff/reboot/shutdown proc info` 只说明已发起，不表示正常完成，也不据此推断按了电源键；只有 `powerkey` / `btn_monitor` 电源键记录才显示该来源。服务退出、`Powering off` 和 `blkdeactivate complete`（存储卸载完成）属于流程推进，不等同整机关机完成终态。
+
+同源、同次会话中，关机已发起，日志尾部出现 NUL 截断并衔接下一次启动，对应启动的 pstore 复位原因唯一匹配为 `unknown`，且未见 `reboot: Power down` / `reboot: Restarting system` / `System halted` 整机终态时，标记“关机流程中断”，不再被尾部关机标记豁免。异常计于后续开机条目，保留发起、截断前末条、NUL 及 pstore 原文位置；关机条目只附关联说明，不重复计数，也不据此断言断电原因。NUL 或 `unknown` 单独均不足以新增此结论；无 pstore 的旧固件沿用原流程判断。pstore 只读取 syslog 同源目录，按采集时刻唯一就近对应一次启动，不跨下一会话，不复用给快速连续启动；等距或多条记录歧义时不猜测关联。
+
 ### 存储错误定位
 
 存储报错匹配沿用内置 `files/keywords`；定位、身份核对和精确去重是所有相关规则共用的核心能力，不提供放宽证据或合并约束的参数。
