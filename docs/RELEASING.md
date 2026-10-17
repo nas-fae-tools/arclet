@@ -21,13 +21,19 @@
 
 | 配置 | 管理位置 | 用途 |
 | --- | --- | --- |
-| `NASDIAG_MANIFEST_PRIVATE_KEY` | Repository Secret | **既有** ECDSA P-256 PEM 私钥；必须匹配客户端内置公钥，不能生成新钥替代 |
+| `NASDIAG_MANIFEST_PRIVATE_KEY` | Repository Secret | 集中签名的 ECDSA P-256 PEM 私钥，匹配客户端 `ManifestPublicKeyV2`；本次迁移已配置，日常发版不能重新生成 |
 | `VPS_SSH_HOST` / `VPS_SSH_PORT` / `VPS_SSH_USER` | Repository Variables | 现有专用 VPS 发布账号连接信息 |
 | `VPS_SSH_PRIVATE_KEY` / `VPS_SSH_KNOWN_HOSTS` | Repository Secrets | 现有 VPS 身份和已核实主机密钥 |
 | `nasdiag-lan` | 专用 self-hosted runner 标签 | Windows x64、能访问 NAS 的常驻局域网执行端 |
 | `NAS_SYNC_ENABLED=true` | Repository Variable | 执行端已准备、权限及 LAN 下载已验证后启用 NAS 自动同步 |
 
 私钥管理员可通过 GitHub Settings → Secrets and variables → Actions 配置 Secret，也可用 `gh secret set NASDIAG_MANIFEST_PRIVATE_KEY` 的标准输入读取私下保管的密钥文件；不要把密钥内容作为命令行参数、复制进发布说明或打印到终端。工作流只在签名步骤通过环境变量读取，私钥不落盘、不进入 Artifact。缺失或公钥不匹配时在发布前报错，由管理员修复一次，后续发布者无需重复提供。
+
+### v1.0.12 签名身份迁移
+
+本次经明确授权新建集中签名身份，私钥直接写入仓库 Secret，客户端保留旧公钥验证历史 `sig`，新公钥只验证新增可选字段 `sig_v2`。两种签名覆盖相同五字段；出现的每个非空签名都必须验证通过，不能把新签名填进旧 `sig`，也不能通过清单下发任意受信公钥。
+
+三端复用同一份带 `sig_v2` 的清单与安装包。v1.0.11 及更早版本不认识新字段，沿用既有 HTTPS 信任通道获取升级；旧版支持 LAN 时会拒绝不含旧签名的明文来源，再回落原 VPS HTTPS。升级至 v1.0.12 后即可验证新签名并恢复同版本 LAN 优先。只连内网且无法访问 VPS 的旧客户端需通过已验签安装包手工升级；不能为其关闭 LAN 验签。后续发布继续使用同一集中 Secret，不要求发布者提供旧私钥。
 
 NAS runner 由管理员按 GitHub Settings → Actions → Runners 提供的注册流程安装在专用 Windows x64 主机，额外设置 `nasdiag-lan` 标签。该主机需有 Python 3.15 稳定版、.NET 10 SDK（遵循 `global.json`）、Git 和仓库访问条件；不用安装 Go 或 Inno，也不重新构建产品。仅用于受信任的本仓库 main 发布任务，不运行外部 PR；不要将个人开发机未经安排注册为常驻执行端。
 
@@ -55,6 +61,6 @@ python scripts/sync_nas.py --tag v1.0.12 --verifier desktop/Ugreen.Desktop.Tests
 
 ## 本次初始化核查
 
-2026-10-17：现有 VPS Variables / Secrets 已配置；仓库尚无 `nasdiag-lan` runner，签名 Secret 尚未配置，组织级可用 Secret 与仓库 Environment 也没有现成签名配置。本机 71 个候选密钥及通过已授权 NAS 会话查询的发布目录尚未找到匹配私钥。UGLink 文件管理与 Docker 管理正常，`nasdiag-updates-lan` 项目及其容器正在运行，发布目录含 1.0.10、1.0.11 和清单；本机不在 NAS 的局域网，不能把本机 SMB/SSH/HTTP 访问失败解释为 NAS 流程损坏。
+2026-10-17：现有 VPS Variables / Secrets 已配置。最初未找到旧签名私钥；经授权实施上述兼容迁移后，新私钥已直接配置到 `NASDIAG_MANIFEST_PRIVATE_KEY`，不再把找回旧私钥作为本次发布前提。UGLink 文件管理与 Docker 管理正常，`nasdiag-updates-lan` 项目及其容器正在运行；当日核查的 NAS / VPS v1.0.11 清单字节一致且旧签名有效。本机不在 NAS 的局域网，不能把本机 SMB/SSH/HTTP 访问失败解释为 NAS 流程损坏。
 
-`NAS_SYNC_ENABLED` 当前为 `false`。新增自动化的隔离回归不等于已完成生产初始化；既有私钥接入及常驻 Windows LAN 执行端仍未完成，不能宣称所有维护者已经可以直接正式发布。NAS Linux 容器不能直接替代 Windows 验收端：现有生产客户端用 Windows 原生 PE 版本信息核验 Inno 安装包，Linux 的同名 .NET API 只读取托管程序集元数据。不能以降低验收标准来隐藏这项缺口，也不能以 NAS 账号密码、公开清单中的签名或另一产品私钥替代签名身份。
+`NAS_SYNC_ENABLED` 当前为 `false`，常驻 Windows LAN 执行端仍未部署，NAS 自动同步与独立验收未完成，不能宣称三端自动发布已全部就绪。NAS Linux 容器不能直接替代 Windows 验收端：现有生产客户端用 Windows 原生 PE 版本信息核验 Inno 安装包，Linux 的同名 .NET API 只读取托管程序集元数据。不能以降低验收标准来隐藏这项缺口。

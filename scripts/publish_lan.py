@@ -90,7 +90,7 @@ def main() -> None:
     feed_temporary = target / 'latest.json.part'
     feed_temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     feed_temporary.replace(target / 'latest.json')
-    print(f'清单已原子替换：{target / "latest.json"}（版本 {version}，签名 {"有" if manifest.get("sig") else "无"}）')
+    print(f'清单已原子替换：{target / "latest.json"}（版本 {version}，签名已验证）')
     print('客户端配置示例：' + json.dumps({'lan_update_source': 'http://<NAS 地址>:8788/nasdiag/'}, ensure_ascii=False))
 
 

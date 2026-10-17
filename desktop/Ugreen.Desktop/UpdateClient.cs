@@ -8,14 +8,16 @@ using System.Text.Json.Serialization;
 namespace Ugreen.Desktop;
 
 /// <summary>发布者提供的更新清单只描述当前 Windows 安装包，不承载登录凭据或可执行命令。
-/// Sig 是清单字段的 ECDSA P-256/SHA-256 签名（Base64）；局域网源必须带签名。</summary>
+/// Sig 保留旧身份，SigV2 使用集中保管的新身份；两者均签署相同内容，局域网源必须验签。
+/// 旧客户端忽略 sig_v2，只能经原有 HTTPS 信任通道升级到支持新身份的版本。</summary>
 internal sealed record UpdateManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("package")] string Package,
     [property: JsonPropertyName("size")] long Size,
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("notes")] string Notes,
-    [property: JsonPropertyName("sig")] string? Sig = null);
+    [property: JsonPropertyName("sig")] string? Sig = null,
+    [property: JsonPropertyName("sig_v2")] string? SigV2 = null);
 
 /// <summary>一个更新来源。局域网源允许 http，但此时签名是唯一的信任锚，必须提供并通过校验。</summary>
 internal sealed record UpdateSource(string BaseUrl, string Label)
@@ -36,11 +38,14 @@ internal sealed class UpdateClient : IDisposable
     // 清单签名公钥（ECDSA P-256，SubjectPublicKeyInfo，Base64）。私钥只在发布端保存，
     // 用 scripts/sign_manifest.py 签发；换密钥需要发布带新公钥的客户端版本。
     internal const string ManifestPublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMEyhL2ngTDXmQ8OX8mteNOHgGb1DmntZMgd155YFhbHPortFXTirpTrjDXnE8dXF741+oJ5+Bbyt0Jz7RoKG/Q==";
+    // 2026-10 集中签名身份；旧公钥仍只验证 sig，不能把新签名放入旧字段阻断旧客户端更新。
+    internal const string ManifestPublicKeyV2 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5br2SGI7l4/NtePFdAzzwopv96VxMuM2o89X7eO+wEB6H++mc7RdcEF9Gnac6sSwFrkfgluT9tJlKsuvYd5Cvw==";
     internal static string CurrentVersion => typeof(UpdateClient).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
     private readonly List<UpdateSource> _sources = [];
     private readonly HttpClient _http;
     private readonly Version _current;
     private readonly string _publicKey;
+    private readonly string _publicKeyV2;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _availableSource = -1;
     // 每个来源单独限时：局域网失联不能耗尽云端的检查额度；测试可缩短以验证回落。
@@ -54,10 +59,10 @@ internal sealed class UpdateClient : IDisposable
     public double Progress { get; private set; }
     public event Action? Changed;
 
-    public UpdateClient(string source = PublisherBaseUrl, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null)
-        : this(source.Length == 0 ? [] : [new UpdateSource(source, "云端")], current, handler, publicKey) { }
+    public UpdateClient(string source = PublisherBaseUrl, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
+        : this(source.Length == 0 ? [] : [new UpdateSource(source, "云端")], current, handler, publicKey, publicKeyV2) { }
 
-    public UpdateClient(IReadOnlyList<UpdateSource> sources, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null)
+    public UpdateClient(IReadOnlyList<UpdateSource> sources, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
     {
         foreach (var source in sources)
         {
@@ -66,6 +71,7 @@ internal sealed class UpdateClient : IDisposable
         }
         _current = ParseVersion(current ?? CurrentVersion);
         _publicKey = publicKey ?? ManifestPublicKey;
+        _publicKeyV2 = publicKeyV2 ?? ManifestPublicKeyV2;
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("UGREEN-NasDiag/" + CurrentVersion);
         Status = _sources.Count == 0 ? "发布者尚未配置更新服务" : "尚未检查更新";
@@ -141,16 +147,25 @@ internal sealed class UpdateClient : IDisposable
     /// 签名格式为 IEEE P1363（P-256 的 r‖s 各 32 字节），与 .NET 默认校验格式一致。</summary>
     internal void VerifyManifestSignature(UpdateManifest manifest, UpdateSource source)
     {
-        if (string.IsNullOrWhiteSpace(manifest.Sig))
+        var hasLegacy = !string.IsNullOrWhiteSpace(manifest.Sig);
+        var hasV2 = !string.IsNullOrWhiteSpace(manifest.SigV2);
+        if (!hasLegacy && !hasV2)
         {
             if (source.RequireSignature) throw new IOException($"{source.Label}更新源使用明文传输，清单必须带签名。");
             return;
         }
+        // 每个出现的签名都要通过，不能用一个有效签名掩盖另一个被篡改的身份字段。
+        if (hasV2) VerifySignature(manifest, manifest.SigV2!, _publicKeyV2);
+        if (hasLegacy) VerifySignature(manifest, manifest.Sig!, _publicKey);
+    }
+
+    private static void VerifySignature(UpdateManifest manifest, string encodedSignature, string publicKey)
+    {
         byte[] signature, key;
         try
         {
-            signature = Convert.FromBase64String(manifest.Sig);
-            key = Convert.FromBase64String(_publicKey);
+            signature = Convert.FromBase64String(encodedSignature);
+            key = Convert.FromBase64String(publicKey);
         }
         catch (FormatException) { throw new IOException("更新清单签名或公钥不是有效的 Base64。"); }
         if (signature.Length != 64) throw new IOException("更新清单签名长度不正确。");

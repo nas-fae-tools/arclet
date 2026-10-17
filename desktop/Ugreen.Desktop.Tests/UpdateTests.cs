@@ -69,6 +69,26 @@ internal static class UpdateTests
         var higher=Manifest("1.0.11",[7,8,9]) with { Sig=string.Empty };
         higher=higher with { Sig=sign(higher) };
         UpdateSource[] both=[new UpdateSource(lanUrl,"局域网"),new UpdateSource(source,"云端")];
+        // 新身份使用独立字段与固定公钥；旧签名仍可用，双签名不能互相掩盖错误。
+        var (testKeyV2,signV2)=TestSigner();
+        var signedV2=newer with { SigV2=signV2(newer) };
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(_=>Json(signedV2)),testKey,testKeyV2))
+        { await client.CheckAsync(); Check(client.Available==signedV2&&client.AvailableSourceLabel=="局域网","新身份清单在双源有效且同版本优先局域网"); }
+        var dualSigned=signedLan with { SigV2=signV2(signedLan) };
+        using (var client=new UpdateClient(both,"1.0.0",new Handler(_=>Json(dualSigned)),testKey,testKeyV2))
+        { await client.CheckAsync(); Check(client.Available==dualSigned,"两个签名分别通过对应身份校验"); }
+        foreach (var invalid in new[] {
+            signedV2 with { Notes="篡改内容" }, signedV2 with { SigV2=sign(newer) },
+            signedV2 with { Sig="invalid" }, signedLan with { SigV2="invalid" } })
+        {
+            foreach (var endpoint in both)
+            {
+                using var client=new UpdateClient([endpoint],"1.0.0",new Handler(_=>Json(invalid)),testKey,testKeyV2);
+                try { await client.CheckAsync(); throw new Exception("新旧签名身份被混用或错误签名被忽略"); }
+                catch(IOException) { }
+            }
+        }
+        Check(true,"HTTPS 和 LAN 均拒绝新签名篡改、身份错配及任一无效签名");
         using (var client=new UpdateClient(both,"1.0.0",new Handler(r=>r.RequestUri!.Host=="nas.lan.test"?Json(higher):Json(newer)),testKey))
         { await client.CheckAsync(); Check(client.Available?.Version=="1.0.11"&&client.AvailableSourceLabel=="局域网","双源取版本最高并标注命中来源"); }
         using (var client=new UpdateClient(both,"1.0.0",new Handler(_=>Json(signedLan)),testKey))
@@ -100,6 +120,14 @@ internal static class UpdateTests
         HttpResponseMessage Response(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.EndsWith("latest.json") ? Json(manifest) : new(HttpStatusCode.OK){Content=new ByteArrayContent(data)};
         if(installer!=null)
         {
+            var v2Package=manifest with { SigV2=signV2(manifest) };
+            using var v2Client=new UpdateClient(both,"0.0.0",new Handler(r=>
+                r.RequestUri!.AbsolutePath.EndsWith("latest.json") ? Json(v2Package) :
+                new(HttpStatusCode.OK){Content=new ByteArrayContent(data)}),testKey,testKeyV2);
+            await v2Client.CheckAsync();
+            var v2Downloaded=await v2Client.DownloadAsync(Path.Combine(directory,"v2-download"),CancellationToken.None);
+            Check(v2Client.AvailableSourceLabel=="局域网"&&File.Exists(v2Downloaded)&&v2Client.Progress==100,
+                "新身份通过生产客户端的签名、整包长度、SHA-256 和真实 PE 校验");
             using var client=new UpdateClient(source,"0.0.0",new Handler(Response));
             await client.CheckAsync();
             var downloaded=await client.DownloadAsync(Path.Combine(directory,"download"),CancellationToken.None);

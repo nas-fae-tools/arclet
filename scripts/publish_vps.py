@@ -47,8 +47,11 @@ def validate_manifest(manifest):
         raise ValueError('清单缺少有效的安装包长度')
     if not isinstance(manifest.get('sha256'), str) or not re.fullmatch('[0-9a-fA-F]{64}', manifest['sha256']):
         raise ValueError('清单缺少有效的 SHA-256')
-    if not isinstance(manifest.get('notes'), str) or not isinstance(manifest.get('sig'), str) or not manifest['sig'].strip():
-        raise ValueError('Release 必须提供更新说明和已签名清单，请维护者先准备最终附件')
+    signatures = [manifest.get(field) for field in ('sig', 'sig_v2')]
+    if (not isinstance(manifest.get('notes'), str)
+            or not any(isinstance(value, str) and value.strip() for value in signatures)
+            or any(value is not None and not isinstance(value, str) for value in signatures)):
+        raise ValueError('Release 必须提供更新说明和已签名清单，请使用集中发布工作流生成最终附件')
     return name
 
 

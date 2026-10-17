@@ -19,7 +19,8 @@ internal static class ReleaseVerification
     internal static void VerifyInstaller(string manifestPath, string packagePath)
     {
         var manifest = ReadManifest(manifestPath);
-        if (string.IsNullOrWhiteSpace(manifest.Sig)) throw new IOException("Release 清单必须先由维护者签名。");
+        if (string.IsNullOrWhiteSpace(manifest.Sig) && string.IsNullOrWhiteSpace(manifest.SigV2))
+            throw new IOException("Release 清单必须先由集中发布工作流签名。");
         using var client = new UpdateClient();
         var source = new UpdateSource(UpdateClient.PublisherBaseUrl, "云端");
         _ = client.PackageUri(manifest, source);

@@ -7,9 +7,9 @@
 
 用法：
   python scripts/sign_manifest.py keygen --key 私钥.pem
-      生成密钥对；stdout 打印可直接粘贴进 UpdateClient.ManifestPublicKey 的公钥。
+      仅在已授权的身份初始化或迁移中生成密钥对；日常发版不生成或更换身份。
   python scripts/sign_manifest.py sign --key 私钥.pem --manifest release/latest.json
-      就地写入 "sig" 字段（签名覆盖 version/package/size/sha256/notes 的规范化文本）。
+      就地写入 "sig_v2" 字段（签名覆盖 version/package/size/sha256/notes 的规范化文本）。
   python scripts/sign_manifest.py verify --manifest release/latest.json [--public-key <base64>]
       校验清单签名；不带 --public-key 时从客户端源码读取内置公钥。
 
@@ -76,9 +76,10 @@ def public_key_base64(key) -> str:
     return base64.b64encode(der).decode('ascii')
 
 
-def builtin_public_key() -> str:
+def builtin_public_key(legacy=False) -> str:
     text = CLIENT.read_text(encoding='utf-8')
-    match = re.search(r'ManifestPublicKey = "([A-Za-z0-9+/=]+)"', text)
+    name = 'ManifestPublicKey' if legacy else 'ManifestPublicKeyV2'
+    match = re.search(name + r' = "([A-Za-z0-9+/=]+)"', text)
     if not match:
         raise SystemExit('未能从 UpdateClient.cs 读取内置公钥')
     return match.group(1)
@@ -96,14 +97,14 @@ def keygen(args) -> None:
                                        serialization.PrivateFormat.PKCS8,
                                        serialization.NoEncryption()))
     print(f'私钥已写入：{path}（请离线保存，不要入库）')
-    print('把下面这一行替换到 desktop/Ugreen.Desktop/UpdateClient.cs 的 ManifestPublicKey：')
+    print('以下是新身份公钥；仅可用于已授权并完成兼容验证的身份迁移，不能直接覆盖现有信任身份：')
     print(public_key_base64(key))
 
 
 def sign(args) -> None:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
-    # CI 通过受保护 Secret 提供既有私钥，仅在内存中解析，不写入产物或日志。
+    # CI 通过 Secret 提供集中保管的当前私钥，仅在内存中解析，不写入产物或日志。
     key_env = getattr(args, 'key_env', None)
     if key_env:
         from cryptography.hazmat.primitives.serialization import load_pem_private_key
@@ -122,27 +123,38 @@ def sign(args) -> None:
         raise ValueError('签名私钥与客户端内置公钥不匹配，拒绝修改清单')
     path = Path(args.manifest)
     manifest = json.loads(path.read_text(encoding='utf-8'))
+    # 历史签名如仍存在，必须有效；不能给带有失效旧签名的清单再签名，使旧客户端被阻断。
+    if manifest.get('sig'):
+        verify_signature(manifest, 'sig', builtin_public_key(legacy=True))
     signature = to_raw(key.sign(canonical(manifest), ec.ECDSA(hashes.SHA256())))
-    manifest['sig'] = base64.b64encode(signature).decode('ascii')
+    manifest['sig_v2'] = base64.b64encode(signature).decode('ascii')
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     print(f'已签名：{path}（版本 {manifest["version"]}）')
 
 
-def verify(args) -> None:
+def verify_signature(manifest, field, public_key) -> None:
+    """按字段固定选择签名身份；不根据清单提供的公钥扩展客户端信任。"""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import load_der_public_key
-    path = Path(args.manifest)
-    manifest = json.loads(path.read_text(encoding='utf-8'))
-    signature = manifest.get('sig')
-    if not signature:
-        raise SystemExit(f'清单没有 sig 字段：{path}')
-    key = load_der_public_key(base64.b64decode(args.public_key or builtin_public_key()))
+    key = load_der_public_key(base64.b64decode(public_key, validate=True))
     try:
-        key.verify(from_raw(base64.b64decode(signature)), canonical(manifest), ec.ECDSA(hashes.SHA256()))
+        key.verify(from_raw(base64.b64decode(manifest[field], validate=True)), canonical(manifest), ec.ECDSA(hashes.SHA256()))
     except InvalidSignature:
         raise SystemExit('签名校验失败')
+
+
+def verify(args) -> None:
+    path = Path(args.manifest)
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    fields = [field for field in ('sig', 'sig_v2') if isinstance(manifest.get(field), str) and manifest[field].strip()]
+    if any(manifest.get(field) is not None and not isinstance(manifest[field], str) for field in ('sig', 'sig_v2')):
+        raise SystemExit('清单签名必须是 Base64 字符串')
+    if not fields:
+        raise SystemExit(f'清单没有有效签名字段：{path}')
+    for field in fields:
+        verify_signature(manifest, field, args.public_key or builtin_public_key(legacy=field == 'sig'))
     print(f'签名校验通过：{path}（版本 {manifest["version"]}）')
 
 

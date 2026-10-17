@@ -1,5 +1,6 @@
 """发布回归使用隔离文件、测试密钥与模拟传输，不上传或更改真实更新源。"""
 import argparse
+import base64
 import contextlib
 import hashlib
 import io
@@ -47,8 +48,35 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def test_environment_signing_matches_client_and_does_not_write_key(self):
         sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
+        self.assertIn('sig_v2', self.manifest)
+        self.assertNotIn('sig', self.manifest)
         self.assertEqual(len(list(self.source.iterdir())), 2)
         self.assertNotIn('PRIVATE KEY', self.path.read_text(encoding='utf-8'))
+
+    def test_legacy_signature_keeps_its_own_identity_during_migration(self):
+        from cryptography.hazmat.primitives import hashes
+        legacy_key = ec.generate_private_key(ec.SECP256R1())
+        legacy = dict(self.manifest)
+        del legacy['sig_v2']
+        legacy['sig'] = base64.b64encode(sign_manifest.to_raw(legacy_key.sign(
+            sign_manifest.canonical(legacy), ec.ECDSA(hashes.SHA256())))).decode()
+        self.path.write_text(json.dumps(legacy), encoding='utf-8')
+        def public_key(legacy=False):
+            return sign_manifest.public_key_base64(legacy_key if legacy else self.key)
+        with patch.object(sign_manifest, 'builtin_public_key', side_effect=public_key):
+            sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
+            with patch.dict(os.environ, {'TEST_SIGNING_KEY': self.pem}):
+                sign_manifest.sign(argparse.Namespace(key_env='TEST_SIGNING_KEY', manifest=str(self.path)))
+            signed = json.loads(self.path.read_text(encoding='utf-8'))
+            self.assertEqual(signed['sig'], legacy['sig'])
+            self.assertIn('sig_v2', signed)
+            sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
+            for field in ('sig', 'sig_v2'):
+                changed = dict(signed)
+                changed[field] = base64.b64encode(b'\0' * 64).decode()
+                self.path.write_text(json.dumps(changed), encoding='utf-8')
+                with self.assertRaises(SystemExit):
+                    sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
 
     def test_missing_or_wrong_signing_key_preserves_manifest(self):
         before = self.path.read_bytes()

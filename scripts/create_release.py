@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """由受维护 main 的成功 CI 产物创建正式 Release；重试复用已有附件，不重建或覆盖。
 
-签名只使用仓库 Secret 中与客户端公钥匹配的既有私钥。普通发布者不接触密钥，
+签名只使用仓库 Secret 中与客户端新签名公钥匹配的集中私钥。普通发布者不接触密钥，
 也不需要输入服务器地址。VPS 与 NAS 同步由调用工作流串联，分端结果分别记录。
 """
 import argparse
@@ -77,7 +77,7 @@ def publish(verifier):
         key = load_pem_private_key(material.encode('utf-8'), password=None)
         matches = sign_manifest.public_key_base64(key) == sign_manifest.builtin_public_key()
     except (ValueError, TypeError):
-        raise ValueError('签名 Secret 格式无效，请管理员核对既有私钥') from None
+        raise ValueError('签名 Secret 格式无效，请管理员核对集中签名身份') from None
     if not matches:
         raise ValueError('签名 Secret 与客户端公钥不匹配，停止发布')
     runs = json.loads(command(['gh', 'run', 'list', '--workflow', 'windows-ci.yml', '--branch', 'main',
