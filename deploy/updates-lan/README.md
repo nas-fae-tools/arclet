@@ -1,6 +1,6 @@
 # 局域网更新源（NAS 上的 Docker + Nginx）
 
-本目录提供 NAS 只读静态服务的启动与排错说明。**合入 `main` 后，每次新版都要同步 NAS 与原云端，GitHub Release、云端、LAN 分别验收**；地址、SSH/SFTP/SMB 路径、签名与凭据交接、客户端配置及强制发布清单统一见 [在线更新发布规范](../../docs/WINUI_UPDATES.md#更新源与发布)，以该文档为准。
+本目录提供 NAS 只读静态服务的启动与排错说明。**合入 `main` 后，每次新版都要同步 NAS 与原云端，GitHub Release、云端、NAS 分别验收**；NAS 按实际网络环境选择通道，局域网走 LAN、外网走 UGLink，不在同一局域网时 LAN 客户端验收记为不适用。地址、SSH/SFTP/SMB 路径、签名与凭据交接、客户端配置及强制发布清单统一见 [在线更新发布规范](../../docs/WINUI_UPDATES.md#更新源与发布)，以该文档为准。
 
 客户端未配置 LAN 时仍只查云端；双源需 v1.0.11 起的客户端，v1.0.10 不支持。支持双源时取最高版本、同版本 LAN 优先，失败或独立超时回落同一版本的其它来源；NAS HTTP 必须使用签名清单，云端兼容旧 HTTPS 无签名清单，后续建议复用同一份签名清单。
 
@@ -54,7 +54,7 @@ python scripts/sign_manifest.py verify --manifest release/latest.json
 python scripts/publish_lan.py --release release --target "\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag"
 ```
 
-该手工脚本已强制验签、阻止同版本不同哈希覆盖及 `latest` 降级；它把 `.part` 放在产品目录内，只适用于临时文件确实不公开的静态服务。若同一目录存在 UGLink 文件分享，使用统一流程中的 `scripts/sync_nas.py`，将暂存放在公开产品根外，并在候选包真实下载通过后切换清单。脚本成功仍不能替代三端独立验收。
+该手工脚本已强制验签、阻止同版本不同哈希覆盖及 `latest` 降级；它把 `.part` 放在产品目录内，只适用于临时文件确实不公开的静态服务。若产品根或祖先目录存在 UGLink 分享，必须按权威规范选择同文件系统的非公开暂存目录；`scripts/sync_nas.py` 在 `data` 下暂存，不能用于 `data` 已被分享的情况。候选包真实下载通过后才切换清单，脚本成功仍不能替代按实际网络环境进行的独立验收。
 
 ## 三、客户端与交接
 

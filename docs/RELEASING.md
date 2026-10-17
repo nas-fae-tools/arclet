@@ -11,11 +11,11 @@
    gh workflow run release.yml --ref main
    ```
 
-3. 查看同一次运行中的 GitHub、VPS、NAS 三个结果。任何失败或跳过都不是三端完成；分端结果会写入运行摘要。GitHub 私有附件采用授权下载，VPS 与 LAN 使用匿名整包下载和生产更新客户端验收。
+3. 查看同一次运行中的 GitHub、VPS、NAS 三个结果。同步失败或跳过不能算完成；分端结果会写入运行摘要。GitHub 私有附件采用授权下载，VPS 使用匿名整包下载；NAS 按实际网络环境验收，局域网走 LAN、外网走 UGLink。均须验证签名、长度、SHA-256 与 PE。本机不在 NAS 局域网时，LAN 客户端验收记为不适用，不阻塞已通过 UGLink 外网验收的 NAS 发布；详情见[按网络环境验收规则](WINUI_UPDATES.md#发布顺序与强制检查清单)。
 
 无需手动填写版本、上传包、找私钥、建立 NAS 登录会话或向其他维护者询问地址。工作流读取 `main` 的版本，使用对应提交成功 CI 的 `windows-release-candidate`，不重新构建另一份包。只有签名及生产客户端 PE 校验通过后才创建标签和草稿 Release；附件上传后重新下载核验，再转为正式版。
 
-工作流直接调用既有 VPS 同步任务，避免默认 `GITHUB_TOKEN` 发布 Release 不触发下游事件的问题。VPS 通过后，已启用的 NAS 执行端从公网下载同一份已签名材料，验证后写入 NAS，再用真实 LAN 更新源验收。NAS 执行端不持有签名私钥或 VPS SSH 私钥。
+现有工作流直接调用 VPS 同步任务，避免默认 `GITHUB_TOKEN` 发布 Release 不触发下游事件的问题。VPS 通过后，已启用的 NAS 局域网执行端从公网下载同一份已签名材料，验证后写入 NAS，再用真实 LAN 更新源验收。NAS 执行端不持有签名私钥或 VPS SSH 私钥。该自动化目前仍依赖局域网 Windows 执行端，尚未实现 UGLink 上传；外网补传按下述规则执行并另存验收记录，不能把规则调整描述为自动化已经实现。
 
 ## 管理员一次性初始化
 
@@ -39,7 +39,7 @@ NAS runner 由管理员按 GitHub Settings → Actions → Runners 提供的注�
 
 执行 runner 的 Windows 账号预先配置现有 SMB 访问，限定写入 `\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag` 及其同级临时暂存目录；不授予整个 NAS 的写权限。该身份通过操作系统凭据管理维护，工作流不接收 NAS 管理员密码。清单和包的匿名验收地址固定为 `http://192.168.101.41:8788/nasdiag/`。管理员先验证共享访问和 HTTP 下载，再启用 `NAS_SYNC_ENABLED`；未启用时 NAS 明确显示待办，不会无限等待不存在的 runner。
 
-暂存文件放在公开 `nasdiag` 根外，上传回读校验后将完整包就位，候选包匿名下载通过后才原子替换清单。即使产品目录另外配置了 UGLink 分享，也不依赖 Nginx 隐藏规则保护半包或秘密。原有 NAS 静态服务、容器权限和客户端选择策略保持原约定。
+暂存文件必须放在同文件系统的非公开目录，检查 `nasdiag` 根及祖先目录的分享范围；根外目录也可能被上级文件夹分享公开。现有 `sync_nas.py` 在 `data` 下暂存，若 `data` 已被分享，不可直接使用，须先采用非公开暂存路径。上传回读校验后将完整包就位，候选包匿名下载通过后才原子替换清单。不依赖 Nginx 隐藏规则保护半包或秘密。UGLink 上传生成的本次公开包/清单若为 `600`，仅将这两个文件设为 `644`，不改变原有服务身份或目录权限。
 
 ## 失败与补同步
 
@@ -47,7 +47,7 @@ NAS runner 由管理员按 GitHub Settings → Actions → Runners 提供的注�
 - **草稿已部分上传**：修复原因后重跑发布工作流。已存在的附件必须与本次 CI 内容一致；有效旧签名保留，仅补齐缺失附件，不使用 `--clobber`。
 - **同版本内容冲突或已有更高正式版**：停止并提升版本；不改旧标签、不降级 latest。
 - **GitHub 已成功，VPS 失败**：运行现有“同步 VPS 更新源”，输入已发布标签；复用原附件。
-- **NAS 未启用、离线或同步失败**：保留 GitHub/VPS 结果，恢复执行端后运行“同步 NAS 更新源”，输入同一标签。候选包验收失败保留旧清单；最终验收失败不自动降级。共享配置和执行端问题由管理员修复，不要求发布者重新提供 NAS 密码。
+- **NAS 自动执行端未启用或同步失败**：保留 GitHub/VPS 结果；可恢复局域网执行端后运行“同步 NAS 更新源”，或经已授权 UGLink 认证上传同一 Release 附件。外网补传以独立匿名分享整包下载验收，不能复用管理员会话作为公开下载证明。候选包验收失败保留旧清单；最终验收失败不自动降级。沿用已提供的访问条件，不反复索取 NAS 密码。
 
 管理员在已配置好的局域网 Windows 终端也可补同步，不需要签名私钥或 GitHub 私有下载凭据：
 
@@ -61,6 +61,8 @@ python scripts/sync_nas.py --tag v1.0.12 --verifier desktop/Ugreen.Desktop.Tests
 
 ## 本次初始化核查
 
-2026-10-17：现有 VPS Variables / Secrets 已配置。最初未找到旧签名私钥；经授权实施上述兼容迁移后，新私钥已直接配置到 `NASDIAG_MANIFEST_PRIVATE_KEY`，不再把找回旧私钥作为本次发布前提。UGLink 文件管理与 Docker 管理正常，`nasdiag-updates-lan` 项目及其容器正在运行；当日核查的 NAS / VPS v1.0.11 清单字节一致且旧签名有效。本机不在 NAS 的局域网，不能把本机 SMB/SSH/HTTP 访问失败解释为 NAS 流程损坏。
+2026-10-17 发布前核查：现有 VPS Variables / Secrets 已配置。最初未找到旧签名私钥；经授权实施上述兼容迁移后，新私钥已直接配置到 `NASDIAG_MANIFEST_PRIVATE_KEY`，不再把找回旧私钥作为本次发布前提。UGLink 文件管理与 Docker 管理正常，`nasdiag-updates-lan` 项目及其容器正在运行；当时 NAS / VPS v1.0.11 清单字节一致且旧签名有效。本机不在 NAS 的局域网，不能把本机 SMB/SSH/HTTP 访问失败解释为 NAS 流程损坏。
 
-`NAS_SYNC_ENABLED` 当前为 `false`，常驻 Windows LAN 执行端仍未部署，NAS 自动同步与独立验收未完成，不能宣称三端自动发布已全部就绪。NAS Linux 容器不能直接替代 Windows 验收端：现有生产客户端用 Windows 原生 PE 版本信息核验 Inno 安装包，Linux 的同名 .NET API 只读取托管程序集元数据。不能以降低验收标准来隐藏这项缺口。
+`NAS_SYNC_ENABLED` 当前为 `false`，常驻 Windows LAN 执行端仍未部署，NAS 自动同步尚未就绪。该缺口不等于无法完成外网补传验收：UGLink 匿名下载的安装包可以在本机 Windows 上调用生产校验入口验证签名、长度、SHA-256 与 PE。NAS Linux 容器中的 HTTP 读取仅记为服务自检，不能替代 Windows PE 校验或实际 LAN 客户端测试。v1.0.12 尚未接入客户端 UGLink 自动更新，外网文件验收不等于该功能已实现。
+
+2026-10-17 后续补传已将 NAS `latest.json` 更新为 v1.0.12，原正式包与签名清单保持不变，UGLink 独立匿名整包下载和 Windows 生产校验通过。LAN 客户端验收按本机网络环境记为不适用；完整事实见 [v1.0.12 NAS 补传记录](WINUI_UPDATES.md#v1012-nas-补传2026-10-17)。
