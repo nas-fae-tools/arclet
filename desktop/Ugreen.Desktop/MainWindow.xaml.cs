@@ -567,7 +567,7 @@ public sealed partial class MainWindow : Window
     }
     private void QueuePreview(TaskItem task)
     {
-        if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source], reanalyze: true); return; }
+        if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source]); return; }
         task.State = TaskState.Waiting;
         task.Error = "";
         task.Summary = "已加入预览队列，未执行分析。";

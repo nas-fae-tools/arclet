@@ -55,10 +55,10 @@ public sealed partial class MainWindow
                     // 核心事件可能早于入队响应，只在本次会话记住来源，以普通提示报告右键任务失败。
                     var added = paths.Where(_shellTaskSources.Add).ToArray();
                     int count;
-                    try { count = (await CoreRequestAsync("enqueue", new { paths })).GetInt32(); }
+                    try { count = (await RequestManualAnalysisAsync(paths)).GetInt32(); }
                     catch { foreach (var source in added) _shellTaskSources.Remove(source); throw; }
                     if (count == 0) foreach (var source in added) _shellTaskSources.Remove(source);
-                    Feedback(count == 0 ? "所选日志包已在任务队列中，无需重复添加。" : $"已加入 {count} 个任务");
+                    Feedback(count == 0 ? "未加入新任务；正在分析或已排队的输入不会重复添加，其他输入请检查路径及当前操作状态。" : $"已加入 {count} 个任务");
                 }
                 catch (Exception ex)
                 {

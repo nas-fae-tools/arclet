@@ -84,7 +84,7 @@ func TestFolderScanIgnoresOrdinaryArchives(t *testing.T) {
 	})
 }
 
-// 新拖入只处理指定包；成功后重复拖入跳过，明确重新分析仍可重做。
+// new 保留成功去重；拖入等手动入口使用 reanalyze，成功后重复提交仍可重做。
 func TestNewInputProtocolDeduplicationAndExplicitReanalysis(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	dir, root := t.TempDir(), t.TempDir()
@@ -102,7 +102,7 @@ func TestNewInputProtocolDeduplicationAndExplicitReanalysis(t *testing.T) {
 		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
 	})
 	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
-		t.Fatal("重复拖入已成功包被重做", m)
+		t.Fatal("new 模式未保留成功去重", m)
 	}
 	if _, err := os.Stat(analyzer.OutputDirectory(unrelated, "")); !os.IsNotExist(err) {
 		t.Fatal("未选择包产生输出", err)
@@ -117,6 +117,55 @@ func TestNewInputProtocolDeduplicationAndExplicitReanalysis(t *testing.T) {
 		var task Task
 		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
 	})
+}
+
+// 手动入口发送相同 reanalyze 意图；重复成功包每次生成新任务，不扩大到未选择包。
+func TestManualDropReanalyzesSuccessfulPackage(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	dir, root := t.TempDir(), t.TempDir()
+	chosen := packageFile(t, root, "diag_manual.tgz")
+	unrelated := packageFile(t, root, "diag_unrelated.tgz")
+	c := startClient(t, dir)
+	if m := c.request(t, "initialize", nil); m.Error != "" {
+		t.Fatal(m)
+	}
+	ids := map[string]bool{}
+	for attempt := 0; attempt < 3; attempt++ {
+		first := len(c.seen)
+		if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen, chosen}, "mode": "reanalyze"}); m.Error != "" || string(m.Data) != "1" {
+			t.Fatal("手动重复成功包未入队或同批重复产生多个任务", attempt, m)
+		}
+		var queued Task
+		for _, m := range c.seen[first:] {
+			var task Task
+			if m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "waiting" {
+				queued = task
+				break
+			}
+		}
+		if queued.ID == "" || ids[queued.ID] {
+			t.Fatal("重新分析没有生成独立任务", queued)
+		}
+		// 重做会同时刷新旧成功任务的报告归属，且事件可能早于响应；只等待本次入队 ID。
+		succeeded := func(m wireMessage) bool {
+			var task Task
+			return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.ID == queued.ID && task.State == "succeeded"
+		}
+		completed := false
+		for _, m := range c.seen[first:] {
+			completed = completed || succeeded(m)
+		}
+		if !completed {
+			c.wait(t, succeeded)
+		}
+		ids[queued.ID] = true
+		if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
+			t.Fatal("手动重做破坏了 new 模式的成功去重", m)
+		}
+	}
+	if _, err := os.Stat(analyzer.OutputDirectory(unrelated, "")); !os.IsNotExist(err) {
+		t.Fatal("手动重做扩大到未选择包", err)
+	}
 }
 
 func TestArchiveInputsMixedRecursiveAndReadOnly(t *testing.T) {

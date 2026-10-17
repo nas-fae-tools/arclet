@@ -60,7 +60,7 @@ func TestFolderScanDeduplicatesAndWaitsForStability(t *testing.T) {
 	}
 }
 
-// 旧成功记录没有 mtime_ns，输出清理后也不能被补扫或重复拖入当作新包。
+// 旧成功记录没有 mtime_ns，输出清理后也不能被自动补扫当作新包。
 func TestLegacySuccessWithoutOutputDoesNotRequeue(t *testing.T) {
 	store := testStore(t)
 	path := filepath.Join(t.TempDir(), "diag_legacy.tgz.temp")
@@ -125,7 +125,7 @@ func TestRestartAfterCleanupKeepsProcessedState(t *testing.T) {
 				t.Fatal("清理后补扫重跑", result, err)
 			}
 			if engine.EnqueueNewInputs([]string{old}) != 0 {
-				t.Fatal("重复拖入重跑旧成功包")
+				t.Fatal("new 模式重跑旧成功包")
 			}
 			if got := next.Records()[keyFor(old)]; !reflect.DeepEqual(got, rec) {
 				t.Fatal("基线或清理覆写成功记录", got)
@@ -154,7 +154,7 @@ func TestNewDirectoryInputRequiresExplicitReanalysis(t *testing.T) {
 	e := NewEngine(store, nil)
 	defer e.Stop()
 	if e.EnqueueNewInputs([]string{output}) != 0 {
-		t.Fatal("重复拖入已分析输出目录重新分析")
+		t.Fatal("new 模式未跳过已分析输出目录")
 	}
 	if e.EnqueueManual([]string{output}) != 1 {
 		t.Fatal("明确目录重新分析受阻")
@@ -172,7 +172,7 @@ func TestNewInputsScopeAndChangedSignature(t *testing.T) {
 	e := NewEngine(store, nil)
 	defer e.Stop()
 	if e.EnqueueNewInputs([]string{old, fresh, fresh}) != 1 || len(e.jobs) != 1 || e.jobs[0].path != fresh {
-		t.Fatal("拖入扩大范围或重复排队", e.jobs)
+		t.Fatal("new 模式扩大范围或重复排队", e.jobs)
 	}
 	if _, ok := e.queued[keyFor(unrelated)]; ok {
 		t.Fatal("无关监控文件被扫入")

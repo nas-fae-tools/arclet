@@ -130,7 +130,7 @@ func successfulSignature(rec Record, sig fileSignature) bool {
 	return rec.Status == "ok" && rec.Size == sig.Size && (rec.Modified == 0 || rec.Modified == sig.Modified)
 }
 
-// skipScanned 仅在 mu 下读取活动任务；扫描与新手动输入沿用成功记录去重。
+// skipScanned 仅在 mu 下读取活动任务；扫描与 new 协议沿用成功去重，明确手动 reanalyze 不走此过滤。
 func (e *Engine) skipScanned(j job, records map[string]Record) bool {
 	rec, processed := records[j.key]
 	_, queued := e.queued[j.key]

@@ -325,10 +325,10 @@ func (e *Engine) enqueueLocked(j job) bool {
 	return true
 }
 
-// EnqueueManual 是用户明确选择“重新分析/重试”的入口，允许重做已成功的包。
+// EnqueueManual 接收拖入、文件选择、Shell 及“重新分析/重试”的明确手动意图，允许重做成功包，仍去重活动任务。
 func (e *Engine) EnqueueManual(paths []string) int { return e.enqueueInputs(paths, true) }
 
-// EnqueueNewInputs 只处理本次指定范围内的新输入；重复拖入成功包不隐式重做。
+// EnqueueNewInputs 保留仅接收未成功输入的协议语义，不用于明确手动拖入或选择。
 func (e *Engine) EnqueueNewInputs(paths []string) int { return e.enqueueInputs(paths, false) }
 
 func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {

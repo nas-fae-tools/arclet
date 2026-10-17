@@ -323,14 +323,18 @@ public sealed partial class MainWindow
         try { await CoreRequestAsync("scan"); Feedback("已请求扫描"); }
         catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
     }
-    private async Task EnqueueInputsAsync(string[] paths, bool floatingBall = false, bool reanalyze = false)
+    // 拖入、文件选择、Shell 与任务重做共用明确手动意图；成功历史不拦截，活动去重仍由核心执行。
+    private Task<JsonElement> RequestManualAnalysisAsync(string[] paths) =>
+        CoreRequestAsync("enqueue", new { paths, mode = "reanalyze" });
+
+    private async Task EnqueueInputsAsync(string[] paths, bool floatingBall = false)
     {
         try
         {
-            var result = await CoreRequestAsync("enqueue", new { paths, mode = reanalyze ? "reanalyze" : "new" });
+            var result = await RequestManualAnalysisAsync(paths);
             var message = $"已加入 {result.GetInt32()} 个任务";
-            if (!reanalyze && result.GetInt32() < paths.Distinct(StringComparer.OrdinalIgnoreCase).Count())
-                message += "；已处理或活动中的输入已跳过，需要重做请使用任务的“重新分析”入口";
+            if (result.GetInt32() < paths.Distinct(StringComparer.OrdinalIgnoreCase).Count())
+                message += "；正在分析或已排队的输入不会重复添加，未接收的输入请检查路径及当前操作状态";
             Feedback(message);
             // 悬浮球用真实等待/运行状态反馈入队成功，避免六秒确认提示遮住整个短任务。
             if (floatingBall) UpdateFloatingBall();

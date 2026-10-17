@@ -92,6 +92,54 @@ func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	}
 }
 
+// 已成功包再次拖入允许重做；排队和运行期间重复拖入不能生成第二个任务。
+func TestManualDropDeduplicatesQueuedAndRunningSuccess(t *testing.T) {
+	s := testStore(t)
+	path := filepath.Join(t.TempDir(), "diag_manual.tgz")
+	putArchive(t, path, "source")
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Record(keyFor(path), Record{Status: "ok", Size: fi.Size(), Modified: fi.ModTime().UnixNano()}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	e := NewEngine(s, nil)
+	e.analyze = func(ctx context.Context, o analyzer.Options) (analyzer.Result, error) {
+		calls.Add(1)
+		close(started)
+		select {
+		case <-release:
+			return analyzer.Result{OutputDir: analyzer.OutputDirectory(o.Target, "")}, nil
+		case <-ctx.Done():
+			return analyzer.Result{}, ctx.Err()
+		}
+	}
+	defer e.Stop()
+	if n := e.EnqueueManual([]string{path, path}); n != 1 {
+		t.Fatal("成功历史阻止手动重做或同批产生重复任务", n)
+	}
+	if n := e.EnqueueManual([]string{path}); n != 0 || len(e.jobs) != 1 || len(e.queued) != 1 {
+		t.Fatal("排队时重复拖入生成了第二个任务", n)
+	}
+	e.Start()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("手动重做未开始")
+	}
+	if n := e.EnqueueManual([]string{path}); n != 0 {
+		t.Fatal("运行时重复拖入生成了第二个任务", n)
+	}
+	close(release)
+	e.Stop()
+	if calls.Load() != 1 {
+		t.Fatal("同包同时重复分析", calls.Load())
+	}
+}
+
 // 普通失败重试三次，坏包不重试；超时任务返回之后才能执行下一个。
 func TestQueueSerialBadTimeoutAndManualRepeat(t *testing.T) {
 	s := testStore(t)
