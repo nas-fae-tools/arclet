@@ -398,7 +398,14 @@ func (s *Server) handle(r request) (any, error) {
 				return nil, fmt.Errorf("输入不存在或格式不支持：%s", p)
 			}
 		}
-		return s.engine.EnqueueManual(r.Paths), nil
+		switch r.Mode {
+		case "new":
+			return s.engine.EnqueueNewInputs(r.Paths), nil
+		case "", "reanalyze": // 兼容旧客户端明确调用手动分析的语义。
+			return s.engine.EnqueueManual(r.Paths), nil
+		default:
+			return nil, fmt.Errorf("分析模式无效，请重新选择输入")
+		}
 	case "existing":
 		for _, root := range r.Paths {
 			if !contains(s.store.Config().WatchDirs, root) {

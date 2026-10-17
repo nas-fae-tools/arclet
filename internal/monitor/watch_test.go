@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -95,6 +96,66 @@ func TestWatchIgnoresOrdinaryArchives(t *testing.T) {
 			e.execute(e.queued[keyFor(filepath.Join(root, "diag_broken.tgz"))])
 			if !alerted || len(e.retries) != 0 {
 				t.Fatal("符合名称规则的损坏包未告警或自动重试")
+			}
+		})
+	}
+}
+
+// 冷启动/升级启动旧包只建基线，不伪造成功记录；停机期间新增也不补扫。
+func TestLegacySuccessIgnoresInitializationNotification(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "diag_legacy.tgz")
+	putArchive(t, path, "old")
+	e, now := watchEngine(t, root)
+	fi, _ := os.Stat(path)
+	e.store.Record(keyFor(path), Record{Status: "ok", Size: fi.Size()})
+	e.applyNotice(watchNotice{root: e.roots[keyFor(root)], path: path, action: 3, duringInit: true}, false)
+	advance(now, stableDuration)
+	e.checkCandidates()
+	if len(e.jobs) != 0 {
+		t.Fatal("初始化延迟通知重新分析缺mtime的旧成功包")
+	}
+	changed := fi.ModTime().Add(time.Minute)
+	if err := os.Chtimes(path, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	advance(now, stableDuration)
+	e.scan()
+	if len(e.jobs) != 1 {
+		t.Fatal("本会话实际观察到的旧包签名变化被兼容逻辑吞掉")
+	}
+}
+
+func TestColdRestartBaselinesWithoutReplayingOldStates(t *testing.T) {
+	for _, status := range []string{"", "ok", "running", "failed", "incomplete"} {
+		t.Run("status_"+status, func(t *testing.T) {
+			root := t.TempDir()
+			old := filepath.Join(root, "diag_old.tgz")
+			putArchive(t, old, "old")
+			e, now := watchEngine(t, root)
+			if status != "" {
+				fi, _ := os.Stat(old)
+				e.store.Record(keyFor(old), Record{Status: status, Size: fi.Size(), Modified: fi.ModTime().UnixNano()})
+			}
+			before := e.store.Records()
+			e.Stop()
+			offline := filepath.Join(root, "diag_offline.tgz")
+			putArchive(t, offline, "offline new")
+			next := NewEngine(e.store, nil)
+			defer next.Stop()
+			next.now = func() time.Time { return *now }
+			next.RefreshWatchFolders()
+			advance(now, stableDuration)
+			next.scan()
+			if len(next.jobs) != 0 || len(next.pending) != 0 || len(next.retries) != 0 {
+				t.Fatal("旧成功或中断记录恢复为待办")
+			}
+			if !reflect.DeepEqual(before, e.store.Records()) {
+				t.Fatal("登记已有包改写了处理状态")
+			}
+			if next.EnqueueNewInputs([]string{offline}) != 1 {
+				t.Fatal("基线旧包无法通过明确拖入处理")
 			}
 		})
 	}

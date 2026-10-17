@@ -324,7 +324,14 @@ func (e *Engine) enqueueLocked(j job) bool {
 	e.signal(e.wake)
 	return true
 }
-func (e *Engine) EnqueueManual(paths []string) int {
+
+// EnqueueManual 是用户明确选择“重新分析/重试”的入口，允许重做已成功的包。
+func (e *Engine) EnqueueManual(paths []string) int { return e.enqueueInputs(paths, true) }
+
+// EnqueueNewInputs 只处理本次指定范围内的新输入；重复拖入成功包不隐式重做。
+func (e *Engine) EnqueueNewInputs(paths []string) int { return e.enqueueInputs(paths, false) }
+
+func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {
 	n := 0
 	for _, p := range paths {
 		p, err := filepath.Abs(p)
@@ -339,7 +346,25 @@ func (e *Engine) EnqueueManual(paths []string) int {
 		if rec, ok := e.store.Records()[j.key]; ok && rec.Archive != nil && rec.OutputDir != "" {
 			j.output = rec.OutputDir
 		}
-		if e.enqueue(j) {
+		e.mu.Lock()
+		skip := false
+		if !reanalyze {
+			records := e.store.Records()
+			if j.directory {
+				// 目录自身的 mtime 会随报告生成而改变，只根据已有成功归属去重。
+				for source, rec := range records {
+					if rec.Status == "ok" && keyFor(RecordOutput(source, rec)) == j.key {
+						skip = true
+						break
+					}
+				}
+			} else {
+				skip = e.skipScanned(j, records)
+			}
+		}
+		accepted := !skip && e.enqueueLocked(j)
+		e.mu.Unlock()
+		if accepted {
 			n++
 			e.store.Logger.Print("手动排队分析：" + p)
 		}

@@ -304,6 +304,10 @@ func underAny(path string, scopes map[string]string) bool {
 func (e *Engine) observe(path string, fi os.FileInfo, force bool) {
 	key, sig := keyFor(path), signatureOf(fi)
 	seen, exists := e.observed[key]
+	if force && seen.handled && seen.present && seen.signature == sig {
+		// 初始化延迟通知不能重放旧成功包；但本会话实际观察到签名变化仍按原规则处理。
+		force = !successfulSignature(e.store.Records()[key], sig)
+	}
 	if !exists || seen.signature != sig || !seen.present || force && seen.handled {
 		seen = observation{signature: sig, since: e.now()}
 	}
@@ -445,6 +449,7 @@ func (e *Engine) allowed(root *watchRoot, path string) bool {
 	}
 	return true
 }
+
 // insideOutputDirectory 判断路径是否位于本工具的解压目录内。解压过程会写出内层压缩包
 // （appLog/…/BaiduKernel_xxx.log.tar.gz），扫描按包内目录识别日志包后，这些文件通知
 // 也必须被挡住，否则刚解压出来的内层包会被当成日志包重新分析（用户提报）。

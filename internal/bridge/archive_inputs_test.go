@@ -84,6 +84,41 @@ func TestFolderScanIgnoresOrdinaryArchives(t *testing.T) {
 	})
 }
 
+// 新拖入只处理指定包；成功后重复拖入跳过，明确重新分析仍可重做。
+func TestNewInputProtocolDeduplicationAndExplicitReanalysis(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	dir, root := t.TempDir(), t.TempDir()
+	chosen := packageFile(t, root, "diag_chosen.tgz")
+	unrelated := packageFile(t, root, "diag_unrelated.tgz")
+	c := startClient(t, dir)
+	if m := c.request(t, "initialize", nil); m.Error != "" {
+		t.Fatal(m)
+	}
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "1" {
+		t.Fatal(m)
+	}
+	c.wait(t, func(m wireMessage) bool {
+		var task Task
+		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
+	})
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
+		t.Fatal("重复拖入已成功包被重做", m)
+	}
+	if _, err := os.Stat(analyzer.OutputDirectory(unrelated, "")); !os.IsNotExist(err) {
+		t.Fatal("未选择包产生输出", err)
+	}
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "unknown"}); m.Error == "" {
+		t.Fatal("无效模式意外变为重新分析", m)
+	}
+	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "reanalyze"}); m.Error != "" || string(m.Data) != "1" {
+		t.Fatal("明确重新分析受阻", m)
+	}
+	c.wait(t, func(m wireMessage) bool {
+		var task Task
+		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
+	})
+}
+
 func TestArchiveInputsMixedRecursiveAndReadOnly(t *testing.T) {
 	root := t.TempDir()
 	for _, dir := range []string{"日志 目录/子目录", "日志 目录/Temp", "日志 目录/子目录/Temp", "第二个目录", "空目录"} {

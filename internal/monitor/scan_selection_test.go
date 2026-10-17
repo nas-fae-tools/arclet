@@ -34,7 +34,7 @@ func TestScanCandidatesReadOnlyAndSelectedRecheck(t *testing.T) {
 	e := NewEngine(store, nil)
 	defer e.Stop()
 	result, err := e.ScanCandidates(context.Background(), paths)
-	if err != nil || result.Found != 4 || result.Skipped != 1 || len(result.Candidates) != 3 {
+	if err != nil || result.Found != 4 || result.Skipped != 2 || len(result.Candidates) != 2 {
 		t.Fatal(result, err)
 	}
 	for i, candidate := range result.Candidates {

@@ -2,8 +2,10 @@ package monitor
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +57,132 @@ func TestFolderScanDeduplicatesAndWaitsForStability(t *testing.T) {
 	}
 	if e.pending[keyFor(one)].job.suppressAutoOpen {
 		t.Fatal("单包补扫应沿用完成后设置")
+	}
+}
+
+// 旧成功记录没有 mtime_ns，输出清理后也不能被补扫或重复拖入当作新包。
+func TestLegacySuccessWithoutOutputDoesNotRequeue(t *testing.T) {
+	store := testStore(t)
+	path := filepath.Join(t.TempDir(), "diag_legacy.tgz.temp")
+	putArchive(t, path, "old source")
+	info, _ := os.Stat(path)
+	store.Record(keyFor(path), Record{Status: "ok", Size: info.Size(), Time: 1700000000})
+	e := NewEngine(store, nil)
+	defer e.Stop()
+	result, err := e.EnqueueUnprocessed([]string{path})
+	if err != nil || result.Queued != 0 || result.Skipped != 1 {
+		t.Fatal("旧成功签名缺省不能触发重新解压", result, err)
+	}
+}
+
+// 持久成功状态与输出生命期分离；重启不恢复任何旧队列，真正新输入仍可进入。
+func TestRestartAfterCleanupKeepsProcessedState(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy_%t", legacy), func(t *testing.T) {
+			store := testStore(t)
+			root := t.TempDir()
+			old := filepath.Join(root, "diag_old.tgz.temp")
+			putArchive(t, old, "old source")
+			output := makeOldOutput(t, root, "diag_old")
+			info, _ := os.Stat(old)
+			rec := Record{Status: "ok", Size: info.Size(), Modified: info.ModTime().UnixNano(), Time: 1700000000, OutputDir: output}
+			if legacy {
+				rec.Modified = 0
+			}
+			if err := store.Record(keyFor(old), rec); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Update(func(c *Config) { c.WatchDirs = []string{root}; c.CleanEnabled = true; c.CleanDays = 1 }); err != nil {
+				t.Fatal(err)
+			}
+			events := make(chan Event, 100)
+			e := NewEngine(store, func(ev Event) { events <- ev })
+			e.RefreshWatchFolders()
+			if !e.Clean(true, nil) {
+				t.Fatal("自动清理未启动")
+			}
+			awaitEvent(t, events, "clean_done")
+			e.Stop()
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatal("隔离输出未清理", err)
+			}
+			next, err := NewStore(store.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			engine := NewEngine(next, nil)
+			defer engine.Stop()
+			clock := time.Now()
+			engine.now = func() time.Time { return clock }
+			engine.RefreshWatchFolders()
+			clock = clock.Add(stableDuration)
+			engine.scan()
+			if len(engine.queued) != 0 || len(engine.retries) != 0 {
+				t.Fatal("重启恢复了历史队列")
+			}
+			if result, err := engine.EnqueueUnprocessed([]string{old}); err != nil || result.Queued != 0 {
+				t.Fatal("清理后补扫重跑", result, err)
+			}
+			if engine.EnqueueNewInputs([]string{old}) != 0 {
+				t.Fatal("重复拖入重跑旧成功包")
+			}
+			if got := next.Records()[keyFor(old)]; !reflect.DeepEqual(got, rec) {
+				t.Fatal("基线或清理覆写成功记录", got)
+			}
+			fresh := filepath.Join(root, "diag_new.tgz")
+			putArchive(t, fresh, "new source")
+			engine.scan()
+			clock = clock.Add(stableDuration)
+			engine.scan()
+			if len(engine.jobs) != 1 || engine.jobs[0].path != fresh {
+				t.Fatal("新进入包未正常入队", engine.jobs)
+			}
+			if engine.EnqueueManual([]string{old}) != 1 {
+				t.Fatal("明确重新分析入口被阻止")
+			}
+		})
+	}
+}
+
+func TestNewDirectoryInputRequiresExplicitReanalysis(t *testing.T) {
+	store := testStore(t)
+	root := t.TempDir()
+	output := makeOldOutput(t, root, "diag_done")
+	source := filepath.Join(root, "diag_done.tgz")
+	store.Record(keyFor(source), Record{Status: "ok", OutputDir: output, Time: 1700000000})
+	e := NewEngine(store, nil)
+	defer e.Stop()
+	if e.EnqueueNewInputs([]string{output}) != 0 {
+		t.Fatal("重复拖入已分析输出目录重新分析")
+	}
+	if e.EnqueueManual([]string{output}) != 1 {
+		t.Fatal("明确目录重新分析受阻")
+	}
+}
+
+func TestNewInputsScopeAndChangedSignature(t *testing.T) {
+	store, root := testStore(t), t.TempDir()
+	old, fresh, unrelated := filepath.Join(root, "diag_old.tgz"), filepath.Join(root, "new.tgz"), filepath.Join(root, "diag_unrelated.tgz")
+	for _, path := range []string{old, fresh, unrelated} {
+		putArchive(t, path, "source")
+	}
+	fi, _ := os.Stat(old)
+	store.Record(keyFor(old), Record{Status: "ok", Size: fi.Size(), Modified: fi.ModTime().UnixNano()})
+	e := NewEngine(store, nil)
+	defer e.Stop()
+	if e.EnqueueNewInputs([]string{old, fresh, fresh}) != 1 || len(e.jobs) != 1 || e.jobs[0].path != fresh {
+		t.Fatal("拖入扩大范围或重复排队", e.jobs)
+	}
+	if _, ok := e.queued[keyFor(unrelated)]; ok {
+		t.Fatal("无关监控文件被扫入")
+	}
+	changed := fi.ModTime().Add(time.Minute)
+	if err := os.Chtimes(old, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if e.EnqueueNewInputs([]string{old}) != 1 {
+		t.Fatal("已知签名变化未允许处理")
 	}
 }
 

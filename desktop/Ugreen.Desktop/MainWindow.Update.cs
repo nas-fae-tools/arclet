@@ -5,7 +5,7 @@ namespace Ugreen.Desktop;
 
 /// <summary>
 /// 更新检查独立于分析服务，下载不会中断任务；安装准备使用核心实际空闲状态，保留用户监控偏好。
-/// 只有安装助手发起的匹配版本启动才补扫，普通启动仍不补分析已有包。
+/// 更新与普通启动都由核心建立已有文件清单，不因版本变化重新补分析旧包。
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -35,7 +35,7 @@ public sealed partial class MainWindow
     }
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(24) };
     private CancellationTokenSource? _updateCancellation;
-    private bool _updatesInitialized, _updateWaiting, _updateScanStarted;
+    private bool _updatesInitialized, _updateWaiting;
     private string? _installationStatus;
     public bool FileOperationsReady => RuntimeReady && !_updateWaiting;
     internal bool UpdateInProgress => _updateCancellation != null;
@@ -52,20 +52,6 @@ public sealed partial class MainWindow
         _updateTimer.Tick += (_, _) => { if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false); };
         _updateTimer.Start();
         if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false);
-    }
-    private void ResumeAfterUpdate()
-    {
-        if (_updateScanStarted || !RuntimeReady || Argument("after-update") != UpdateClient.CurrentVersion || !Settings.MonitorEnabled) return;
-        _updateScanStarted = true;
-        _ = ScanAfterUpdateAsync();
-    }
-    private async Task ScanAfterUpdateAsync()
-    {
-        foreach (var root in WatchFolders.ToArray())
-        {
-            try { AppendLog("更新后补扫：" + await ScanWatchFolderAsync(root)); }
-            catch (Exception ex) { AppendLog($"更新后补扫失败：{root}；{ex.Message}。可在设置中手动扫描。"); }
-        }
     }
     internal async Task CheckUpdatesAsync(bool manual)
     {

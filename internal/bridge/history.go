@@ -35,7 +35,7 @@ func (s *Server) forgetCleanedOutputs(outputs []string) {
 	}
 }
 
-// refreshHistory 合并已登记结果与本次任务，只移除确认缺失或被隐藏的历史结果。
+// refreshHistory 合并已登记结果与本次任务；成功历史独立于输出生命期，清理后仍可查看。
 // 失败、等待和处理中任务在核心保持独立，由前端按输出目录聚合展示；历史事件不触发自动打开。
 func (s *Server) refreshHistory() {
 	if !s.initialized {
@@ -80,7 +80,7 @@ func (s *Server) refreshHistory() {
 		key := outputKey(task.Output)
 		item := byOutput[key]
 		result := task.Historical || task.State == "succeeded"
-		if result && (states[key] == "missing" || item.Record.Hidden || task.State == "succeeded" && latest[key] != task) {
+		if result && (states[key] == "missing" && item.Record.Status != "ok" || item.Record.Hidden || task.State == "succeeded" && latest[key] != task) {
 			delete(s.tasks, id)
 			removed = append(removed, id)
 			continue
@@ -88,11 +88,14 @@ func (s *Server) refreshHistory() {
 		represented[key] = true
 		if state := states[key]; state != "" && state != task.OutputState {
 			task.OutputState = state
+			if state == "missing" && task.State == "succeeded" {
+				task.ReportState = "cleaned"
+			}
 			changed = append(changed, task.snapshot())
 		}
 	}
 	for _, item := range items {
-		if represented[outputKey(item.Output)] || item.Record.Hidden || item.OutputState == "missing" {
+		if represented[outputKey(item.Output)] || item.Record.Hidden || item.OutputState == "missing" && item.Record.Status != "ok" {
 			continue
 		}
 		s.historySeq++
@@ -104,7 +107,9 @@ func (s *Server) refreshHistory() {
 			task.ExtractedAt = &at
 		}
 		if item.Record.Status == "ok" {
-			if task.ReportInfo != nil {
+			if item.OutputState == "missing" {
+				task.ReportState = "cleaned"
+			} else if task.ReportInfo != nil {
 				task.ReportState = "available"
 			}
 		} else if item.Record.Status == "running" {

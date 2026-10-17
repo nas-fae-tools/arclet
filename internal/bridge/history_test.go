@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,8 +41,8 @@ func TestResultRemovalDoesNotRevealEarlierFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, task := range s.tasks {
-				if outputKey(task.Output) == outputKey(output) {
-					t.Fatal("旧终态在结果移除后仍会重新显示", task)
+				if outputKey(task.Output) == outputKey(output) && (operation == "remove" || !task.Historical || task.State != "succeeded" || task.ReportState != "cleaned") {
+					t.Fatal("旧失败重现或清理后成功历史状态不正确", task)
 				}
 			}
 			if s.tasks["sibling"] == nil {
@@ -118,6 +120,93 @@ func seedHistory(t *testing.T) (string, string) {
 	return data, source
 }
 
+// 旧格式的 28 条成功记录在重复启动、输出清理后全部恢复展示，不修改原记录或恢复队列。
+func TestUpgradeRestoresTwentyEightHistoriesWithoutReanalysis(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	data, root := t.TempDir(), t.TempDir()
+	records := map[string]monitor.Record{}
+	var sources []string
+	for i := 0; i < 28; i++ {
+		source := packageFile(t, root, fmt.Sprintf("diag_old_%02d.tgz", i))
+		info, err := os.Stat(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := analyzer.ArchiveOutputDirectory(source)
+		if i >= 7 {
+			if err := os.Mkdir(output, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 同时覆盖缺 mtime/output_dir 的旧记录和现代记录，前七项模拟输出已清理。
+		rec := monitor.Record{Size: info.Size(), Time: float64(1700000000 + i), Status: "ok"}
+		if i%2 != 0 {
+			rec.Modified, rec.OutputDir = info.ModTime().UnixNano(), output
+		}
+		records[outputKey(source)] = rec
+		sources = append(sources, source)
+	}
+	raw, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(data, "processed.json")
+	if err := os.WriteFile(path, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := monitor.NewStore(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *monitor.Config) { c.WatchDirs = []string{root}; c.OpenMode = "none"; c.CleanEnabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	for restart := 0; restart < 3; restart++ {
+		c := startClient(t, data)
+		for _, method := range []string{"initialize", "snapshot"} {
+			tasks := historyTasks(t, c.request(t, method, nil))
+			if len(tasks) != 28 {
+				t.Fatalf("第%d次启动/%s历史丢失：%d", restart, method, len(tasks))
+			}
+			cleaned := 0
+			for _, task := range tasks {
+				if !task.Historical || task.State != "succeeded" {
+					t.Fatal("历史被恢复为待办", task)
+				}
+				if task.OutputState == "missing" {
+					cleaned++
+					if task.ReportState != "cleaned" {
+						t.Fatal(task)
+					}
+				}
+			}
+			if cleaned != 7 {
+				t.Fatal("已清理历史未恢复", cleaned)
+			}
+		}
+		if m := c.request(t, "enqueue", map[string]any{"paths": sources, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
+			t.Fatal("旧包重复拖入重跑", m)
+		}
+		c.request(t, "shutdown", nil)
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(raw, got) {
+			t.Fatal("启动或去重覆写了旧记录", err)
+		}
+		for _, event := range c.seen {
+			if event.Event == "alert" {
+				t.Fatal("历史恢复重放告警")
+			}
+			if event.Event == "task" {
+				var task Task
+				if json.Unmarshal(event.Data, &task) != nil || !task.Historical {
+					t.Fatal("出现历史分析任务", event)
+				}
+			}
+		}
+	}
+}
+
 func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
 	data, source := seedHistory(t)
 	c := startClient(t, data)
@@ -139,8 +228,8 @@ func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
 	if m := c.request(t, "delete", map[string]any{"task_ids": []string{id}, "scope": 1}); m.Error != "" {
 		t.Fatal(m)
 	}
-	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
-		t.Fatal(tasks)
+	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 1 || !tasks[0].Historical || tasks[0].ReportState != "cleaned" || tasks[0].OutputState != "missing" {
+		t.Fatal("删除输出后应保留成功历史但不可打开报告", tasks)
 	}
 	var records map[string]monitor.Record
 	bytes, err := os.ReadFile(filepath.Join(data, "processed.json"))

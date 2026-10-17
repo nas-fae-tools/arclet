@@ -124,12 +124,18 @@ func scanJobs(ctx context.Context, paths []string) ([]job, error) {
 	return jobs, nil
 }
 
-// skipScanned 仅在 mu 下读取活动任务；缺少修改时间的旧成功记录保留为候选，不猜测文件未变化。
+// successfulSignature 不依赖输出是否存在或程序版本。旧成功记录缺少修改时间时，
+// 同大小保守视为已处理；不能把升级补字段变成重新解压，明确重新分析仍可绕过。
+func successfulSignature(rec Record, sig fileSignature) bool {
+	return rec.Status == "ok" && rec.Size == sig.Size && (rec.Modified == 0 || rec.Modified == sig.Modified)
+}
+
+// skipScanned 仅在 mu 下读取活动任务；扫描与新手动输入沿用成功记录去重。
 func (e *Engine) skipScanned(j job, records map[string]Record) bool {
 	rec, processed := records[j.key]
 	_, queued := e.queued[j.key]
 	_, retrying := e.retries[j.key]
-	return queued || retrying || processed && rec.Status == "ok" && rec.Size == j.signature.Size && rec.Modified == j.signature.Modified
+	return queued || retrying || processed && successfulSignature(rec, j.signature)
 }
 
 func (e *Engine) enqueueScanned(ctx context.Context, jobs []job, root string, suppressAutoOpen bool) (ScanResult, error) {

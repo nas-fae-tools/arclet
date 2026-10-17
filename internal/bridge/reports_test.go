@@ -159,8 +159,8 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 	}
 	m = c.request(t, "snapshot", nil)
 	json.Unmarshal(m.Data, &snapshot)
-	if len(snapshot.Tasks) != 0 {
-		t.Fatal(string(m.Data))
+	if len(snapshot.Tasks) != 1 || !snapshot.Tasks[0].Historical || snapshot.Tasks[0].ReportState != "cleaned" || snapshot.Tasks[0].OutputState != "missing" {
+		t.Fatal("删除输出后应保留不可打开的成功历史", string(m.Data))
 	}
 	if _, err := os.Stat(p); err != nil {
 		t.Fatal("仅删除解压文件夹误删源包", err)
