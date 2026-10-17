@@ -1,0 +1,45 @@
+name: 同步 NAS 更新源
+run-name: NAS 同步 · ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已在 VPS 发布的正式标签
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nasdiag-nas-publication
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, nasdiag-lan]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 从已签名公网源同步并验收 NAS
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+        run: |
+          python -m pip install -r scripts/requirements-publish.txt
+          if ($LASTEXITCODE -ne 0) { throw '验签依赖准备失败' }
+          dotnet build desktop/Ugreen.Desktop.Tests -c Release -p:RunAnalyzersDuringBuild=true
+          if ($LASTEXITCODE -ne 0) { throw '生产客户端验收入口构建失败' }
+          python scripts/sync_nas.py --tag $env:RELEASE_TAG --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
+          if ($LASTEXITCODE -ne 0) { throw 'NAS 同步或真实 LAN 验收未完成' }

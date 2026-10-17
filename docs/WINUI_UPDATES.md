@@ -14,6 +14,8 @@
 
 ## 更新源与发布
 
+日常发布使用 [正式发布操作入口](RELEASING.md)：复用 main 成功 CI 产物、集中签名、发布 GitHub 并串联 VPS / NAS 同步。下列安全约束继续适用；一次性凭据与局域网执行端未配置时明确记录待办，不向普通发布者反复索取信息。
+
 本节是双源更新、签名、NAS 同步和发版验收的**单一权威规范**。代码合入 `main` 与正式发布分别处理；另一位开发者拉取最新 `main` 后，每次发布新版都必须同步 NAS 和原云端，不能只发布 GitHub Release。提交、合并、标签或本地安装包均不代表三端发布完成。
 
 ### 客户端真实行为
@@ -38,7 +40,7 @@
 
 NAS 使用明文 HTTP，清单必须含有效 `sig`：ECDSA P-256 / SHA-256，签名覆盖 `version`、`package`、`size`、`sha256`、`notes`，格式为 IEEE P1363（r‖s 各 32 字节），客户端公钥为 `UpdateClient.ManifestPublicKey`。原云端兼容旧 HTTPS 无签名清单；任何来源一旦带签名就必须验签通过。**优先保证 NAS 使用签名清单，后续建议云端复用同一份签名清单**，不是要求旧云端立即停服。
 
-私钥和 SSH 凭据由维护者私下提供；仓库、发布说明及交接记录绝不写密码、私钥内容或私钥本机绝对路径。没有私钥就联系维护者为最终清单签名，再用内置公钥验证；禁止临时生成新钥替换公钥，禁止关闭验签。不得将发布凭据放入客户端。SHA-256 只能检测字节完整性，不能代替签名或 HTTPS 的身份保证。
+日常发布由 [统一发布工作流](RELEASING.md) 使用集中配置的既有签名 Secret 和 VPS 凭据，发布者不再逐次索取私钥或服务器信息。签名身份必须由现有私钥持有人一次性接入；若尚未接入，正式发布明确失败，不能用 NAS 登录密码或公开签名恢复私钥。仓库、发布说明及交接记录绝不写密码、私钥内容或私钥本机绝对路径；禁止临时生成新钥替换公钥，禁止关闭验签，不得将发布凭据放入客户端。SHA-256 只能检测字节完整性，不能代替签名或 HTTPS 的身份保证。
 
 ### NAS 与云端部署位置
 
@@ -77,9 +79,9 @@ NAS 部署材料及启动排错见 [LAN 部署 README](../deploy/updates-lan/REA
 ```powershell
 python build_release.py --installer --no-deploy --release-notes '本版更新说明'
 # 较长的纯文本说明可使用 --release-notes @notes.txt
-# 已由维护者私下提供密钥时签名；无密钥则请维护者签名，不运行 keygen
-python scripts/sign_manifest.py sign --key "<维护者私下提供的私钥路径>" --manifest release/latest.json
-python scripts/sign_manifest.py verify --manifest release/latest.json
+# 上述命令仅生成本地候选；日常正式发布复用合并后 main 的成功 CI 产物。
+# 集中签名及三端同步使用统一入口，不向日常发布者索取私钥。
+gh workflow run release.yml --ref main
 ```
 
 清单含 `version`、`package`、`size`、`sha256`、`notes`（签名后含 `sig`）；`package` 如 `1.0.11/UGREEN-NasDiag-1.0.11-Setup.exe`。客户端仅接受 X.Y.Z 三段正式版本，包名必须与版本一致。签名后不要改字段；变更需重新签名与验证。

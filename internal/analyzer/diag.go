@@ -2754,7 +2754,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 			if maxCount > 0 && n > 0 && n < maxCount/2 {
 				warnMark = fmt.Sprintf(`<span class="dbad">⚠ 检测次数远低于其他盘（最多 %d 次）——可能提前停止上报（早期故障信号）</span>`, maxCount)
 			}
-			dbB.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">注册 %s · 最后注册 %s</span><span class="dsub">SMART检测 %d 次（短检 %d / 长检 %d）</span>%s%s</summary>
+			dbB.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary class="disk-info"><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">注册 %s · 最后注册 %s</span><span class="dsub">SMART检测 %d 次（短检 %d / 长检 %d）</span>%s%s</summary>
 <div class="fold-body">`,
 				h.DiskID, h.Model, h.Serial, diagSizeTxt(h.Type, h.Size),
 				shortTime(h.Created), shortTime(h.LastReg), n, short, long, warnMark, smartDiskBadge(h.Records)))
@@ -2883,7 +2883,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 					stTxt := smartHistoryStatusText(lr.Status)
 					lastTxt = fmt.Sprintf("最新 %s %s %s", humanTime(lr.CreatedAt), runTypeText(lr.RunType), stTxt)
 				}
-				sb.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">完整记录 %d 条 · %s</span>%s</summary>
+				sb.WriteString(fmt.Sprintf(`<details class="fold-disk"><summary class="disk-info"><span>硬盘#%d：%s</span><span class="dsub">%s（%s）</span><span class="dsub">完整记录 %d 条 · %s</span>%s</summary>
 <div class="fold-body">`,
 					h.DiskID, h.Model, h.Serial, diagSizeTxt(h.Type, h.Size), n, lastTxt, smartDiskBadge(h.Records)))
 				// 记录按时间升序入库，倒序遍历实现「最新在前」

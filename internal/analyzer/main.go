@@ -2730,6 +2730,7 @@ h3{font-size:15px;margin:18px 0 8px}
 .memory-raw pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 details.fold-disk{margin-top:12px;border:1px solid var(--border);border-radius:8px;background:#fff;overflow:hidden}
 details.fold-disk>summary{cursor:pointer;padding:10px 14px;font-weight:700;font-size:13.5px;color:var(--text);list-style:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;user-select:none}
+details.fold-disk>summary.disk-info{user-select:text;-webkit-user-select:text}
 details.fold-disk>summary::-webkit-details-marker{display:none}
 details.fold-disk>summary::before{content:'▸';color:var(--muted);font-size:11px;transition:transform .15s;flex:0 0 auto}
 details.fold-disk[open]>summary::before{transform:rotate(90deg)}
@@ -3423,6 +3424,27 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库源自原版 log_analyzer 提取，可自定义扩展</div>
 </div>
 <script>
+// 硬盘标题允许原生选中复制；仅拦截从当前标题拖选产生的点击，避免松手时折叠。
+// 记录本次按下位置，防止旧选区阻止后续普通单击；键盘激活仍保留默认行为。
+document.querySelectorAll('summary.disk-info').forEach(function(summary){
+  var start = null;
+  summary.addEventListener('mousedown', function(event){
+    start = event.button === 0 ? {x:event.clientX, y:event.clientY} : null;
+  });
+  summary.addEventListener('click', function(event){
+    var down = start;
+    start = null;
+    if (event.detail === 0 || !down || (event.clientX === down.x && event.clientY === down.y)) return;
+    var selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    for (var i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(summary)) {
+        event.preventDefault();
+        return;
+      }
+    }
+  });
+});
 function filterAll(q){
   q=q.toLowerCase();
   document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){

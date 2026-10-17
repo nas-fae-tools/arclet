@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -102,9 +103,23 @@ def keygen(args) -> None:
 def sign(args) -> None:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
-    key = load_private_key(Path(args.key))
+    # CI 通过受保护 Secret 提供既有私钥，仅在内存中解析，不写入产物或日志。
+    key_env = getattr(args, 'key_env', None)
+    if key_env:
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+        material = os.environ.get(key_env, '')
+        if not material:
+            raise ValueError(f'缺少签名环境变量 {key_env}，请管理员完成一次性配置')
+        try:
+            key = load_pem_private_key(material.encode('utf-8'), password=None)
+        except (ValueError, TypeError):
+            raise ValueError('签名 Secret 不是有效的未加密 PEM 私钥') from None
+    else:
+        key = load_private_key(Path(args.key))
     if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != 'secp256r1':
         raise SystemExit('私钥必须是 ECDSA P-256（secp256r1）')
+    if public_key_base64(key) != builtin_public_key():
+        raise ValueError('签名私钥与客户端内置公钥不匹配，拒绝修改清单')
     path = Path(args.manifest)
     manifest = json.loads(path.read_text(encoding='utf-8'))
     signature = to_raw(key.sign(canonical(manifest), ec.ECDSA(hashes.SHA256())))
@@ -139,7 +154,9 @@ def main() -> None:
     gen.add_argument('--force', action='store_true', help='覆盖已存在的私钥')
     gen.set_defaults(func=keygen)
     sig = sub.add_parser('sign', help='给清单写入签名')
-    sig.add_argument('--key', required=True)
+    identity = sig.add_mutually_exclusive_group(required=True)
+    identity.add_argument('--key')
+    identity.add_argument('--key-env', help='包含既有 PEM 私钥的环境变量名；私钥不落盘')
     sig.add_argument('--manifest', required=True)
     sig.set_defaults(func=sign)
     ver = sub.add_parser('verify', help='校验清单签名')

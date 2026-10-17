@@ -21,6 +21,8 @@
 
 ## 版本与正式发布
 
+日常统一入口与管理员一次性配置见 [正式发布操作入口](docs/RELEASING.md)。已配置后通过 GitHub Actions 发布，不要求每位维护者重复提供地址、NAS 密码或签名私钥。
+
 产品构建只使用根目录 `build_release.py`，环境脚本与 CI 不部署或发布。统一版本维护在 `internal/buildinfo/version.go`，发布时同步 WinUI 项目版本及更新说明。
 
 每次正式发布约定一位负责人，相关维护者确认版本和验收结果，并依据当次明确授权完成 PR/CI 与合入 `main`。另一位开发者拉取最新 `main` 后，**每次新版都必须同步 NAS 和原云端**，并独立验收 GitHub Release、原云端与 LAN，不能只发 Release。发布顺序、地址与 NAS 路径、签名/凭据交接和强制检查清单统一以 [在线更新发布规范](docs/WINUI_UPDATES.md#发布顺序与强制检查清单) 为准，不在入口文档维护另一套步骤。旧标签、Release、历史安装包和 Git 历史保留。

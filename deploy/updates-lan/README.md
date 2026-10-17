@@ -43,7 +43,7 @@ curl -sSI http://192.168.101.41:8788/nasdiag/1.0.11/UGREEN-NasDiag-1.0.11-Setup.
 
 ## 二、同步 NAS
 
-先按权威规范核对签名、已有同版本包和目标 `latest`，再执行同步；没有私钥就请维护者签名，禁止生成新钥替换公钥或关闭验签。密码、私钥内容和私钥本机绝对路径不得入库。
+日常发布使用 [统一发布入口](../../docs/RELEASING.md)，由集中签名和预配置执行端完成同步，发布者无需逐次提供私钥或 NAS 密码。以下仅为维护已签名材料的手工恢复命令，仍须先核对已有同版本包和目标 `latest`；禁止生成新钥替换公钥或关闭验签。密码、私钥内容和私钥本机绝对路径不得入库。
 
 ```powershell
 # 验证维护者签发的最终清单；默认使用客户端内置公钥
@@ -52,7 +52,7 @@ python scripts/sign_manifest.py verify --manifest release/latest.json
 python scripts/publish_lan.py --release release --target "\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag"
 ```
 
-脚本先写安装包 `.part`、回读 SHA-256 并改名，再原子替换清单；**它目前不会强制验签、阻止同版本不同哈希覆盖或阻止 `latest` 降级**，不能用脚本执行成功代替发布前检查。通过 SSH/SFTP 上传时也须先包后清单、临时文件校验后原子改名，具体路径与规则只按权威规范使用。
+该手工脚本已强制验签、阻止同版本不同哈希覆盖及 `latest` 降级；它把 `.part` 放在产品目录内，只适用于临时文件确实不公开的静态服务。若同一目录存在 UGLink 文件分享，使用统一流程中的 `scripts/sync_nas.py`，将暂存放在公开产品根外，并在候选包真实下载通过后切换清单。脚本成功仍不能替代三端独立验收。
 
 ## 三、客户端与交接
 

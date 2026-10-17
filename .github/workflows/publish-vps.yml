@@ -2,6 +2,16 @@ name: 同步 VPS 更新源
 run-name: VPS 同步 · ${{ github.event.release.tag_name || inputs.tag }}
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      VPS_SSH_PRIVATE_KEY:
+        required: true
+      VPS_SSH_KNOWN_HOSTS:
+        required: true
   release:
     types: [published]
   workflow_dispatch:

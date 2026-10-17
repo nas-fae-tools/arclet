@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '发布验签依赖准备失败。' }
           python -m unittest discover -s scripts -p 'test_publish_vps*.py'
           if ($LASTEXITCODE -ne 0) { throw '发布工具隔离回归失败。' }
+          python -m unittest discover -s scripts -p 'test_release_pipeline.py'
+          if ($LASTEXITCODE -ne 0) { throw '正式发布与 NAS 同步隔离回归失败。' }
 
       - name: 准备并检查桌面开发环境
         run: |
