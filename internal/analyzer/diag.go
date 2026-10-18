@@ -181,7 +181,8 @@ func extractNASModel(root string, runs ...*session) string {
 	return normalizeModel(hwmonModel)
 }
 
-func extractBasicInfo(root, model string, runs ...*session) string {
+// extractBasicInfo 用同一次采集的设备身份生成工单与售后正文，避免重复扫描及两份模板的 SN 不一致。
+func extractBasicInfo(root, model string, runs ...*session) (string, string) {
 	task := taskSession(runs)
 
 	sn := ""
@@ -239,7 +240,7 @@ func extractBasicInfo(root, model string, runs ...*session) string {
 
 	// 复用主流程的机型采集，保持来源和优先级，避免再次读取整批内核日志。
 
-	return fmt.Sprintf(`【环境信息】
+	basicInfo := fmt.Sprintf(`【环境信息】
 固件版本：%s
 NAS型号：%s
 移动端型号：
@@ -268,6 +269,16 @@ UGlinkID：%s
 
 
 详见附件信息或日志`, firmware, model, sn, uglink)
+	afterSalesInfo := fmt.Sprintf(`麻烦您提供以下信息，这边创建诊断单，请您联系购买平台客服发送诊断单号审核
+
+购买平台/店铺名称：
+订单号：
+收件人：
+联系方式：
+寄回地址：
+设备型号：%s
+设备SN号：%s`, model, sn)
+	return basicInfo, afterSalesInfo
 }
 
 // smartNum SMART 数值字段的容错类型。

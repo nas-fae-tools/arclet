@@ -211,7 +211,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	stage("正在整理诊断信息")
 	phaseStarted = time.Now()
 	var raids []RAIDArray
-	var model, basic, appRows, appDesc string
+	var model, basic, afterSales, appRows, appDesc string
 	var memory *RuleResult
 	var sataController *RuleResult
 	var boots []BootEvent
@@ -227,7 +227,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 		{"设备信息", func() {
 			raids = parseMdstat(root, task)
 			model = extractNASModel(root, task)
-			basic = extractBasicInfo(root, model, task)
+			basic, afterSales = extractBasicInfo(root, model, task)
 			memory = collectMemoryInfo(root, cfg.diagnostics.Memory, task)
 			sataController = collectSATAControllerInfo(root, model, cfg.diagnostics.SATAController, task)
 		}},
@@ -286,7 +286,7 @@ collect:
 	}
 	reportPath := filepath.Join(reportDir, "report.html")
 	absRoot, _ := filepath.Abs(root)
-	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
+	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
 	if err != nil {
 		return result, fmt.Errorf("生成报告失败：%w", err)
 	}

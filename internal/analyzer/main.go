@@ -2645,13 +2645,14 @@ type reportHTMLInput struct {
 	Boots     []BootEvent // v2.3.0：开关机记录（syslog）
 	Ignored   int64
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
-	BasicInfo   string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
-	MemoryInfo  string          // 当前内存表格及 DMI 证据的 HTML，不进入异常分类。
-	AppVerRows  string          // 应用 Build 版本表 HTML
-	AppVerDesc  string          // 应用版本说明文字
-	AppVerCount int             // 应用版本表列出的应用服务数（副文本显示用）
-	DiskDiag    []ReportKeyword // 硬盘诊断区块（诊断结论/CRC属性/时间线/数据库分析）
-	DevMap      *devMap         // v2.3.58：设备→盘位权威映射（sysinfo slot + 内核日志 host 证据）
+	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
+	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
+	MemoryInfo     string          // 当前内存表格及 DMI 证据的 HTML，不进入异常分类。
+	AppVerRows     string          // 应用 Build 版本表 HTML
+	AppVerDesc     string          // 应用版本说明文字
+	AppVerCount    int             // 应用版本表列出的应用服务数（副文本显示用）
+	DiskDiag       []ReportKeyword // 硬盘诊断区块（诊断结论/CRC属性/时间线/数据库分析）
+	DevMap         *devMap         // v2.3.58：设备→盘位权威映射（sysinfo slot + 内核日志 host 证据）
 }
 
 func generateReport(path string, in reportHTMLInput, runs ...*session) error {
@@ -2710,6 +2711,10 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 :root{--border:#e5e7eb;--text:#24292f;--accent:#0969da;--accent-bg:#ddf4ff;--danger:#cf222e}
 h3{font-size:15px;margin:18px 0 8px}
 .basic-pre{font-family:inherit;font-size:13.5px;line-height:1.9;white-space:pre-wrap;word-break:break-all;color:#1f2937;margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 18px}
+.template-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 12px}
+.template-tabs{display:flex;gap:4px;flex-wrap:wrap}
+.template-tabs .btn[aria-selected="true"]{background:var(--acc);color:#fff}
+.template-editor{display:block;width:100%;min-height:12em;max-height:70vh;resize:vertical}
 .disk-item{border:1px solid var(--border);border-radius:8px;padding:14px 18px;margin-bottom:12px;background:var(--card)}
 .disk-head{font-size:14px;font-weight:700;margin-bottom:6px}
 .smart-table{width:100%;border-collapse:collapse;font-size:13px}
@@ -3105,12 +3110,45 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	}
 
 	// 系统信息（工单模板；v2.2.1：默认折叠，供开 TAPD 单复制；v2.3.15：开关机记录移入本节作子项——它属于系统运行信息，与硬盘诊断不符）
-	if in.BasicInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
+	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
 		b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
-		if in.BasicInfo != "" {
-			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（开 TAPD 单用，点开后复制）</span></summary><div class="fold-body">` +
-				`<button class="btn ghost" type="button" onclick="copyText('sysinfoText', this)">📋 复制工单模板</button>` +
-				`<pre class="basic-pre" id="sysinfoText">` + html.EscapeString(in.BasicInfo) + `</pre></div></details>`)
+		if in.BasicInfo != "" || in.AfterSalesInfo != "" {
+			templates := []struct {
+				id, label, text string
+				rows            int
+			}{
+				{"sysinfo", "工单模板", in.BasicInfo, 18},
+				{"afterSales", "售后模板", in.AfterSalesInfo, 11},
+			}
+			activeID, activeLabel := "sysinfo", "工单模板"
+			if in.BasicInfo == "" {
+				activeID, activeLabel = "afterSales", "售后模板"
+			}
+			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body">` +
+				`<div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板">`)
+			for _, template := range templates {
+				if template.text == "" {
+					continue
+				}
+				selected := template.id == activeID
+				tabIndex := "-1"
+				if selected {
+					tabIndex = "0"
+				}
+				b.WriteString(`<button class="btn ghost" type="button" role="tab" id="` + template.id + `Tab" aria-controls="` + template.id + `Panel" aria-selected="` + strconv.FormatBool(selected) + `" tabindex="` + tabIndex + `" data-text-id="` + template.id + `Text">` + template.label + `</button>`)
+			}
+			b.WriteString(`</div><button class="btn ghost" id="templateCopyButton" type="button" data-text-id="` + activeID + `Text" onclick="copyText(this.getAttribute('data-text-id'), this)">📋 复制` + activeLabel + `</button></div>`)
+			for _, template := range templates {
+				if template.text == "" {
+					continue
+				}
+				hidden := ""
+				if template.id != activeID {
+					hidden = " hidden"
+				}
+				b.WriteString(`<div role="tabpanel" id="` + template.id + `Panel" aria-labelledby="` + template.id + `Tab"` + hidden + `><textarea class="basic-pre template-editor" id="` + template.id + `Text" aria-labelledby="` + template.id + `Tab" rows="` + strconv.Itoa(template.rows) + `" autocomplete="off" spellcheck="false">` + html.EscapeString(template.text) + `</textarea></div>`)
+			}
+			b.WriteString(`<p class="hint">可直接修改内容；修改仅在本次打开期间保留，刷新或重新打开后恢复初始内容。</p></div></details>`)
 		}
 		b.WriteString(in.MemoryInfo)
 		// 开关机记录（v2.3.0：syslog 内核启动横幅 + 重启标记；v2.3.13：fold-disk 外壳）
@@ -3189,7 +3227,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	if len(in.DiskDiag) > 0 {
 		b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
 	}
-	if in.BasicInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
+	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
 		b.WriteString(`<a href="#sysinfo">系统信息</a>`)
 	}
 	if in.AppVerRows != "" {
@@ -3424,6 +3462,44 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库源自原版 log_analyzer 提取，可自定义扩展</div>
 </div>
 <script>
+// 模板切换只隐藏面板，保留各自的编辑框；不重建正文，也不持久化用户填写的信息。
+(function(){
+  var tabs = Array.from(document.querySelectorAll('#infoTemplateTabs [role="tab"]'));
+  if (!tabs.length) return;
+  var copy = document.getElementById('templateCopyButton');
+  function select(tab){
+    tabs.forEach(function(item){
+      var selected = item === tab;
+      item.setAttribute('aria-selected', String(selected));
+      item.tabIndex = selected ? 0 : -1;
+      document.getElementById(item.getAttribute('aria-controls')).hidden = !selected;
+    });
+    copy.setAttribute('data-text-id', tab.getAttribute('data-text-id'));
+    copy.textContent = '📋 复制' + tab.textContent;
+  }
+  tabs.forEach(function(tab, index){
+    tab.addEventListener('click', function(){ select(tab); });
+    tab.addEventListener('keydown', function(event){
+      var next;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      select(tabs[next]);
+      tabs[next].focus();
+    });
+  });
+  // 浏览器可能恢复表单或往返缓存；重新显示文档时明确恢复报告生成时的内容。
+  window.addEventListener('pageshow', function(){
+    tabs.forEach(function(tab){
+      var editor = document.getElementById(tab.getAttribute('data-text-id'));
+      editor.value = editor.defaultValue;
+    });
+    select(tabs[0]);
+  });
+})();
 // 硬盘标题允许原生选中复制；仅拦截从当前标题拖选产生的点击，避免松手时折叠。
 // 记录本次按下位置，防止旧选区阻止后续普通单击；键盘激活仍保留默认行为。
 document.querySelectorAll('summary.disk-info').forEach(function(summary){
@@ -3478,7 +3554,9 @@ function copyFolderPath(){
 // 复制后单元格文字被替换成「✅ 已复制」，时间反而看不见了（用户反馈）；
 // toast 不占布局、不覆盖任何内容，工单模板按钮同样适用
 function copyText(id, btn){
-  var p = (document.getElementById(id)||{}).textContent || '';
+  var source = document.getElementById(id);
+  // 编辑框必须读取当前 value；空白输入同样有效，其他复制入口继续读取静态文本。
+  var p = source && source.tagName === 'TEXTAREA' ? source.value : (source || {}).textContent || '';
   var done = function(){ toast('✅ 已复制'); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(p).then(done).catch(function(){ fallbackCopy(p); done(); });
@@ -3496,7 +3574,13 @@ function fallbackCopy(text){
   var ta=document.createElement('textarea');
   ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
   document.body.appendChild(ta); ta.select();
+  // 空编辑框没有可选字符，须在 copy 事件中显式写入空文本，避免留下旧剪贴板内容。
+  var onCopy=function(event){
+    if(event.clipboardData){ event.clipboardData.setData('text/plain', text); event.preventDefault(); }
+  };
+  document.addEventListener('copy', onCopy);
   try{ document.execCommand('copy'); }catch(e){}
+  document.removeEventListener('copy', onCopy);
   document.body.removeChild(ta);
 }
 </script>
