@@ -4,6 +4,10 @@
 
 主窗口去除“本次任务”和“分析服务已就绪”的常驻底栏文字，无操作反馈时收起底栏。设置窗口默认缩为 580×440，使用紧凑卡片间距；四个分类的控件均按完整显示验证，更多监控文件夹仍可滚动查看。
 
+失败任务的状态图标和文字共用 WinUI 原生 ToolTip，宽度上限 360 DIP、正文自动换行，移出后由系统收起。文件名与时间始终保留，悬停不改变行高、选择或任务操作；状态文字及图标的无障碍帮助提供相同原因。当前失败展示核心错误原文或空原因提示，历史失败明确说明未保存详细原因；沿用现有管道字段与处理记录格式。悬停原因、空原因和历史恢复文案由 `scripts/verify_ui_preview.ps1` 验证；实际缩放和高对比度由 `scripts/verify_winui_display.ps1` 验证。
+
+分析失败项的行内及右键操作只提供删除，不显示归档；批量归档过滤失败项，核心在预览和执行前重新核对失败记录。删除仍沿用原有确认、活动任务与源目录保护。
+
 设置窗口依附主窗口，不单独占用任务栏。点击设置的最小化按钮会隐藏设置并将主窗口最小化到任务栏，恢复主窗口后重新显示设置；两者各自的最大化状态及编辑内容保留，桌面左下角不出现独立的最小化标题条。真实窗口回归使用 `scripts/verify_settings_minimize.ps1`。
 
 ## 构建与运行
@@ -42,7 +46,7 @@ python build_release.py --winui --no-deploy
 
 `scan_candidates(root)` 只读返回 `found/skipped/candidates`，每项包含 `path/size/mtime_ns`，按修改时间从新到旧排列。`scan_folder(root, mode="selected", paths=[...])` 只提交明确选择的包；空选择、无效模式、越界、链接、Temp 或文件信息无法读取时拒绝整批，提交时重新核对监控清单及成功/活动记录。两者在后台执行，25 秒扫描超时不提交任务。原 `scan_folder(root)` 保留显式批量扫描兼容，不再由更新重启自动调用。选择或补扫多个不同包时任务增加可选 `suppress_auto_open=true`，稳定等待、重试、事件和快照保留此标记，WinUI 只更新列表；单包及缺少字段的旧快照继续沿用完成后设置。该标记不写入用户配置或处理记录，也不影响手动打开结果及坏包提醒。本次实测见[按需扫描与轻量说明](WINUI_MONITORING.md#按需扫描与轻量说明2026-10-11)。
 
-`initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。`recent_count` 控制 WinUI 聚合后的最近结果展示（默认 5，1–20），核心仍返回全部有效历史与独立任务，管道和处理记录格式不变；`remove` 保存按输出路径生效的隐藏标记并移除同目录已结束任务，活动和待重试任务由核心保护。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
+`initialize`、`snapshot` 和终态事件复用处理记录恢复目录历史，任务增加可选 `extracted_at`、`historical` 与 `output_state`。`historical` 用于禁止自动打开与告警重放；`output_state` 区分可访问、已缺失和暂不可访问。确认输出目录缺失的结果不恢复展示，也不计入最近或全部记录数量，内部去重记录保留；暂不可访问时保留并提示。`recent_count` 控制 WinUI 聚合后的最近结果展示（默认 5，1–20），核心仍返回全部有效历史与独立任务，管道和处理记录格式不变；`remove` 保存按输出路径生效的隐藏标记并移除同目录已结束任务，活动和待重试任务由核心保护。具体行为见[任务历史与报告归属](WINUI_SESSION.md)。
 
 ## 验证与阶段边界
 
@@ -79,3 +83,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps
 第四阶段仍需 Inno Setup 安装包、升级与自启迁移、卸载保留数据和目标系统完整验收。
 
 以上为第二阶段交付时的边界；安装包及后续实测已在[第四阶段安装记录](WINUI_INSTALLER.md)交付。
+
+## 悬停原因与失败项操作验收（2026-10-18）
+
+Windows 11 专业版 26200，`python build_release.py --winui --no-deploy` 通过全部 Go 测试、`go vet` 和 .NET 隔离检查，WinUI 编译 0 警告、0 错误。最终短文案的真实控件校验 [8 项](../dev-data/winui/failure-tooltip/copy-final/results.json)通过；独立数据目录及安装测试身份下，真实前端与核心的 [19 项](../dev-data/winui/failure-tooltip/core-focused-uia/results.json)通过，覆盖失败包只保留删除、混选过滤、取消保留原包、D→C 跨卷归档、报告内容保留、实际删除及重启恢复。本轮核心验收使用 UI Automation 操作真实控件，不包含鼠标输入及截图。
+
+原生悬停显示专项 [105 项、10 张截图](../dev-data/winui/failure-tooltip/display-focused/results.json)通过，覆盖 100%/150%、浅色/深色及系统高对比度，核对图标和文字触发、长原因换行、360 DIP 宽度、屏幕边界、文件名不遮挡、布局稳定与移出收起；缩放及高对比度已恢复。200% 为当前显示器不支持的缩放，Windows 10 及跨显示器未实测。
+
+完整界面回归在监控目录说明的 Escape 焦点检查中断；后续鼠标复核期间，输入桌面被另一项验收切换，未将完整界面回归记为通过。最终短文案另通过上述控件校验；构建日志和本轮现场均位于忽略目录 `dev-data/winui/failure-tooltip`。未改动正在运行的正式程序或用户数据，未提交或发布。

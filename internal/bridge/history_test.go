@@ -41,8 +41,8 @@ func TestResultRemovalDoesNotRevealEarlierFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, task := range s.tasks {
-				if outputKey(task.Output) == outputKey(output) && (operation == "remove" || !task.Historical || task.State != "succeeded" || task.ReportState != "cleaned") {
-					t.Fatal("旧失败重现或清理后成功历史状态不正确", task)
+				if outputKey(task.Output) == outputKey(output) {
+					t.Fatal("移除或清理后又恢复了同目录的旧任务", task)
 				}
 			}
 			if s.tasks["sibling"] == nil {
@@ -120,8 +120,8 @@ func seedHistory(t *testing.T) (string, string) {
 	return data, source
 }
 
-// 旧格式的 28 条成功记录在重复启动、输出清理后全部恢复展示，不修改原记录或恢复队列。
-func TestUpgradeRestoresTwentyEightHistoriesWithoutReanalysis(t *testing.T) {
+// 升级只恢复仍有输出目录的历史；已清理记录继续去重，重复启动不改写旧记录或恢复队列。
+func TestUpgradeRestoresExistingHistoriesWithoutReanalysis(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	data, root := t.TempDir(), t.TempDir()
 	records := map[string]monitor.Record{}
@@ -166,23 +166,16 @@ func TestUpgradeRestoresTwentyEightHistoriesWithoutReanalysis(t *testing.T) {
 		c := startClient(t, data)
 		for _, method := range []string{"initialize", "snapshot"} {
 			tasks := historyTasks(t, c.request(t, method, nil))
-			if len(tasks) != 28 {
-				t.Fatalf("第%d次启动/%s历史丢失：%d", restart, method, len(tasks))
+			if len(tasks) != 21 {
+				t.Fatalf("第%d次启动/%s应只恢复21条现有结果，实际%d条", restart, method, len(tasks))
 			}
-			cleaned := 0
 			for _, task := range tasks {
 				if !task.Historical || task.State != "succeeded" {
 					t.Fatal("历史被恢复为待办", task)
 				}
-				if task.OutputState == "missing" {
-					cleaned++
-					if task.ReportState != "cleaned" {
-						t.Fatal(task)
-					}
+				if task.OutputState != "available" {
+					t.Fatal("已清理结果重新进入历史列表", task)
 				}
-			}
-			if cleaned != 7 {
-				t.Fatal("已清理历史未恢复", cleaned)
 			}
 		}
 		if m := c.request(t, "enqueue", map[string]any{"paths": sources, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
@@ -228,8 +221,8 @@ func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
 	if m := c.request(t, "delete", map[string]any{"task_ids": []string{id}, "scope": 1}); m.Error != "" {
 		t.Fatal(m)
 	}
-	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 1 || !tasks[0].Historical || tasks[0].ReportState != "cleaned" || tasks[0].OutputState != "missing" {
-		t.Fatal("删除输出后应保留成功历史但不可打开报告", tasks)
+	if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
+		t.Fatal("删除输出后重新恢复了成功历史", tasks)
 	}
 	var records map[string]monitor.Record
 	bytes, err := os.ReadFile(filepath.Join(data, "processed.json"))
@@ -240,6 +233,52 @@ func TestHistoryRestoresAndSourceOnlyDeleteKeepsResult(t *testing.T) {
 		if m.Event == "alert" {
 			t.Fatal("历史恢复重放了告警")
 		}
+	}
+}
+
+// 外部删除及目录变为普通文件都按确认缺失处理；刷新、冷启动和恢复前端旧任务不能使其重现。
+func TestMissingHistoryStaysRemovedAfterRefreshAndCoreRecovery(t *testing.T) {
+	for _, replacement := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement=%t", replacement), func(t *testing.T) {
+			data, source := seedHistory(t)
+			path := filepath.Join(data, "processed.json")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := startClient(t, data)
+			previous := historyTasks(t, c.request(t, "initialize", nil))[0]
+			if err := os.RemoveAll(previous.Output); err != nil {
+				t.Fatal(err)
+			}
+			if replacement {
+				if err := os.WriteFile(previous.Output, []byte("ordinary file"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for refresh := 0; refresh < 2; refresh++ {
+				if tasks := historyTasks(t, c.request(t, "snapshot", nil)); len(tasks) != 0 {
+					t.Fatal("刷新恢复了已缺失结果", tasks)
+				}
+			}
+			c.request(t, "shutdown", nil)
+			next := startClient(t, data)
+			if tasks := historyTasks(t, next.request(t, "initialize", nil)); len(tasks) != 0 {
+				t.Fatal("冷启动恢复了已缺失结果", tasks)
+			}
+			if m := next.request(t, "restore", map[string]any{"task": previous}); m.Error != "" {
+				t.Fatal(m)
+			}
+			if tasks := historyTasks(t, next.request(t, "snapshot", nil)); len(tasks) != 0 {
+				t.Fatal("核心恢复后旧前端任务重新进入列表", tasks)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(original, got) {
+				t.Fatal("历史核验改写了原处理记录", err)
+			}
+			if _, err := os.Stat(source); err != nil {
+				t.Fatal("历史核验改变了源包", err)
+			}
+		})
 	}
 }
 

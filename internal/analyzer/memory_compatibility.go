@@ -125,5 +125,5 @@ func checkMemoryCompatibility(device memoryDevice, model string, rule *MemoryCom
 	if found {
 		return memoryCompatibilityResult{Status: "规格待核对", Advice: "型号已列入该机型官方兼容列表，但容量或类型与认证条目不一致，请核对。", Warn: true}
 	}
-	return memoryCompatibilityResult{Status: "未列入", Advice: "未在该机型官方兼容列表中，兼容性未经确认。", Warn: true}
+	return memoryCompatibilityResult{Status: "未列入", Advice: "官方兼容列表可能更新滞后，未列入不代表不兼容，请结合实际使用情况判断。", Warn: true}
 }

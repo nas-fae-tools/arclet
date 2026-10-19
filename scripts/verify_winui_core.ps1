@@ -137,6 +137,12 @@ try {
     [IO.File]::SetLastWriteTimeUtc($bad,[datetime]'2000-01-01')
     Wait-Core { try { $failed = Find-Task 'diag_broken.tgz'; (Find-TaskPart $failed 'TaskStatus').Current.Name -eq '分析失败' } catch { $false } } '自动监控发现新增损坏日志包并展示失败'
     $failed = Find-Task 'diag_broken.tgz'
+    $failedStatus = Find-TaskPart $failed 'TaskStatus'
+    $failedReason = $failedStatus.Current.HelpText
+    Assert-Preview (!(Find-TaskPart $failed 'ArchiveTask')) '真实失败任务隐藏归档按钮'
+    Assert-Preview (![string]::IsNullOrWhiteSpace($failedReason)) '真实失败任务提供核心原因的无障碍说明'
+    Verify-Tooltip $failedStatus $failedReason '05-failure-tooltip'
+    Verify-Tooltip (Find-TaskPart $failed 'TaskStateIndicator') $failedReason '05-failure-icon-tooltip'
     Assert-Preview ((Find-Name '删除 diag_broken.tgz') -and !(Find-Name '重试 diag_broken.tgz')) '失败任务保留普通删除且不提供分析重试'
     $failed.SetFocus(); Save-Preview '05-failure'
     Invoke-Element (Find-Name '删除 diag_broken.tgz')

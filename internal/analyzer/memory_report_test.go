@@ -65,7 +65,7 @@ func TestMemoryCompatibilityReport(t *testing.T) {
 	}{
 		{name: "listed", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "DDR5", status: "已列入"},
 		{name: "case_and_spaces", nas: "UGREEN DXP4800PLUS", model: "  m425r2ga3bb0-cqkol  ", size: "16384 MB", memoryType: "ddr5", status: "已列入"},
-		{name: "preserve_suffix", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL-OTHER", size: "16 GB", memoryType: "DDR5", status: "未列入", advice: "兼容性未经确认", warn: true},
+		{name: "preserve_suffix", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL-OTHER", size: "16 GB", memoryType: "DDR5", status: "未列入", advice: "官方兼容列表可能更新滞后，未列入不代表不兼容，请结合实际使用情况判断。", warn: true},
 		{name: "capacity_conflict", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "8 GB", memoryType: "DDR5", status: "规格待核对", advice: "容量或类型与认证条目不一致", warn: true},
 		{name: "type_conflict", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "DDR4", status: "规格待核对", warn: true},
 		{name: "unknown_type", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "Unknown", status: "已列入"},

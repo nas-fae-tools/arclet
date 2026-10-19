@@ -46,6 +46,8 @@ public sealed partial class MainWindow
     private async Task ArchiveTasksAsync(TaskItem[] selected, string[]? paths = null)
     {
         if (_archiveBusy) { Feedback("归档操作尚未结束，请稍后重试。"); return; }
+        // 批量选择可包含失败或活动项，只把核心允许的原包送入确认流程。
+        selected = selected.Where(t => t.CanArchive).ToArray();
         if (selected.Length == 0 && (paths == null || paths.Length == 0)) return;
         SetArchiveBusy(true);
         var started = false;
@@ -62,7 +64,7 @@ public sealed partial class MainWindow
                 var example = ArchiveDialog("归档原包（预览）", "仅演示归档按钮状态，未移动实际文件。");
                 example.PrimaryButtonText = "归档";
                 if (await example.ShowAsync() == ContentDialogResult.Primary)
-                    foreach (var task in selected.Where(t => t.CoreCanArchive)) { task.ArchiveState = "completed"; task.CoreCanArchive = false; task.Refresh(); }
+                    foreach (var task in selected) { task.ArchiveState = "completed"; task.CoreCanArchive = false; task.Refresh(); }
                 return;
             }
             RequireShellAnalysisReady();

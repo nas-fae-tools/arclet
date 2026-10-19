@@ -158,10 +158,10 @@ try:
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateMutexW.restype = ctypes.c_void_p
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-    mutex = kernel.CreateMutexW(None, False, 'UGREEN-NAS-Diag-Tools')
+    mutex = kernel.CreateMutexW(None, False, 'UGREEN-NAS-Diag-Tools-Test-' + identity)
     try:
         blocked = install('running-blocked', expected=None)
-        check(blocked.returncode != 0, '运行时互斥量阻止升级，避免中断任务')
+        check(blocked.returncode != 0, '静默安装在程序运行时拒绝覆盖')
         blocked = uninstall('running-uninstall-blocked', expected=None)
         check(blocked.returncode != 0 and read_value(startup_key, 'test') == f'"{executable}" --silent', '运行时取消卸载不修改自启入口')
     finally:
@@ -209,6 +209,9 @@ try:
     check(read_value(foreign_menu, '') == f'"{foreign}" --shell-analyze "%1"', '卸载保留已改指向其它程序的同名菜单')
     check(read_value(foreign_archive_menu, '') == f'"{foreign}" --shell-archive "%1"', '卸载保留已改指向其它安装的归档菜单')
     install('context-menu-final-install', directory=installed, tasks='contextmenu')
+    run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', root / 'scripts/verify_installer_close.ps1',
+         '-Installer', installer, '-Executable', executable, '-TestRoot', test, '-Output', output / 'native-close'], timeout=360)
+    check(True, '真实 WinUI 与核心通过原生关闭、取消、拒绝覆盖和安装后启动验收')
     completed = True
 finally:
     record = dict(checks=checks, cases=cases, test_directory=str(test), executable=str(installed / 'UGREEN-NasDiag.exe'),

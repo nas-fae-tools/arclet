@@ -146,6 +146,10 @@ func (e *Engine) archiveEligible(source string) error {
 		}
 		return nil
 	}
+	// 失败包不进入新归档；旧版已落盘的未完成副本仍由上面的恢复分支收尾，避免遗留双份源包。
+	if rec := e.store.Records()[keyFor(source)]; rec.Status != "ok" && rec.Status != "running" && (rec.Status != "" || rec.Time > 0 || rec.Fails > 0) {
+		return fmt.Errorf("分析失败，无法归档")
+	}
 	fi, err := os.Lstat(source)
 	if err != nil || !fi.Mode().IsRegular() {
 		return fmt.Errorf("原包不存在或无法读取：%s", source)

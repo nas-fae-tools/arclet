@@ -10,6 +10,8 @@ public partial class App : Application
 {
     private MainWindow? _window;
     private Mutex? _installerMutex;
+    private string? _installerTestRoot;
+    internal static string RuntimeMutexName { get; private set; } = "UGREEN-NAS-Diag-Tools";
     private readonly Queue<(string Path, bool Archive)> _pendingShellInputs = new();
     internal static InstanceGate? Instance { get; private set; }
     internal static DesktopDiagnostics? Diagnostics { get; private set; }
@@ -31,10 +33,24 @@ public partial class App : Application
         if (!IsPreview && installerArguments.FirstOrDefault() is "--installer-migrate" or "--installer-remove-startup" or
             "--installer-add-context-menu" or "--installer-remove-context-menu")
         { Environment.Exit(InstallerStartup.Run(installerArguments)); return; }
-        if (!IsPreview && (Mutex.TryOpenExisting("UGREEN-NAS-Diag-Tools-Updating", out var updating)))
+        if (!IsPreview && installerArguments.Contains("--installer-test-root"))
+        {
+            try
+            {
+                var index = Array.IndexOf(installerArguments, "--installer-test-root");
+                if (index + 1 >= installerArguments.Length) throw new IOException("缺少安装验证目录。");
+                _installerTestRoot = InstallerStartup.ValidateTestRoot(installerArguments[index + 1]);
+                if (!string.Equals(Path.GetFullPath(MainWindow.Argument("data-dir") ?? ""),
+                    Path.Combine(_installerTestRoot, "data"), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("安装窗口验证必须使用测试目录内的独立数据目录。");
+                RuntimeMutexName += "-Test-" + Path.GetFileName(_installerTestRoot)[17..];
+            }
+            catch (Exception ex) { WindowsError.Show(ex.Message); Environment.Exit(2); return; }
+        }
+        if (!IsPreview && (Mutex.TryOpenExisting(RuntimeMutexName + "-Updating", out var updating)))
         { updating.Dispose(); WindowsError.Show("正在安装更新，请等待完成后再打开 NAS诊断助手。"); Environment.Exit(1); return; }
         // GUI、托盘驻留和 CLI 的整个前端生命周期都阻止覆盖安装，安装内部入口除外。
-        _installerMutex = new Mutex(false, "UGREEN-NAS-Diag-Tools");
+        _installerMutex = new Mutex(false, RuntimeMutexName);
         if (!IsPreview)
             Diagnostics = new DesktopDiagnostics(MainWindow.Argument("data-dir") ??
                 Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ugreen-tgz-monitor"));
@@ -52,6 +68,11 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (_installerTestRoot != null)
+        {
+            var index = Array.IndexOf(arguments, "--installer-test-root");
+            arguments = arguments[..index].Concat(arguments[(index + 2)..]).ToArray();
+        }
         string? shellPath = null;
         var shellArchive = false;
         if (!IsPreview)
@@ -71,7 +92,8 @@ public partial class App : Application
         {
             try
             {
-                Instance = new InstanceGate();
+                // 真实安装验收隔离单实例端口、管道和安装互斥，不唤起或关闭用户正在使用的程序。
+                Instance = _installerTestRoot == null ? new InstanceGate() : new InstanceGate(0, RuntimeMutexName + "-Analyze");
                 var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
                 // 在监听建立前绑定接收者，窗口创建期间的请求仍留在 UI 线程内存中。
                 Instance.Analyze += path => dispatcher.TryEnqueue(() => ReceiveShellInput(path, false));

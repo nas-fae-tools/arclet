@@ -10,7 +10,7 @@ public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 /// <summary>
 /// 历史结果来自处理记录，本次活动任务只存于进程。状态、目录可访问性与删除资格分别表达，
 /// 不把“分析成功”误写成“没有故障”，也不把被覆盖的报告当作旧任务的结果。
-/// 本次失败任务提供删除与原包归档；两种操作资格由核心计算，活动任务始终受保护。
+/// 失败任务只提供删除；文件操作资格由核心计算，活动任务始终受保护。
 /// </summary>
 public sealed class TaskItem : INotifyPropertyChanged
 {
@@ -51,7 +51,8 @@ public sealed class TaskItem : INotifyPropertyChanged
     public bool ArchiveBusy { get; set; }
     public string ArchiveState { get; set; } = "";
     public string ArchiveHint { get; set; } = "仅归档原包，解压目录和报告保留原位置";
-    public bool CanArchive => !ArchiveBusy && CoreCanArchive;
+    public bool CanArchive => State != TaskState.Failed && !ArchiveBusy && CoreCanArchive;
+    public Visibility ArchiveVisibility => State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
     public string ArchiveText => ArchiveState switch { "completed" => "已归档", "copying" => "归档中…", _ => "归档…" };
     public string ArchiveName => $"{ArchiveText} {Name}";
     public string ArchiveToolTip => $"{(ArchiveState is "copying" or "completed" ? ArchiveText : "归档原包…")}\n{ArchiveHint}";
@@ -64,7 +65,14 @@ public sealed class TaskItem : INotifyPropertyChanged
     public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
     public string DeleteName => $"删除 {Name}";
     public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包、解压文件夹及报告";
-    public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
+    // 历史记录只有失败状态，不能把本次运行日志冒充上次的失败原因；当前失败保留核心原文。
+    public string StatusHint => State switch
+    {
+        TaskState.Failed when Historical => "上次失败，未保存原因",
+        TaskState.Failed => string.IsNullOrWhiteSpace(Error) ? "未获取到失败原因" : Error,
+        _ => StatusText
+    };
+    public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",
         ReportState.Cleaned => "报告已随解压文件夹清理，可重新分析。",
@@ -72,7 +80,7 @@ public sealed class TaskItem : INotifyPropertyChanged
         ReportState.Uncertain => "报告归属无法确认，请重新分析。",
         _ => ""
     };
-    // 失败原因由行内遮罩按需展示，不另占一行；报告归属等说明保留原布局。
+    // 失败原因由状态区域的原生悬停提示展示，不另占一行；报告归属等说明保留原布局。
     public Visibility NoticeVisibility => State == TaskState.Failed || Notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     public string Description => $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
     public string StatusText => OutputState == "unavailable" ? "暂不可访问" : State switch
@@ -127,8 +135,8 @@ public sealed class TaskItem : INotifyPropertyChanged
     {
         RefreshTiming();
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
-        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(CanArchive), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
-            nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StateGlyph),
+        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(CanArchive), nameof(ArchiveVisibility), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
+            nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StatusHint), nameof(StateGlyph),
             nameof(TimeText), nameof(TimeDetail), nameof(OutputState),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
             nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionIconKey), nameof(ActionName),

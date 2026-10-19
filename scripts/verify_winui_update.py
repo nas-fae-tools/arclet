@@ -1,4 +1,4 @@
-"""隔离 AppId 验证安装助手、父进程交接及更新后补扫；不连接正式服务器或写正式用户配置。"""
+"""隔离 AppId 验证安装助手、父进程交接及更新后监控；不连接正式服务器或写正式用户配置。"""
 import argparse
 import ctypes
 from ctypes import wintypes
@@ -130,14 +130,27 @@ try:
     check(value('InstallLocation').rstrip('\\')==str(installed),'更新保留原安装位置和隔离 AppId')
     check((installed / 'rules.json').read_bytes()==rules,'更新保留用户外部规则')
     deadline=time.monotonic()+30
-    record={}
+    ready=False
+    while time.monotonic()<deadline:
+        log=data / 'monitor.log'
+        if log.exists() and f'监控已就绪：{watch}' in log.read_text(encoding='utf-8'):
+            ready=True
+            break
+        time.sleep(0.2)
+    check(ready and installed_window(),'更新后真实窗口和监控目录已就绪')
+    # 已有包只登记，不补扫；用后续新包的成功结果证明监控正在工作，避免仅等待后断言无结果。
+    new_archive=watch / 'diag_after-update.tgz'
+    shutil.copyfile(archive,new_archive)
+    deadline=time.monotonic()+30
+    records={}
     while time.monotonic()<deadline:
         processed=data / 'processed.json'
         if processed.exists():
-            record=json.loads(processed.read_text(encoding='utf-8')).get(str(archive).lower(),{})
-            if record.get('status')=='ok': break
+            records=json.loads(processed.read_text(encoding='utf-8'))
+            if records.get(str(new_archive).lower(),{}).get('status')=='ok': break
         time.sleep(0.2)
-    check(record.get('status')=='ok' and (watch / 'diag_before-update/report/report.html').exists(),'仅更新后的启动补分析此前未处理包，生成真实报告和处理记录')
+    check(records.get(str(new_archive).lower(),{}).get('status')=='ok' and (watch / 'diag_after-update/report/report.html').exists(),'更新后新增包正常分析，生成真实报告和处理记录')
+    check(str(archive).lower() not in records and not (watch / 'diag_before-update').exists(),'更新不补扫此前已有包，不创建旧包处理记录或解压结果')
     current=json.loads((data / 'config.json').read_text(encoding='utf-8'))
     check(current['monitor_enabled'] and current['watch_dirs']==config['watch_dirs'] and current['open_mode']=='none','更新保留监控和完成后偏好')
     status='passed'
@@ -153,5 +166,5 @@ finally:
         run([uninstall,'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'])
     except FileNotFoundError: pass
     (output / 'update-results.json').write_text(json.dumps(dict(status=status,checks=checks,test_root=str(test),
-        limits=['没有连接正式 WebDAV；模拟旧版安装登记，未使用历史正式安装包']),ensure_ascii=False,indent=2),encoding='utf-8')
+        limits=['没有连接正式更新源；模拟旧版安装登记，未使用历史正式安装包']),ensure_ascii=False,indent=2),encoding='utf-8')
 print(f'在线更新隔离安装验收通过：{len(checks)} 项。')

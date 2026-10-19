@@ -14,6 +14,9 @@ func (t *Task) archiveStatus() (bool, string, string) {
 	if t.ArchiveState == "copying" {
 		return false, "copying", "正在归档原包"
 	}
+	if t.State == "failed" {
+		return false, "", "分析失败，无法归档"
+	}
 	if t.State == "waiting" || t.State == "running" || t.waitingRetry || t.archiveBlocked {
 		return false, "", "任务正在排队、处理或等待重试"
 	}
@@ -44,6 +47,10 @@ func (s *Server) previewArchive(ctx context.Context, r request) (any, error) {
 		if t == nil {
 			s.mu.Unlock()
 			return nil, fmt.Errorf("任务不存在，请刷新列表")
+		}
+		if t.State == "failed" {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("分析失败，无法归档")
 		}
 		paths = append(paths, t.Source)
 	}

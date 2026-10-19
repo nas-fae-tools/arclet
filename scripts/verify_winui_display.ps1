@@ -123,6 +123,7 @@ try {
         Assert-Preview (!(Find-Id 'SettingsButton').Current.IsOffscreen -and !(Find-Name '分析…').Current.IsOffscreen) "$percent% 主操作和标题栏设置可访问"
         Assert-CaptionAlignment "$percent%"
         Assert-DurationFit "$percent%"
+        Verify-FailureTooltip '日志包不完整或已损坏，请重新下载。' "failure-tooltip-$percent"
         Save-Preview "main-$percent"
         Set-LogExpanded $true
         Assert-Preview (!(Find-Name '统一运行日志').Current.IsOffscreen) "$percent% 运行日志展开可见"
@@ -178,6 +179,7 @@ try {
     Start-Preview '--preview-theme=default'
     Assert-CaptionAlignment '高对比度'
     Assert-DurationFit '高对比度'
+    Verify-FailureTooltip '日志包不完整或已损坏，请重新下载。' 'failure-tooltip-high-contrast'
     Save-Preview 'main-high-contrast'
     Click-CaptionSettings '高对比度'
     [void](Open-Settings)

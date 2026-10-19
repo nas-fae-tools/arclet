@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,6 +54,51 @@ func archivePlan(t *testing.T, e *Engine, source string) ArchiveItem {
 		t.Fatalf("无法预览：%+v %v", items, err)
 	}
 	return items[0]
+}
+
+func TestArchiveSkipsFailedPackages(t *testing.T) {
+	for _, failedRecord := range []Record{{Status: "failed"}, {Status: "incomplete"}, {Fails: 1}, {Time: 1700000000}} {
+		t.Run(fmt.Sprintf("status=%s,fails=%d,time=%.0f", failedRecord.Status, failedRecord.Fails, failedRecord.Time), func(t *testing.T) {
+			e := archiveEngine(t)
+			failed := archiveFixture(t, "diag_FAILED_1700000000.tgz", "FAILED")
+			output := makeOldOutput(t, filepath.Dir(failed), "diag_FAILED_1700000000")
+			fi, _ := os.Stat(failed)
+			failedRecord.Size, failedRecord.Modified, failedRecord.OutputDir = fi.Size(), fi.ModTime().UnixNano(), output
+			if err := e.store.Record(keyFor(failed), failedRecord); err != nil {
+				t.Fatal(err)
+			}
+			eligible := archiveFixture(t, "diag_READY_1700000000.tgz", "READY")
+			items, err := e.PreviewArchive([]string{failed, output, eligible})
+			if err != nil || len(items) != 2 || !strings.Contains(items[0].Reason, "分析失败") || items[1].Reason != "" {
+				t.Fatalf("混选未跳过失败包或影响了正常包：%+v %v", items, err)
+			}
+			if err := e.StartArchive(items); err != nil {
+				t.Fatal(err)
+			}
+			e.wg.Wait()
+			if _, err := os.Stat(failed); err != nil {
+				t.Fatal("失败包被移动", err)
+			}
+			if _, err := os.Stat(eligible); !os.IsNotExist(err) {
+				t.Fatal("正常包未归档", err)
+			}
+		})
+	}
+}
+
+func TestArchiveRechecksAnalysisFailureAfterPreview(t *testing.T) {
+	e := archiveEngine(t)
+	source := archiveFixture(t, "diag_DEVICE_1700000000.tgz", "DEVICE")
+	item := archivePlan(t, e, source)
+	if err := e.store.Record(keyFor(source), Record{Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.StartArchive([]ArchiveItem{item}); err == nil || !strings.Contains(err.Error(), "分析失败") {
+		t.Fatal("预览后分析失败仍允许归档", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal("拒绝归档后原包未保留", err)
+	}
 }
 
 func TestArchiveSerialAndPreview(t *testing.T) {
@@ -248,6 +294,10 @@ func TestArchiveDeletionFailureResume(t *testing.T) {
 	e := archiveEngine(t)
 	source := archiveFixture(t, "原包.tgz", "DEVICE")
 	item := archivePlan(t, e, source)
+	// 模拟旧版已经开始归档的失败包；新规则不能阻止其核对完整副本并完成收尾。
+	if err := e.store.Record(keyFor(source), Record{Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
 	name, _ := windows.UTF16PtrFromString(source)
 	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
 	if err != nil {

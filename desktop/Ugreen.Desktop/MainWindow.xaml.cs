@@ -31,7 +31,6 @@ public sealed partial class MainWindow : Window
     private bool _selectingLog, _logHasSelection;
     private int _logLength;
     private ScrollViewer? RunLogScroll;
-    private Grid? _hoveredTaskRow, _focusedTaskRow, _dismissedFailureRow;
     private const string NameWidthExample = "diag_EC661JJ36230BF38_2609141322.tgz";
     private const int MinimumWindowHeight = 360;
     private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -151,11 +150,7 @@ public sealed partial class MainWindow : Window
     private void TaskRow_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
         // 模板首次绑定或复用晚于 SizeChanged；等绑定完成再同步原名与可用宽度。
-        sender.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            UpdateTaskTitle(sender);
-            if (sender is Grid row) UpdateFailureOverlay(row);
-        });
+        sender.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => UpdateTaskTitle(sender));
     }
     private void UpdateTaskTitle(FrameworkElement? element)
     {
@@ -201,7 +196,7 @@ public sealed partial class MainWindow : Window
     private static TaskItem Example(string name, TaskState state, int minute, string summary = "", string error = "") => new()
     {
         Source = $@"D:\诊断包\{name}", Output = $@"D:\诊断包\{ArchiveStem(name)}",
-        Time = DateTime.Today.AddHours(14).AddMinutes(minute), State = state, Summary = summary, Error = error, CoreCanArchive = state is TaskState.Succeeded or TaskState.Failed or TaskState.Interrupted,
+        Time = DateTime.Today.AddHours(14).AddMinutes(minute), State = state, Summary = summary, Error = error, CoreCanArchive = state is TaskState.Succeeded or TaskState.Interrupted,
         ArchiveHint = state is TaskState.Waiting or TaskState.Running ? "任务结束后才能归档原包。" : "仅归档原包，解压目录和报告保留原位置",
         Log = $"14:{minute:00}:00  {name}：" + (state == TaskState.Failed ? error : summary)
     };
@@ -257,10 +252,17 @@ public sealed partial class MainWindow : Window
             };
             task.Refresh();
         }
-        if (state == "long-error")
+        if (state is "long-error" or "empty-error" or "historical-error")
         {
             var failed = Tasks.First(t => t.State == TaskState.Failed);
-            failed.Error = "日志包不完整或已损坏，读取归档末尾时失败。请重新下载日志包，并等待文件下载或复制完成后再分析；如果仍然失败，请重新导出日志包。";
+            // 覆盖核心原文、无原因及只有失败状态的旧历史，不执行实际分析或写处理记录。
+            failed.Historical = state == "historical-error";
+            failed.Error = state switch
+            {
+                "empty-error" => " ",
+                "historical-error" => "此前分析失败，详细原因请查看运行日志。",
+                _ => "日志包不完整或已损坏，读取归档末尾时失败。请重新下载日志包，并等待文件下载或复制完成后再分析；如果仍然失败，请重新导出日志包。"
+            };
             failed.Log = $"14:12:00  {failed.Name}：{failed.Error}";
             failed.Refresh();
         }
@@ -283,7 +285,8 @@ public sealed partial class MainWindow : Window
             archived.ArchiveState = "completed";
             archived.CoreCanArchive = false;
             archived.ArchiveHint = $@"归档位置：D:\归档\DEVICE001_{DateTime.Now:yyyyMMdd_HHmmss}\{archived.Name}";
-            var copying = Tasks.First(t => t.Name == "NAS_003.tgz");
+            var copying = Tasks.First(t => t.Name == "NAS_004.tar.gz");
+            copying.State = TaskState.Interrupted;
             copying.ArchiveState = "copying";
             copying.CoreCanArchive = false;
             copying.ArchiveHint = "正在复制原包，请稍候。";
@@ -452,45 +455,6 @@ public sealed partial class MainWindow : Window
         AppendLog("示例服务已恢复；中断任务由用户重试。");
     }
 
-    /// <summary>
-    /// 遮罩只在失败行被悬停或键盘聚焦时显示，始终避开删除按钮。
-    /// 不重建行、不改变高度；Escape 可临时收起，重新进入或聚焦时再显示。
-    /// 鼠标与键盘分别跟踪，移出鼠标不应关闭仍被键盘聚焦的错误提示。
-    /// </summary>
-    private void UpdateFailureOverlay(Grid? row)
-    {
-        if (row?.FindName("FailureOverlay") is Border overlay)
-            overlay.Visibility = row.DataContext is TaskItem { State: TaskState.Failed } &&
-                (row == _hoveredTaskRow || row == _focusedTaskRow) && row != _dismissedFailureRow
-                ? Visibility.Visible : Visibility.Collapsed;
-    }
-    private void TaskRow_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        var previous = _hoveredTaskRow;
-        _hoveredTaskRow = sender as Grid;
-        _dismissedFailureRow = null;
-        UpdateFailureOverlay(previous);
-        UpdateFailureOverlay(_hoveredTaskRow);
-    }
-    private void TaskRow_PointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is not Grid row) return;
-        if (_hoveredTaskRow == row) _hoveredTaskRow = null;
-        UpdateFailureOverlay(row);
-    }
-    private void TaskList_FocusChanged(object sender, RoutedEventArgs e) => UpdateFocusedFailure();
-    private void UpdateFocusedFailure()
-    {
-        var focused = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) as DependencyObject;
-        while (focused != null && focused is not ListViewItem) focused = VisualTreeHelper.GetParent(focused);
-        var row = (focused as ListViewItem)?.ContentTemplateRoot as Grid;
-        if (_focusedTaskRow == row) return;
-        var previous = _focusedTaskRow;
-        _focusedTaskRow = row;
-        _dismissedFailureRow = null;
-        UpdateFailureOverlay(previous);
-        UpdateFailureOverlay(row);
-    }
     private void TaskList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_updatingSelection) UpdateSelection();
@@ -512,18 +476,6 @@ public sealed partial class MainWindow : Window
     }
     private void ShellRoot_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && !e.Handled)
-        {
-            var row = new[] { _hoveredTaskRow, _focusedTaskRow }.FirstOrDefault(r =>
-                r?.FindName("FailureOverlay") is Border { Visibility: Visibility.Visible });
-            if (row != null)
-            {
-                _dismissedFailureRow = row;
-                UpdateFailureOverlay(row);
-                e.Handled = true;
-                return;
-            }
-        }
         if (!_selectionMode || e.Key != VirtualKey.Escape || e.Handled) return;
         SetSelectionMode(false);
         e.Handled = true;
@@ -596,14 +548,22 @@ public sealed partial class MainWindow : Window
         while (element != null && element is not ListViewItem) element = VisualTreeHelper.GetParent(element);
         if (element is not ListViewItem { Content: TaskItem task } container) return;
         e.Handled = true;
-        // 所有任务提供原包归档入口；历史保留原有目录和隐藏操作，选择模式使用批量工具栏。
+        // 失败项只提供普通删除；其它状态保留原有归档、目录和隐藏操作，选择模式使用批量工具栏。
         if (_selectionMode) return;
         var menu = new MenuFlyout();
+        if (task.State == TaskState.Failed)
+        {
+            var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = task.CanDelete };
+            delete.Click += async (_, _) => { if (task.CanDelete) await DeletePreview([task], 2); };
+            menu.Items.Add(delete);
+            if (e.TryGetPosition(container, out var position)) menu.ShowAt(container, position);
+            else menu.ShowAt(container);
+            return;
+        }
         var archive = new MenuFlyoutItem { Text = task.ArchiveText, IsEnabled = task.CanArchive };
         ToolTipService.SetToolTip(archive, task.ArchiveHint);
         archive.Click += async (_, _) => await ArchiveTasksAsync([task]);
         menu.Items.Add(archive);
-        if (task.State == TaskState.Failed && !task.Historical) { menu.ShowAt(container); return; }
         var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = Visuals.Image("open-folder") is { } icon ? new ImageIcon { Source = icon } : new SymbolIcon(Symbol.Folder) };
         folder.Click += (_, _) => OpenTaskFolder(task);
         menu.Items.Add(folder);

@@ -26,12 +26,8 @@ internal static class InstallerStartup
             if (arguments.Length == 3 && arguments[1] == "--installer-test-root")
             {
                 // 测试安装包只允许新建的 TEMP 子目录及独立 HKCU 测试键，不能指向正式入口。
-                var root = Path.GetFullPath(arguments[2]);
+                var root = ValidateTestRoot(arguments[2]);
                 var folder = Path.GetFileName(root);
-                if (!string.Equals(Path.GetDirectoryName(root), Path.GetTempPath().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
-                    !folder.StartsWith("ugreen-installer-", StringComparison.Ordinal) || !Guid.TryParseExact(folder[17..], "N", out _) ||
-                    !Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("安装验证目录无效，正式用户数据未更改。");
                 data = Path.Combine(root, "data"); key = @"Software\UGREEN-Diagnostic-Installer-Tests\" + folder;
                 name = "test"; link = Path.Combine(root, "startup.lnk");
                 programs = Path.Combine(root, "programs"); desktop = Path.Combine(root, "desktop");
@@ -58,6 +54,18 @@ internal static class InstallerStartup
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             return 1;
         }
+    }
+
+    // 安装维护入口和真实窗口验收共用目录约束，测试参数无效时不能回落到正式用户数据。
+    internal static string ValidateTestRoot(string path)
+    {
+        var root = Path.GetFullPath(path);
+        var folder = Path.GetFileName(root);
+        if (!string.Equals(Path.GetDirectoryName(root), Path.GetTempPath().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+            !folder.StartsWith("ugreen-installer-", StringComparison.Ordinal) || !Guid.TryParseExact(folder[17..], "N", out _) ||
+            !Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("安装验证目录无效，正式用户数据未更改。");
+        return root;
     }
 
     internal static string Migrate(string executable, string data, string registryPath, string name, string link)

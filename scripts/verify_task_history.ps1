@@ -79,7 +79,9 @@ function Set-RecentCount([string]$Value) {
     $numberInput = (Find-Id 'RecentCount').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
     $numberInput.SetFocus()
     $numberInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
-    Send-PreviewKey 0x0D
+    # NumberBox 在失焦时提交文本；用控件焦点切换，避免全局 Enter 被其它窗口接收。
+    (Find-Id 'FloatingBallSwitch').SetFocus()
+    Start-Sleep -Milliseconds 250
 }
 function Set-HistorySort([string]$Value) {
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),'列表顺序'
@@ -203,6 +205,14 @@ with tarfile.open(sys.argv[1], 'w:gz') as archive:
     Wait-History { (Task-Count) -eq 3 -and (History-Names) -notcontains 'diag_history_07.tgz' } '目录删除后补足最近三条有效结果'
     Assert-Preview ([bool](Read-HistoryRecord ($outputs[7]+'.tgz'))) '缺失目录只移出列表，处理记录继续用于去重'
     Assert-HistoryOrder @('diag_history_05.tgz','diag_history_06.tgz','diag_history_08.tgz') '缺失最新项由下一条有效记录补足'
+    Invoke-Element (Find-Id 'HistoryToggle')
+    Wait-History { (Task-Count) -eq 8 -and (History-Names) -notcontains 'diag_history_07.tgz' } '查看全部不恢复已删除目录的记录'
+    $processedAfterDelete = [IO.File]::ReadAllText($processedPath)
+    Stop-Preview
+    Start-Preview "--data-dir `"$data`""
+    Wait-History { (Task-Count) -eq 3 -and (History-Names) -notcontains 'diag_history_07.tgz' } '删除输出后重新启动不恢复旧记录'
+    Assert-HistoryOrder @('diag_history_05.tgz','diag_history_06.tgz','diag_history_08.tgz') '删除输出后重启保持有效记录和顺序'
+    Assert-Preview ([IO.File]::ReadAllText($processedPath) -eq $processedAfterDelete) '删除输出后的重启核验不改写原处理记录'
 
     Show-TaskMenu (Find-Task 'diag_history_06.tgz')
     Invoke-Element (Find-Name '打开解压目录')

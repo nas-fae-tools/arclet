@@ -556,12 +556,16 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			scans.Add(1)
 			go func(r request) {
 				defer scans.Done()
-				defer func() { stopPreview(); s.mu.Lock(); s.previewCancel = nil; s.mu.Unlock() }()
 				data, err := s.previewArchive(previewCtx, r)
 				reply := message{ID: r.ID, Data: data}
 				if err != nil {
 					reply.Error = err.Error()
 				}
+				// 先结束本次预览状态，再回复；调用方收到结果后可能立即发起下一次预览。
+				stopPreview()
+				s.mu.Lock()
+				s.previewCancel = nil
+				s.mu.Unlock()
 				s.send(reply)
 			}(r)
 			continue

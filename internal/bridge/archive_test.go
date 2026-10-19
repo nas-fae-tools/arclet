@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
@@ -132,5 +133,42 @@ func TestProtocolUnanalysedArchiveDoesNotCreateAnalysisTask(t *testing.T) {
 	json.Unmarshal(c.request(t, "snapshot", nil).Data, &state)
 	if len(state.Tasks) != 0 {
 		t.Fatal("未分析原包归档产生分析任务", state.Tasks)
+	}
+}
+
+func TestProtocolFailedPackageCannotArchive(t *testing.T) {
+	c := startClient(t, t.TempDir())
+	c.request(t, "initialize", nil)
+	c.request(t, "config", map[string]any{"config": map[string]any{"archive_dir": t.TempDir(), "open_mode": "none"}})
+	source := filepath.Join(t.TempDir(), "diag_BROKEN_1700000000.tgz")
+	if err := os.WriteFile(source, []byte("broken"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c.request(t, "enqueue", map[string]any{"paths": []string{source}})
+	var failed Task
+	c.wait(t, func(m wireMessage) bool {
+		return m.Event == "task" && json.Unmarshal(m.Data, &failed) == nil && failed.State == "failed"
+	})
+	if failed.CanArchive || !failed.CanDelete || !strings.Contains(failed.ArchiveHint, "分析失败") {
+		t.Fatalf("失败任务应只保留删除资格：%+v", failed)
+	}
+	if m := c.request(t, "archive_preview", map[string]any{"task_ids": []string{failed.ID}}); !strings.Contains(m.Error, "分析失败") {
+		t.Fatal("任务入口未拒绝失败包", m.Error)
+	}
+	m := c.request(t, "archive_preview", map[string]any{"paths": []string{source}})
+	if m.Error != "" {
+		t.Fatal(m.Error)
+	}
+	var plan struct {
+		Items []monitor.ArchiveItem `json:"items"`
+	}
+	if err := json.Unmarshal(m.Data, &plan); err != nil || len(plan.Items) != 1 || !strings.Contains(plan.Items[0].Reason, "分析失败") {
+		t.Fatal("路径入口未跳过失败包", string(m.Data), err)
+	}
+	if m := c.request(t, "delete", map[string]any{"task_ids": []string{failed.ID}, "scope": 0}); m.Error != "" {
+		t.Fatal("失败包删除被阻止", m.Error)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatal("失败包未删除", err)
 	}
 }

@@ -25,6 +25,7 @@ for name,sn in [('diag_DEVICE123_1700000000.tgz','DEVICE123'),('改名 原包.ta
         for p,b in [('logs/sysinfo.json',json.dumps({'sn':sn}).encode()),('var/log/messages',b'2026-10-11 15:00:00 ordinary diagnostic log\n')]:
             info=tarfile.TarInfo(p);info.size=len(b);package.addfile(info,io.BytesIO(b))
 (root/'diag_RETRY_1700000000').write_text('block output directory')
+(root/'diag_BROKEN_1700000000.tgz').write_bytes(b'broken')
 '@
 $OutputEncoding = New-Object System.Text.UTF8Encoding
 $fixture | python -X utf8 - $packages
@@ -117,11 +118,15 @@ try {
     Start-Sleep -Milliseconds 300
     Assert-Preview ((Task-Count) -eq 1) '未分析包归档不生成分析任务'
 
-    foreach ($name in @('diag_BATCH_1700000001.tgz','diag_BATCH_1700000002.tgz','diag_RETRY_1700000000.tgz')) { Shell-Input '--shell-analyze' (Join-Path $packages $name) }
+    foreach ($name in @('diag_BATCH_1700000001.tgz','diag_BATCH_1700000002.tgz','diag_RETRY_1700000000.tgz','diag_BROKEN_1700000000.tgz')) { Shell-Input '--shell-analyze' (Join-Path $packages $name) }
     Wait-Archive { (Find-TaskPart (Find-Task 'diag_BATCH_1700000002.tgz') 'ArchiveTask').Current.IsEnabled } '批量任务未完成'
     Wait-Archive { (Find-Task 'diag_RETRY_1700000000.tgz').Current.Name.Length -gt 0 } '失败任务未出现'
-    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_RETRY_1700000000.tgz') 'ArchiveTask').Current.IsEnabled) '等待重试的失败任务禁用归档'
+    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_RETRY_1700000000.tgz') 'ArchiveTask')) '等待重试的失败任务不显示归档'
+    Wait-Archive { Find-Name '删除 diag_BROKEN_1700000000.tgz' } '损坏包未显示删除按钮'
+    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_BROKEN_1700000000.tgz') 'ArchiveTask')) '损坏包只显示删除，不显示归档'
     Toggle-Element (Find-Id 'SelectionMode')
+    (Find-Task 'diag_BROKEN_1700000000.tgz').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Assert-Preview (!(Find-Id 'ArchiveSelection').Current.IsEnabled) '只选择失败包时批量归档禁用'
     foreach ($name in @('diag_BATCH_1700000001.tgz','diag_BATCH_1700000002.tgz')) {
         (Find-Task $name).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).AddToSelection()
     }
@@ -131,6 +136,7 @@ try {
     Invoke-Element (Find-Name '归档')
     Wait-Archived 'diag_BATCH_1700000001.tgz'
     Wait-Archived 'diag_BATCH_1700000002.tgz'
+    Assert-Preview (Test-Path -LiteralPath (Join-Path $packages 'diag_BROKEN_1700000000.tgz')) '混选归档跳过失败包并保留原文件'
     Assert-Preview ((Get-ChildItem -LiteralPath $archive -Directory | Where-Object { $_.Name -match '^BATCH_' }).Count -eq 2) '同批相同序列号生成两个独立子目录'
     Toggle-Element (Find-Id 'SelectionMode')
     Shell-Input '--shell-archive' (Join-Path $packages 'diag_DEVICE123_1700000000')

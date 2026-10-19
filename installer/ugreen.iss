@@ -12,6 +12,13 @@
 #ifndef VerificationId
   #define VerificationId ""
 #endif
+#if VerificationId != ""
+  #define RuntimeMutex "UGREEN-NAS-Diag-Tools-Test-" + VerificationId
+  #define InstallerMutex "UGREEN-NAS-Diag-Tools-Setup-Test-" + VerificationId
+#else
+  #define RuntimeMutex "UGREEN-NAS-Diag-Tools"
+  #define InstallerMutex "UGREEN-NAS-Diag-Tools-Setup"
+#endif
 
 [Setup]
 #if VerificationId != ""
@@ -40,9 +47,11 @@ SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19045
-AppMutex=UGREEN-NAS-Diag-Tools
-SetupMutex=UGREEN-NAS-Diag-Tools-Setup
-CloseApplications=no
+; 启动时不以 AppMutex 拦截交互式安装；原生关闭完成后、写文件前重新核对同一互斥量。
+SetupMutex={#InstallerMutex}
+CloseApplications=yes
+; 核心由前端正常退出流程管理，避免 Restart Manager 先终止核心导致设置无法保存。
+CloseApplicationsFilter=UGREEN-NasDiag.exe
 RestartApplications=no
 WizardStyle=modern
 ; 保留原有安装步骤，大图只用于完成页，其余页面复用桌面品牌图标。
@@ -62,7 +71,6 @@ UsePreviousTasks=yes
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Messages]
-SetupAppRunningError=请先从托盘退出 NAS诊断助手，再继续安装。当前任务不会被强制中断。
 UninstallAppRunningError=请先从托盘退出 NAS诊断助手，再继续卸载。
 FinishedHeadingLabel=安装完成
 FinishedLabel=NAS诊断助手已安装。设置、规则及诊断文件保持原样。
@@ -87,12 +95,102 @@ Name: "{userdesktop}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tas
 [Run]
 #if VerificationId != ""
 ; 原生完成页也限定测试数据目录，勾选启动时不会访问正式用户配置。
-Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"""; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"" --installer-test-root ""{#VerificationRoot}"""; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
 #else
 Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Flags: nowait postinstall skipifsilent
 #endif
 
 [Code]
+var
+  UpdatingMutex: THandle;
+
+function CreateUpdatingMutex(Attributes: NativeUInt; InitialOwner: Integer; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function CloseUpdatingMutex(Handle: THandle): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
+function RmStartSession(var Session: LongWord; Flags: LongWord; Key: String): LongWord;
+  external 'RmStartSession@rstrtmgr.dll stdcall';
+function RmRegisterResources(Session: LongWord; FileCount: LongWord; var FileNames: NativeInt;
+  ApplicationCount: LongWord; Applications: NativeUInt; ServiceCount: LongWord; Services: NativeUInt): LongWord;
+  external 'RmRegisterResources@rstrtmgr.dll stdcall';
+function RmShutdown(Session: LongWord; Flags: LongWord; Callback: NativeUInt): LongWord;
+  external 'RmShutdown@rstrtmgr.dll stdcall';
+function RmEndSession(Session: LongWord): LongWord;
+  external 'RmEndSession@rstrtmgr.dll stdcall';
+
+procedure ReleaseUpdatingMutex;
+begin
+  if UpdatingMutex <> 0 then
+  begin
+    CloseUpdatingMutex(UpdatingMutex);
+    UpdatingMutex := 0;
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := False;
+  { 静默安装沿用运行中拒绝行为；应用内更新助手已在启动安装器前等待程序退出。 }
+  if WizardSilent and CheckForMutexes('{#RuntimeMutex}') then
+  begin
+    Log('NAS诊断助手正在运行，静默安装已停止。请退出程序后重试，或打开交互式安装向导。');
+    Exit;
+  end;
+  { 与更新助手共用启动保护；即使助手已持有它，本安装器仍持有自己的句柄。 }
+  UpdatingMutex := CreateUpdatingMutex(0, 0, '{#RuntimeMutex}-Updating');
+  if UpdatingMutex = 0 then
+  begin
+    SuppressibleMsgBox('无法保护安装过程，请关闭本安装向导后重试。' + #13#10 + SysErrorMessage(DLLGetLastError), mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  Result := True;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ReleaseUpdatingMutex;
+end;
+
+function CloseRunningApplication: LongWord;
+var
+  Session: LongWord;
+  SessionKey, FileName: String;
+  FileNamePointer: NativeInt;
+begin
+  SessionKey := StringOfChar(#0, 33);
+  Result := RmStartSession(Session, 0, SessionKey);
+  if Result <> 0 then Exit;
+  try
+    FileName := ExpandConstant('{app}\UGREEN-NasDiag.exe');
+    FileNamePointer := CastStringToInteger(FileName);
+    Result := RmRegisterResources(Session, 1, FileNamePointer, 0, 0, 0, 0);
+    if Result = 0 then Result := RmShutdown(Session, 0, 0);
+  finally
+    RmEndSession(Session);
+  end;
+end;
+
+procedure CheckApplicationStopped;
+var
+  Error: LongWord;
+begin
+  if not CheckForMutexes('{#RuntimeMutex}') then Exit;
+  { Inno 自己的关闭发生在 ssInstall 之后；BeforeInstall 会吞掉包括 Abort 在内的异常。
+    因此在支持可靠中止的 ssInstall 中按原生单选项调用同一 Windows Restart Manager，
+    关闭后再核对互斥。使用 0 标志正常关闭，核心继续由前端负责收尾。 }
+  if not WizardSilent and WizardForm.PreparingYesRadio.Checked then
+  begin
+    Error := CloseRunningApplication;
+    if Error <> 0 then Log('Windows 自动关闭返回错误：' + IntToStr(Error));
+  end;
+  if CheckForMutexes('{#RuntimeMutex}') then
+  begin
+    Log('NAS诊断助手尚未完全退出，安装已停止，程序文件未覆盖。');
+    SuppressibleMsgBox('NAS诊断助手尚未完全退出，安装已停止。请重试并选择“自动关闭应用程序”；若旧版本无法自动关闭，请从托盘退出后重新安装。', mbError, MB_OK, IDOK);
+    Abort;
+  end;
+end;
+
 procedure InitializeWizard;
 begin
   { 原生标题默认比说明左移；统一所有步骤的文字基线，并沿用 DPI 缩放后的控件尺寸。 }
@@ -120,6 +218,7 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then CheckApplicationStopped;
   if CurStep = ssPostInstall then
   begin
     if not RunStartupAction('--installer-migrate') then
@@ -131,13 +230,15 @@ begin
     end
     else if not RunStartupAction('--installer-remove-context-menu') then
       RaiseException('右键菜单移除失败，请检查 installer.log 后重新安装。');
+    { 完成页允许启动新版本；失败或取消时由 DeinitializeSetup 释放。 }
+    ReleaseUpdatingMutex;
   end;
 end;
 
 function InitializeUninstall(): Boolean;
 begin
   { 先处理本安装拥有的入口。保留其它版本入口及用户数据，不执行递归目录清理。 }
-  if CheckForMutexes('UGREEN-NAS-Diag-Tools') then
+  if CheckForMutexes('{#RuntimeMutex}') then
   begin
     Result := False;
     SuppressibleMsgBox('请先从托盘退出 NAS诊断助手，再继续卸载。', mbError, MB_OK, IDOK);

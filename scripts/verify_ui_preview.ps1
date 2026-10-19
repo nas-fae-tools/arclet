@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -129,7 +130,7 @@ function Select-Section([string]$Name) {
     Start-Sleep -Milliseconds 350
 }
 
-function Save-Preview([string]$Name) {
+function Save-Preview([string]$Name, $PopupBounds = $null) {
     [void][PreviewWindowNative]::SetForegroundWindow($script:PreviewHandle)
     # 临时抬高预览窗口，防止前台权限被其他应用占用时截到别的应用。
     [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr](-1),0,0,0,0,0x13)
@@ -137,6 +138,13 @@ function Save-Preview([string]$Name) {
     $rect = New-Object PreviewWindowNative+Rect
     if ([PreviewWindowNative]::DwmGetWindowAttribute($script:PreviewHandle,9,[ref]$rect,16) -ne 0) {
         [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$rect)
+    }
+    # 原生提示可超出应用窗口，截图同时包含提示边界，避免证据图裁掉长原因。
+    if ($PopupBounds) {
+        $rect.Left = [Math]::Min($rect.Left,[int][Math]::Floor($PopupBounds.Left))
+        $rect.Top = [Math]::Min($rect.Top,[int][Math]::Floor($PopupBounds.Top))
+        $rect.Right = [Math]::Max($rect.Right,[int][Math]::Ceiling($PopupBounds.Right))
+        $rect.Bottom = [Math]::Max($rect.Bottom,[int][Math]::Ceiling($PopupBounds.Bottom))
     }
     $bitmap = New-Object System.Drawing.Bitmap ($rect.Right-$rect.Left),($rect.Bottom-$rect.Top)
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -366,44 +374,51 @@ function Assert-TaskIcon($Task, [string]$Status) {
     Assert-Preview ($bounds.Width -eq 24 -and $bounds.Height -eq 24 -and $bounds.Right -lt $name.Current.BoundingRectangle.Left) "文件图标完整显示，不遮挡文件名：$($Task.Current.Name)"
 }
 
-function Verify-FailureOverlay([string]$ErrorText, [string]$Screenshot) {
+function Verify-FailureTooltip([string]$ErrorText, [string]$Screenshot, [bool]$Multiline = $false) {
     $failed = Find-Task 'NAS_003.tgz'
-    $icon = Find-TaskPart $failed 'TaskInputIcon'
+    $name = Find-TaskPart $failed 'TaskName'
+    $status = Find-TaskPart $failed 'TaskStatus'
+    $indicator = Find-TaskPart $failed 'TaskStateIndicator'
     $action = Find-Name '删除 NAS_003.tgz'
+    $archive = Find-TaskPart $failed 'ArchiveTask'
+    Assert-Preview (!$archive -or $archive.Current.IsOffscreen) '失败任务不显示归档按钮'
     (Find-Id 'SelectionMode').SetFocus()
-    $settings = (Find-Id 'OpenSettings').Current.BoundingRectangle
-    [void][PreviewWindowNative]::MovePointer([int]($settings.Left+18),[int]($settings.Top+16))
-    Start-Sleep -Milliseconds 250
-    $reason = Find-TaskPart $failed 'FailureReason'
-    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) '失败原因默认收起，不遮挡文件名'
+    Assert-Preview ($status.Current.HelpText -eq $ErrorText -and $indicator.Current.HelpText -eq $ErrorText) '失败状态文字及图标向读屏提供相同的完整原因'
     Assert-Preview ([Math]::Abs($failed.Current.BoundingRectangle.Height - (Find-Task 'NAS_001.tgz').Current.BoundingRectangle.Height) -le 1) '失败任务与普通任务等高，不另占错误行'
     $origin = $failed.Current.BoundingRectangle
-    $bounds = $icon.Current.BoundingRectangle
-    [void][PreviewWindowNative]::MovePointer([int]($bounds.Left+12),[int]($bounds.Top+12))
-    Start-Sleep -Milliseconds 250
-    $reason = Find-TaskPart $failed 'FailureReason'
-    Assert-Preview ($reason -and !$reason.Current.IsOffscreen -and $reason.Current.Name -eq $ErrorText -and $reason.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $ErrorText) '悬停失败任务显示遮罩，保留完整原因及无障碍文本'
-    Assert-Preview ($reason.Current.BoundingRectangle.Height -le 17 -and $reason.Current.BoundingRectangle.Right -lt $action.Current.BoundingRectangle.Left -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled) '原因保持单行，删除按钮始终可见可用'
-    Assert-Preview ($failed.Current.BoundingRectangle.Top -eq $origin.Top -and $failed.Current.BoundingRectangle.Height -eq $origin.Height) '显示遮罩不改变行高和列表位置'
-    Save-Preview $Screenshot
-    [void][PreviewWindowNative]::MovePointer([int]($settings.Left+18),[int]($settings.Top+16))
-    Start-Sleep -Milliseconds 200
-    $reason = Find-TaskPart $failed 'FailureReason'
-    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) '移出失败任务后恢复文件名'
+    $nameBounds = $name.Current.BoundingRectangle
+    foreach ($part in @($status,$indicator)) {
+        $suffix = if ($part -eq $status) { 'text' } else { 'icon' }
+        Verify-Tooltip $part $ErrorText "$Screenshot-$suffix" {
+            param($tip)
+            $scale = [PreviewWindowNative]::GetDpiForWindow($script:MainHandle) / 96.0
+            $bounds = $tip.Current.BoundingRectangle
+            Assert-Preview ($bounds.Width -le 360*$scale+1) '失败提示宽度不超过 360 DIP'
+            $area = [System.Windows.Forms.Screen]::FromHandle($script:MainHandle).WorkingArea
+            Assert-Preview ($bounds.Left -ge $area.Left -and $bounds.Top -ge $area.Top -and $bounds.Right -le $area.Right -and $bounds.Bottom -le $area.Bottom) '原生失败提示完整位于屏幕工作区'
+            Assert-Preview ($bounds.Bottom -le $nameBounds.Top -or $bounds.Top -ge $nameBounds.Bottom -or $bounds.Right -le $nameBounds.Left -or $bounds.Left -ge $nameBounds.Right) '悬停失败原因不会遮住当前文件名'
+            $reason = Find-RawPart $tip 'TaskStatusHint'
+            # WinUI 复用提示正文后 TextPattern.DocumentRange 可能为空；直接读取正文的无障碍文本并检查换行尺寸。
+            Assert-Preview ($reason -and $reason.Current.Name -eq $ErrorText) '悬停正文完整保留原因，不做省略'
+            if ($Multiline) { Assert-Preview ($reason.Current.BoundingRectangle.Height -gt 20*$scale) '长失败原因自动换行显示' }
+            # 原生行容器悬停动画的 UIA 边界可能取整相差 1 物理像素；名称仍须保持精确位置。
+            $rowBounds = $failed.Current.BoundingRectangle
+            $stable = [Math]::Abs($rowBounds.Left-$origin.Left) -le 1 -and [Math]::Abs($rowBounds.Top-$origin.Top) -le 1 -and
+                [Math]::Abs($rowBounds.Width-$origin.Width) -le 1 -and [Math]::Abs($rowBounds.Height-$origin.Height) -le 1 -and
+                $name.Current.BoundingRectangle -eq $nameBounds -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled
+            if (!$stable) { Write-Output "失败行：前=$origin，后=$($failed.Current.BoundingRectangle)；名称：前=$nameBounds，后=$($name.Current.BoundingRectangle)；删除：离屏=$($action.Current.IsOffscreen)，可用=$($action.Current.IsEnabled)" }
+            Assert-Preview $stable '显示原因不改变任务布局，删除按钮保持可用'
+        }
+        $tip = Find-Id 'TaskStatusToolTip'
+        Assert-Preview (!$tip -or $tip.Current.IsOffscreen) '移出失败状态后原生提示自动关闭'
+    }
     $failed.SetFocus()
-    Start-Sleep -Milliseconds 200
-    $reason = Find-TaskPart $failed 'FailureReason'
-    Assert-Preview ($reason -and !$reason.Current.IsOffscreen) '键盘聚焦失败任务也显示原因遮罩'
-    Send-PreviewKey 0x1B
-    Start-Sleep -Milliseconds 200
-    $reason = Find-TaskPart $failed 'FailureReason'
-    Assert-Preview (!$reason -or $reason.Current.IsOffscreen) 'Escape 收起原因遮罩，恢复文件名'
+    Assert-Preview ($status.Current.HelpText -eq $ErrorText -and $name.Current.BoundingRectangle -eq $nameBounds) '键盘聚焦失败任务时原因可读，文件名保持原布局'
     (Find-Id 'SelectionMode').SetFocus()
-    Start-Sleep -Milliseconds 150
 }
 
-function Verify-Tooltip($Element, [string]$ExpectedText, [string]$Screenshot) {
-    # 从控件外连续移动进入，验证图标按钮、文件名及失败原因的原生完整内容提示。
+function Verify-Tooltip($Element, [string]$ExpectedText, [string]$Screenshot, [scriptblock]$Inspect) {
+    # 从控件外连续移动进入，验证图标按钮、文件名及失败状态的原生完整内容提示。
     [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr](-1),0,0,0,0,0x13)
     [void][PreviewWindowNative]::SetForegroundWindow($script:PreviewHandle)
     $bounds = $Element.Current.BoundingRectangle
@@ -425,8 +440,9 @@ function Verify-Tooltip($Element, [string]$ExpectedText, [string]$Screenshot) {
         $tip = $script:Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$tooltipCondition)
     } while (!$tip -and (Get-Date) -lt $deadline)
     Assert-Preview ($tip -and !$tip.Current.IsOffscreen -and $tip.Current.Name -eq $ExpectedText) "原生悬停提示显示完整内容：$Screenshot"
-    Save-Preview $Screenshot
-    # 移出后等待原生提示收起；不能发送 Escape，否则会退出多选或收起失败遮罩。
+    if ($Inspect) { & $Inspect $tip }
+    Save-Preview $Screenshot $tip.Current.BoundingRectangle
+    # 移出后等待原生提示收起；不能发送 Escape，否则会退出多选。
     $mainRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$mainRect)
     [void][PreviewWindowNative]::MovePointer([int](($mainRect.Left + $mainRect.Right) / 2),$mainRect.Top + 24)
@@ -868,15 +884,15 @@ try {
     $buttons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
     $splitCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::SplitButton)
     $deleteButtons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$splitCondition)
-    Assert-Preview ($buttons.Count -eq 2 -and [bool](Find-Name '删除 NAS_003.tgz') -and (Find-TaskPart $failed 'ArchiveTask').Current.IsEnabled -and $deleteButtons.Count -eq 0) '损坏日志包提供归档和普通删除按钮，没有删除下拉'
-    $reportButton = (Find-Task 'NAS_001.tgz').FindFirst([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
+    Assert-Preview ($buttons.Count -eq 1 -and [bool](Find-Name '删除 NAS_003.tgz') -and !(Find-TaskPart $failed 'ArchiveTask') -and $deleteButtons.Count -eq 0) '损坏日志包只提供普通删除按钮，没有归档或删除下拉'
+    $reportButton = Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskAction'
     Assert-Preview ($buttons[0].Current.BoundingRectangle.Height -eq 32 -and $reportButton.Current.BoundingRectangle.Height -eq 32 -and $buttons[0].Current.BoundingRectangle.Width -eq 32 -and $reportButton.Current.BoundingRectangle.Width -eq 32 -and [Math]::Abs($buttons[0].Current.BoundingRectangle.Right - $reportButton.Current.BoundingRectangle.Right) -le 1) '删除与打开报告使用统一的尺寸与右侧对齐'
     Assert-IconButton (Find-TaskPart $failed 'DeleteTask') '删除 NAS_003.tgz'
     Assert-Preview ((Find-TaskPart $failed 'DeleteTask').Current.HelpText -eq '删除源日志包、解压文件夹及报告') '删除图标说明实际删除范围'
     Verify-Tooltip (Find-TaskPart $failed 'DeleteTask') '删除源日志包、解压文件夹及报告' 'icon-delete-tooltip'
     Assert-Preview (!(Find-Name '删除 NAS_002.tgz')) '正在处理的任务不显示删除操作'
     Show-TaskMenu $failed
-    Assert-Preview ([bool](Find-Name '归档…') -and !(Find-Name '移除任务') -and !(Find-Name '重试') -and !(Find-Name '删除文件…')) '失败任务菜单提供归档，保留原有其它操作限制'
+    Assert-Preview ([bool](Find-Name '删除…') -and !(Find-Name '归档…') -and !(Find-Name '移除任务') -and !(Find-Name '重试') -and !(Find-Name '删除文件…')) '失败任务菜单只提供普通删除'
     Send-PreviewKey 0x1B
     (Find-Name '删除 NAS_003.tgz').SetFocus()
     Send-PreviewKey 0x0D
@@ -980,7 +996,8 @@ try {
     Send-PreviewKey 0x1B
     Assert-Preview (!(Find-Id 'SelectAllTasks') -and (Find-Id 'SelectionMode').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) '选择按钮获得焦点时 Escape 也可退出多选'
     Start-Preview '--preview-theme light'
-    Verify-FailureOverlay '日志包不完整或已损坏，请重新下载。' 'failure-overlay-light'
+    Verify-FailureTooltip '日志包不完整或已损坏，请重新下载。' 'failure-tooltip-light'
+    Verify-Tooltip (Find-TaskPart (Find-Task 'NAS_002.tgz') 'TaskStatus') '正在解压' 'running-tooltip-after-failure'
     foreach ($scenario in @(
         @{ State='error'; Shot='task-error'; Text='分析失败' },
         @{ State='missing'; Shot='report-missing'; Text='报告不存在，可重新分析。'; Status='报告不存在' },
@@ -1037,7 +1054,7 @@ try {
     }
     foreach ($theme in @('light','dark')) {
         Start-Preview "--preview-theme $theme --preview-state archive"
-        $copying = Find-TaskPart (Find-Task 'NAS_003.tgz') 'ArchiveTask'
+        $copying = Find-TaskPart (Find-Task 'NAS_004.tar.gz') 'ArchiveTask'
         $archived = Find-TaskPart (Find-Task 'NAS_001.tgz') 'ArchiveTask'
         $other = Find-TaskPart (Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz') 'ArchiveTask'
         foreach ($button in @($copying,$archived,$other)) { Assert-IconButton $button $button.Current.Name }
@@ -1056,7 +1073,7 @@ try {
     Assert-TaskIcon (Find-Task 'NAS_003.tgz') '分析失败'
     Assert-TaskIcon (Find-Task 'NAS_002.tgz') '正在解压'
     Save-Preview 'main-dark'
-    Verify-FailureOverlay '日志包不完整或已损坏，请重新下载。' 'failure-overlay-dark'
+    Verify-FailureTooltip '日志包不完整或已损坏，请重新下载。' 'failure-tooltip-dark'
     Toggle-Element (Find-Id 'SelectionMode')
     Save-Preview 'tasks-selected-dark'
     Toggle-Element (Find-Id 'SelectionMode')
@@ -1104,11 +1121,14 @@ try {
     Save-Preview 'long-name-small'
     Start-Preview '--preview-theme light --preview-state long-error --preview-width 600'
     $fullError = '日志包不完整或已损坏，读取归档末尾时失败。请重新下载日志包，并等待文件下载或复制完成后再分析；如果仍然失败，请重新导出日志包。'
-    Verify-FailureOverlay $fullError 'failure-overlay-small'
-    $failedTask = Find-Task 'NAS_003.tgz'
-    $failedTask.SetFocus()
-    Start-Sleep -Milliseconds 200
-    Verify-Tooltip (Find-TaskPart $failedTask 'FailureReason') $fullError 'failure-reason-hover'
+    Verify-FailureTooltip $fullError 'failure-tooltip-small' $true
+    foreach ($scenario in @(
+        @{State='empty-error'; Text='未获取到失败原因'},
+        @{State='historical-error'; Text='上次失败，未保存原因'}
+    )) {
+        Start-Preview "--preview-theme light --preview-state $($scenario.State)"
+        Verify-FailureTooltip $scenario.Text "failure-tooltip-$($scenario.State)"
+    }
     }
     Verify-TaskNames
     if (!$NamesOnly) {

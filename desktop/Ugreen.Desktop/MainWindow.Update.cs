@@ -91,7 +91,7 @@ public sealed partial class MainWindow
             if (!UpdateInstallation.IsInstalled(Environment.ProcessPath!))
             {
                 Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true });
-                _installationStatus = "当前目录未登记为安装版，已打开安装向导；请先从托盘退出软件再安装。";
+                _installationStatus = "当前目录未登记为安装版，已打开安装向导；可在向导中选择自动关闭程序后继续安装。";
                 return;
             }
             if (!RuntimeReady) throw new IOException("分析服务状态无法确认，请先恢复服务再自动更新。安装包已保留。");

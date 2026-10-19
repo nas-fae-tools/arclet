@@ -2,6 +2,15 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is ["--restart-manager"])
+{
+    RestartManagerTests.Run((condition, message) => {
+        if (!condition) throw new Exception(message);
+        Console.WriteLine(message);
+    });
+    return;
+}
+
 if (args is [var verificationMode, var verificationInput, var verificationManifest] &&
     verificationMode is "--verify-release-installer" or "--verify-update-source" or "--verify-update-candidate")
 {
@@ -71,6 +80,7 @@ var link = Path.Combine(directory, "startup.lnk");
 var executable = Path.Combine(directory, "诊断 助手.exe");
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
 FloatingBallTests.Run(Check);
+RestartManagerTests.Run(Check);
 TaskPresentationTests.Run(Check);
 // 模拟单调时间与系统时间分别变化；无需等待一分钟，也不改机器时钟。
 var clock = new TimingClock();

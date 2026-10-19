@@ -39,6 +39,18 @@ internal sealed class WindowsIntegration : IDisposable
     };
     private nint WindowProc(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
+        // Restart Manager 的查询必须立即回应；只有确认结束会话才复用正常退出，
+        // 让前端先保存设置、取消并等待核心收尾。不能走可能隐藏到托盘的 WM_CLOSE。
+        // 仅处理 ENDSESSION_CLOSEAPP，保留普通关机/注销消息的系统处理方式。
+        if ((lParam & 1) != 0)
+        {
+            if (message == 0x11) return 1; // WM_QUERYENDSESSION
+            if (message == 0x16) // WM_ENDSESSION
+            {
+                if (wParam != 0) Exit?.Invoke();
+                return 0;
+            }
+        }
         // 资源管理器重启会移除托盘图标；系统广播后重新加入，避免隐藏窗口无入口。
         if (_taskbarCreated != 0 && message == _taskbarCreated)
         {

@@ -19,6 +19,8 @@
     <Compile Include="../Ugreen.Desktop/FloatingBallDropTarget.cs" Link="FloatingBallDropTarget.cs"/>
     <Content Include="../Ugreen.Desktop/Assets/FloatingBall/*.png" Link="Assets/FloatingBall/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/StartupEntry.cs" Link="StartupEntry.cs"/>
+    <Compile Include="../Ugreen.Desktop/WindowsIntegration.cs" Link="WindowsIntegration.cs"/>
+    <Content Include="../../internal/desktop/assets/*.ico" Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/ReportFile.cs" Link="ReportFile.cs"/>
     <Compile Include="../Ugreen.Desktop/ReportOpener.cs" Link="ReportOpener.cs"/>
     <Compile Include="../Ugreen.Desktop/BrowserReportTabs.cs" Link="BrowserReportTabs.cs"/>
