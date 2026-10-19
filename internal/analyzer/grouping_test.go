@@ -151,6 +151,8 @@ func TestStorageGroupingIdentityAndProblem(t *testing.T) {
 	dm.ugSlot["nvme2n1"] = []ugSlotEvent{{ts: ts("2026-07-20T10:00:00+08:00"), slot: "nvme2", sn: "NVME-SN"}}
 	dm.ugSlot["nvme0n2"] = []ugSlotEvent{{ts: ts("2026-07-20T10:00:00+08:00"), slot: "nvme1", sn: "NVME-SN"}}
 	dm.sdHistory[3] = []sdHostEvent{{ts: ts("2026-07-20T10:00:00+08:00"), dev: "sdd"}, {ts: ts("2026-07-20T20:00:00+08:00"), dev: "sdd"}}
+	// 重新枚举必须有真正 Attached 证据，普通绑定观察不能开启新代次。
+	dm.deviceLife["sdd"] = []deviceLifeEvent{{ts: ts("2026-07-20T10:00:00+08:00"), host: 3}, {ts: ts("2026-07-20T20:00:00+08:00"), host: 3}}
 	cases := []struct {
 		name, a, b string
 		same       bool

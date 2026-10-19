@@ -574,9 +574,13 @@ type BootEvent struct {
 	snapBootT         time.Time // 解析后的开机时刻
 	snapCrash         bool      // v2.3.57：本次开机前最近 64 行内存在内核崩溃证据（panic/oops/lockup）——
 	// 豁免 1（同链快速开机）据此区分"崩溃后看门狗复位（同一异常，豁免）"与"反复断电（每次独立，照标）"
-	snapInterrupted string // 同会话发起后 NUL 截断、未见整机终态的原文位置
-	pstoreEvidence  string
-	pstoreReason    string // v2.3.75：pstore 对齐到的本次开机复位原因（poweroff/normal_reboot/unknown…；空=无 pstore 或旧固件）
+	snapInterrupted        string    // 同会话发起后 NUL 截断、未见整机终态的原文位置
+	snapUserAct            time.Time // 横幅前、排除本次启动回写的用户态运行证据
+	snapUserEvidence       string
+	snapShutdownComplete   bool   // 横幅前整机终态，包括无时间戳控制台行
+	systemRecoveryEvidence string // 同源本次早期启动的 UGOS 系统分区日志恢复
+	pstoreEvidence         string
+	pstoreReason           string // v2.3.75：pstore 对齐到的本次开机复位原因（poweroff/normal_reboot/unknown…；空=无 pstore 或旧固件）
 }
 
 var (
@@ -585,6 +589,9 @@ var (
 	// ARM 机器两行同一次开机都会命中（时间差毫秒级），靠后续近距离去重合并。
 	bootOnRe  = regexp.MustCompile(`Booting Linux on physical CPU`)
 	bootOn2Re = regexp.MustCompile(`kernel: \[\s*0\.000000\] Linux version `)
+	// 仅认 UGOS eMMC 系统分区的早期 EXT4 恢复，不借用数据卷或运行期重新挂载。
+	bootSystemRecoveryRe = regexp.MustCompile(`kernel: \[\s*([0-9]+(?:\.[0-9]+)?)\] EXT4-fs \((mmcblk0p[367])\): recovery complete(?:\s|$)`)
+	bootUserActivityRe   = regexp.MustCompile(`^\S+\s+([[:alnum:]_.@/-]+)(?:\[[0-9]+\])?:\s`)
 	// v2.3.8：关机·重启标记补全——UGREEN 的 poweroff 工具会打 "-----do poweroff proc info-----"
 	// （与 "do reboot proc info" 同族），此前漏收导致正常关机被配对法误判为异常断电；
 	// 另补 systemd 关机终态 "Powering off" 作为兜底
@@ -885,6 +892,12 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 	// v2.3.57：最近 64 行文本环形缓冲——开机横幅时检查"前会话尾部"是否留下内核崩溃证据
 	// （panic/oops/lockup），供豁免 1 区分"崩溃复位链"与"反复断电"
 	var recentText []string
+	type bootEvidence struct {
+		at  time.Time
+		ref string
+	}
+	var recentUser []bootEvidence
+	recoveriesBySource := map[string][]bootEvidence{}
 	// v2.3.42：无时间戳关机证据挂起位——命中 untsMarkerRe 后置位，
 	// tailMarkerLines 行带时间戳日志内遇到开机横幅则落账为尾部标记，超窗作废
 	untsMarkerPending := false
@@ -907,6 +920,9 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 		e := &evs[len(evs)-1]
 		e.snapLastMark = lastMarkerT
 		e.sourceRoot = sourceRoot
+		if kind == "开机" {
+			e.snapShutdownComplete = shutdownComplete
+		}
 		if kind == "开机" && (observedBoot.IsZero() || at.Sub(observedBoot) >= 5*time.Second ||
 			(!shutdownStart.IsZero() && !shutdownStart.Before(observedBoot) && shutdownStart.Before(at))) {
 			if !shutdownStart.IsZero() && !nulAt.Before(shutdownStart) && nulAt.Sub(shutdownStart) <= markerQuietWindow && nulAt.Before(at) &&
@@ -942,6 +958,13 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			e.snapBootT = at
 			// 回写尾巴剔除：从新到旧找第一条早于 bootT-flushTailWindow 的日志
 			cutoff := at.Add(-flushTailWindow)
+			for j := len(recentUser) - 1; j >= 0; j-- {
+				if !recentUser[j].at.After(cutoff) {
+					e.snapUserAct = recentUser[j].at
+					e.snapUserEvidence = recentUser[j].ref
+					break
+				}
+			}
 			for j := len(recent) - 1; j >= 0; j-- {
 				if !recent[j].After(cutoff) {
 					e.snapLastAct = recent[j]
@@ -1001,7 +1024,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			if previousSource != sourceRoot {
 				lastMarkerT = time.Time{}
 				linesSinceMarker = 1 << 30
-				recent, recentText = nil, nil
+				recent, recentText, recentUser = nil, nil, nil
 				untsMarkerPending, shutdownTailPending = false, false
 				untsMarkerAge, shutdownTailAge = 0, 0
 				shutdownStart, nulAt, nulNext, lastLogAt, observedBoot = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
@@ -1156,6 +1179,23 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					lastMarkerT = parsed
 				}
 				{
+					if strings.Contains(line, "recovery complete") {
+						if m := bootSystemRecoveryRe.FindStringSubmatch(line); m != nil {
+							uptime, err := strconv.ParseFloat(m[1], 64)
+							if err == nil && uptime >= 0 && uptime <= flushTailWindow.Seconds() {
+								recoveriesBySource[sourceRoot] = append(recoveriesBySource[sourceRoot], bootEvidence{parsed, ref + "（" + m[0] + "）"})
+							}
+						}
+					}
+					// 必须有用户态日志头；内核、关机进程与退出尾巴不能当作前次业务运行。
+					if m := bootUserActivityRe.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(line, ts))); m != nil &&
+						!containsAny(m[1], "kernel", "shutdown", "poweroff", "reboot", "systemctl") &&
+						!bootOffRe.MatchString(line) && !shutdownTailRe.MatchString(line) {
+						recentUser = append(recentUser, bootEvidence{parsed, ref + "（" + ts + " " + m[1] + "）"})
+						if len(recentUser) > 512 {
+							recentUser = recentUser[len(recentUser)-512:]
+						}
+					}
 					recent = append(recent, parsed)
 					allTSBySource[sourceRoot] = append(allTSBySource[sourceRoot], parsed.UnixNano())
 					linesSinceMarker++     // v2.3.26：同步维护距上一条关机标记的行距
@@ -1204,6 +1244,29 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 		}
 	}
 	evs = merged
+	// 按同源横幅区间唯一归属恢复证据，既支持轮转/物理回写，也不跨下一次启动。
+	for i := range evs {
+		e := &evs[i]
+		if e.Kind != "开机" {
+			continue
+		}
+		end := e.snapBootT.Add(flushTailWindow)
+		for j := i + 1; j < len(evs); j++ {
+			if evs[j].sourceRoot == e.sourceRoot && evs[j].Kind == "开机" {
+				if evs[j].snapBootT.Before(end) {
+					end = evs[j].snapBootT
+				}
+				break
+			}
+		}
+		var refs []string
+		for _, recovery := range recoveriesBySource[e.sourceRoot] {
+			if !recovery.at.Before(e.snapBootT) && recovery.at.Before(end) && len(refs) < 3 {
+				refs = append(refs, recovery.ref)
+			}
+		}
+		e.systemRecoveryEvidence = strings.Join(refs, "；")
+	}
 	// v2.3.38：会话活动统计（免疫 rsyslog 物理乱序）——行 ts 全量排序后按"时间区间
 	// [本横幅, 下一次开机) 归属会话"，sessionMax = 区间内最大行时间戳。
 	// 物理顺序已被乱序回写破坏（关机块/下次开机的启动行混排在任意位置），
@@ -1348,12 +1411,19 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 			continue
 		}
 		chainPos++
-		dbg := os.Getenv("UGLA_DEBUG") != ""
-		if dbg && i > 0 {
-			task.logger.Printf("[DBG] %s %s prev=%s(%s) lastAct=%s lastMark=%s tailMarker=%v prevSessionMax=%s linesSinceMark=%d tailAge=%d tailPending=%v\n",
-				evs[i].Time, evs[i].Kind, evs[i-1].Kind, evs[i-1].Time, evs[i].snapLastAct.Format("15:04:05.000"), evs[i].snapLastMark.Format("15:04:05.000"), evs[i].snapTailMarker,
-				time.Unix(0, evs[i-1].sessionMax).Format("01-02T15:04:05"),
-				evs[i].dbgLinesSinceMark, evs[i].dbgTailAge, evs[i].dbgTailPending)
+		dbg := os.Getenv("UGLA_DEBUG") != "" && task.logger != nil
+		if dbg {
+			prevKind, prevTime, prevMax := "无同源前事件", "-", "-"
+			if i > 0 && evs[i-1].sourceRoot == evs[i].sourceRoot {
+				prevKind, prevTime = evs[i-1].Kind, evs[i-1].Time
+				if evs[i-1].sessionMax > 0 {
+					prevMax = time.Unix(0, evs[i-1].sessionMax).Format("01-02T15:04:05")
+				}
+			}
+			task.logger.Printf("[DBG] %s %s prev=%s(%s) lastAct=%s lastMark=%s tailMarker=%v prevSessionMax=%s linesSinceMark=%d tailAge=%d tailPending=%v systemRecovery=%v userAct=%s reset=%s\n",
+				evs[i].Time, evs[i].Kind, prevKind, prevTime, evs[i].snapLastAct.Format("15:04:05.000"), evs[i].snapLastMark.Format("15:04:05.000"), evs[i].snapTailMarker,
+				prevMax, evs[i].dbgLinesSinceMark, evs[i].dbgTailAge, evs[i].dbgTailPending,
+				evs[i].systemRecoveryEvidence != "", evs[i].snapUserAct.Format("15:04:05.000"), evs[i].pstoreReason)
 		}
 		// v2.3.68 修回归（用户提报 diag_EC671JJ192402DDE_202609301537，4 次掉电全漏判）：
 		// 原来这里无条件豁免，导致规则 a（lastAct-lastMark > markerQuietWindow）
@@ -1487,6 +1557,18 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					task.logger.Printf("[DBG]   -> 规则a 命中: lastAct-lastMark=%v\n", la.Sub(lm))
 				}
 				evs[i].Abnormal = true // 规则 a：关机标记后会话仍在运行 → 该会话异常死亡
+			}
+			continue
+		}
+		// 窗口首启动不靠扩大时间阈值推断：前次用户态运行、本次系统分区恢复、
+		// 未见正常关机链联合才补报；normal reset 是反证，unknown/NUL 均不单独参与定性。
+		if evs[i].systemRecoveryEvidence != "" && !evs[i].snapUserAct.IsZero() && !evs[i].snapShutdownComplete &&
+			!evs[i].snapUserAct.After(evs[i].snapBootT.Add(-flushTailWindow)) && !pstoreReasonNormal(evs[i].pstoreReason) {
+			evs[i].Abnormal = true
+			evs[i].AbnormalEvidence = "疑似异常关机（原因未定）；同源前次用户态运行：" + evs[i].snapUserEvidence +
+				"；本次启动系统分区日志恢复：" + evs[i].systemRecoveryEvidence + "；未见正常关机链，日志间隔不等同故障发生时刻"
+			if dbg {
+				task.logger.Printf("[DBG]   -> 系统分区恢复与前次运行联合证据命中（原因未定）\n")
 			}
 			continue
 		}

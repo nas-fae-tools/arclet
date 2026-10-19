@@ -714,10 +714,31 @@ func (dm *devMap) locationKey(dev, line string) string {
 		// 没有历史 SN 时，不能把跨重新枚举的设备当作同一块盘。
 		epoch := int64(0)
 		if _, sn, ok := dm.ugSlotAt(block, ts); !ok || sn == "" {
-			for _, evs := range dm.sdHistory {
-				for _, ev := range evs {
-					if ev.dev == block && ev.ts <= ts && ev.ts > epoch {
-						epoch = ev.ts
+			epoch = dm.bootAt(ts)
+			for _, life := range dm.deviceLife[block] {
+				if life.ts <= ts && life.ts > epoch {
+					epoch = life.ts
+				}
+			}
+			// 普通 sdHistory 只是绑定观察；仅用它确认注册归属，不能将观察时间当成新代次。
+			for host, kinds := range dm.hostKinds {
+				for i, kind := range kinds {
+					if kind.ts <= epoch || kind.ts > ts {
+						continue
+					}
+					if dm.bindingActiveBefore(host, block, kind.ts) {
+						epoch = kind.ts
+						continue
+					}
+					end := ts
+					if i+1 < len(kinds) {
+						end = min(end, kinds[i+1].ts-1)
+					}
+					for _, binding := range dm.sdHistory[host] {
+						if binding.ts >= kind.ts && binding.ts <= end && binding.dev == block {
+							epoch = kind.ts
+							break
+						}
 					}
 				}
 			}
