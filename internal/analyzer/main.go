@@ -550,6 +550,10 @@ type devMap struct {
 	// 报错行按自身时刻取"该时刻之前最近一条"，即报错当时的权威盘位（掉线盘也有历史记录）
 	ugSlot map[string][]ugSlotEvent // 设备名（小写）→ 槽位记录（时间升序）
 
+	// 仅供报告展示的原始候选；不得供历史身份、分组或去重查询。
+	identityCandidates map[string][]diskIdentityCandidate
+	candidatePools     map[string][]string // 同一采集根 storage_db 的 SN → 池卷参考
+
 	// v2.3.63：序列号来源（报错标注附 SN，物理盘的唯一标识）
 	serialByDev map[string]string // sysinfo 快照：设备名 → 序列号
 	snByPci     map[string]string // sysinfo 快照链：PCI 地址 → 序列号
@@ -575,9 +579,9 @@ type devMap struct {
 	//      树的父子关系直接给出「哪块物理盘属于哪个卷组」；
 	//   ② "[DM]: deactivating dm device ug_..._pool1-volume1_bcache_data (dm-2)"：dm-N ↔ 卷组；
 	//   ③ "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"：bcacheN ↔ dm-N。
-	poolByBlock map[string]string   // 块设备（sda/md1/dm-2）→ pool 名
+	poolByBlock map[string]string               // 块设备（sda/md1/dm-2）→ pool 名
 	poolMembers map[string][]poolMemberSnapshot // pool 名 → 各次 lsblk 拓扑快照的成员盘
-	bcacheDm    map[string]string   // bcacheN → 缓存的后端 dm-N
+	bcacheDm    map[string]string               // bcacheN → 缓存的后端 dm-N
 	// pendingMounts EXT4 挂载行（设备 ↔ fsuuid）——storage_db 无 fsuuid 表时靠 blkid 行配对，
 	// 与行序无关，扫完全部证据文件后统一结算。
 	pendingMounts []mountEvidence
@@ -644,6 +648,7 @@ func buildDevMap(root string, disks []DiskRow, runs ...*session) *devMap {
 	}
 	dm.sdByHost, dm.nvmePci, dm.ugSlot = scanDevEvidence(root, dm, task)
 	dm.scanPoolMapping(root, task)
+	dm.collectSnapshotCandidates(root, task)
 	// sysinfo 快照链：快照（最后一次开机）里 设备名 nvmeXnY → 控制器号 X → 当时 PCI
 	// → UGOS slot / 序列号。此后任何开机里同一 PCI 都能换算回这个槽位
 	dm.slotByPci = map[string]string{}
@@ -717,6 +722,7 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		dm.ataHosts = map[int][]ataHostEvent{}
 		dm.hostKinds = map[int][]hostKindEvent{}
 		dm.deviceLife = map[string][]deviceLifeEvent{}
+		dm.identityCandidates = map[string][]diskIdentityCandidate{}
 		dm.usbSources = map[string][]usbEvidenceEvent{}
 		dm.usbRegistrations = nil
 	}
@@ -828,8 +834,10 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		if file.ug {
-			// UGOS 槽位时间线：slot[ataN] disk[HDD]sdX（按时间升序入库）
+			// 候选保留同一采集根内原文；时间歧义仍不得进入历史时间线。
+			lineNo := 0
 			for sc.Scan() {
+				lineNo++
 				line := sc.Text()
 				if !strings.Contains(line, "slot[") {
 					continue
@@ -841,6 +849,17 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 				ev := ugSlotEvent{slot: strings.ToLower(strings.TrimSpace(m[1]))}
 				if sm := reUgSN.FindStringSubmatch(line); sm != nil {
 					ev.sn = strings.TrimSpace(sm[1])
+				}
+				rel, _ := filepath.Rel(root, file.path)
+				model := ""
+				if mm := reUgModel.FindStringSubmatch(line); mm != nil {
+					model = strings.TrimSpace(mm[1])
+				}
+				if dir := filepath.Dir(rel); dm != nil && (dir == "." || dir == "log" || dir == "appLog" || dir == "log_serv") {
+					dm.identityCandidates[m[2]] = append(dm.identityCandidates[m[2]], diskIdentityCandidate{
+						slot: ev.slot, sn: ev.sn, model: model,
+						evidence: fmt.Sprintf("%s:%d（日志候选，时间/生命周期未确认）", filepath.ToSlash(rel), lineNo),
+					})
 				}
 				// 只使用该日志日期唯一的时区；歧义记录不能回退本机时区入库。
 				t := dm.eventTime(line)
@@ -3300,7 +3319,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				if da != db {
 					return da > db // 日期降序：最新在前
 				}
-				return groups[a].Count > groups[b].Count
+				if groups[a].Count != groups[b].Count {
+					return groups[a].Count > groups[b].Count
+				}
+				return groupPresentationOrder(groups[a]) < groupPresentationOrder(groups[b])
 			})
 
 			// v2.3.27：重大故障规则命中时，折叠条标红 + 标题加红 ⚠ 前缀（快速定位）
@@ -3378,6 +3400,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					detail := devGroupLabel(g.Dev, g.First.Line, g.Last.Line, arch, bayCount, in.DevMap)
 					b.WriteString(` ｜ <span title="` + html.EscapeString(detail) + `" style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
 				}
+				b.WriteString(in.DevMap.identityCandidateHTML(g.Dev, g.First.Line))
 				b.WriteString(`</div>`)
 				if g.Advice != "" {
 					b.WriteString(`<p class="hint">` + html.EscapeString(g.Advice) + `</p>`)
@@ -3406,8 +3429,30 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				b.WriteString(`</pre></div>`)
 			}
-			// 展示折叠不得放宽扫描边界：问题、硬盘、盘位和卷信息必须全部相同。
-			for _, gs := range clusterGroups(groups, in.DevMap) {
+			// 未知时刻只做同类展示折叠，不能宣称同一物理盘、同一会话或再次去重。
+			for _, gs := range presentationClusters(groups, in.DevMap) {
+				if task.ctx.Err() != nil {
+					break
+				}
+				if len(gs) > 1 && presentationKey(gs[0], in.DevMap) != "" {
+					label := compactDevGroupLabel(gs[0].Dev, gs[0].First.Line, "", arch, bayCount, in.DevMap, r.Label)
+					b.WriteString(`<details class="fold-mid same-family" data-t="` + html.EscapeString(strings.ToLower(gs[0].Norm+" "+label)) + `"><summary>同类记录 · ` + html.EscapeString(label) + in.DevMap.identityCandidateHTML(gs[0].Dev, gs[0].First.Line) + ` · ` + fmt.Sprint(len(gs)) + ` 组 / ` + fmt.Sprint(presentationCount(gs)) + ` 条（时刻/会话未确认）</summary><div class="fold-body">`)
+					for _, sub := range presentationSubgroups(gs) {
+						if task.ctx.Err() != nil {
+							break
+						}
+						b.WriteString(`<details class="fold-mid family-subtype"><summary>命令/上下文子分类 · ` + fmt.Sprint(len(sub)) + ` 组 / ` + fmt.Sprint(presentationCount(sub)) + ` 条</summary><div class="fold-body">`)
+						for _, g := range sub {
+							if task.ctx.Err() != nil {
+								break
+							}
+							renderGroup(g)
+						}
+						b.WriteString(`</div></details>`)
+					}
+					b.WriteString(`</div></details>`)
+					continue
+				}
 				if task.ctx.Err() != nil {
 					break
 				}
@@ -3527,8 +3572,18 @@ document.querySelectorAll('summary.disk-info').forEach(function(summary){
     }
   });
 });
+// 将折叠中的设备、错误码和原文纳入主搜索，索引只读取 textContent，不执行日志内容。
+document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
+  if(el.querySelector('.same-family')) el.setAttribute('data-t',el.getAttribute('data-t')+' '+el.textContent.toLowerCase());
+});
 function filterAll(q){
   q=q.toLowerCase();
+  document.querySelectorAll('.same-family, .family-subtype').forEach(function(el){
+    if(q && el.textContent.toLowerCase().indexOf(q)>=0){
+      el.open=true;
+      for(var p=el.parentElement;p;p=p.parentElement) if(p.tagName==='DETAILS') p.open=true;
+    }
+  });
   document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
     var t=el.getAttribute('data-t')||'';
     el.style.display = (q===''||t.indexOf(q)>=0)?'':'none';

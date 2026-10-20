@@ -459,8 +459,8 @@ const (
 // 主标签的附加字段从详细标签（受控词表，由 devIdentityLabel/slotLbl 生成）解析，
 // 与 compactLocation 同源，不重新推断设备映射。
 var (
-	reChipSN    = regexp.MustCompile(`\bSN ([^\s，）；;]+)`)
-	reChipPCI   = regexp.MustCompile(`\bPCI ([0-9a-fA-F:.]+)`)
+	reChipSN  = regexp.MustCompile(`\bSN ([^\s，）；;]+)`)
+	reChipPCI = regexp.MustCompile(`\bPCI ([0-9a-fA-F:.]+)`)
 	// 盘位前缀的大小写不固定：sysinfo 映射给出 "盘位 ata5（…）"，启发式给出
 	// "盘位 ATA2（…）"。少了 (?i) 就会漏掉块设备，主标签只剩盘位（用户提报）。
 	reChipBlock = regexp.MustCompile(`(?:块设备 |设备 |外接 USB 存储（|盘位 (?i:ata|nvme)\d+（)(sd[a-z]+|nvme\d+n?\d*|mmcblk\d+)`)
@@ -545,7 +545,10 @@ func compactDevGroupLabel(dev, firstLine, lastLine, arch string, bayCount int, d
 		// 默认与 pool 样式都以卷组、挂载点、盘位、文件系统为底，差别只在 SN（见下）。
 		parts = appendChipFields(parts, location[0], location[1], location[2], location[3])
 		if identity.nvme {
-			parts = appendChipFields(parts, identity.block) // NVMe 保留已证实的 namespace，不改变 SATA 样式。
+			parts = appendChipFields(parts, identity.block)
+		}
+		if style == labelStylePool && !identity.nvme {
+			parts = appendChipFields(parts, dev) // 保留实际报错的 bcache/dm/sd 设备，不以成员盘替代。
 		}
 	}
 	if len(parts) == 0 {

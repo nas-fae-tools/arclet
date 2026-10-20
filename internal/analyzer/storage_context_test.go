@@ -1053,10 +1053,10 @@ func TestCompactStorageLabelStyles(t *testing.T) {
 	first := "2026-07-20T12:00:01+08:00 kernel: I/O error, dev sdb, sector 1"
 	for _, tc := range []struct{ dev, style, want string }{
 		{"sdb", labelStyleDefault, "pool1 /volume1 ATA1 EXT4"},
-		{"sdb", labelStylePool, "pool1 /volume1 ATA1 EXT4 SN WW67MZNJ"},
+		{"sdb", labelStylePool, "pool1 /volume1 ATA1 EXT4 sdb SN WW67MZNJ"},
 		{"sdb", labelStyleSATA, "ATA1 sdb SN WW67MZNJ"},
 		{"ata2", labelStyleSATA, "ATA1 sdb SN WW67MZNJ"},
-		{"dm-0", labelStylePool, "pool1 /volume1 EXT4"},
+		{"dm-0", labelStylePool, "pool1 /volume1 EXT4 dm-0"},
 		{"sdd", labelStyleDefault, "sdd"},
 		{"sdd", labelStyleSATA, "sdd"},
 		{"sdd", labelStylePool, "sdd"},
@@ -1234,7 +1234,7 @@ func TestPoolEvidenceFromLogsWithoutStorageDB(t *testing.T) {
 			"2026-10-12T09:03:41.000000+08:00 DXP4800PLUS-3BE kernel: [330988.000000] EXT4-fs (bcache0): mounted filesystem 9a667a8c-18ce-4dd7-ae12-94ca9f9738bd r/w with ordered data mode.\n" +
 			"/dev/mapper/ug_TEST_pool1-volume1: LABEL=\"pool1\" UUID=\"9a667a8c-18ce-4dd7-ae12-94ca9f9738bd\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n" +
 			"/dev/mapper/ug_TEST_pool1-volume1 on /volume1 type ext4 (rw,nosuid,nodev,noatime)\n",
-		"log/journal-5days.log": "2026-10-12T10:27:09.000000+08:00 DXP4800PLUS-3BE storageStop[1124619]:   [DM]: deactivating dm device ug_TEST_pool1-volume1_bcache_data (dm-2)... done\n",
+		"log/journal-5days.log":             "2026-10-12T10:27:09.000000+08:00 DXP4800PLUS-3BE storageStop[1124619]:   [DM]: deactivating dm device ug_TEST_pool1-volume1_bcache_data (dm-2)... done\n",
 		"appLog/storage_serv_ugvolume.slog": "INFO 2026-10-08 11:00:01 storage_serv/job/ugvolume/ugvolume.go:209 slot[ata1]#011disk[HDD]sda#011model[TOSHIBA HDWG780UZSVA]#011sn[26X2A2GDFVKJ]#011wwn[5000039e98e07a6c]\n",
 	}
 	for name, body := range files {
@@ -1254,8 +1254,9 @@ func TestPoolEvidenceFromLogsWithoutStorageDB(t *testing.T) {
 		{"文件系统错误（bcache 设备）", fsLine},
 	} {
 		got := compactDevGroupLabel(devKeys(tc.line), tc.line, "", "x86", 4, dm, labelStylePool)
-		if got != "pool1 /volume1 ATA1 EXT4 SN 26X2A2GDFVKJ" {
-			t.Errorf("%s 主标签 = %q，期望 pool1 /volume1 ATA1 EXT4 SN 26X2A2GDFVKJ", tc.name, got)
+		want := "pool1 /volume1 ATA1 EXT4 " + devKeys(tc.line) + " SN 26X2A2GDFVKJ"
+		if got != want {
+			t.Errorf("%s 主标签 = %q，期望 %s", tc.name, got, want)
 		}
 	}
 }
