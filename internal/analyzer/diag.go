@@ -100,7 +100,7 @@ func normalizeModel(s string) string {
 	return s
 }
 
-// extractNASModel 提取并归一化 NAS 型号（工单模板与 SMART 表顶部共用）。
+// extractNASModel 提取并归一化 NAS 型号（设备概览、工单模板与诊断共用）。
 // 优先级: kern 日志 DMI(x86) > discovery_serv 广播(ARM，无 SMBIOS) > hwmon 自报型号 > 未知返回空。
 // 注意：不要用 DeviceName（设备名），客户可自行修改，不代表硬件型号。
 // v2.3.60（用户提报 DXP6800 Pro 外接 eGPU，SN EE720JJ22250C3BC）：
@@ -181,16 +181,17 @@ func extractNASModel(root string, runs ...*session) string {
 	return normalizeModel(hwmonModel)
 }
 
-// extractBasicInfo 用同一次采集的设备身份生成工单与售后正文，避免重复扫描及两份模板的 SN 不一致。
-func extractBasicInfo(root, model string, runs ...*session) (string, string) {
+// extractDeviceInfo 复用主流程的机型采集；概览和模板共享身份，避免重复扫描及 SN 不一致。
+func extractDeviceInfo(root, model string, runs ...*session) deviceInfo {
 	task := taskSession(runs)
 
-	sn := ""
-	firmware := ""
-	uglink := ""
+	device := deviceInfo{Model: model}
 	uglinkTime := ""
 
-	uglinkRe := regexp.MustCompile(`"uglink":"([^"]+)"`)
+	// 仅解码身份字段的 JSON 字符串，保留磁盘结构异常时的提取能力，且不把转义序列当作显示值。
+	snRe := regexp.MustCompile(`"sn"\s*:\s*("(?:[^"\\]|\\.)+")`)
+	versionRe := regexp.MustCompile(`"systemVersion"\s*:\s*("(?:[^"\\]|\\.)+")`)
+	uglinkRe := regexp.MustCompile(`"uglink":("(?:[^"\\]|\\.)+")`)
 	tsRe := regexp.MustCompile(`\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`)
 
 	task.walk(root, func(path string, info os.FileInfo, err error) error {
@@ -202,12 +203,12 @@ func extractBasicInfo(root, model string, runs ...*session) (string, string) {
 		// sysinfo.json: 设备SN(sn) + 固件版本(systemVersion)
 		if strings.HasPrefix(base, "sysinfo") {
 			if content, err := task.readFile(path); err == nil {
-				s := string(content)
-				if m := regexp.MustCompile(`"sn"\s*:\s*"([^"]+)"`).FindStringSubmatch(s); len(m) > 1 {
-					sn = m[1]
+				var value string
+				if m := snRe.FindSubmatch(content); len(m) > 1 && json.Unmarshal(m[1], &value) == nil {
+					device.SN = value
 				}
-				if m := regexp.MustCompile(`"systemVersion"\s*:\s*"([^"]+)"`).FindStringSubmatch(s); len(m) > 1 {
-					firmware = m[1]
+				if m := versionRe.FindSubmatch(content); len(m) > 1 && json.Unmarshal(m[1], &value) == nil {
+					device.SystemVersion = value
 				}
 			}
 		}
@@ -225,11 +226,12 @@ func extractBasicInfo(root, model string, runs ...*session) (string, string) {
 				if !strings.Contains(line, `"uglink"`) {
 					continue
 				}
-				if m := uglinkRe.FindStringSubmatch(line); len(m) > 1 {
+				var value string
+				if m := uglinkRe.FindStringSubmatch(line); len(m) > 1 && json.Unmarshal([]byte(m[1]), &value) == nil {
 					ts := tsRe.FindString(line)
 					if ts >= uglinkTime {
 						uglinkTime = ts
-						uglink = m[1]
+						device.UGlinkID = value
 					}
 				}
 			}
@@ -238,8 +240,10 @@ func extractBasicInfo(root, model string, runs ...*session) (string, string) {
 		return nil
 	})
 
-	// 复用主流程的机型采集，保持来源和优先级，避免再次读取整批内核日志。
+	return device
+}
 
+func (device deviceInfo) reportTemplates() (string, string) {
 	basicInfo := fmt.Sprintf(`【环境信息】
 固件版本：%s
 NAS型号：%s
@@ -268,7 +272,7 @@ UGlinkID：%s
 问题1：步骤x存在问题，正确结果应该为：xx
 
 
-详见附件信息或日志`, firmware, model, sn, uglink)
+详见附件信息或日志`, device.SystemVersion, device.Model, device.SN, device.UGlinkID)
 	afterSalesInfo := fmt.Sprintf(`麻烦您提供以下信息，这边创建诊断单，请您联系购买平台客服发送诊断单号审核
 
 购买平台/店铺名称：
@@ -277,7 +281,7 @@ UGlinkID：%s
 联系方式：
 寄回地址：
 设备型号：%s
-设备SN号：%s`, model, sn)
+设备SN号：%s`, device.Model, device.SN)
 	return basicInfo, afterSalesInfo
 }
 

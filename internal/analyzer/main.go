@@ -2650,19 +2650,20 @@ func tempStr(t int) string {
 // ---------------------------------------------------------------- 报告
 
 type reportHTMLInput struct {
-	Version   string
-	BuildDate string
-	Input     string
-	Root      string
-	Files     int
-	Elapsed   time.Duration
-	Cats      []*CategoryResult
-	Disks     []DiskRow
-	SysInfo   *SysInfo
-	RAIDs     []RAIDArray // v2.2.5：RAID 成员/降级状态（mdstat.log）
-	NASModel  string      // v2.2.7：归一化 NAS 型号（与工单模板同源，勿用 DeviceName）
-	Boots     []BootEvent // v2.3.0：开关机记录（syslog）
-	Ignored   int64
+	Version    string
+	BuildDate  string
+	Input      string
+	Root       string
+	Files      int
+	Elapsed    time.Duration
+	Cats       []*CategoryResult
+	Disks      []DiskRow
+	SysInfo    *SysInfo
+	RAIDs      []RAIDArray // v2.2.5：RAID 成员/降级状态（mdstat.log）
+	NASModel   string      // v2.2.7：归一化 NAS 型号（与工单模板同源，勿用 DeviceName）
+	DeviceInfo deviceInfo  // 顶部概览与工单、售后模板共用的设备身份。
+	Boots      []BootEvent // v2.3.0：开关机记录（syslog）
+	Ignored    int64
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
 	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
 	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
@@ -2698,11 +2699,36 @@ body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var
 .wrap{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
-.meta{color:var(--muted);font-size:12.5px;line-height:1.7}
-.summary{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 16px;min-width:120px}
-.stat .num{font-size:22px;font-weight:600}
-.stat .lbl{color:var(--muted);font-size:12px}
+.report-header{border-bottom:1px solid var(--line);padding-bottom:12px;line-height:1.6}
+.report-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 24px;flex-wrap:wrap}
+.report-heading h1{margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:12px}
+.device-overview{margin:12px 0 0}
+.device-primary,.device-identifiers{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 28px;margin:0}
+.device-identifiers{margin-top:4px;font-size:13px;gap:6px 36px}
+.device-field{display:flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}
+.device-field dt{flex-shrink:0;color:var(--muted);font-size:13px}
+.device-field dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.device-field.model dt{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.device-field.model dd{font-size:16px;font-weight:600}
+.device-field .missing{color:var(--muted);font-weight:400}
+.report-source,.report-statistics{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 24px;font-size:12.5px;color:var(--muted)}
+.report-source{margin-top:12px}
+.source-name{display:flex;gap:10px;min-width:0;flex:1}
+.source-name>span:first-child{flex-shrink:0}
+.input-name{min-width:0;overflow-wrap:anywhere}
+.report-actions{display:flex;flex-wrap:wrap;gap:16px}
+.report-actions a,.report-actions button{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:none;white-space:nowrap}
+.report-actions a:hover,.report-actions button:hover{color:var(--acc)}
+.report-actions a:focus-visible,.report-actions button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+.report-details{margin-top:8px;padding:8px 12px;background:#eef2f7;border-radius:4px;font-size:12px;color:var(--muted)}
+.report-details dl{margin:0}
+.report-details dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;margin:4px 0}
+.report-details dd{margin:0;overflow-wrap:anywhere}
+.report-statistics{margin-top:6px}
+.summary{display:flex;flex-wrap:wrap;gap:4px 18px}
+.summary .num{font-weight:600;color:var(--txt)}
+.report-header+h2{margin-top:22px}
 .toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
 .toc a{background:var(--chip);color:var(--acc);border-radius:16px;padding:4px 12px;text-decoration:none;font-size:13px}
 .match{border-top:1px solid var(--line);padding:10px 14px}
@@ -2713,11 +2739,9 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 #q{width:100%;padding:9px 14px;border:1px solid var(--line);border-radius:8px;font-size:14px;margin:10px 0}
 .foot{margin-top:40px;color:var(--muted);font-size:12px;text-align:center}
 .empty{color:var(--muted)}
-.topbar{display:flex;align-items:center;gap:10px;margin:10px 0 4px;flex-wrap:wrap}
 .btn{display:inline-block;background:var(--acc);color:#fff;border-radius:8px;padding:8px 14px;text-decoration:none;font-size:13px;border:none;cursor:pointer;font-family:inherit}
 .btn:hover{opacity:.88}
 .btn.ghost{background:#eaeef2;color:var(--txt)}
-.metapath{color:var(--muted);font-size:12px;word-break:break-all}
 .disktbl{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px;margin:10px 0}
 .disktbl th{background:#eef2f7;text-align:left;padding:8px 10px;border-bottom:2px solid var(--line);white-space:nowrap}
 .disktbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -2785,17 +2809,6 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 </head>
 <body>
 <div class="wrap">
-<h1>系统日志分析报告</h1>
-<div class="meta">
-生成时间：` + time.Now().Format("2006-01-02 15:04:05") + ` ｜ 工具版本：` + html.EscapeString(in.Version) + `（构建于 ` + html.EscapeString(in.BuildDate) + `）<br>
-分析对象：` + html.EscapeString(in.Input) + `<br>
-扫描文件数：` + fmt.Sprint(in.Files) + ` ｜ 总耗时：` + in.Elapsed.String() + `｜ 已过滤噪声日志 ` + fmt.Sprint(in.Ignored) + ` 行
-</div>
-<div class="topbar">
-<a class="btn" href="../" title="在浏览器中打开当前日志解包后的文件夹">📂 打开日志文件夹</a>
-<button class="btn ghost" type="button" onclick="copyFolderPath()">📋 复制文件夹路径</button>
-<span class="metapath" id="folderPath">` + html.EscapeString(in.Root) + `</span>
-</div>
 `)
 
 	totalIssues := 0
@@ -2808,41 +2821,11 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		totalIssues += c.Total
 		totalRules += len(c.Rules)
 	}
-	b.WriteString(`<div class="summary">
-<div class="stat"><div class="num">` + fmt.Sprint(len(in.Cats)) + `</div><div class="lbl">命中分类</div></div>
-<div class="stat"><div class="num">` + fmt.Sprint(totalRules) + `</div><div class="lbl">命中规则</div></div>
-<div class="stat"><div class="num">` + fmt.Sprint(totalIssues) + `</div><div class="lbl">问题记录</div></div>
-</div>
-`)
+	writeReportHeader(&b, in, totalRules, totalIssues)
 
-	// 磁盘与 SMART 信息（每块盘一行，SMART 5/197/198 合并展示）——保持历史版式，置顶
-	// v2.3.73：NAS型号/SN/系统版本与是否插盘解耦（用户提报：没插盘的机器整机信息也必须显示）。
-	// 无盘时区块标题改「设备信息」，只出型号/SN/版本行，不再出空磁盘表。
-	var metaHTML string
-	if in.SysInfo != nil {
-		meta := []string{}
-		// v2.2.7：统一显示归一化 NAS 型号（与工单模板同源）；不用 DeviceName（客户可改）
-		if in.NASModel != "" {
-			meta = append(meta, "NAS型号："+html.EscapeString(in.NASModel))
-		}
-		if in.SysInfo.SN != "" {
-			meta = append(meta, "SN："+html.EscapeString(in.SysInfo.SN))
-		}
-		if in.SysInfo.SystemVersion != "" {
-			meta = append(meta, "系统版本："+html.EscapeString(in.SysInfo.SystemVersion))
-		}
-		if len(meta) > 0 {
-			// v2.2.8：字体与工单信息模板（basic-pre → Segoe UI/微软雅黑）显式统一，字号维持 hint 的 12px
-			metaHTML = `<p class="hint" style="font-family:'Segoe UI','Microsoft YaHei',sans-serif">` + strings.Join(meta, " ｜ ") + `</p>`
-		}
-	}
+	// 整机身份已统一到抬头；无盘时不生成空磁盘章节。
 	if len(in.Disks) > 0 {
 		b.WriteString(`<h2 id="disksec">磁盘与 SMART 信息</h2>`)
-	} else if metaHTML != "" {
-		b.WriteString(`<h2 id="disksec">设备信息</h2>`)
-	}
-	if len(in.Disks) > 0 || metaHTML != "" {
-		b.WriteString(metaHTML)
 		// v2.3.28：HDD（SMART 5/197/198/199 适用）与 NVMe（关键健康指标）拆开成两张表
 		var hddRows, nvRows []DiskRow
 		for _, d := range in.Disks {
@@ -3239,7 +3222,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		// 规则命中数量不覆盖 SMART 等独立诊断，不能据此判断设备没有故障。
 		b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
 	}
-	b.WriteString(`<div class="toc">`)
+	b.WriteString(`<div class="toc"><a href="#device-info">设备信息</a>`)
 	if len(in.Disks) > 0 {
 		b.WriteString(`<a href="#disksec">磁盘与SMART</a>`)
 	}
@@ -3588,7 +3571,7 @@ function filterAll(q){
     var t=el.getAttribute('data-t')||'';
     el.style.display = (q===''||t.indexOf(q)>=0)?'':'none';
   });
-  document.querySelectorAll('h2').forEach(function(h){
+  document.querySelectorAll('.wrap > h2').forEach(function(h){
     var sib=h.nextElementSibling, vis=false, n=0;
     while(sib && sib.tagName==='DETAILS'){ if(sib.style.display!=='none'){vis=true;n++;} sib=sib.nextElementSibling; }
     h.style.display=(q===''||vis)?'':'none';
@@ -3603,12 +3586,12 @@ document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
     });
   });
 });
-function copyFolderPath(){
-  var p = (document.getElementById('folderPath')||{}).textContent || '';
-  var done = function(){ var b=document.querySelector('.btn.ghost'); if(b){ b.textContent='✅ 已复制'; setTimeout(function(){ b.textContent='📋 复制文件夹路径'; },1500);} };
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(p).then(done).catch(function(){ fallbackCopy(p); done(); });
-  } else { fallbackCopy(p); done(); }
+function toggleReportDetails(button){
+  var panel = document.getElementById('report-details');
+  var expanded = button.getAttribute('aria-expanded') === 'true';
+  panel.hidden = expanded;
+  button.setAttribute('aria-expanded', String(!expanded));
+  button.textContent = expanded ? '查看详情' : '收起详情';
 }
 // v2.2.1：按元素 id 复制文本（工单模板等），按钮文字短暂反馈
 // v2.3.48：反馈统一改为页面顶部浮动 toast——v2.3.47 把时间戳 span 当反馈目标，

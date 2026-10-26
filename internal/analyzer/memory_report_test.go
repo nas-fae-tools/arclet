@@ -39,8 +39,12 @@ func TestMemoryStructuredCurrentSnapshotReport(t *testing.T) {
 			if len(table) != 2 || strings.Count(table[1], "<tr") != tc.devices {
 				t.Fatalf("内存表格行数错误，期望 %d 行", tc.devices)
 			}
-			if strings.Count(report, `id="memory-info"`) != 1 || strings.Index(report, `id="memory-info"`) < strings.Index(report, `id="sysinfo"`) || strings.Contains(report, "用户旧分类") {
-				t.Fatal("内存未统一放在系统信息的一个子项中")
+			overview := reportDeviceOverview(t, report)
+			if strings.Count(report, `id="memory-info"`) != 1 || strings.Contains(overview, `id="memory-info"`) || strings.Index(report, `id="memory-info"`) < strings.Index(report, `id="sysinfo"`) || strings.Contains(report, "用户旧分类") {
+				t.Fatal("内存应只在系统信息中展示，不进入顶部设备概览")
+			}
+			if !strings.Contains(report, `<details class="fold-disk" id="memory-info">`) {
+				t.Fatal("内存应默认折叠，且独立于问题搜索和诊断手风琴")
 			}
 			for _, want := range []string{"品牌", "型号", "序列号", "大小", "类型", "官方兼容列表", "Samsung", "DEMO-SAME", "已列入", "Maximum Capacity: 64 GB", "bundle/cmd/dmidecode.log : 2", "系统日志（1）"} {
 				if !strings.Contains(report, want) {
@@ -94,7 +98,7 @@ func TestMemoryCompatibilityReport(t *testing.T) {
 			if !strings.Contains(report, ">"+tc.status+"</td>") || !strings.Contains(report, tc.advice) || strings.Contains(report, `class="memory-notice"`) != tc.warn {
 				t.Fatalf("兼容状态或黄色提示错误：期望 %s / warn=%v", tc.status, tc.warn)
 			}
-			if len(warnings) != 0 || strings.Contains(report, "问题记录</div>") && !strings.Contains(report, `0</div><div class="lbl">问题记录`) {
+			if len(warnings) != 0 || !strings.Contains(report, `问题记录 <strong class="num">0</strong>`) {
 				t.Fatal("兼容提示被当作界面告警或故障记录", warnings)
 			}
 			for _, escaped := range []string{"英文品牌 &lt;test&gt; &amp;", "DEMO &lt;serial&gt;"} {

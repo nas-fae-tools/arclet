@@ -58,7 +58,7 @@ func memoryDevices(hit Match) []memoryDevice {
 	return devices
 }
 
-// buildMemoryInfo 固定生成系统信息的一个折叠子项，独立于异常规则计数。
+// buildMemoryInfo 生成系统信息中的内存明细，独立于异常规则计数。
 // 正常文件是一份当前快照；意外重复打印时表格取最后一次打印，全部原文仍保留。
 // 兼容性只引用任务开始时加载的规则快照，不联网、不将未认证直接归为硬件故障。
 func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compatibility *MemoryCompatibilityRule) string {
@@ -79,28 +79,24 @@ func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compati
 	}
 	statuses := make([]memoryCompatibilityResult, len(devices))
 	warnings := 0
-	terms := []string{result.Term, result.Result, "内存 memory"}
 	for i, device := range devices {
 		statuses[i] = checkMemoryCompatibility(device, model, compatibility)
 		if statuses[i].Warn {
 			warnings++
 		}
-		terms = append(terms, device.Brand, device.Model, device.Serial, device.Size, device.Type, statuses[i].Status)
 	}
 	var b strings.Builder
 	summary := "未采集到内存条信息"
 	if len(devices) > 0 {
 		summary = "已安装 " + strconv.Itoa(len(devices)) + " 条"
 	}
-	b.WriteString(`<details class="fold-disk" id="memory-info" data-t="` + html.EscapeString(strings.ToLower(strings.Join(terms, " "))) + `"><summary><span>` + html.EscapeString(result.Result) + `</span><span class="dsub">` + summary + `</span>`)
+	// 复用折叠外观但不设置 data-t，避免被问题搜索隐藏或诊断手风琴收起。
+	b.WriteString(`<details class="fold-disk" id="memory-info"><summary><span>` + html.EscapeString(result.Result) + `</span><span class="dsub">` + summary + `</span>`)
 	if warnings > 0 {
 		b.WriteString(`<span class="memory-warn">⚠ ` + strconv.Itoa(warnings) + ` 条待核对</span>`)
 	}
 	b.WriteString(`</summary><div class="fold-body">`)
 	if len(devices) > 0 {
-		if model != "" {
-			b.WriteString(`<p class="hint">NAS型号：` + html.EscapeString(model) + `</p>`)
-		}
 		b.WriteString(`<div class="memory-scroll"><table class="smart-table memory-table" id="memory-table"><thead><tr><th>品牌</th><th>型号</th><th>序列号</th><th>大小</th><th>类型</th><th>官方兼容列表</th></tr></thead><tbody>`)
 		for i, device := range devices {
 			b.WriteString(`<tr>`)
