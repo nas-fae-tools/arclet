@@ -298,6 +298,9 @@ func validate(c, previous monitor.Config) error {
 	if c.OpenMode != "none" && c.OpenMode != "report" && c.OpenMode != "folder" && c.OpenMode != "both" {
 		return fmt.Errorf("完成后选项无效")
 	}
+	if c.ReportLayout != "single" && c.ReportLayout != "sidebar" {
+		return fmt.Errorf("报告布局无效，请选择单页布局或左右布局")
+	}
 	if c.CleanDays < 1 || c.CleanDays > 90 {
 		return fmt.Errorf("保留天数需为 1–90 的整数")
 	}

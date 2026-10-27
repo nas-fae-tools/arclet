@@ -83,11 +83,49 @@ func TestStorageGroupingAcrossCategories(t *testing.T) {
 		t.Fatalf("跨来源丢失独有事件或重复计数：%+v / %+v", cats[0], rr)
 	}
 	counts := map[int]bool{}
+	sources := map[string]bool{}
 	for _, g := range rr.Groups {
 		counts[g.Count] = true
+		for file := range g.Sources {
+			sources[filepath.Base(file)] = true
+		}
 	}
 	if !counts[3] || !counts[1] || !counts[2] {
 		t.Fatalf("重复次数未按实际事件保留：%+v", rr.Groups)
+	}
+	for _, name := range []string{"kern.log", "syslog", "journal-5days.log"} {
+		if !sources[name] {
+			t.Fatalf("跨分类去重后丢失来源：%s", name)
+		}
+	}
+}
+
+func TestSourceNavigationDistinguishesSameNamedFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "same.log"), []byte("2026-10-27T12:00:00+08:00 example error\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &Config{Files: []FileGroup{{Name: "same.log", Category: "日志", Keywords: []Keyword{{Term: "example error"}}}}}
+	cats, _, err := scan(root, cfg, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cats) != 1 || len(cats[0].Rules) != 1 {
+		t.Fatal("规则结果缺失")
+	}
+	rule := cats[0].Rules[0]
+	if rule.Total != 2 || len(rule.Groups) != 1 {
+		t.Fatalf("原始计数或分组改变：%+v", rule)
+	}
+	for _, group := range rule.Groups {
+		if group.Sources["a/same.log"] != 1 || group.Sources["b/same.log"] != 1 {
+			t.Fatalf("同名来源未保留独立路径：%v", group.Sources)
+		}
 	}
 }
 
@@ -128,7 +166,7 @@ func TestStorageGroupingContextAndSense(t *testing.T) {
 		t.Fatalf("不同 Sense 错误原因被折叠：%+v", rr)
 	}
 	rules, _ := compileRules(cfg)
-	streamed := scanFile(filepath.Join(root, "log", "kern.log"), "kern.log", rules, 500, true, nil, buildDevMap(root, nil))
+	streamed := scanFile(filepath.Join(root, "log", "kern.log"), "kern.log", "", rules, 500, true, nil, buildDevMap(root, nil))
 	rr := streamed[rules[0].groupKey]
 	if rr.Total != 3 || len(rr.Groups) != 2 {
 		t.Fatalf("流式扫描仍混合不同 Sense 错误：%+v", rr)

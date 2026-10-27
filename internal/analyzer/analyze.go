@@ -22,13 +22,14 @@ var ErrIncompleteArchive = errors.New("日志包不完整或已损坏，请重�
 
 // Options 仅描述本次分析，不读取或更改监控器的配置。
 type Options struct {
-	Target     string
-	OutputDir  string
-	MaxPerRule int
-	CleanGz    bool
-	Logger     *log.Logger
-	OnProgress func(string)
-	OnWarning  func(string) // 可恢复的问题单独通知界面；详细日志仍完整写入 Logger。
+	Target       string
+	OutputDir    string
+	MaxPerRule   int
+	CleanGz      bool
+	ReportLayout string // single / sidebar；仅影响本次生成的报告。
+	Logger       *log.Logger
+	OnProgress   func(string)
+	OnWarning    func(string) // 可恢复的问题单独通知界面；详细日志仍完整写入 Logger。
 	// 只在外层日志包完整解压后调用；保存失败立即返回，避免重启后误认旧结果。
 	OnExtracted func(string, time.Time) error
 }
@@ -92,6 +93,9 @@ func ArchiveOutputDirectory(target string) string {
 // Analyze 在调用进程内完成全部工作。错误、超时和取消通过返回值传递，
 // 绝不退出主程序；任务结束之前等待所有内部解压/扫描协程退出。
 func Analyze(ctx context.Context, opts Options) (result Result, err error) {
+	if opts.ReportLayout != "" && opts.ReportLayout != "single" && opts.ReportLayout != "sidebar" {
+		return result, fmt.Errorf("报告布局无效，请选择 single（单页）或 sidebar（左右）")
+	}
 	started := time.Now()
 	if ctx == nil {
 		ctx = context.Background()
@@ -263,6 +267,7 @@ collect:
 	}
 	collected.Wait()
 	if sataController != nil {
+		sataController.Informational = true
 		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
 	}
 	// v2.3.86（用户定规则，2026-10-12）：删除「系统报告异常关机」独立卡片——通知证据已并入
@@ -288,7 +293,8 @@ collect:
 	}
 	reportPath := filepath.Join(reportDir, "report.html")
 	absRoot, _ := filepath.Abs(root)
-	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
+	memoryHTML, memoryNotices := buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility)
+	err = generateReport(reportPath, reportHTMLInput{ReportLayout: opts.ReportLayout, Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: memoryHTML, MemoryNotices: memoryNotices, AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
 	if err != nil {
 		return result, fmt.Errorf("生成报告失败：%w", err)
 	}

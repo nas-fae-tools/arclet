@@ -86,6 +86,7 @@ type MatchGroup struct {
 	Dev      string         // v2.3.29：盘位/设备标识（ata1/ata2/sdd/nvme0n1/md0…），不同盘位不合并
 	Identity string         // 扫描时确定的定位身份，后续合并和展示不得重新按设备名放宽边界
 	Events   map[string]int // 时间+原消息的出现次数，跨日志来源仅去掉确切重复的事件
+	Sources  map[string]int // 每个来源的一处行号，仅供导航定位，不改变事件去重与计数。
 	Advice   string         // 本次分析使用规则参数生成的证据级建议，HTML 不再重新判断。
 	Count    int
 	First    Match // 首次出现（含上下文）
@@ -93,14 +94,15 @@ type MatchGroup struct {
 }
 
 type RuleResult struct {
-	Term     string
-	Result   string
-	Total    int
-	Groups   map[string]*MatchGroup
-	Exceeded bool
-	Major    bool   // v2.3.27：重大故障规则，命中时折叠条标题标红
-	Advice   string // v2.3.80：排查建议（summary 小字展示）
-	Label    string // v2.3.84：报告主标签样式（随规则透传到渲染，只影响显示，不参与归并）
+	Term          string
+	Result        string
+	Total         int
+	Groups        map[string]*MatchGroup
+	Exceeded      bool
+	Major         bool   // v2.3.27：重大故障规则，命中时折叠条标题标红
+	Advice        string // v2.3.80：排查建议（summary 小字展示）
+	Label         string // v2.3.84：报告主标签样式（随规则透传到渲染，只影响显示，不参与归并）
+	Informational bool   // 信息采集结果并非故障规则，概览不将其当作问题。
 }
 
 type CategoryResult struct {
@@ -1820,10 +1822,11 @@ func scanWithDevMap(root string, cfg *Config, maxPer int, dm *devMap, runs ...*s
 	// 第一遍：收集待扫描文件
 	tWalk := time.Now()
 	type scanJob struct {
-		path  string
-		rel   string
-		rules []*compiledRule
-		big   bool
+		path   string
+		rel    string
+		source string
+		rules  []*compiledRule
+		big    bool
 	}
 	var jobs []scanJob
 	filesScanned := 0
@@ -1859,7 +1862,11 @@ func scanWithDevMap(root string, cfg *Config, maxPer int, dm *devMap, runs ...*s
 			return nil
 		}
 		filesScanned++
-		jobs = append(jobs, scanJob{path: p, rel: base, rules: hit, big: fi.Size() > 64*1024*1024})
+		source, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
+		}
+		jobs = append(jobs, scanJob{path: p, rel: base, source: filepath.ToSlash(source), rules: hit, big: fi.Size() > 64*1024*1024})
 		return nil
 	})
 	if err != nil {
@@ -1893,7 +1900,7 @@ func scanWithDevMap(root string, cfg *Config, maxPer int, dm *devMap, runs ...*s
 				}
 
 				tf := time.Now()
-				fr := scanFile(j.path, j.rel, j.rules, maxPer, j.big, ignores, dm, task)
+				fr := scanFile(j.path, j.rel, j.source, j.rules, maxPer, j.big, ignores, dm, task)
 				if st, err := os.Stat(j.path); err == nil && st.Size() > 8*1024*1024 {
 					task.logger.Printf("扫描 %s (%.0f MB) 耗时 %.1f 秒", j.rel, float64(st.Size())/1048576, time.Since(tf).Seconds())
 				}
@@ -2070,8 +2077,11 @@ func matchOne(cr *compiledRule, line, low string) bool {
 
 // scanFile 扫描单个文件，返回 groupKey -> 结果（不修改共享状态，可并行调用）。
 // 命中按"归一化内容 + 日期"聚合：重复日志只累计次数，保留首条原文与上下文
-func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, dm *devMap, runs ...*session) map[string]*RuleResult {
+func scanFile(path, rel, source string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, dm *devMap, runs ...*session) map[string]*RuleResult {
 	task := taskSession(runs)
+	if source == "" {
+		source = rel
+	}
 
 	res := map[string]*RuleResult{}
 	getRR := func(cr *compiledRule, rrkey, result string) *RuleResult {
@@ -2171,6 +2181,12 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		}
 		g.Count++
 		g.Events[dm.eventKey(line, path, lineNo, ctx)]++
+		if g.Sources == nil {
+			g.Sources = map[string]int{}
+		}
+		if old, ok := g.Sources[source]; !ok || lineNo < old {
+			g.Sources[source] = lineNo
+		}
 		// v2.3.0：记录最后一次出现（组内后命中的不断覆盖）
 		// v2.3.82：Last 也存上下文——"信息完全一致则不显示最后一次"要对比整个命中块
 		//（dmidecode 的命中行是版本行永远相同，内存信息变化体现在后续行里，只比首行判不出来）
@@ -2650,24 +2666,26 @@ func tempStr(t int) string {
 // ---------------------------------------------------------------- 报告
 
 type reportHTMLInput struct {
-	Version    string
-	BuildDate  string
-	Input      string
-	Root       string
-	Files      int
-	Elapsed    time.Duration
-	Cats       []*CategoryResult
-	Disks      []DiskRow
-	SysInfo    *SysInfo
-	RAIDs      []RAIDArray // v2.2.5：RAID 成员/降级状态（mdstat.log）
-	NASModel   string      // v2.2.7：归一化 NAS 型号（与工单模板同源，勿用 DeviceName）
-	DeviceInfo deviceInfo  // 顶部概览与工单、售后模板共用的设备身份。
-	Boots      []BootEvent // v2.3.0：开关机记录（syslog）
-	Ignored    int64
+	ReportLayout string
+	Version      string
+	BuildDate    string
+	Input        string
+	Root         string
+	Files        int
+	Elapsed      time.Duration
+	Cats         []*CategoryResult
+	Disks        []DiskRow
+	SysInfo      *SysInfo
+	RAIDs        []RAIDArray // v2.2.5：RAID 成员/降级状态（mdstat.log）
+	NASModel     string      // v2.2.7：归一化 NAS 型号（与工单模板同源，勿用 DeviceName）
+	DeviceInfo   deviceInfo  // 顶部概览与工单、售后模板共用的设备身份。
+	Boots        []BootEvent // v2.3.0：开关机记录（syslog）
+	Ignored      int64
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
-	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
-	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
-	MemoryInfo     string          // 当前内存表格及 DMI 证据的 HTML，不进入异常分类。
+	BasicInfo      string // 工单模板（环境信息：固件/型号/SN/UGlinkID）
+	AfterSalesInfo string // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
+	MemoryInfo     string // 当前内存表格及 DMI 证据的 HTML，不进入异常分类。
+	MemoryNotices  []memoryOverviewNotice
 	AppVerRows     string          // 应用 Build 版本表 HTML
 	AppVerDesc     string          // 应用版本说明文字
 	AppVerCount    int             // 应用版本表列出的应用服务数（副文本显示用）
@@ -2685,7 +2703,15 @@ func generateReport(path string, in reportHTMLInput, runs ...*session) error {
 		reportTitle = filepath.Base(in.Input)
 	}
 
-	var b strings.Builder
+	sidebar := in.ReportLayout == "sidebar"
+	var document, content strings.Builder
+	b := &document
+	sidebarStyle := ""
+	tableWrapStart, tableWrapEnd := "", ""
+	if sidebar {
+		sidebarStyle = "<style>" + reportSidebarCSS + "</style>"
+		tableWrapStart, tableWrapEnd = `<div class="report-table-scroll">`, `</div>`
+	}
 	b.WriteString(`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -2805,7 +2831,7 @@ details.fold-mid[open]>summary::before{transform:rotate(90deg)}
 details.fold-mid>summary:hover{color:#24292f}
 details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 .no-build{color:#9ca3af}
-</style>
+</style>` + sidebarStyle + `
 </head>
 <body>
 <div class="wrap">
@@ -2821,26 +2847,113 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		totalIssues += c.Total
 		totalRules += len(c.Rules)
 	}
-	writeReportHeader(&b, in, totalRules, totalIssues)
+	var panels []reportPanel
+	var overview []overviewItem
+	startPanel := func(group, title, source string, fault bool) {
+		if !sidebar {
+			return
+		}
+		panel := reportPanel{ID: fmt.Sprintf("report-panel-%d", len(panels)), Group: group, Title: title, Source: source, Fault: fault}
+		panels = append(panels, panel)
+		b.WriteString(`<section class="report-panel" id="` + panel.ID + `" data-group="` + html.EscapeString(group) + `" data-title="` + html.EscapeString(title) + `" data-source="` + html.EscapeString(source) + `"><h2 class="panel-fallback-title">` + html.EscapeString(title) + `</h2>`)
+	}
+	endPanel := func() {
+		if sidebar {
+			b.WriteString(`</section>`)
+		}
+	}
+	addOverview := func(group, title, detail, anchor string) {
+		if sidebar {
+			overview = append(overview, overviewItem{Group: group, Title: title, Detail: detail, Target: panels[len(panels)-1].ID, Anchor: anchor})
+		}
+	}
+	addPanelFile := func(name string, count int, hasCount bool) {
+		if !sidebar || name == "" {
+			return
+		}
+		panel := &panels[len(panels)-1]
+		for _, file := range panel.Files {
+			if file.Name == name {
+				return
+			}
+		}
+		panel.Files = append(panel.Files, reportFileLink{Name: name, Count: count, HasCount: hasCount})
+	}
+	if sidebar {
+		writeReportHeading(b, in, true)
+		b = &content
+		startPanel("系统信息", "基本信息", "系统信息", false)
+		b.WriteString(`<div class="overview-card">`)
+		writeDeviceOverview(b, in.DeviceInfo)
+		if totalIssues == 0 {
+			b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
+		}
+		b.WriteString(`</div>`)
+		b.WriteString(in.MemoryInfo)
+		for _, notice := range in.MemoryNotices {
+			addOverview("待核对", "内存兼容性："+notice.Status, strings.TrimSpace(notice.Model+" "+notice.Serial)+" · 内存信息", "memory-info")
+		}
+		endPanel()
+	} else {
+		writeReportHeader(b, in, totalRules, totalIssues)
+	}
 
 	// 整机身份已统一到抬头；无盘时不生成空磁盘章节。
 	if len(in.Disks) > 0 {
-		b.WriteString(`<h2 id="disksec">磁盘与 SMART 信息</h2>`)
+		startPanel("硬盘诊断", "磁盘概况", "硬盘诊断", false)
+		for diskIndex, disk := range in.Disks {
+			if sidebar && !disk.Nvme && (disk.Smart5.Bad || disk.Smart197.Bad || disk.Smart198.Bad || disk.Smart199.Bad) {
+				panels[len(panels)-1].Fault = true
+			}
+			var flagged []string
+			title := ""
+			for _, metric := range []struct {
+				name, title string
+				cell        SmartCell
+			}{{"SMART 5", "重映射扇区", disk.Smart5}, {"SMART 197", "待映射扇区", disk.Smart197}, {"SMART 198", "无法校正扇区", disk.Smart198}, {"SMART 199", "接口 CRC 错误计数", disk.Smart199}, {"已用寿命", "已用寿命", disk.PctUsed}, {"可用备用空间", "可用备用空间", disk.Spare}, {"不安全关机次数", "不安全关机次数", disk.UnsafeSD}} {
+				if metric.cell.Bad {
+					flagged = append(flagged, metric.name+"："+metric.cell.Text)
+					title = metric.title
+				}
+			}
+			if len(flagged) > 0 {
+				if len(flagged) > 1 {
+					title = "多项 SMART 指标提示"
+				} else if strings.HasPrefix(flagged[0], title+"：") {
+					flagged[0] = strings.TrimPrefix(flagged[0], title+"：")
+				}
+				addOverview("重点关注", title, strings.TrimSpace(disk.Slot+" "+disk.Name+" "+disk.Serial)+" · "+strings.Join(flagged, "，"), fmt.Sprintf("report-disk-row-%d", diskIndex))
+			}
+		}
+		if !sidebar {
+			b.WriteString(`<h2 id="disksec">磁盘与 SMART 信息</h2>`)
+		}
 		// v2.3.28：HDD（SMART 5/197/198/199 适用）与 NVMe（关键健康指标）拆开成两张表
-		var hddRows, nvRows []DiskRow
-		for _, d := range in.Disks {
+		type indexedDiskRow struct {
+			DiskRow
+			index int
+		}
+		var hddRows, nvRows []indexedDiskRow
+		for index, d := range in.Disks {
 			if task.ctx.Err() != nil {
 				break
 			}
 
+			row := indexedDiskRow{DiskRow: d, index: index}
 			if d.Nvme {
-				nvRows = append(nvRows, d)
+				nvRows = append(nvRows, row)
 			} else {
-				hddRows = append(hddRows, d)
+				hddRows = append(hddRows, row)
 			}
 		}
+		diskRowStart := func(index int) string {
+			if sidebar {
+				return fmt.Sprintf(`<tr id="report-disk-row-%d">`, index)
+			}
+			return `<tr>`
+		}
 		if len(hddRows) > 0 {
-			b.WriteString(`<table class="disktbl"><tr>
+			b.WriteString(tableWrapStart + `<table class="disktbl"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Reallocated_Sector_Ct，raw 不为 0 说明有扇区重映射">SMART 5<br><span style="font-weight:400">重映射扇区</span></th>
 <th title="Current_Pending_Sector，raw 不为 0 说明有坏道">SMART 197<br><span style="font-weight:400">待映射扇区</span></th>
@@ -2863,7 +2976,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				// copyText 走 textContent，display:none 不影响取值）
 				// v2.3.78：盘位文字加虚线下划线（可点击的视觉暗示，不需 hover title 才发现）
 				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkH` + strconv.Itoa(hi) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span style="display:none" id="dkH` + strconv.Itoa(hi) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
-				b.WriteString(`<tr>
+				b.WriteString(diskRowStart(d.index) + `
 ` + slotCell + `
 <td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
 <td>` + html.EscapeString(d.Model) + `</td>
@@ -2878,7 +2991,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + cell(d.Smart199) + `</td>
 </tr>`)
 			}
-			b.WriteString(`</table>
+			b.WriteString(`</table>` + tableWrapEnd + `
 <p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p>`)
 		}
 		// v2.3.28：NVMe/SSD 关键指标独立成表（percentage_used / available_spare / unsafe_shutdowns / 累计写入）
@@ -2910,7 +3023,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				if d.PCI != "" {
 					pciCell = `<code>` + html.EscapeString(d.PCI) + `</code>`
 				}
-				b.WriteString(`<tr>
+				b.WriteString(diskRowStart(d.index) + `
 ` + slotCell + `
 <td>` + pciCell + `</td>
 <td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
@@ -2930,6 +3043,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 </div>
 <p class="hint">注：NVMe/SSD 不适用 SMART 5/197/198/199（无重映射/坏道概念），关键指标为：已用寿命（Percentage Used，≥80% 标红）、可用备用空间（Available Spare，低于阈值标红）、不安全断电（Unsafe Shutdowns，&gt;0 标红，说明发生过异常断电，可与上方开关机记录交叉印证）、累计写入（按 Data Units Written × 512KB 换算，对比盘标称 TBW 评估磨损速度）。PCI 列为 M.2 物理槽位地址：内核 nvme 编号（nvme0/1/2）每次开机会重排，槽位号也可能随插拔变化，PCI 地址恒定不变——报错条目的「盘位 nvme2（PCI 56:00.0）」标注与本列对照即可确认是哪根盘。</p>`)
 		}
+	}
+
+	if len(in.Disks) > 0 {
+		endPanel()
 	}
 
 	// RAID 成员状态（v2.2.5：mdstat.log 解析，成员数量 + 是否缺盘降级）
@@ -2958,9 +3075,21 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			return ""
 		}
-		b.WriteString(`<h2 id="raidsec">RAID 成员状态</h2>`)
+		startPanel("硬盘诊断", "RAID 状态", "硬盘诊断", false)
+		for _, arr := range in.RAIDs {
+			up := strings.Count(arr.Status, "U")
+			if up == 0 {
+				up = arr.Sync
+			}
+			if arr.Total-up > 0 {
+				addOverview("重点关注", "RAID 阵列降级", fmt.Sprintf("%s · 在线 %d / 应有 %d · mdstat.log", arr.Name, up, arr.Total), "")
+			}
+		}
+		if !sidebar {
+			b.WriteString(`<h2 id="raidsec">RAID 成员状态</h2>`)
+		}
 		// v2.3.18：与磁盘与 SMART 信息同一套 disktbl 带框外壳
-		b.WriteString(`<table class="disktbl"><tr>
+		b.WriteString(tableWrapStart + `<table class="disktbl"><tr>
 <th>阵列</th><th>级别</th><th>成员盘数量（在线/应有）</th><th>成员明细</th><th>降级状态</th></tr>`)
 		for _, arr := range in.RAIDs {
 			if task.ctx.Err() != nil {
@@ -3059,14 +3188,20 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + degradedCell + `</td>
 </tr>`)
 		}
-		b.WriteString(`</table>
+		b.WriteString(`</table>` + tableWrapEnd + `
 <p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p>`)
+	}
+
+	if len(in.RAIDs) > 0 {
+		endPanel()
 	}
 
 	// 硬盘诊断（v1.8.7 引擎；v2.2.1：剔除与 SMART 表重复的"诊断结论"，
 	// 数据库分析/完整SMART记录默认折叠，仅标题可见）
 	if len(in.DiskDiag) > 0 {
-		b.WriteString(`<h2 id="diskdiag">硬盘诊断</h2>`)
+		if !sidebar {
+			b.WriteString(`<h2 id="diskdiag">硬盘诊断</h2>`)
+		}
 		for _, kw := range in.DiskDiag {
 			if task.ctx.Err() != nil {
 				break
@@ -3076,7 +3211,41 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			if kw.Name == "诊断结论" || kw.Name == "硬盘CRC与介质属性" {
 				continue
 			}
+			title := kw.Name
+			if title == "数据库分析" {
+				title = "SMART 检测历史"
+			}
+			if title == "完整SMART记录" {
+				title = "完整 SMART 属性"
+			}
+			files := kw.Files
+			if sidebar && kw.SidebarHTML != "" {
+				files = kw.SidebarFiles
+			}
+			startPanel("硬盘诊断", title, "硬盘诊断", false)
+			if sidebar {
+				panels[len(panels)-1].Count, panels[len(panels)-1].HasCount = kw.Count, true
+				for _, file := range files {
+					addPanelFile(file.Name, file.Count, true)
+				}
+			}
+			for _, notice := range kw.Overview {
+				addOverview("待核对", notice.Title, notice.Detail+" · storage_db", "")
+			}
+			if kw.Name == "内核异常" || kw.Name == "存储服务异常" {
+				for _, file := range files {
+					addOverview("待核对", kw.Name, fmt.Sprintf("%s · %d 条", file.Name, file.Count), "")
+				}
+			}
 			content := kw.RichHTML + kw.BasicInfo
+			if sidebar {
+				if kw.SidebarHTML != "" {
+					content = kw.SidebarHTML + kw.BasicInfo
+				}
+				b.WriteString(content)
+				endPanel()
+				continue
+			}
 			// v2.3.1：故障时间线也默认收起（列表可能很长，展开看明细）
 			// v2.3.72：内核异常/存储服务异常加入折叠（RichHTML 已补齐，此前渲染空 h3）
 			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" ||
@@ -3104,17 +3273,30 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		}
 	}
 	writeAppVer := func() {
+		startPanel("应用中心", "应用版本", "应用中心", false)
 		b.WriteString(`<details class="fold-disk" data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 ` + fmt.Sprint(in.AppVerCount) + ` 个应用服务，点击展开</span><span class="cnt">` + fmt.Sprint(in.AppVerCount) + ` 条</span></summary><div class="fold-body">`)
 		if in.AppVerDesc != "" {
 			b.WriteString(`<p class="hint">` + in.AppVerDesc + `</p>`)
 		}
 		b.WriteString(in.AppVerRows + `</div></details>`)
+		endPanel()
 	}
 
 	// 系统信息（工单模板；v2.2.1：默认折叠，供开 TAPD 单复制；v2.3.15：开关机记录移入本节作子项——它属于系统运行信息，与硬盘诊断不符）
 	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
-		b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
-		if in.BasicInfo != "" || in.AfterSalesInfo != "" {
+		if !sidebar {
+			b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
+		}
+		if sidebar {
+			for _, template := range []struct{ id, label, text string }{{"sysinfo", "工单模板", in.BasicInfo}, {"afterSales", "售后模板", in.AfterSalesInfo}} {
+				if template.text == "" {
+					continue
+				}
+				startPanel("系统信息", template.label, "工单售后", false)
+				b.WriteString(`<div class="template-toolbar"><button class="btn ghost" type="button" onclick="copyText('` + template.id + `Text')">📋 复制` + template.label + `</button></div><textarea class="basic-pre template-editor" id="` + template.id + `Text" aria-label="` + template.label + `" rows="18" autocomplete="off" spellcheck="false">` + html.EscapeString(template.text) + `</textarea><p class="hint">可直接修改内容；修改仅在本次打开期间保留，刷新或重新打开后恢复初始内容。</p>`)
+				endPanel()
+			}
+		} else if in.BasicInfo != "" || in.AfterSalesInfo != "" {
 			templates := []struct {
 				id, label, text string
 				rows            int
@@ -3152,7 +3334,9 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			b.WriteString(`<p class="hint">可直接修改内容；修改仅在本次打开期间保留，刷新或重新打开后恢复初始内容。</p></div></details>`)
 		}
-		b.WriteString(in.MemoryInfo)
+		if !sidebar {
+			b.WriteString(in.MemoryInfo)
+		}
 		// 开关机记录（v2.3.0：syslog 内核启动横幅 + 重启标记；v2.3.13：fold-disk 外壳）
 		if len(in.Boots) > 0 {
 			bootN, offN, abnN, riskN := 0, 0, 0, 0
@@ -3214,55 +3398,66 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				bootWarn = `<span class="fic" style="color:#b45309">⚠</span> `
 				sum += fmt.Sprintf("，%d 次疑似恶意关机服务", riskN)
 			}
+			startPanel("系统信息", "开关机记录", "系统信息", abnN > 0 || riskN > 0)
+			for _, event := range in.Boots {
+				if event.Abnormal {
+					addOverview("待核对", "疑似异常关机", event.Time+" · 开关机记录", "")
+				} else if event.Risk {
+					addOverview("待核对", "疑似恶意关机服务", event.Time+" · 开关机记录", "")
+				}
+			}
 			b.WriteString(`<details class="fold-disk` + bootFault + `" data-t="开关机记录 boot shutdown reboot"><summary><span>` + bootWarn + `开关机记录</span><span class="dsub">` + sum + `，点击展开</span><span class="cnt">` + fmt.Sprint(len(in.Boots)) + ` 条</span></summary><div class="fold-body">` + tb.String() + `</div></details>`)
+			endPanel()
 		}
 	}
 
-	if totalIssues == 0 {
+	if totalIssues == 0 && !sidebar {
 		// 规则命中数量不覆盖 SMART 等独立诊断，不能据此判断设备没有故障。
 		b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
 	}
-	b.WriteString(`<div class="toc"><a href="#device-info">设备信息</a>`)
-	if len(in.Disks) > 0 {
-		b.WriteString(`<a href="#disksec">磁盘与SMART</a>`)
-	}
-	if len(in.DiskDiag) > 0 {
-		b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
-	}
-	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
-		b.WriteString(`<a href="#sysinfo">系统信息</a>`)
-	}
-	if in.AppVerRows != "" {
-		if appCatIdx >= 0 {
-			b.WriteString(`<a href="#cat` + fmt.Sprint(appCatIdx) + `">应用中心</a>`)
-		} else {
-			b.WriteString(`<a href="#appcenter">应用中心</a>`)
+	if !sidebar {
+		b.WriteString(`<div class="toc"><a href="#device-info">设备信息</a>`)
+		if len(in.Disks) > 0 {
+			b.WriteString(`<a href="#disksec">磁盘与SMART</a>`)
 		}
-	}
-	if totalIssues > 0 {
-		for i, c := range in.Cats {
-			if task.ctx.Err() != nil {
-				break
-			}
-
-			if i == appCatIdx && in.AppVerRows != "" {
-				continue // 应用版本已并入该分类，避免导航重复
-			}
-			// v2.3.16：去重后空分类不进导航
-			if len(c.Rules) == 0 {
-				continue
-			}
-			// v2.3.27：分类含重大故障命中时，导航胶囊标红
-			cls := ""
-			if catHasMajor(c) {
-				cls = ` class="fault"`
-			}
-			b.WriteString(`<a href="#cat` + fmt.Sprint(i) + `"` + cls + `>` + html.EscapeString(c.Category) + `（` + fmt.Sprint(c.Total) + `）</a>`)
+		if len(in.DiskDiag) > 0 {
+			b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
 		}
-	}
-	b.WriteString(`</div>`)
+		if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
+			b.WriteString(`<a href="#sysinfo">系统信息</a>`)
+		}
+		if in.AppVerRows != "" {
+			if appCatIdx >= 0 {
+				b.WriteString(`<a href="#cat` + fmt.Sprint(appCatIdx) + `">应用中心</a>`)
+			} else {
+				b.WriteString(`<a href="#appcenter">应用中心</a>`)
+			}
+		}
+		if totalIssues > 0 {
+			for i, c := range in.Cats {
+				if task.ctx.Err() != nil {
+					break
+				}
 
-	b.WriteString(`<input id="q" type="search" placeholder="输入关键词过滤问题条目…" oninput="filterAll(this.value)">`)
+				if i == appCatIdx && in.AppVerRows != "" {
+					continue // 应用版本已并入该分类，避免导航重复
+				}
+				// v2.3.16：去重后空分类不进导航
+				if len(c.Rules) == 0 {
+					continue
+				}
+				// v2.3.27：分类含重大故障命中时，导航胶囊标红
+				cls := ""
+				if catHasMajor(c) {
+					cls = ` class="fault"`
+				}
+				b.WriteString(`<a href="#cat` + fmt.Sprint(i) + `"` + cls + `>` + html.EscapeString(c.Category) + `（` + fmt.Sprint(c.Total) + `）</a>`)
+			}
+		}
+		b.WriteString(`</div>`)
+
+		b.WriteString(`<input id="q" type="search" placeholder="输入关键词过滤问题条目…" oninput="filterAll(this.value)">`)
+	}
 
 	for i, c := range in.Cats {
 		if task.ctx.Err() != nil {
@@ -3278,10 +3473,18 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		if catHasMajor(c) {
 			h2cls = ` class="fault"`
 		}
-		b.WriteString(`<h2 id="cat` + fmt.Sprint(i) + `"` + h2cls + `>` + html.EscapeString(c.Category) + `</h2>`)
+		if !sidebar {
+			b.WriteString(`<h2 id="cat` + fmt.Sprint(i) + `"` + h2cls + `>` + html.EscapeString(c.Category) + `</h2>`)
+		}
 		for _, r := range c.Rules {
 			if task.ctx.Err() != nil {
 				break
+			}
+
+			group, title := ruleReportPanel(c.Category, r)
+			startPanel(group, title, c.Category, r.Major && r.Total > 0)
+			if sidebar {
+				panels[len(panels)-1].Count, panels[len(panels)-1].HasCount = r.Total, true
 			}
 
 			// 组排序：溢出桶最后，其余按日期降序（最新在最上），同日期按次数降序
@@ -3307,6 +3510,24 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				return groupPresentationOrder(groups[a]) < groupPresentationOrder(groups[b])
 			})
+			if r.Total > 0 && !r.Informational && !(c.Category == "lsblk" && r.Term == "NAME") {
+				severity := "其他规则命中"
+				if r.Major {
+					severity = "重点关注"
+				}
+				detail := fmt.Sprintf("%s · %d 条命中", c.Category, r.Total)
+				if len(groups) == 1 {
+					match := groups[0]
+					parts := []string{c.Category}
+					for _, value := range []string{match.Dev, match.First.File, match.Date} {
+						if value != "" {
+							parts = append(parts, value)
+						}
+					}
+					detail = strings.Join(parts, " · ") + fmt.Sprintf(" · %d 条", match.Count)
+				}
+				addOverview(severity, title, detail, "")
+			}
 
 			// v2.3.27：重大故障规则命中时，折叠条标红 + 标题加红 ⚠ 前缀（快速定位）
 			fdcls, warn := "", ""
@@ -3359,6 +3580,37 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				b.WriteString(`首现 ` + html.EscapeString(g.First.File) + ` : ` + fmt.Sprint(g.First.LineNo))
 				if showLast {
 					b.WriteString(` ｜ 末次 ` + html.EscapeString(g.Last.File) + ` : ` + fmt.Sprint(g.Last.LineNo))
+				}
+				if sidebar {
+					sources := make(map[string]int, len(g.Sources)+2)
+					for file, line := range g.Sources {
+						sources[file] = line
+					}
+					if len(sources) == 0 {
+						if g.First.File != "" {
+							sources[g.First.File] = g.First.LineNo
+						}
+						if g.Last.File != "" {
+							sources[g.Last.File] = g.Last.LineNo
+						}
+					}
+					files := make([]string, 0, len(sources))
+					for file := range sources {
+						files = append(files, file)
+					}
+					sort.Strings(files)
+					showSources := len(files) > 1 || len(files) == 1 && files[0] != g.First.File
+					if showSources {
+						b.WriteString(` ｜ 同组来源 `)
+					}
+					for _, file := range files {
+						addPanelFile(file, 0, false)
+						b.WriteString(`<span data-report-file="` + html.EscapeString(file) + `">`)
+						if showSources {
+							b.WriteString(html.EscapeString(file) + ` : ` + fmt.Sprint(sources[file]) + ` `)
+						}
+						b.WriteString(`</span>`)
+					}
 				}
 				// v2.3.81：时间展示——命中行无时间戳的（dmidecode 等纯文本块）用上文回溯时间，
 				// 有则取代「日期 未知日期」；v2.3.82：首次/末次时间始终展示（信息一致不重复
@@ -3479,6 +3731,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				b.WriteString(`<div class="more">部分条目的上下文已精简，所有问题和定位仍独立保留。</div>`)
 			}
 			b.WriteString(`</details>`)
+			endPanel()
 		}
 		// v2.3.3：应用版本作为"应用中心"分类下的折叠子项（默认收起，样式与规则条目一致）
 		if i == appCatIdx && in.AppVerRows != "" {
@@ -3488,10 +3741,18 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 
 	// v2.3.1：日志包"应用中心"分类零命中时兜底独立渲染应用版本
 	if in.AppVerRows != "" && appCatIdx < 0 {
-		b.WriteString(`<h2 id="appcenter">应用中心</h2>`)
+		if !sidebar {
+			b.WriteString(`<h2 id="appcenter">应用中心</h2>`)
+		}
 		writeAppVer()
 	}
 
+	if sidebar {
+		var home strings.Builder
+		writeOverviewPanel(&home, in, totalRules, totalIssues, overview)
+		writeReportSidebar(&document, panels, home.String()+content.String(), in.MemoryInfo != "")
+		b = &document
+	}
 	b.WriteString(`
 <div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库源自原版 log_analyzer 提取，可自定义扩展</div>
 </div>
@@ -3555,32 +3816,42 @@ document.querySelectorAll('summary.disk-info').forEach(function(summary){
     }
   });
 });
-// 将折叠中的设备、错误码和原文纳入主搜索，索引只读取 textContent，不执行日志内容。
-document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
-  if(el.querySelector('.same-family')) el.setAttribute('data-t',el.getAttribute('data-t')+' '+el.textContent.toLowerCase());
-});
+// 单页搜索索引只读取 textContent；左右布局没有搜索，不构建额外索引。
+if(!document.getElementById('report-main')){
+  document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
+    if(el.querySelector('.same-family')) el.setAttribute('data-t',el.getAttribute('data-t')+' '+el.textContent.toLowerCase());
+  });
+}
 function filterAll(q){
   q=q.toLowerCase();
-  document.querySelectorAll('.same-family, .family-subtype').forEach(function(el){
+  var scope=document.getElementById('report-main') ? document.querySelector('.report-panel:not([hidden])') : document;
+  if(!scope) return;
+  scope.querySelectorAll('.same-family, .family-subtype').forEach(function(el){
     if(q && el.textContent.toLowerCase().indexOf(q)>=0){
       el.open=true;
       for(var p=el.parentElement;p;p=p.parentElement) if(p.tagName==='DETAILS') p.open=true;
     }
   });
-  document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
+  scope.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
     var t=el.getAttribute('data-t')||'';
     el.style.display = (q===''||t.indexOf(q)>=0)?'':'none';
   });
-  document.querySelectorAll('.wrap > h2').forEach(function(h){
+  scope.querySelectorAll('.wrap > h2').forEach(function(h){
     var sib=h.nextElementSibling, vis=false, n=0;
     while(sib && sib.tagName==='DETAILS'){ if(sib.style.display!=='none'){vis=true;n++;} sib=sib.nextElementSibling; }
     h.style.display=(q===''||vis)?'':'none';
   });
+  if(scope!==document){
+    var items=Array.from(scope.querySelectorAll('details.fold-disk[data-t]'));
+    var empty=scope.querySelector('.report-filter-empty');
+    if(!empty){empty=document.createElement('p');empty.className='report-filter-empty';empty.textContent='当前内容没有匹配的条目，请更换关键词或清空搜索。';scope.appendChild(empty);}
+    empty.hidden=!q||!items.length||items.some(function(item){return item.style.display!=='none';});
+  }
 }
 // 手风琴：同一时间只展开一条规则，点开新的自动收起之前展开的
 document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
   d.addEventListener('toggle', function(){
-    if (!d.open) return;
+    if (!d.open || document.getElementById('report-main')) return;
     document.querySelectorAll('details.fold-disk[data-t][open]').forEach(function(o){
       if (o !== d) o.open = false;
     });
@@ -3627,10 +3898,11 @@ function fallbackCopy(text){
   document.removeEventListener('copy', onCopy);
   document.body.removeChild(ta);
 }
-</script>
-</body>
-</html>
-`)
+</script>`)
+	if sidebar {
+		b.WriteString("<script>" + reportSidebarJS + "</script>")
+	}
+	b.WriteString("</body>\n</html>\n")
 
 	return task.writeFile(path, []byte(b.String()), 0o644)
 }

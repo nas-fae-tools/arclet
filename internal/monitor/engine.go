@@ -557,7 +557,7 @@ func (e *Engine) execute(j job) {
 	startedEvent := j.taskEvent("started", "")
 	startedEvent.Started = processingStarted
 	e.event(startedEvent)
-	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, OutputDir: j.output, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
+	result, err := e.analyze(ctx, analyzer.Options{ReportLayout: e.store.Config().ReportLayout, Target: j.path, OutputDir: j.output, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
 		j.extractedAt = at
 		err := e.store.UpdateRecords(func(records map[string]Record) {
 			rec := records[j.key]

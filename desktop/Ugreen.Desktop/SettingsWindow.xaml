@@ -239,6 +239,20 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="报告布局" Style="{StaticResource SettingLabel}"/>
+                                <TextBlock Text="仅影响之后生成的报告" Style="{StaticResource Description}"/>
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.ReportLayout, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="报告布局" AutomationProperties.AutomationId="ReportLayout">
+                                <ComboBoxItem Content="单页布局"/>
+                                <ComboBoxItem Content="左右布局"/>
+                            </ComboBox>
+                        </Grid>
+                        <Grid Style="{StaticResource CompactSettingRow}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
                             <TextBlock Text="列表顺序" Style="{StaticResource SettingLabel}"/>
                             <ComboBox x:Name="SortOrder" Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.SortOrder, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="列表顺序">
                                 <ComboBoxItem Content="最新在前"/>

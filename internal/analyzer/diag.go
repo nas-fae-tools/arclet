@@ -39,12 +39,17 @@ type ReportFile struct {
 
 // ReportKeyword 报告二级目录（关键词/问题描述）
 type ReportKeyword struct {
-	Name      string
-	Count     int
-	BasicInfo string // 非空表示「基本信息」，直接渲染环境模板
-	RichHTML  string // 富文本内容（如硬盘信息，含红色标记），非空时直接渲染
-	Files     []ReportFile
+	Name         string
+	Count        int
+	BasicInfo    string // 非空表示「基本信息」，直接渲染环境模板
+	RichHTML     string // 富文本内容（如硬盘信息，含红色标记），非空时直接渲染
+	Files        []ReportFile
+	SidebarHTML  string // 左右布局保留日志包内相对路径，避免同名文件混淆。
+	SidebarFiles []ReportFile
+	Overview     []diskOverviewNotice // 从同一次诊断结果保留可追溯摘要，不从 HTML 反向推断。
 }
+
+type diskOverviewNotice struct{ Title, Detail string }
 
 // ReportCategory 报告一级目录（分类）
 type ReportCategory struct {
@@ -1853,6 +1858,7 @@ func extractAppBuildInfo(root string, cfg *Config, runs ...*session) string {
 type diagFinding struct {
 	TS      string
 	File    string
+	Source  string
 	Line    int
 	Pattern string
 	Text    string
@@ -2037,6 +2043,10 @@ func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session)
 				continue
 			}
 			fp := filepath.Join(dir, name)
+			source, relErr := filepath.Rel(root, fp)
+			if relErr != nil {
+				continue
+			}
 			f, err := task.open(fp)
 			if err != nil {
 				continue
@@ -2077,6 +2087,7 @@ func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session)
 						out = append(out, diagFinding{
 							TS:      diagFindTS(line),
 							File:    name,
+							Source:  filepath.ToSlash(source),
 							Line:    lineNum,
 							Pattern: p.Name,
 							Text:    strings.TrimSpace(line),
@@ -3009,7 +3020,22 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 			dbB.WriteString(`</div></details>`)
 		}
 		dbB.WriteString(`</div>`)
-		kws = append(kws, ReportKeyword{Name: "数据库分析", Count: 1, RichHTML: dbB.String()})
+		var notices []diskOverviewNotice
+		for _, f := range db.Fails {
+			notices = append(notices, diskOverviewNotice{"SMART 检测失败", fmt.Sprintf("硬盘#%d %s %s · %s · 1 条", f.DiskID, f.Model, f.Serial, f.CreatedAt)})
+		}
+		for _, h := range db.Disks {
+			count := 0
+			for _, record := range h.Records {
+				if len(smartRecWarnItems(&record)) > 0 {
+					count++
+				}
+			}
+			if count > 0 {
+				notices = append(notices, diskOverviewNotice{"历史 SMART 关键属性提示", fmt.Sprintf("硬盘#%d %s %s · 历史记录 %d 条", h.DiskID, h.Model, h.Serial, count)})
+			}
+		}
+		kws = append(kws, ReportKeyword{Name: "数据库分析", Count: 1, RichHTML: dbB.String(), Overview: notices})
 	}
 
 	// ---- 7. 完整SMART记录（无条件生成：无 storage_db / 无检测记录也输出占位说明，v1.8.1）----
@@ -3174,15 +3200,30 @@ func diagSizeTxt(typ string, size int64) string {
 
 // buildDiagEvidence 把诊断证据构造成三级目录关键词（关键词 → 文件 → 日志行）
 func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
-	kw := ReportKeyword{Name: name}
-	fileMap := map[string]*ReportFile{}
-	for _, f := range findings {
-		fi, ok := fileMap[f.File]
-		if !ok {
-			kw.Files = append(kw.Files, ReportFile{Name: f.File})
-			fi = &kw.Files[len(kw.Files)-1]
-			fileMap[f.File] = fi
+	result := buildDiagEvidenceFiles(name, findings, false)
+	bySource := make([]diagFinding, len(findings))
+	copy(bySource, findings)
+	for i := range bySource {
+		if bySource[i].Source != "" {
+			bySource[i].File = bySource[i].Source
 		}
+	}
+	sidebar := buildDiagEvidenceFiles(name, bySource, true)
+	result.SidebarHTML, result.SidebarFiles = sidebar.RichHTML, sidebar.Files
+	return result
+}
+
+func buildDiagEvidenceFiles(name string, findings []diagFinding, sidebar bool) ReportKeyword {
+	kw := ReportKeyword{Name: name}
+	fileMap := map[string]int{}
+	for _, f := range findings {
+		index, ok := fileMap[f.File]
+		if !ok {
+			index = len(kw.Files)
+			kw.Files = append(kw.Files, ReportFile{Name: f.File})
+			fileMap[f.File] = index
+		}
+		fi := &kw.Files[index]
 		msg := f.Pattern
 		if f.TS != "" {
 			msg = f.TS + " " + msg
@@ -3214,9 +3255,19 @@ func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 	const maxEvidenceShow = 300
 	shown := 0
 	var eb strings.Builder
-	fmt.Fprintf(&eb, `<div class="disk-item"><div class="disk-head">%s（按文件折叠，证据行最新在前）</div>
+	heading := "按文件折叠，证据行最新在前"
+	if sidebar {
+		heading = "按文件折叠，文件内按行号倒序"
+	}
+	fmt.Fprintf(&eb, `<div class="disk-item"><div class="disk-head">%s（%s）</div>
 <div style="font-size:12px;color:#666;margin:4px 0">共 %d 个文件、%d 条命中；行号为原日志行号，可直接去对应日志文件检索定位。%s</div>`,
-		html.EscapeString(name), len(kw.Files), kw.Count, func() string {
+		html.EscapeString(name), heading, len(kw.Files), kw.Count, func() string {
+			if sidebar {
+				if kw.Count > maxEvidenceShow {
+					return fmt.Sprintf("最多展示 %d 条明细，其余 %d 条省略。", maxEvidenceShow, kw.Count-maxEvidenceShow)
+				}
+				return ""
+			}
 			if kw.Count > maxEvidenceShow {
 				return fmt.Sprintf("明细仅展示最新 %d 条（其余 %d 条省略）。</div>", maxEvidenceShow, kw.Count-maxEvidenceShow)
 			}
@@ -3235,8 +3286,9 @@ func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 			}
 			sub += `最新 ` + html.EscapeString(lastTS)
 		}
-		fmt.Fprintf(&eb, `<details class="fold-disk"><summary><span>%s</span><span class="dsub">%s</span><span class="cnt">%d 条</span></summary><div class="fold-body">`,
-			html.EscapeString(fi.Name), sub, fi.Count)
+		fmt.Fprintf(&eb, `<details class="fold-disk" data-report-file="%s"><summary><span>%s</span><span class="dsub">%s</span><span class="cnt">%d 条</span></summary><div class="fold-body">`,
+			html.EscapeString(fi.Name), html.EscapeString(fi.Name), sub, fi.Count)
+		before := shown
 		for _, is := range fi.Issues {
 			if shown >= maxEvidenceShow {
 				break
@@ -3246,6 +3298,14 @@ func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 				`<b style="color:#b91c1c">#%d</b> <span style="color:#6b7280">%s</span><br>`+
 				`<span>%s</span></div>`,
 				is.Line, html.EscapeString(is.Message), html.EscapeString(is.Context))
+		}
+		if sidebar && shown-before < fi.Count {
+			displayed := shown - before
+			if displayed == 0 {
+				eb.WriteString(`<p class="evidence-omitted">该文件明细已省略，请查阅原日志。</p>`)
+			} else {
+				fmt.Fprintf(&eb, `<p class="evidence-omitted">本文件展示 %d 条，另 %d 条已省略，请查阅原日志。</p>`, displayed, fi.Count-displayed)
+			}
 		}
 		eb.WriteString(`</div></details>`)
 	}

@@ -837,6 +837,14 @@ func mergedEventCount(events map[string]int) int {
 // mergeMatchGroup 只处理已经核对过问题和定位的组；较少来源中的独有事件
 // 必须保留，跨来源重复按原消息和次数核对，不能直接保留数量最多的一整份。
 func mergeMatchGroup(dst, src *MatchGroup, dedup bool, dm *devMap) {
+	if len(src.Sources) > 0 && dst.Sources == nil {
+		dst.Sources = map[string]int{}
+	}
+	for file, line := range src.Sources {
+		if old, ok := dst.Sources[file]; !ok || line < old {
+			dst.Sources[file] = line
+		}
+	}
 	for key, count := range src.Events {
 		if !dedup {
 			dst.Events[key] += count

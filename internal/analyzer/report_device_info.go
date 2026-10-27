@@ -40,13 +40,33 @@ func writeDeviceOverview(b *strings.Builder, info deviceInfo) {
 
 // writeReportHeader 以一份抬头组织设备、来源和统计；详情只折叠展示，不丢弃原路径或复制所需内容。
 func writeReportHeader(b *strings.Builder, in reportHTMLInput, totalRules, totalIssues int) {
+	writeReportHeading(b, in, false)
+	writeReportOverview(b, in, totalRules, totalIssues)
+	b.WriteString(`</header>`)
+}
+
+func writeReportHeading(b *strings.Builder, in reportHTMLInput, compact bool) {
 	now := time.Now()
+	file := ""
+	if compact {
+		file = `<span class="report-file" title="` + html.EscapeString(in.Input) + `">` + html.EscapeString(filepath.Base(in.Input)) + `</span>`
+	}
+	b.WriteString(`<header class="report-header"><div class="report-heading"><h1>系统日志分析报告</h1>` + file + `<div class="meta"><span>工具 ` + html.EscapeString(in.Version) + `</span><span>生成于 <time datetime="` + now.Format(time.RFC3339) + `">` + now.Format("2006-01-02 15:04:05") + `</time></span></div></div>`)
+	if compact {
+		b.WriteString(`</header>`)
+	}
+}
+
+func writeReportOverview(b *strings.Builder, in reportHTMLInput, totalRules, totalIssues int) {
+	writeDeviceOverview(b, in.DeviceInfo)
+	writeReportSourceAndStatistics(b, in, totalRules, totalIssues)
+}
+
+func writeReportSourceAndStatistics(b *strings.Builder, in reportHTMLInput, totalRules, totalIssues int) {
 	inputName := filepath.Base(in.Input)
 	if in.Input == "" {
 		inputName = "未提供"
 	}
-	b.WriteString(`<header class="report-header"><div class="report-heading"><h1>系统日志分析报告</h1><div class="meta"><span>工具 ` + html.EscapeString(in.Version) + `</span><span>生成于 <time datetime="` + now.Format(time.RFC3339) + `">` + now.Format("2006-01-02 15:04:05") + `</time></span></div></div>`)
-	writeDeviceOverview(b, in.DeviceInfo)
 	b.WriteString(`<div class="report-source"><div class="source-name"><span>分析对象</span><span class="input-name">` + html.EscapeString(inputName) + `</span></div><div class="report-actions">
 <button type="button" aria-controls="report-details" aria-expanded="false" onclick="toggleReportDetails(this)">查看详情</button>
 <a href="../" title="在浏览器中打开当前日志解包后的文件夹">打开日志目录</a>
@@ -62,5 +82,5 @@ func writeReportHeader(b *strings.Builder, in reportHTMLInput, totalRules, total
 <span>命中分类 <strong class="num">` + fmt.Sprint(len(in.Cats)) + `</strong></span>
 <span>命中规则 <strong class="num">` + fmt.Sprint(totalRules) + `</strong></span>
 <span>问题记录 <strong class="num">` + fmt.Sprint(totalIssues) + `</strong></span>
-</div><div class="scan-meta">扫描 ` + fmt.Sprint(in.Files) + ` 个文件 · 耗时 ` + in.Elapsed.String() + `</div></div></header>`)
+</div><div class="scan-meta">扫描 ` + fmt.Sprint(in.Files) + ` 个文件 · 耗时 ` + in.Elapsed.String() + `</div></div>`)
 }
