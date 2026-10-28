@@ -4804,6 +4804,12 @@
       "result": "DXP4800 Plus SATA控制器未识别",
       "major": true,
       "advice": "最新 lspci 清单缺少 SATA 控制器（预期 ASM1164 [1b21:1164]），会导致内置 SATA 机械硬盘无法识别。处理建议：正常关机并断开电源后，清洁 SATA Board 接口的金手指 PIN，重新连接后开机复核；若仍未恢复，联系售后进一步排查。"
+    },
+    "factory_space": {
+      "category": "系统日志",
+      "result": "/mnt/factory 空间或升级写入异常",
+      "major": true,
+      "advice": "建议工程人员先核实 /mnt/factory 的占用及 formats.log 的用途，备份并确认可清理后再处理；不要清空整个分区，之后按官方流程重试升级。"
     }
   },
   "ignore_patterns": [

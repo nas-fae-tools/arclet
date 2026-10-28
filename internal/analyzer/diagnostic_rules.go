@@ -15,6 +15,7 @@ type DiagnosticRules struct {
 	MemoryCompatibility *MemoryCompatibilityRule
 	MCU                 *MCURule
 	SATAController      *SATAControllerRule
+	FactorySpace        *FactorySpaceRule
 }
 
 // MemoryRule 选择包内的 DMI 数据，不改变完整块解析及来源证据的保留方式。
@@ -42,6 +43,14 @@ type SATAControllerRule struct {
 	Result       string   `json:"result"`
 	Major        bool     `json:"major"`
 	Advice       string   `json:"advice"`
+}
+
+// FactorySpaceRule 只配置展示信息；证据路径和跨快照判断由核心固定核对。
+type FactorySpaceRule struct {
+	Category string `json:"category"`
+	Result   string `json:"result"`
+	Major    bool   `json:"major"`
+	Advice   string `json:"advice"`
 }
 
 // decodeDiagnosticBlock 按字段覆盖后再解码到新对象，确保 map、slice 整体替换，
@@ -105,6 +114,8 @@ func parseDiagnosticRules(raw, defaults json.RawMessage) (DiagnosticRules, []str
 	warn("mcu", err)
 	rules.SATAController, err = decodeDiagnosticBlock(base["sata_controller"], overrides["sata_controller"], validateSATAControllerRule)
 	warn("sata_controller", err)
+	rules.FactorySpace, err = decodeDiagnosticBlock(base["factory_space"], overrides["factory_space"], validateFactorySpaceRule)
+	warn("factory_space", err)
 	return rules, warnings
 }
 
@@ -168,6 +179,13 @@ func validateSATAControllerRule(rule *SATAControllerRule) error {
 	}
 	if strings.TrimSpace(rule.Reference) == "" || strings.TrimSpace(rule.Category) == "" || strings.TrimSpace(rule.Result) == "" || strings.TrimSpace(rule.Advice) == "" {
 		return fmt.Errorf("reference、category、result 和 advice 不能为空")
+	}
+	return nil
+}
+
+func validateFactorySpaceRule(rule *FactorySpaceRule) error {
+	if strings.TrimSpace(rule.Category) == "" || strings.TrimSpace(rule.Result) == "" || strings.TrimSpace(rule.Advice) == "" {
+		return fmt.Errorf("category、result 和 advice 不能为空")
 	}
 	return nil
 }

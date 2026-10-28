@@ -219,6 +219,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	var device deviceInfo
 	var memory *RuleResult
 	var sataController *RuleResult
+	var factorySpace []*RuleResult
 	var boots []BootEvent
 	var shutdown shutdownEvidence
 	var appMain int
@@ -236,6 +237,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 			basic, afterSales = device.reportTemplates()
 			memory = collectMemoryInfo(root, cfg.diagnostics.Memory, task)
 			sataController = collectSATAControllerInfo(root, model, cfg.diagnostics.SATAController, task)
+			factorySpace = collectFactorySpaceInfo(root, cfg.diagnostics.FactorySpace, task)
 		}},
 		{"开关机记录", func() {
 			shutdown = collectShutdownEvidence(root, task)
@@ -269,6 +271,9 @@ collect:
 	if sataController != nil {
 		sataController.Informational = true
 		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
+	}
+	for _, result := range factorySpace {
+		cats = addDiagnosticInfo(cats, result, cfg.diagnostics.FactorySpace.Category)
 	}
 	// v2.3.86（用户定规则，2026-10-12）：删除「系统报告异常关机」独立卡片——通知证据已并入
 	// 开关机记录的异常标记（AbnormalEvidence 保留通知时间与来源），不再单独刷一条大项。

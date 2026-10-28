@@ -1372,11 +1372,14 @@ func countRules(c *Config) int {
 	for _, f := range c.Files {
 		n += len(f.Keywords)
 	}
-	// MCU 已计入关键词规则；内存和 SATA 为独立的结构化结果。
+	// MCU 已计入关键词规则；其余为独立的结构化诊断。
 	if c.diagnostics.Memory != nil {
 		n++
 	}
 	if c.diagnostics.SATAController != nil {
+		n++
+	}
+	if c.diagnostics.FactorySpace != nil {
 		n++
 	}
 	return n
