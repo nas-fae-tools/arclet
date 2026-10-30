@@ -40,6 +40,9 @@ func TestEmbeddedRulesIgnoreExternalFiles(t *testing.T) {
 			if strings.Contains(string(report), "用户自定义规则") || strings.Contains(string(report), "用户自定义MCU") {
 				t.Errorf("%s 报告使用了外部规则", layout)
 			}
+			if !strings.Contains(string(report), "规则库使用内置诊断规则") || strings.Contains(string(report), "可自定义扩展") {
+				t.Errorf("%s 报告的规则来源说明与实际行为不一致", layout)
+			}
 			if !strings.Contains(messages.String(), "规则库加载完成（来源：内置，") || strings.Contains(messages.String(), "rules.json") || len(warnings) != 0 {
 				t.Errorf("外部规则产生了来源或告警：%s %v", messages.String(), warnings)
 			}

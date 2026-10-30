@@ -3724,7 +3724,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		b = &document
 	}
 	b.WriteString(`
-<div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库源自原版 log_analyzer 提取，可自定义扩展</div>
+<div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库使用内置诊断规则（源自原版 log_analyzer 并持续补充）</div>
 </div>
 <script>
 // 模板切换只隐藏面板，保留各自的编辑框；不重建正文，也不持久化用户填写的信息。
