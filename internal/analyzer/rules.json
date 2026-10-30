@@ -219,6 +219,14 @@
           "major": true
         },
         {
+          "term": "RTNL: assertion failed at net/core/dev.c",
+          "result": "网络设备操作触发内核 RTNL 断言警告（需结合上下文排查）",
+          "regex": false,
+          "context_lines": 1,
+          "context_direction": "down",
+          "search_direction": "up"
+        },
+        {
           "term": "segfault at.*sp.*error",
           "result": "程序指针异常，程序异常退出（内存、程序异常）",
           "regex": true,
@@ -504,6 +512,14 @@
           "major": true
         },
         {
+          "term": "RTNL: assertion failed at net/core/dev.c",
+          "result": "网络设备操作触发内核 RTNL 断言警告（需结合上下文排查）",
+          "regex": false,
+          "context_lines": 1,
+          "context_direction": "down",
+          "search_direction": "up"
+        },
+        {
           "term": "segfault at.*sp.*error",
           "result": "程序指针异常，程序异常退出（内存、程序异常）",
           "regex": true,
@@ -695,6 +711,14 @@
           "search_direction": "up",
           "major": true,
           "label": "pool"
+        },
+        {
+          "term": "RTNL: assertion failed at net/core/dev.c",
+          "result": "网络设备操作触发内核 RTNL 断言警告（需结合上下文排查）",
+          "regex": false,
+          "context_lines": 1,
+          "context_direction": "down",
+          "search_direction": "up"
         },
         {
           "term": "segfault at.*sp.*error",

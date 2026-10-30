@@ -20,25 +20,6 @@ func (s *session) warningf(format string, args ...any) {
 	}
 }
 
-// 仅替换旧默认规则，用户修改过的规则及磁盘上的 JSON 不受影响。
-func replaceLegacyMemoryRule(cfg *Config) {
-	legacy := Keyword{Term: "dmidecode 3.4", Result: "内存信息", ContextLines: 81, ContextDirection: "down", SearchDirection: "up"}
-	for i := range cfg.Files {
-		g := &cfg.Files[i]
-		if g.Name != "syslog" {
-			continue
-		}
-		kept := g.Keywords[:0]
-		for _, k := range g.Keywords {
-			if k == legacy {
-				continue
-			}
-			kept = append(kept, k)
-		}
-		g.Keywords = kept
-	}
-}
-
 var memoryHandle = regexp.MustCompile(`^Handle\s+[^,]+,\s*DMI type (\d+),`)
 
 // reMemoryPrint dmidecode 打印横幅（一次 dmidecode 执行的输出以此为第一行）。

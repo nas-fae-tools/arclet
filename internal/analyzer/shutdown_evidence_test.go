@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"bytes"
 	"fmt"
 	"html"
 	"os"
@@ -42,7 +41,6 @@ func TestShutdownEvidenceRealGRPCFormat(t *testing.T) {
 	if len(evs) != 2 || !evs[0].Abnormal || !strings.Contains(evs[0].AbnormalEvidence, "entry_serv.slog:23782") {
 		t.Fatal("真实格式未覆盖正常尾部豁免", evs)
 	}
-	installDiagnosticRules(t, `{}`)
 	report := diagnosticReport(t, root, Options{})
 	// v2.3.86：通知不再单独成卡，证据并入开关机记录的异常标记（保留通知时间与来源）。
 	for _, want := range []string{shutdownNotificationResult, "appLog/entry_serv.slog:23782", "通知时间：2026-10-10T14:48:38+08:00"} {
@@ -131,13 +129,8 @@ func TestShutdownEvidenceNotificationBoot(t *testing.T) {
 	}
 }
 
-// 旧外部规则不含关键词时仍展示通知和 panic；重复消息生成秒不增加事件数量。
+// 通知和 panic 由代码独立收集；重复消息生成秒不增加事件数量。
 func TestShutdownEvidenceReport(t *testing.T) {
-	file := installDiagnosticRules(t, `{}`)
-	before, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
 	at := time.Date(2026, 10, 10, 14, 48, 38, 0, pstoreCST)
 	notice := shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at)
 	panicLine := "[9876.123456] Kernel panic - not syncing: Attempted to kill init! <script>alert(1)</script>"
@@ -162,14 +155,9 @@ func TestShutdownEvidenceReport(t *testing.T) {
 	if strings.Contains(report, "<script>alert(1)</script>") || strings.Contains(report, "上次会话无正常关机流程，疑似直接断电/死机断电") {
 		t.Error("原文未转义或通知详情被硬写成断电")
 	}
-	after, err := os.ReadFile(file)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("不应改写外部规则", err)
-	}
 }
 
 func TestShutdownEvidencePstoreIndependent(t *testing.T) {
-	installDiagnosticRules(t, `{}`)
 	for _, tc := range []struct {
 		name, text string
 		reported   bool

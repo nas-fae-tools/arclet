@@ -1,9 +1,7 @@
 package analyzer
 
 import (
-	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,66 +157,6 @@ func TestFactorySpaceDoesNotCombineDifferentRoots(t *testing.T) {
 			t.Fatal("不同设备的证据被合并", text)
 		}
 	}
-}
-
-func TestFactorySpaceExternalRulesAndInvalidOverride(t *testing.T) {
-	root := diagnosticFixture(t, "", map[string]string{"log/ugpt.log": factoryTestError("2026-10-28 18:21:24.054", "/mnt/factory/ota_success")})
-	t.Run("old_rules", func(t *testing.T) {
-		file := installDiagnosticRules(t, `{}`)
-		before, _ := os.ReadFile(file)
-		if report := diagnosticReport(t, root, Options{}); !strings.Contains(report, factoryTestTitle) {
-			t.Error("旧外部规则没有补齐 factory 诊断")
-		}
-		after, _ := os.ReadFile(file)
-		if !bytes.Equal(before, after) {
-			t.Error("分析改写了旧外部规则")
-		}
-	})
-	t.Run("override", func(t *testing.T) {
-		file := installDiagnosticRules(t, `{"factory_space":{"category":"自定义分类","result":"自定义 factory 诊断","major":false,"advice":"自定义建议"}}`)
-		before, _ := os.ReadFile(file)
-		report := diagnosticReport(t, root, Options{})
-		for _, want := range []string{"自定义分类（1）", "自定义 factory 诊断", "自定义建议"} {
-			if !strings.Contains(report, want) {
-				t.Errorf("外部规则未生效：%s", want)
-			}
-		}
-		sidebar := diagnosticReport(t, root, Options{ReportLayout: "sidebar"})
-		doc, err := html.Parse(strings.NewReader(sidebar))
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		for _, entry := range reportElements(doc, "button", "overview-entry") {
-			if strings.Contains(reportNodeText(entry), "自定义 factory 诊断") {
-				found = true
-				if group := overviewGroup(entry); group == nil || strings.Contains(reportAttr(group, "class"), "overview-group-major") {
-					t.Error("外部规则的普通级别未在概览生效")
-				}
-			}
-		}
-		if !found {
-			t.Error("左右布局缺少自定义诊断概览")
-		}
-		after, _ := os.ReadFile(file)
-		if !bytes.Equal(before, after) {
-			t.Error("分析改写了外部规则")
-		}
-	})
-	t.Run("invalid", func(t *testing.T) {
-		installDiagnosticRules(t, `{"factory_space":{"major":"yes"}}`)
-		var warnings []string
-		report := diagnosticReport(t, root, Options{OnWarning: func(w string) { warnings = append(warnings, w) }})
-		factoryWarnings := 0
-		for _, warning := range warnings {
-			if strings.Contains(warning, "diagnostics.factory_space") {
-				factoryWarnings++
-			}
-		}
-		if strings.Contains(report, factoryTestTitle) || factoryWarnings != 1 {
-			t.Fatalf("无效诊断参数未隔离或未提示：%v", warnings)
-		}
-	})
 }
 
 func TestFactorySpaceRotatedSnapshot(t *testing.T) {

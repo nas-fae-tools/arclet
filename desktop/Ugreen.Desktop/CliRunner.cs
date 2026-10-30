@@ -18,7 +18,7 @@ internal static class CliRunner
             };
             foreach (var arg in arguments) start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new IOException("无法启动分析核心。");
-            using var job = new ProcessJob(process);
+            using var job = ProcessJob.ForCli(process, arguments);
             await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardOutput()),
                 process.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError()), process.WaitForExitAsync());
             return process.ExitCode;

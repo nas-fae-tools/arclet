@@ -113,7 +113,6 @@ func readSATAControllerSnapshot(path, source string, rule *SATAControllerRule, t
 
 // collectSATAControllerInfo 仅对规则声明且已确认的硬件型号启用诊断。
 // 识别依据来自规则，不固定 PCI 地址；完整性和最新快照约束始终由核心核对。
-// 旧外部规则也能获得该项结构化诊断，无需改写用户的 rules.json。
 func collectSATAControllerInfo(root, model string, rule *SATAControllerRule, task *session) *RuleResult {
 	if rule == nil || !slices.Contains(rule.Models, modelKey(model)) {
 		return nil

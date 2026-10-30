@@ -11,48 +11,6 @@ const mcuVersionTerm = `\bmcu_ver\s*:\s*([0-9]+)\b`
 
 var mcuVersionPattern = regexp.MustCompile("(?i)" + mcuVersionTerm)
 
-// ensureMCUVersionRule 为旧规则库补齐基础硬件版本信息，只修改加载后的内存配置。
-// 用户已有 mcu_ver 规则时沿用其标签、上下文与严重程度，不重复添加或写回 rules.json。
-func ensureMCUVersionRule(cfg, defaults *Config) {
-	var source *FileGroup
-	var base Keyword
-	for i := range defaults.Files {
-		g := &defaults.Files[i]
-		for _, keyword := range g.Keywords {
-			if g.Name == "syslog" && keyword.Term == mcuVersionTerm {
-				source, base = g, keyword
-				break
-			}
-		}
-		if source != nil {
-			break
-		}
-	}
-	if source == nil {
-		return
-	}
-	target := -1
-	for i := range cfg.Files {
-		g := &cfg.Files[i]
-		if g.Name != source.Name {
-			continue
-		}
-		for _, keyword := range g.Keywords {
-			if strings.Contains(strings.ToLower(keyword.Term), "mcu_ver") {
-				return
-			}
-		}
-		if target < 0 && g.Category == source.Category {
-			target = i
-		}
-	}
-	if target < 0 {
-		cfg.Files = append(cfg.Files, FileGroup{Name: source.Name, Category: source.Category})
-		target = len(cfg.Files) - 1
-	}
-	cfg.Files[target].Keywords = append(cfg.Files[target].Keywords, base)
-}
-
 // recordLatestMCUVersion 将 MCU 视为当前版本快照，只保留日志时间最新的原文及来源。
 // 单文件扫描和并行跨文件合并共用此逻辑，不能用版本号大小或扫描顺序判断新旧。
 func recordLatestMCUVersion(rule *RuleResult, hit Match) {

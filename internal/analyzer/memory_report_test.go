@@ -1,9 +1,7 @@
 package analyzer
 
 import (
-	"bytes"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -24,8 +22,6 @@ func TestMemoryStructuredCurrentSnapshotReport(t *testing.T) {
 		{"two_same_serial", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := installDiagnosticRules(t, `{"memory":{"category":"用户旧分类","result":"内存信息"}}`)
-			before, _ := os.ReadFile(file)
 			text := "# dmidecode 3.6\nHandle 0x01, DMI type 16, 23 bytes\nPhysical Memory Array\n\tMaximum Capacity: 64 GB\n"
 			for i := 0; i < tc.devices; i++ {
 				text += memoryTestDIMM(fmt.Sprintf("0x%02x", i+2), "16 GB", "Samsung", "M425R2GA3BB0-CQKOL", "DEMO-SAME", "DDR5")
@@ -33,7 +29,7 @@ func TestMemoryStructuredCurrentSnapshotReport(t *testing.T) {
 			if tc.empty {
 				text += memoryTestDIMM("0x09", "No Module Installed", "", "", "", "Unknown")
 			}
-			root := diagnosticFixture(t, "DXP4800 Plus", map[string]string{"bundle/cmd/dmidecode.log": text, "syslog": "custom\n"})
+			root := diagnosticFixture(t, "DXP4800 Plus", map[string]string{"bundle/cmd/dmidecode.log": text, "syslog": "2026-10-10T15:00:00+08:00 kernel: mcu_ver:13\n"})
 			report := diagnosticReport(t, root, Options{})
 			table := regexp.MustCompile(`(?s)<table[^>]*id="memory-table".*?<tbody>(.*?)</tbody>`).FindStringSubmatch(report)
 			if len(table) != 2 || strings.Count(table[1], "<tr") != tc.devices {
@@ -51,12 +47,9 @@ func TestMemoryStructuredCurrentSnapshotReport(t *testing.T) {
 					t.Fatalf("内存字段、原文或异常计数缺失：%s", want)
 				}
 			}
-			if strings.Contains(table[1], "No Module Installed") || strings.Contains(report, "首次 <b>") {
+			memorySection := strings.SplitN(strings.SplitN(report, `<details class="fold-disk" id="memory-info">`, 2)[1], "</details>", 2)[0]
+			if strings.Contains(table[1], "No Module Installed") || strings.Contains(memorySection, "首次 <b>") {
 				t.Fatal("空槽进入表格或静态信息生成了时间")
-			}
-			after, _ := os.ReadFile(file)
-			if !bytes.Equal(before, after) {
-				t.Fatal("分析改写外部规则文件")
 			}
 		})
 	}
@@ -64,8 +57,8 @@ func TestMemoryStructuredCurrentSnapshotReport(t *testing.T) {
 
 func TestMemoryCompatibilityReport(t *testing.T) {
 	for _, tc := range []struct {
-		name, nas, model, size, memoryType, diagnostics, status, advice string
-		warn                                                            bool
+		name, nas, model, size, memoryType, status, advice string
+		warn                                               bool
 	}{
 		{name: "listed", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "DDR5", status: "已列入"},
 		{name: "case_and_spaces", nas: "UGREEN DXP4800PLUS", model: "  m425r2ga3bb0-cqkol  ", size: "16384 MB", memoryType: "ddr5", status: "已列入"},
@@ -78,16 +71,9 @@ func TestMemoryCompatibilityReport(t *testing.T) {
 		{name: "missing_nas", nas: "", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "DDR5", status: "无法核对", advice: "未提供 NAS 硬件型号"},
 		{name: "empty_official_list", nas: "DH4300 Plus", model: "TEST-MODULE", size: "16 GB", memoryType: "DDR4", status: "无法核对", advice: "官网该机型暂无"},
 		{name: "missing_memory_model", nas: "DXP4800 Plus", model: "Not Specified", size: "16 GB", memoryType: "DDR5", status: "无法核对", advice: "内存型号未提供"},
-		{name: "external_replaces_models", nas: "DXP4800 Plus", model: "M425R2GA3BB0-CQKOL", size: "16 GB", memoryType: "DDR5", diagnostics: `{"memory_compatibility":{"models":{"DXP4800":[]}}}`, status: "无法核对", advice: "未包含该机型"},
 		{name: "page_two_model", nas: "DXP4800 Plus", model: "AD5S560032G-B", size: "32 GB", memoryType: "DDR5", status: "已列入"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			diagnostics := tc.diagnostics
-			if diagnostics == "" {
-				diagnostics = `{}`
-			}
-			file := installDiagnosticRules(t, diagnostics)
-			before, _ := os.ReadFile(file)
 			files := map[string]string{"cmd/dmidecode.log": memoryTestDIMM("0x01", tc.size, "英文品牌 <test> &", tc.model, "DEMO <serial>", tc.memoryType)}
 			if tc.nas != "" {
 				files["kern.log"] = "2026-10-13T12:00:00+08:00 kernel: DMI: " + tc.nas + "/Test\n"
@@ -105,35 +91,6 @@ func TestMemoryCompatibilityReport(t *testing.T) {
 				if !strings.Contains(report, escaped) {
 					t.Fatalf("结构化字段未转义：%s", escaped)
 				}
-			}
-			after, _ := os.ReadFile(file)
-			if !bytes.Equal(before, after) {
-				t.Fatal("兼容判定改写了规则文件")
-			}
-		})
-	}
-}
-
-func TestMemoryCompatibilityInvalidDoesNotHideDMI(t *testing.T) {
-	for _, diagnostics := range []string{
-		`{"memory_compatibility":null}`,
-		`{"memory_compatibility":{"models":[]}}`,
-		`{"memory_compatibility":{"models":{"DXP4800":null}}}`,
-		`{"memory_compatibility":{"source_url":"javascript:alert(1)"}}`,
-		`{"memory_compatibility":{"collected_on":"not-a-date"}}`,
-		`{"memory_compatibility":{"models":{"DXP4800":[{"model":"TEST","capacity":"bad"}]}}}`,
-		`{"memory_compatibility":{"models":{"DXP4800":[],"UGREEN DXP4800":[]}}}`,
-	} {
-		t.Run(diagnostics, func(t *testing.T) {
-			installDiagnosticRules(t, diagnostics)
-			root := diagnosticFixture(t, "DXP4800", map[string]string{"cmd/dmidecode.log": memoryTestDIMM("0x01", "16 GB", "Samsung", "TEST", "DEMO-01", "DDR5")})
-			var warnings []string
-			report := diagnosticReport(t, root, Options{OnWarning: func(w string) { warnings = append(warnings, w) }})
-			if !strings.Contains(report, `id="memory-table"`) || !strings.Contains(report, ">Samsung</td>") || !strings.Contains(report, ">无法核对</td>") || strings.Contains(report, `class="memory-notice"`) {
-				t.Fatal("无效兼容规则隐藏了内存信息或产生故障提示")
-			}
-			if len(warnings) != 1 || !strings.Contains(warnings[0], "diagnostics.memory_compatibility") {
-				t.Fatal("无效兼容规则未独立提示", warnings)
 			}
 		})
 	}

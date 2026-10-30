@@ -10,7 +10,7 @@ import (
 )
 
 // MemoryCompatibilityRule 是一次任务只读的官网快照，与 DMI 采集参数独立校验。
-// 官方暂无数据的机型保留空列表；列表无效时只省略兼容判断，不隐藏硬件信息。
+// 官方暂无数据的机型保留空列表；内置列表无效时加载失败，不生成不完整报告。
 type MemoryCompatibilityRule struct {
 	SourceURL   string                        `json:"source_url"`
 	CollectedOn string                        `json:"collected_on"`

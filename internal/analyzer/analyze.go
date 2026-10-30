@@ -186,11 +186,11 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	}
 	task.logger.Printf("解压阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
 	phaseStarted = time.Now()
-	cfg, source, err := loadRules(task)
+	cfg, err := loadEmbeddedRules()
 	if err != nil {
 		return result, fmt.Errorf("规则加载失败：%w", err)
 	}
-	task.logger.Printf("规则库加载完成（来源：%s，%d 个文件分组，%d 条规则）", source, len(cfg.Files), countRules(cfg))
+	task.logger.Printf("规则库加载完成（来源：内置，%d 个文件分组，%d 条规则）", len(cfg.Files), countRules(cfg))
 	// 必须先建立历史映射，再逐条归并；只回查首末记录会吞掉中途换盘、换位的故障。
 	stage("正在定位硬盘和卷组")
 	si := findSysInfo(root, task)

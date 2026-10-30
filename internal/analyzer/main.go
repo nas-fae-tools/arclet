@@ -2,7 +2,7 @@
 //
 // 功能：
 //   - 解包 .tgz / .tgz.temp / .tar.gz 诊断包，或直接分析目录
-//   - 按内嵌规则库（可被外部 rules.json 覆盖）扫描日志关键词
+//   - 按内嵌规则库扫描日志关键词
 //   - 生成自包含单文件 HTML 报告（内联 CSS/JS，无外部依赖）
 //   - 支持 -o 指定输出目录、-clean-gz 清理解压出的 .gz 明文副本
 //
@@ -895,20 +895,23 @@ func scanDevEvidence(root string, dm *devMap, runs ...*session) (map[int]string,
 						dm.boots = append(dm.boots, ts)
 					}
 				}
-				if m := reHostKind.FindStringSubmatch(line); m != nil {
-					host, _ := strconv.Atoi(m[1])
-					delete(lastDev, host) // 新注册后的首条绑定即使同名也属于新一代。
-					kind := "unknown"
-					transport := strings.ToLower(m[2])
-					if strings.Contains(transport, "usb-storage") || strings.Contains(transport, "uas") {
-						kind = "usb"
-					} else if reSATAHost.MatchString(line) {
-						kind = "sata"
+				hasSCSIHost := strings.Contains(line, "scsi host")
+				if hasSCSIHost {
+					if m := reHostKind.FindStringSubmatch(line); m != nil {
+						host, _ := strconv.Atoi(m[1])
+						delete(lastDev, host) // 新注册后的首条绑定即使同名也属于新一代。
+						kind := "unknown"
+						transport := strings.ToLower(m[2])
+						if strings.Contains(transport, "usb-storage") || strings.Contains(transport, "uas") {
+							kind = "usb"
+						} else if reSATAHost.MatchString(line) {
+							kind = "sata"
+						}
+						dm.hostKinds[host] = append(dm.hostKinds[host], hostKindEvent{ts: dm.eventNano(line), kind: kind})
 					}
-					dm.hostKinds[host] = append(dm.hostKinds[host], hostKindEvent{ts: dm.eventNano(line), kind: kind})
 				}
 				// 多端口 AHCI 会先注册一组 host，再依次打印 ATA 口，按顺序配对。
-				if strings.Contains(line, "scsi host") {
+				if hasSCSIHost {
 					if m := reSATAHost.FindStringSubmatch(line); m != nil {
 						host, _ := strconv.Atoi(m[1])
 						pendingHosts = append(pendingHosts, host)
@@ -1383,46 +1386,6 @@ func countRules(c *Config) int {
 		n++
 	}
 	return n
-}
-
-// ---------------------------------------------------------------- 规则加载
-
-func loadRules(runs ...*session) (*Config, string, error) {
-	task := taskSession(runs)
-	defaults, err := loadEmbeddedRules()
-	if err != nil {
-		return nil, "", err
-	}
-
-	// 优先级：exe 同目录 rules.json > %APPDATA%\ugreen-Log-Analyzer\rules.json > 内嵌
-	candidates := []string{}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules.json"))
-	}
-	if appd := os.Getenv("APPDATA"); appd != "" {
-		candidates = append(candidates, filepath.Join(appd, "ugreen-Log-Analyzer", "rules.json"))
-	}
-	for _, p := range candidates {
-		if task.ctx.Err() != nil {
-			break
-		}
-
-		if b, err := task.readFile(p); err == nil {
-			var c Config
-			if err := json.Unmarshal(b, &c); err == nil && len(c.Files) > 0 {
-				var warnings []string
-				c.diagnostics, warnings = parseDiagnosticRules(c.Diagnostics, defaults.Diagnostics)
-				for _, warning := range warnings {
-					task.warningf("%s（规则来源：%s）", warning, p)
-				}
-				replaceLegacyMemoryRule(&c)
-				ensureMCUVersionRule(&c, defaults)
-				return &c, p, nil
-			}
-			task.warningf("外部规则文件无效，回退内置: %s", p)
-		}
-	}
-	return defaults, "内置", nil
 }
 
 // ---------------------------------------------------------------- 解压
@@ -2162,7 +2125,7 @@ func scanFile(path, rel, source string, rules []*compiledRule, maxPer int, big b
 			recordLatestMCUVersion(rr, Match{File: rel, LineNo: lineNo, Line: line, Time: matchTime, Context: ctx})
 			return
 		}
-		// 原因分组与 -n/展示上下文无关；外部自定义规则也不能跨请求借用 Sense。
+		// 原因分组与 -n/展示上下文无关；不能跨请求借用 Sense。
 		if sense != "" {
 			norm += "\x00Sense Key: " + sense
 		}
@@ -3233,7 +3196,11 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 			}
 			for _, notice := range kw.Overview {
-				addOverview("待核对", notice.Title, notice.Detail+" · storage_db", "")
+				detail := notice.Detail
+				if kw.Name == "数据库分析" {
+					detail += " · storage_db"
+				}
+				addOverview("待核对", notice.Title, detail, "")
 			}
 			if kw.Name == "内核异常" || kw.Name == "存储服务异常" {
 				for _, file := range files {
@@ -3251,8 +3218,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			// v2.3.1：故障时间线也默认收起（列表可能很长，展开看明细）
 			// v2.3.72：内核异常/存储服务异常加入折叠（RichHTML 已补齐，此前渲染空 h3）
-			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" ||
-				kw.Name == "内核异常" || kw.Name == "存储服务异常" {
+			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" || kw.Name == "诊断事件时间线" ||
+				kw.Name == "内核异常" || kw.Name == "存储服务异常" || kw.Name == "SATA 链路状态" || kw.Name == "存储服务状态" {
 				// 顶部折叠：默认收起，点标题展开（内部按盘折叠的样式与 v1.8.7 一致）
 				b.WriteString(`<details class="fold-disk"><summary><span>` + html.EscapeString(kw.Name) +
 					`</span><span class="dsub">共 ` + fmt.Sprint(kw.Count) + ` 条记录，点击展开</span></summary><div class="fold-body">` + content + `</div></details>`)
@@ -3386,8 +3353,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				tb.WriteString(`<tr><td style="cursor:pointer;white-space:nowrap" title="点击复制时间戳" onclick="copyText('bts` + strconv.Itoa(i) + `')"><span id="bts` + strconv.Itoa(i) + `">` + html.EscapeString(e.Time) + `</span></td><td` + cls + `>` + html.EscapeString(kindTxt) + `</td><td style="font-size:12px;color:#555;word-break:break-word">` + html.EscapeString(detail) + `</td></tr>`)
 			}
 			tb.WriteString(`</table></div>
-<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 次关机·重启、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；窗口首启动另要求同源前次用户态运行、本次早期系统分区日志恢复且未见正常关机链的联合证据，补报疑似异常（原因未定），正常复位与整机关机终态继续作为反证；NUL、unknown 或日志间隔不单独证明异常及其原因。日志间隔不等同故障发生时刻。同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 归入「内核服务」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
-			sum := fmt.Sprintf("共 %d 次开机、%d 次关机·重启", bootN+abnN, offN)
+<p class="hint">时间列点击即复制精确时间戳（用于去 syslog 检索，勿用双击划选——浏览器选区会带入不可见空白）。注：共 ` + fmt.Sprint(bootN) + ` 次正常开机、` + fmt.Sprint(offN) + ` 条关机·重启标记、` + fmt.Sprint(abnN) + ` 次异常关机（按时间降序，仅收录 syslog / syslog.1-.4 共 5 个文件）。标记数不代表关机或重启次数，同一流程可能产生多条标记。开机取自内核启动横幅（ARM: Booting Linux on physical CPU；x86: Linux version），关机·重启取自 poweroff / shutdown / reboot 流程标记行（含电源键关机的 do shutdown proc info、kernel powerkey / btn_monitor 驱动行及 storageStop blkdeactivate 完成标记）；琥珀色「开机（⚠ 恶意关机服务）」= 该次开机后检测到正常机器不存在的 shutdown.service（Auto Shutdown in 5 Minutes），提示 NAS 可能被恶意服务/脚本注入触发定时关机；判定只看日志证据、不看间隔时长（关机后可能长时间不开机）：开机前面的日志尾部若存在关机/重启流程标记，即视为上次会话正常关机，不标异常；异常关机 = 开机前日志中无任何正常关机/重启证据（上次会话直接断电、死机断电或内核崩溃后看门狗重启），异常标在该次开机上；另含两种窗口边缘兜底：关机标记后仍长时间有大量会话日志再开机（中间会话无标记死亡）、以及日志戛然而止后短时间内再次开机（典型掉电后快速来电）。重启流程后的下次开机视为正常（覆盖 kexec 热重启链）。以上为常规启发式判定；窗口首启动另要求同源前次用户态运行、本次早期系统分区日志恢复且未见正常关机链的联合证据，补报疑似异常（原因未定），正常复位与整机关机终态继续作为反证；NUL、unknown 或日志间隔不单独证明异常及其原因。日志间隔不等同故障发生时刻。同来源的新产生 abnormal_shutdown 通知（消息生成时间与日志行同秒、且唯一落在该次开机区间）可覆盖正常流程豁免，详情保留通知时间与来源，通知时间不代表故障发生时间；pstore klog 的 Kernel panic 归入「内核服务」，不按文件名关联开机。受日志保留期限制，仅覆盖保留期内的开关机。</p>`)
+			sum := fmt.Sprintf("共 %d 次开机、%d 条关机·重启标记", bootN+abnN, offN)
 			// v2.3.27：存在异常关机时，开关机记录折叠条整体标红（重大故障快速定位）
 			// v2.3.43：存在疑似恶意关机服务时，加琥珀色警示标记
 			bootFault := ""
