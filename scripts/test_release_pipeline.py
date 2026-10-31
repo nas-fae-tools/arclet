@@ -7,10 +7,13 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -115,6 +118,26 @@ class ReleasePipelineTests(unittest.TestCase):
             create_release.check_package(self.source, self.manifest, Path('verifier.dll'))
         command.assert_not_called()
 
+    def test_build_subprocess_does_not_receive_signing_or_github_secrets(self):
+        with patch.dict(os.environ, {'NASDIAG_MANIFEST_PRIVATE_KEY': 'test-secret', 'GH_TOKEN': 'test-token'}), \
+             patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            create_release.command([sys.executable, 'build_release.py', '--installer'])
+        environment = run.call_args.kwargs['env']
+        self.assertNotIn('NASDIAG_MANIFEST_PRIVATE_KEY', environment)
+        self.assertNotIn('GH_TOKEN', environment)
+
+    def test_remote_git_uses_ephemeral_github_credentials(self):
+        with patch.dict(os.environ, {'NASDIAG_MANIFEST_PRIVATE_KEY': 'test-secret', 'GH_TOKEN': 'test-token'}), \
+             patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='')) as run:
+            create_release.command(['git', 'push', 'origin', 'refs/tags/v1.0.12'])
+        args = run.call_args.args[0]
+        environment = run.call_args.kwargs['env']
+        self.assertIn('credential.helper=!gh auth git-credential', args)
+        self.assertIn('credential.helper=', args)
+        self.assertNotIn('NASDIAG_MANIFEST_PRIVATE_KEY', environment)
+        self.assertEqual(environment['GH_TOKEN'], 'test-token')
+        self.assertEqual(environment['GIT_TERMINAL_PROMPT'], '0')
+
     def download(self, url, target, limit):
         content = (self.path if url.endswith('latest.json') else self.source / Path(self.manifest['package']).name).read_bytes()
         self.assertLessEqual(len(content), limit)
@@ -173,7 +196,7 @@ class ReleasePipelineTests(unittest.TestCase):
 
 
 class CreateReleaseIntegrationTests(unittest.TestCase):
-    """以真实签名文件串联草稿恢复流程；GitHub 命令只在内存中模拟。"""
+    """以真实签名和文件串联草稿恢复流程；GitHub 与构建只在内存中模拟。"""
     def setUp(self):
         ReleasePipelineTests.setUp(self)
         (self.root / 'internal/buildinfo').mkdir(parents=True)
@@ -181,28 +204,59 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         (self.root / 'desktop/Ugreen.Desktop').mkdir(parents=True)
         (self.root / 'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj').write_text('<Version>1.0.12</Version>')
         (self.root / 'docs/releases').mkdir(parents=True)
-        (self.root / 'docs/releases/v1.0.12.md').write_text('Release notes')
+        (self.root / 'docs/releases/v1.0.12.md').write_text('隔离验收', encoding='utf-8')
         self.commit = 'a' * 40
         self.remote = None
         self.assets = {}
         self.mutations = []
         self.ref = ''
+        self.builds = 0
+        self.installer_checks = 0
+        self.build_data = self.data
+        self.fail_after = ''
+        self.fail_before = ''
+        self.fail_verify_download = False
+        self.fail_installer = False
+        self.ci_conclusion = 'success'
+        self.candidate = 'nasdiag-release-candidate-v1.0.12.zip'
+        self.package = 'UGREEN-NasDiag-1.0.12-Setup.exe'
+
+    def add_asset(self, name, content, state='uploaded'):
+        self.assets[name] = content
+        self.remote['assets'].append(dict(name=name, state=state))
+
+    def checkpoint(self, label):
+        if self.fail_after == label:
+            self.fail_after = ''
+            raise RuntimeError('模拟中断：' + label)
 
     def command(self, args):
         if args[:2] == ['git', 'rev-parse']:
             return self.commit
         if args[:3] == ['gh', 'run', 'list']:
-            return json.dumps([dict(databaseId=123, headSha=self.commit, event='push', status='completed', conclusion='success')])
+            return json.dumps([dict(databaseId=123, headSha=self.commit, event='push', status='completed',
+                                    conclusion=self.ci_conclusion)])
         if args[:2] == ['gh', 'api']:
             return json.dumps([[self.remote] if self.remote else []])
         if args[:2] == ['git', 'ls-remote']:
             return self.ref
-        if args[:3] == ['gh', 'run', 'download']:
-            shutil.copytree(self.source, Path(args[-1]) / 'release')
+        if Path(args[0]).name.lower().startswith('python') and args[1].endswith('build_release.py'):
+            self.builds += 1
+            output = self.root / 'release'
+            output.mkdir(exist_ok=True)
+            manifest = dict(self.manifest, size=len(self.build_data), sha256=hashlib.sha256(self.build_data).hexdigest())
+            manifest.pop('sig_v2')
+            (output / 'latest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            (output / self.package).write_bytes(self.build_data)
+        elif Path(args[0]).name.lower().startswith('python') and args[1].endswith('verify_winui_installer.py'):
+            self.installer_checks += 1
+            if self.fail_installer:
+                raise RuntimeError('模拟隔离安装验收失败')
         elif args[0] == 'dotnet':
             self.assertEqual(args[2], '--verify-release-installer')
             self.assertEqual(json.loads(Path(args[3]).read_text(encoding='utf-8'))['version'], '1.0.12')
-            self.assertEqual(Path(args[4]).read_bytes(), self.data)
+            if self.fail_verify_download and Path(args[3]).parent.name == 'downloaded':
+                raise RuntimeError('模拟最终附件 PE 验收失败')
         elif args[:3] == ['gh', 'release', 'download']:
             destination = Path(args[args.index('--dir') + 1])
             destination.mkdir(exist_ok=True)
@@ -215,13 +269,27 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
             self.mutations.append('create')
         elif args[:3] == ['gh', 'release', 'upload']:
             filename = Path(args[-1]).name
-            self.assets[filename] = Path(args[-1]).read_bytes()
+            self.assertNotIn(filename, self.assets)
+            if self.fail_before == 'upload:' + filename:
+                self.fail_before = ''
+                raise RuntimeError('模拟上传前中断')
+            self.add_asset(filename, Path(args[-1]).read_bytes())
             self.mutations.append('upload:' + filename)
+            self.checkpoint('upload:' + filename)
+        elif args[:3] == ['gh', 'release', 'delete-asset']:
+            filename = args[4]
+            del self.assets[filename]
+            self.remote['assets'] = [asset for asset in self.remote['assets'] if asset['name'] != filename]
+            self.mutations.append('delete:' + filename)
+            self.checkpoint('delete:' + filename)
         elif args[:3] == ['gh', 'release', 'edit']:
             self.remote['draft'] = False
             self.mutations.append('publish')
+            self.checkpoint('publish')
         elif args[0] == 'git' and args[1] in ('tag', 'push'):
             self.mutations.append(args[1])
+            if args[1] == 'push':
+                self.ref = self.commit + '\trefs/tags/v1.0.12'
         else:
             self.fail('unexpected command: ' + repr(args[:3]))
         return ''
@@ -235,24 +303,71 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
 
     def test_complete_flow_checks_downloaded_assets_before_publication(self):
         self.run_publish()
-        self.assertEqual(self.mutations, ['tag', 'push', 'create', 'upload:UGREEN-NasDiag-1.0.12-Setup.exe',
-                                         'upload:latest.json', 'publish'])
+        self.assertEqual(self.mutations, ['tag', 'push', 'create', 'upload:' + self.candidate,
+                                         'upload:' + self.package, 'upload:latest.json',
+                                         'delete:' + self.candidate, 'publish'])
         self.assertFalse(self.remote['draft'])
-        self.assertEqual(self.assets['UGREEN-NasDiag-1.0.12-Setup.exe'], self.data)
+        self.assertEqual(self.assets[self.package], self.data)
+        self.assertEqual((self.builds, self.installer_checks), (1, 1))
 
-    def test_partial_draft_reuses_existing_signed_manifest(self):
-        original = self.path.read_bytes()
-        self.remote = dict(tag_name='v1.0.12', draft=True, prerelease=False, assets=[dict(name='latest.json')])
-        self.assets['latest.json'] = original
-        self.ref = self.commit + '\trefs/tags/v1.0.12'
-        self.run_publish()
-        self.assertEqual(self.assets['latest.json'], original)
-        self.assertEqual(self.mutations, ['upload:UGREEN-NasDiag-1.0.12-Setup.exe', 'publish'])
+    def test_retries_reuse_original_candidate_or_complete_assets(self):
+        for failure in ('upload:' + self.candidate, 'upload:' + self.package,
+                        'upload:latest.json', 'delete:' + self.candidate):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.fail_after = failure
+                with self.assertRaisesRegex(RuntimeError, '模拟中断'):
+                    self.run_publish()
+                self.assertTrue(self.remote['draft'])
+                self.build_data = b'a nondeterministic rebuild must not be used'
+                self.run_publish()
+                self.assertEqual((self.builds, self.installer_checks), (1, 1))
+                self.assertEqual(self.assets[self.package], self.data)
+                self.assertNotIn(self.candidate, self.assets)
+                self.assertFalse(self.remote['draft'])
 
     def test_missing_signing_secret_changes_no_remote_state(self):
         with self.assertRaisesRegex(ValueError, '尚未配置'):
             self.run_publish(secret='')
         self.assertEqual(self.mutations, [])
+
+    def test_unsuccessful_ci_never_builds_or_changes_remote(self):
+        self.ci_conclusion = 'failure'
+        with self.assertRaisesRegex(ValueError, '尚无成功'):
+            self.run_publish()
+        self.assertEqual(self.builds, 0)
+        self.assertEqual(self.mutations, [])
+
+    def test_failed_installer_acceptance_never_creates_tag_or_draft(self):
+        self.fail_installer = True
+        with self.assertRaisesRegex(RuntimeError, '隔离安装验收失败'):
+            self.run_publish()
+        self.assertEqual((self.builds, self.installer_checks), (1, 1))
+        self.assertEqual(self.mutations, [])
+
+    def test_empty_draft_can_rebuild_before_any_candidate_or_final_upload(self):
+        self.fail_before = 'upload:' + self.candidate
+        with self.assertRaisesRegex(RuntimeError, '上传前中断'):
+            self.run_publish()
+        self.assertEqual(self.assets, {})
+        self.build_data = b'new build before any release asset existed'
+        self.run_publish()
+        self.assertEqual(self.builds, 2)
+        self.assertEqual(self.assets[self.package], self.build_data)
+        self.assertEqual(self.mutations.count('tag'), 1)
+        self.assertFalse(self.remote['draft'])
+
+    def test_lost_publish_response_reuses_already_published_assets(self):
+        self.fail_after = 'publish'
+        with self.assertRaisesRegex(RuntimeError, '模拟中断'):
+            self.run_publish()
+        self.assertFalse(self.remote['draft'])
+        before = list(self.mutations)
+        self.build_data = b'do not rebuild a published version'
+        self.run_publish()
+        self.assertEqual(self.builds, 1)
+        self.assertEqual(self.mutations, before)
+        self.assertEqual(self.assets[self.package], self.data)
 
     def test_existing_tag_from_other_commit_is_preserved(self):
         self.ref = 'b' * 40 + '\trefs/tags/v1.0.12'
@@ -261,11 +376,97 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(self.mutations, [])
 
     def test_draft_content_conflict_is_not_overwritten(self):
-        self.remote = dict(tag_name='v1.0.12', draft=True, prerelease=False, assets=[dict(name='latest.json')])
-        self.assets['latest.json'] = json.dumps(dict(self.manifest, notes='other content')).encode()
-        with self.assertRaisesRegex(ValueError, '禁止同版本覆盖'):
+        self.fail_after = 'upload:' + self.candidate
+        with self.assertRaises(RuntimeError):
+            self.run_publish()
+        self.add_asset('latest.json', json.dumps(dict(self.manifest, notes='other content')).encode())
+        before = list(self.mutations)
+        with self.assertRaises((ValueError, SystemExit)):
+            self.run_publish()
+        self.assertEqual(self.mutations, before)
+
+    def test_incomplete_legacy_draft_is_not_rebuilt_or_overwritten(self):
+        self.remote = dict(tag_name='v1.0.12', draft=True, prerelease=False, assets=[])
+        self.ref = self.commit + '\trefs/tags/v1.0.12'
+        self.add_asset('latest.json', self.path.read_bytes())
+        with self.assertRaisesRegex(ValueError, '候选.*缺失|缺少.*候选'):
+            self.run_publish()
+        self.assertEqual(self.builds, 0)
+        self.assertEqual(self.mutations, [])
+
+    def test_complete_legacy_draft_reuses_signed_assets(self):
+        self.remote = dict(tag_name='v1.0.12', draft=True, prerelease=False, assets=[])
+        self.ref = self.commit + '\trefs/tags/v1.0.12'
+        original = self.path.read_bytes()
+        self.add_asset('latest.json', original)
+        self.add_asset(self.package, self.data)
+        self.run_publish()
+        self.assertEqual(self.assets['latest.json'], original)
+        self.assertEqual(self.builds, 0)
+        self.assertEqual(self.mutations, ['publish'])
+
+    def test_incomplete_candidate_upload_stops_without_deleting(self):
+        self.remote = dict(tag_name='v1.0.12', draft=True, prerelease=False, assets=[])
+        self.ref = self.commit + '\trefs/tags/v1.0.12'
+        self.add_asset(self.candidate, b'incomplete', state='starter')
+        with self.assertRaisesRegex(ValueError, '附件.*完整|上传.*完整'):
             self.run_publish()
         self.assertEqual(self.mutations, [])
+        self.assertEqual(self.builds, 0)
+
+    def test_candidate_with_unexpected_zip_members_is_rejected(self):
+        self.fail_after = 'upload:' + self.candidate
+        with self.assertRaises(RuntimeError):
+            self.run_publish()
+        with io.BytesIO(self.assets[self.candidate]) as data:
+            with zipfile.ZipFile(data, 'a') as archive:
+                archive.writestr('../unexpected', b'unsafe')
+            self.assets[self.candidate] = data.getvalue()
+        before = list(self.mutations)
+        with self.assertRaisesRegex(ValueError, '候选包'):
+            self.run_publish()
+        self.assertEqual(self.mutations, before)
+
+    def test_tampered_candidate_signature_stops_before_final_upload(self):
+        self.fail_after = 'upload:' + self.candidate
+        with self.assertRaises(RuntimeError):
+            self.run_publish()
+        with zipfile.ZipFile(io.BytesIO(self.assets[self.candidate])) as old:
+            manifest = json.loads(old.read('latest.json'))
+            package = old.read(self.package)
+        manifest['sha256'] = '0' * 64
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as changed:
+            changed.writestr('latest.json', json.dumps(manifest))
+            changed.writestr(self.package, package)
+        self.assets[self.candidate] = data.getvalue()
+        before = list(self.mutations)
+        with self.assertRaises(SystemExit):
+            self.run_publish()
+        self.assertEqual(self.mutations, before)
+
+    def test_conflicting_existing_package_is_not_overwritten(self):
+        self.fail_after = 'upload:' + self.candidate
+        with self.assertRaises(RuntimeError):
+            self.run_publish()
+        self.add_asset(self.package, b'different package')
+        before = list(self.mutations)
+        with self.assertRaisesRegex(ValueError, '禁止覆盖'):
+            self.run_publish()
+        self.assertEqual(self.mutations, before)
+        self.assertEqual(self.assets[self.package], b'different package')
+
+    def test_failed_final_verification_keeps_candidate_and_draft(self):
+        self.fail_verify_download = True
+        with self.assertRaisesRegex(RuntimeError, 'PE 验收失败'):
+            self.run_publish()
+        self.assertTrue(self.remote['draft'])
+        self.assertIn(self.candidate, self.assets)
+        self.assertNotIn('publish', self.mutations)
+        self.fail_verify_download = False
+        self.run_publish()
+        self.assertEqual(self.builds, 1)
+        self.assertFalse(self.remote['draft'])
 
     def test_newer_formal_release_prevents_latest_downgrade(self):
         self.remote = dict(tag_name='v1.0.13', draft=False, prerelease=False, assets=[])

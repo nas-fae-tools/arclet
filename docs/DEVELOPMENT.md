@@ -222,6 +222,6 @@ try {
 任务分支、PR 审查、代码约定及发布分工见 [共同维护指南](../CONTRIBUTING.md)。
 `Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
 
-完整检查仅在 Windows x64 执行环境回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。CI 还从官方签名安装器准备 Inno Setup 7.1 x64，经统一入口构建版本安装包并执行隔离安装生命周期验收，保存安装包、清单和验收结果为候选产物，不自动创建 Release 或更新生产源。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
+完整检查仅在 Windows x64 执行环境回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。CI 还从官方签名安装器准备 Inno Setup 7.1 x64，经统一入口构建版本安装包并执行隔离安装生命周期验收；为避免 Actions Artifact 容量影响 CI，不上传大型安装包，不自动创建 Release 或更新生产源。正式发布另行验证同一提交的成功 CI 并重新构建验收；详见[正式发布操作入口](RELEASING.md)。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
 
 Windows CI 另运行发布脚本隔离回归，验签依赖按 `scripts/requirements-publish.txt` 安装。正式 Release 的独立 VPS 同步任务、维护者配置与恢复入口集中见[在线更新发布规范](WINUI_UPDATES.md#github-正式-release-自动同步-vps)；它直接复用 Release 附件，不改变本地构建和普通 CI 的不部署约定。

@@ -110,13 +110,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '安装包构建或版本检查失败。' }
           python scripts/verify_winui_installer.py --output dev-data/ci-installer
           if ($LASTEXITCODE -ne 0) { throw '隔离安装生命周期验收失败。' }
-
-      - name: 保存安装包与验收材料（不自动发布）
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-release-candidate
-          path: |
-            release/UGREEN-NasDiag-*-Setup.exe
-            release/latest.json
-            dev-data/ci-installer/*results.json
-          if-no-files-found: error

@@ -15,6 +15,9 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    env:
+      APPDATA: ${{ github.workspace }}/dev-data/release-user
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     permissions:
       contents: write
       actions: read
@@ -33,6 +36,12 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
+      - name: 准备 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
       - name: 准备 Python 3.15 稳定版
         shell: pwsh
         run: |
@@ -45,16 +54,41 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+      - name: 规范测试临时目录
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: 准备官方 Inno Setup 7.1 x64
+        shell: pwsh
+        run: |
+          $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
+          $innoDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-release-inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $innoInstaller
+          $signature = Get-AuthenticodeSignature $innoInstaller
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys') { throw 'Inno 官方安装器签名无效。' }
+          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Inno 编译器安装失败。' }
+          "ISCC=$innoDirectory\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $innoDirectory 'ISCC.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
+      - name: 准备并检查桌面构建环境
+        shell: pwsh
+        run: |
+          python scripts/dev.py setup --profile desktop
+          if ($LASTEXITCODE -ne 0) { throw '桌面依赖准备失败。' }
+          python scripts/dev.py doctor --profile installer
+          if ($LASTEXITCODE -ne 0) { throw '安装器环境检查失败。' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw '环境准备修改了已跟踪文件。' }
       - name: 准备发布验签与生产客户端
         shell: pwsh
-        env:
-          DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
         run: |
           python -m pip install -r scripts/requirements-publish.txt
           if ($LASTEXITCODE -ne 0) { throw '验签依赖准备失败' }
           dotnet build desktop/Ugreen.Desktop.Tests -c Release -p:RunAnalyzersDuringBuild=true
           if ($LASTEXITCODE -ne 0) { throw '生产客户端验收入口构建失败' }
-      - name: 复用 main CI 产物并签名发布
+      - name: 验证 main CI、准备候选并签名发布
         id: publish
         shell: pwsh
         env:

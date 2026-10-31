@@ -99,9 +99,17 @@ jobs:
           }
 
       - name: 保存分端验收结果
+        id: upload-results
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: vps-publication-results
           path: dev-data/vps-publish/result.json
           if-no-files-found: ignore
+
+      - name: 提示验收附件上传失败
+        if: ${{ always() && steps.upload-results.outcome == 'failure' }}
+        run: |
+          '验收结果附件上传失败，请查看本次任务日志和上方分端摘要；发布及验收失败仍按原结果处理。' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          Write-Warning '验收结果附件上传失败，分端摘要和任务日志仍可查看。'
