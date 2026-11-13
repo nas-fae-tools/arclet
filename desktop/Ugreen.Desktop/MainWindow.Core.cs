@@ -456,7 +456,6 @@ public sealed partial class MainWindow
         next["archive_dir"] = Settings.ArchiveDirectory;
         next["autostart"] = Settings.Autostart; next["close_to_tray"] = Settings.CloseMode == 0;
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
-        next["report_layout"] = Settings.ReportLayout == 1 ? "sidebar" : "single";
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["recent_count"] = Settings.RecentCount;
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
@@ -552,7 +551,6 @@ public sealed partial class MainWindow
             Settings.Autostart = Flag("autostart"); Settings.CloseMode = Flag("close_to_tray") ? 0 : 1;
             Settings.CompletionMode = Array.IndexOf(new[] { "none", "report", "folder", "both" }, c["open_mode"]?.GetValue<string>() ?? "report");
             if (Settings.CompletionMode < 0) Settings.CompletionMode = 1;
-            Settings.ReportLayout = c["report_layout"]?.GetValue<string>() == "sidebar" ? 1 : 0;
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
             var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;

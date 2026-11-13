@@ -21,7 +21,6 @@ type Config struct {
 	Autostart      bool     `json:"autostart"`
 	CloseToTray    bool     `json:"close_to_tray"`
 	OpenMode       string   `json:"open_mode"`
-	ReportLayout   string   `json:"report_layout"`
 	HotkeyEnabled  bool     `json:"hotkey_enabled"`
 	HotkeyCtrl     bool     `json:"hotkey_ctrl"`
 	HotkeyAlt      bool     `json:"hotkey_alt"`
@@ -59,7 +58,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", ReportLayout: "single", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
 }
 
 type Record struct {
@@ -133,9 +132,6 @@ func NewStore(dir string) (*Store, error) {
 	}
 	if s.cfg.RecentCount < 1 || s.cfg.RecentCount > 20 {
 		s.cfg.RecentCount = 5
-	}
-	if s.cfg.ReportLayout != "sidebar" {
-		s.cfg.ReportLayout = "single"
 	}
 	if s.cfg.UIBackgroundTransparency < 0 || s.cfg.UIBackgroundTransparency > 100 {
 		s.cfg.UIBackgroundTransparency = 80

@@ -183,7 +183,7 @@ type factoryUpgradeEvent struct {
 }
 
 // 只计带时间的 ERROR 行，不把同一次 Python traceback 的 OSError 算作另一条。
-func readFactoryUpgradeEvents(path, source string, events *[]factoryUpgradeEvent, sources map[string]int, task *session) error {
+func readFactoryUpgradeEvents(path, source string, events *[]factoryUpgradeEvent, task *session) error {
 	f, err := task.open(path)
 	if err != nil {
 		return err
@@ -202,9 +202,6 @@ func readFactoryUpgradeEvents(path, source string, events *[]factoryUpgradeEvent
 		when, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", m[1], time.Local)
 		if err != nil {
 			continue
-		}
-		if _, exists := sources[source]; !exists {
-			sources[source] = lineNo
 		}
 		*events = append(*events, factoryUpgradeEvent{match: Match{File: source, LineNo: lineNo, Line: line, Time: m[1]}, time: when})
 	}
@@ -344,10 +341,9 @@ func factorySpaceResult(root string, files *factorySources, rule *FactorySpaceRu
 		snapshot = snapshots.latest
 	}
 	var events []factoryUpgradeEvent
-	sources := map[string]int{}
 	upgradeReadFailed := false
 	for _, path := range files.ugpt {
-		if err := readFactoryUpgradeEvents(path, rel(path), &events, sources, task); err != nil {
+		if err := readFactoryUpgradeEvents(path, rel(path), &events, task); err != nil {
 			upgradeReadFailed = true
 			if task.ctx.Err() == nil {
 				task.warningf("升级日志读取失败，无法完整统计 factory 标记写入错误：%s；%v", path, err)
@@ -367,7 +363,7 @@ func factorySpaceResult(root string, files *factorySources, rule *FactorySpaceRu
 		}
 		return ordered[i].match.LineNo < ordered[j].match.LineNo
 	})
-	group := &MatchGroup{Sources: sources}
+	group := &MatchGroup{}
 	if len(ordered) > 0 {
 		group.Count = len(ordered)
 		group.First = ordered[0].match
@@ -385,7 +381,6 @@ func factorySpaceResult(root string, files *factorySources, rule *FactorySpaceRu
 		group.First.Context = append(group.First.Context, "该采集快照的 /mnt/factory 可用空间为 0；不能据此判断升级结果。")
 	}
 	if snapshot != nil {
-		sources[snapshot.row.File] = snapshot.row.LineNo
 		if len(ordered) > 0 {
 			group.First.Context = append(group.First.Context,
 				fmt.Sprintf("分区采集快照 %s（%s : %d；不代表升级时或当前状态）：", snapshot.time.Format("2006-01-02 15:04:05"), snapshot.row.File, snapshot.row.LineNo),
@@ -399,7 +394,6 @@ func factorySpaceResult(root string, files *factorySources, rule *FactorySpaceRu
 			task.warningf("factory 文件清单读取失败，无法展示 formats.log 大小：%s；%v", path, err)
 		}
 		if err == nil && listing != nil {
-			sources[listing.File] = listing.LineNo
 			group.First.Context = append(group.First.Context,
 				fmt.Sprintf("文件清单（%s : %d；采集时间未标明）：", listing.File, listing.LineNo), listing.Line)
 		}

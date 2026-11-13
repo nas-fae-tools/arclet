@@ -28,7 +28,7 @@ func TestRTNLAssertionWarningRetainsEvidenceAndDeduplicates(t *testing.T) {
 		t.Fatalf("RTNL 警告缺失、误报或重复计数：%+v", found)
 	}
 	for _, group := range found.Groups {
-		if len(group.Sources) != 2 || group.First.Line != line || !strings.Contains(strings.Join(group.First.Context, "\n"), "WARNING: CPU:") {
+		if group.First.File == "" || group.First.LineNo != 1 || group.First.Line != line || !strings.Contains(strings.Join(group.First.Context, "\n"), "WARNING: CPU:") {
 			t.Fatalf("RTNL 警告丢失日志来源或后续内核警告上下文：%+v", group)
 		}
 	}

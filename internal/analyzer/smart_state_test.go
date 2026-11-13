@@ -60,19 +60,8 @@ func TestSMARTStateHistorySQLite(t *testing.T) {
 				t.Fatal("原始状态或属性数量丢失", rec)
 			}
 			sections := map[string]string{}
-			var notices []diskOverviewNotice
 			for _, kw := range buildDiskDiag(root) {
 				sections[kw.Name] = kw.RichHTML
-				if kw.Name == "数据库分析" {
-					notices = kw.Overview
-				}
-			}
-			if tc.status == 6 {
-				if len(notices) != 1 || notices[0].Title != "SMART 检测失败" || !strings.Contains(notices[0].Detail, "TEST") {
-					t.Fatalf("失败记录未进入概览或丢失硬盘身份：%v", notices)
-				}
-			} else if len(notices) != 0 {
-				t.Fatalf("无失败或非零关键属性时不应生成概览提示：%v", notices)
 			}
 			history := sections["数据库分析"]
 			full := sections["完整SMART记录"]

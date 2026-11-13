@@ -34,55 +34,25 @@ func TestFactorySpaceReportFromRealLogFormat(t *testing.T) {
 		"diag/log/ugpt.log":            errors.String(),
 		"diag/cmd/mntFactoryFiles.log": "total 8.1M\n-rw-r--r-- 1 root root 8.0M Mar 12 2025 formats.log\n",
 	})
-	for _, layout := range []string{"single", "sidebar"} {
-		t.Run(layout, func(t *testing.T) {
-			report := diagnosticReport(t, root, Options{ReportLayout: layout})
-			for _, want := range []string{factoryTestTitle, "8.3M 8.1M 0 100% /mnt/factory", "8.0M Mar 12 2025 formats.log", "2026-10-28 18:10:40", "2026-10-28 18:15:24", "2026-10-28 18:21:24", "7 条", "diag/log/syslog", "diag/log/ugpt.log", "diag/cmd/mntFactoryFiles.log", "不要清空整个分区"} {
-				if !strings.Contains(report, want) {
-					t.Errorf("%s 报告缺少 %q", layout, want)
-				}
-			}
-			if strings.Contains(report, "14 条") {
-				t.Error("traceback 被重复计数")
-			}
-			if layout == "sidebar" {
-				doc, err := html.Parse(strings.NewReader(report))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var panel *html.Node
-				for _, p := range reportElements(doc, "section", "report-panel") {
-					if reportAttr(p, "data-title") == factoryTestTitle {
-						panel = p
-					}
-				}
-				if panel == nil {
-					t.Fatal("诊断面板缺失")
-				}
-				for _, source := range []string{"diag/log/syslog", "diag/log/ugpt.log", "diag/cmd/mntFactoryFiles.log"} {
-					found := false
-					for _, leaf := range reportElements(doc, "button", "nav-file") {
-						if reportAttr(leaf, "data-report-file") == source && reportAttr(leaf, "aria-controls") == reportAttr(panel, "id") {
-							for _, target := range reportElements(panel, "", "") {
-								found = found || reportAttr(target, "data-report-file") == source
-							}
-						}
-					}
-					if !found {
-						t.Errorf("缺少来源导航或对应目标：%s", source)
-					}
-				}
-				major := false
-				for _, entry := range reportElements(doc, "button", "overview-entry") {
-					if strings.Contains(reportNodeText(entry), factoryTestTitle) && overviewGroup(entry) != nil && strings.Contains(reportAttr(overviewGroup(entry), "class"), "overview-group-major") {
-						major = true
-					}
-				}
-				if !major {
-					t.Error("异常未进入重点关注")
-				}
-			}
-		})
+	report := diagnosticReport(t, root, Options{})
+	for _, want := range []string{factoryTestTitle, "8.3M 8.1M 0 100% /mnt/factory", "8.0M Mar 12 2025 formats.log", "2026-10-28 18:10:40", "2026-10-28 18:15:24", "2026-10-28 18:21:24", "7 条", "diag/log/syslog", "diag/log/ugpt.log", "diag/cmd/mntFactoryFiles.log", "不要清空整个分区"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("报告缺少 %q", want)
+		}
+	}
+	if strings.Contains(report, "14 条") {
+		t.Error("traceback 被重复计数")
+	}
+	doc, err := html.Parse(strings.NewReader(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	major := false
+	for _, item := range reportElements(doc, "details", "fault") {
+		major = major || strings.Contains(reportNodeText(item), factoryTestTitle)
+	}
+	if !major {
+		t.Error("factory 异常未保留重大规则提示")
 	}
 }
 
@@ -137,14 +107,14 @@ func TestFactorySpaceDoesNotCombineDifferentRoots(t *testing.T) {
 		"device-b/log/syslog":              factoryTestSnapshot("20261028181040", "/dev/mmcblk0p3 8.3M 8.1M 0 100% /mnt/factory", "-------------------mount:\n"),
 		"device-b/cmd/mntFactoryFiles.log": "-rw-r--r-- 1 root root 8.0M Mar 12 2025 formats.log\n",
 	})
-	report := diagnosticReport(t, root, Options{ReportLayout: "sidebar"})
+	report := diagnosticReport(t, root, Options{})
 	doc, err := html.Parse(strings.NewReader(report))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var panels []*html.Node
-	for _, panel := range reportElements(doc, "section", "report-panel") {
-		if reportAttr(panel, "data-title") == factoryTestTitle {
+	for _, panel := range reportElements(doc, "details", "fold-disk") {
+		if reportAttr(panel, "data-t") == "/mnt/factory / ota_success "+factoryTestTitle {
 			panels = append(panels, panel)
 		}
 	}
@@ -240,10 +210,8 @@ func TestFactorySpaceEscapesUntrustedEvidence(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	line := strings.TrimSpace(factoryTestError("2026-10-28 18:21:24.054", "/mnt/factory/ota_success")) + " <script>alert(1)</script>\n"
 	root := diagnosticFixture(t, "", map[string]string{"log/ugpt.log": line})
-	for _, layout := range []string{"single", "sidebar"} {
-		report := diagnosticReport(t, root, Options{ReportLayout: layout})
-		if strings.Contains(report, "<script>alert(1)</script>") || !strings.Contains(report, "&lt;script&gt;alert(1)&lt;/script&gt;") {
-			t.Errorf("%s 未安全转义诊断原文", layout)
-		}
+	report := diagnosticReport(t, root, Options{})
+	if strings.Contains(report, "<script>alert(1)</script>") || !strings.Contains(report, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Error("未安全转义诊断原文")
 	}
 }

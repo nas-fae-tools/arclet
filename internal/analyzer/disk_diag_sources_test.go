@@ -62,11 +62,11 @@ func TestDiskDiagReadsUniqueNestedCapture(t *testing.T) {
 			continue
 		}
 		found := false
-		for _, f := range kw.SidebarFiles {
-			found = found || f.Name == tc.source
+		for _, f := range kw.Files {
+			found = found || f.Name == filepath.Base(tc.source)
 		}
 		if !found {
-			t.Errorf("%s 缺少相对原输入根目录的来源 %s", tc.name, tc.source)
+			t.Errorf("%s 缺少采集目录内的日志文件 %s", tc.name, tc.source)
 		}
 	}
 	for _, kw := range sections {
@@ -90,7 +90,7 @@ func TestDiskDiagStorageStatusWordsAndCacheError(t *testing.T) {
 		"INFO faultyDevice callback",
 		"ERROR extDiskStatCache.DeleteExtDiskByDevName(/dev/sdh) error: disk /dev/sdh not exist#012 ExtStorageController.removeDevice",
 	}, "\n")+"\n")
-	findings := scanDiagLogs(root, root, "storage_serv", diagSlogPatterns)
+	findings := scanDiagLogs(root, "storage_serv", diagSlogPatterns)
 	if len(findings) != 3 {
 		t.Fatalf("只应保留两条完整移除状态和一条缓存错误，实际：%+v", findings)
 	}
@@ -111,7 +111,7 @@ func TestDiskDiagStorageStatusRequiresWholeWords(t *testing.T) {
 		"disk kicked", "disk faulty", "disk marked", "disk removed",
 		"kickedOff callback", "faultyDevice callback", "unmarked entry", "removeDevice callback",
 	}, "\n")+"\n")
-	findings := scanDiagLogs(root, root, "storage_serv", diagSlogPatterns)
+	findings := scanDiagLogs(root, "storage_serv", diagSlogPatterns)
 	if len(findings) != 4 {
 		t.Fatalf("状态词需匹配完整单词，实际：%+v", findings)
 	}
@@ -141,7 +141,7 @@ func TestDiskDiagDoesNotCombineNestedCaptures(t *testing.T) {
 			if len(sections) != 1 || diskDiagSection(sections, "硬盘诊断未生成") == nil {
 				t.Error("不同采集根的磁盘诊断不应混合")
 			}
-			if notice := diskDiagSection(sections, "硬盘诊断未生成"); notice == nil || !strings.Contains(notice.RichHTML, "单独分析") || len(notice.Overview) != 1 {
+			if notice := diskDiagSection(sections, "硬盘诊断未生成"); notice == nil || !strings.Contains(notice.RichHTML, "单独分析") {
 				t.Error("报告需要持续提示硬盘诊断未生成及处理办法")
 			}
 			if len(warnings) != 1 || !strings.Contains(warnings[0], "多个") || !strings.Contains(warnings[0], "单独") {
@@ -155,7 +155,7 @@ func TestDiskDiagPrefersDirectCapture(t *testing.T) {
 	root := t.TempDir()
 	writeDiskDiagFixture(t, root, "log/kern.log", "2026-09-28T13:23:42+08:00 kernel: I/O error, dev sda, sector 0\n")
 	kw := diskDiagSection(buildDiskDiag(root), "内核异常")
-	if kw == nil || kw.Count != 1 || len(kw.SidebarFiles) != 1 || kw.SidebarFiles[0].Name != "log/kern.log" {
+	if kw == nil || kw.Count != 1 || len(kw.Files) != 1 || kw.Files[0].Name != "kern.log" {
 		t.Fatalf("直接采集根应优先且不能混入嵌套来源：%+v", kw)
 	}
 }
@@ -174,18 +174,33 @@ func TestDiskDiagEvidenceFoldersRemainInsidePanel(t *testing.T) {
 	for _, count := range []int{1, 301} {
 		findings := make([]diagFinding, count)
 		for i := range findings {
-			findings[i] = diagFinding{File: "kern.log", Source: "log/kern.log", Line: i + 1, Pattern: "error", Text: "evidence"}
+			findings[i] = diagFinding{File: "kern.log", Line: i + 1, Pattern: "error", Text: "evidence"}
 		}
 		kw := buildDiagEvidence("内核异常", findings)
-		for _, content := range []string{kw.RichHTML, kw.SidebarHTML} {
-			doc, err := html.Parse(strings.NewReader(content))
-			if err != nil {
-				t.Fatal(err)
-			}
-			panels := reportElements(doc, "div", "disk-item")
-			if len(panels) != 1 || len(reportElements(panels[0], "details", "fold-disk")) != 1 {
-				t.Errorf("%d 条证据的日志折叠区不在磁盘诊断面板内", count)
-			}
+		doc, err := html.Parse(strings.NewReader(kw.RichHTML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		panels := reportElements(doc, "div", "disk-item")
+		if len(panels) != 1 || len(reportElements(panels[0], "details", "fold-disk")) != 1 {
+			t.Errorf("%d 条证据的日志折叠区不在磁盘诊断区域内", count)
+		}
+	}
+}
+
+func TestDiagEvidenceKeepsCountsAfterAddingFiles(t *testing.T) {
+	kw := buildDiagEvidence("内核异常", []diagFinding{
+		{File: "kern.log", Line: 1, Text: "first"},
+		{File: "kern.log.1", Line: 2, Text: "second"},
+		{File: "kern.log.2", Line: 3, Text: "third"},
+		{File: "kern.log", Line: 4, Text: "fourth"},
+	})
+	if kw.Count != 4 || len(kw.Files) != 3 || kw.Files[0].Count != 2 || len(kw.Files[0].Issues) != 2 {
+		t.Fatalf("新增文件引起切片扩容后丢失原文件的计数或证据：%+v", kw)
+	}
+	for _, want := range []string{"first", "second", "third", "fourth"} {
+		if !strings.Contains(kw.RichHTML, want) {
+			t.Errorf("报告丢失原文：%s", want)
 		}
 	}
 }

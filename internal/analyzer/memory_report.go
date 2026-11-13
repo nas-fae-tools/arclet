@@ -61,11 +61,9 @@ func memoryDevices(hit Match) []memoryDevice {
 // buildMemoryInfo 生成系统信息中的内存明细，独立于异常规则计数。
 // 正常文件是一份当前快照；意外重复打印时表格取最后一次打印，全部原文仍保留。
 // 兼容性只引用任务开始时加载的规则快照，不联网、不将未认证直接归为硬件故障。
-type memoryOverviewNotice struct{ Model, Serial, Status string }
-
-func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compatibility *MemoryCompatibilityRule) (string, []memoryOverviewNotice) {
+func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compatibility *MemoryCompatibilityRule) string {
 	if result == nil {
-		return "", nil
+		return ""
 	}
 	groups := make([]*MatchGroup, 0, len(result.Groups))
 	for _, group := range result.Groups {
@@ -73,7 +71,7 @@ func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compati
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].First.LineNo < groups[j].First.LineNo })
 	if len(groups) == 0 {
-		return "", nil
+		return ""
 	}
 	var devices []memoryDevice
 	if slices.Contains(rule.DMITypes, 17) {
@@ -81,12 +79,10 @@ func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compati
 	}
 	statuses := make([]memoryCompatibilityResult, len(devices))
 	warnings := 0
-	var notices []memoryOverviewNotice
 	for i, device := range devices {
 		statuses[i] = checkMemoryCompatibility(device, model, compatibility)
 		if statuses[i].Warn {
 			warnings++
-			notices = append(notices, memoryOverviewNotice{device.Model, device.Serial, statuses[i].Status})
 		}
 	}
 	var b strings.Builder
@@ -135,5 +131,5 @@ func buildMemoryInfo(result *RuleResult, model string, rule *MemoryRule, compati
 		b.WriteString(`<p class="hint">来源 ` + html.EscapeString(fmt.Sprintf("%s : %d", hit.File, hit.LineNo)) + `</p><pre>` + html.EscapeString(hit.Line+"\n"+strings.Join(hit.Context, "\n")) + `</pre>`)
 	}
 	b.WriteString(`</details></div></details>`)
-	return b.String(), notices
+	return b.String()
 }

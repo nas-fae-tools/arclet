@@ -39,17 +39,12 @@ type ReportFile struct {
 
 // ReportKeyword 报告二级目录（关键词/问题描述）
 type ReportKeyword struct {
-	Name         string
-	Count        int
-	BasicInfo    string // 非空表示「基本信息」，直接渲染环境模板
-	RichHTML     string // 富文本内容（如硬盘信息，含红色标记），非空时直接渲染
-	Files        []ReportFile
-	SidebarHTML  string // 左右布局保留日志包内相对路径，避免同名文件混淆。
-	SidebarFiles []ReportFile
-	Overview     []diskOverviewNotice // 从同一次诊断结果保留可追溯摘要，不从 HTML 反向推断。
+	Name      string
+	Count     int
+	BasicInfo string // 非空表示「基本信息」，直接渲染环境模板
+	RichHTML  string // 富文本内容（如硬盘信息，含红色标记），非空时直接渲染
+	Files     []ReportFile
 }
-
-type diskOverviewNotice struct{ Title, Detail string }
 
 // ReportCategory 报告一级目录（分类）
 type ReportCategory struct {
@@ -1874,7 +1869,6 @@ func extractAppBuildInfo(root string, cfg *Config, runs ...*session) string {
 type diagFinding struct {
 	TS            string
 	File          string
-	Source        string
 	Line          int
 	Pattern       string
 	Text          string
@@ -2091,8 +2085,8 @@ func diskDiagCaptureRoot(root string, task *session) string {
 	return root
 }
 
-// scanDiagLogs 流式扫描选定采集根的日志，来源路径仍相对于用户的输入根目录。
-func scanDiagLogs(root, captureRoot, prefix string, patterns []diagPattern, runs ...*session) []diagFinding {
+// scanDiagLogs 流式扫描唯一采集根的日志，保留来源文件名及真实行号。
+func scanDiagLogs(captureRoot, prefix string, patterns []diagPattern, runs ...*session) []diagFinding {
 	task := taskSession(runs)
 
 	var out []diagFinding
@@ -2119,10 +2113,6 @@ func scanDiagLogs(root, captureRoot, prefix string, patterns []diagPattern, runs
 				continue
 			}
 			fp := filepath.Join(dir, name)
-			source, relErr := filepath.Rel(root, fp)
-			if relErr != nil {
-				continue
-			}
 			f, err := task.open(fp)
 			if err != nil {
 				continue
@@ -2163,7 +2153,6 @@ func scanDiagLogs(root, captureRoot, prefix string, patterns []diagPattern, runs
 						out = append(out, diagFinding{
 							TS:            diagFindTS(line),
 							File:          name,
-							Source:        filepath.ToSlash(source),
 							Line:          lineNum,
 							Pattern:       p.Name,
 							Text:          strings.TrimSpace(line),
@@ -2870,13 +2859,12 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 		return []ReportKeyword{{
 			Name: "硬盘诊断未生成", Count: 1,
 			RichHTML: `<p>发现多个采集目录，无法确认属于同一设备，已省略硬盘诊断；请分别选择采集目录单独分析。</p>`,
-			Overview: []diskOverviewNotice{{Title: "硬盘诊断未生成", Detail: "发现多个采集目录，请分别单独分析"}},
 		}}
 	}
-	kernFindings, kernStates := splitDiagFindings(scanDiagLogs(root, captureRoot, "kern.log", diagKernPatterns, task))
+	kernFindings, kernStates := splitDiagFindings(scanDiagLogs(captureRoot, "kern.log", diagKernPatterns, task))
 	// syslog 只扫 SMART 变化类（最后 7 个模式）
-	syslogFindings := scanDiagLogs(root, captureRoot, "syslog", diagKernPatterns[17:], task)
-	slogFindings, slogStates := splitDiagFindings(scanDiagLogs(root, captureRoot, "storage_serv", diagSlogPatterns, task))
+	syslogFindings := scanDiagLogs(captureRoot, "syslog", diagKernPatterns[17:], task)
+	slogFindings, slogStates := splitDiagFindings(scanDiagLogs(captureRoot, "storage_serv", diagSlogPatterns, task))
 	disks := extractDiagDisks(captureRoot, task)
 	md := parseDiagMDStat(captureRoot, task)
 	db := queryStorageDB(captureRoot, task)
@@ -3133,22 +3121,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 			dbB.WriteString(`</div></details>`)
 		}
 		dbB.WriteString(`</div>`)
-		var notices []diskOverviewNotice
-		for _, f := range db.Fails {
-			notices = append(notices, diskOverviewNotice{"SMART 检测失败", fmt.Sprintf("硬盘#%d %s %s · %s · 1 条", f.DiskID, f.Model, f.Serial, f.CreatedAt)})
-		}
-		for _, h := range db.Disks {
-			count := 0
-			for _, record := range h.Records {
-				if len(smartRecWarnItems(&record)) > 0 {
-					count++
-				}
-			}
-			if count > 0 {
-				notices = append(notices, diskOverviewNotice{"历史 SMART 关键属性提示", fmt.Sprintf("硬盘#%d %s %s · 历史记录 %d 条", h.DiskID, h.Model, h.Serial, count)})
-			}
-		}
-		kws = append(kws, ReportKeyword{Name: "数据库分析", Count: 1, RichHTML: dbB.String(), Overview: notices})
+		kws = append(kws, ReportKeyword{Name: "数据库分析", Count: 1, RichHTML: dbB.String()})
 	}
 
 	// ---- 7. 完整SMART记录（无条件生成：无 storage_db / 无检测记录也输出占位说明，v1.8.1）----
@@ -3311,22 +3284,8 @@ func diagSizeTxt(typ string, size int64) string {
 	return fmt.Sprintf("%s %.1fGB", strings.ToUpper(typ), float64(size)/1024/1024/1024)
 }
 
-// buildDiagEvidence 把诊断证据构造成三级目录关键词（关键词 → 文件 → 日志行）
+// buildDiagEvidence 按文件组织诊断证据，保留真实计数及有限明细。
 func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
-	result := buildDiagEvidenceFiles(name, findings, false)
-	bySource := make([]diagFinding, len(findings))
-	copy(bySource, findings)
-	for i := range bySource {
-		if bySource[i].Source != "" {
-			bySource[i].File = bySource[i].Source
-		}
-	}
-	sidebar := buildDiagEvidenceFiles(name, bySource, true)
-	result.SidebarHTML, result.SidebarFiles = sidebar.RichHTML, sidebar.Files
-	return result
-}
-
-func buildDiagEvidenceFiles(name string, findings []diagFinding, sidebar bool) ReportKeyword {
 	kw := ReportKeyword{Name: name}
 	state := name == "SATA 链路状态" || name == "存储服务状态"
 	fileMap := map[string]int{}
@@ -3369,19 +3328,9 @@ func buildDiagEvidenceFiles(name string, findings []diagFinding, sidebar bool) R
 	const maxEvidenceShow = 300
 	shown := 0
 	var eb strings.Builder
-	heading := "按文件折叠，证据行最新在前"
-	if sidebar {
-		heading = "按文件折叠，文件内按行号倒序"
-	}
-	fmt.Fprintf(&eb, `<div class="disk-item"><div class="disk-head">%s（%s）</div>
+	fmt.Fprintf(&eb, `<div class="disk-item"><div class="disk-head">%s（按文件折叠，证据行最新在前）</div>
 <div style="font-size:12px;color:#666;margin:4px 0">共 %d 个文件、%d 条命中；行号为原日志行号，可直接去对应日志文件检索定位。%s</div>`,
-		html.EscapeString(name), heading, len(kw.Files), kw.Count, func() string {
-			if sidebar {
-				if kw.Count > maxEvidenceShow {
-					return fmt.Sprintf("最多展示 %d 条明细，其余 %d 条省略。", maxEvidenceShow, kw.Count-maxEvidenceShow)
-				}
-				return ""
-			}
+		html.EscapeString(name), len(kw.Files), kw.Count, func() string {
 			if kw.Count > maxEvidenceShow {
 				return fmt.Sprintf("明细仅展示最新 %d 条（其余 %d 条省略）。", maxEvidenceShow, kw.Count-maxEvidenceShow)
 			}
@@ -3407,9 +3356,8 @@ func buildDiagEvidenceFiles(name string, findings []diagFinding, sidebar bool) R
 			}
 			sub += `最新 ` + html.EscapeString(lastTS)
 		}
-		fmt.Fprintf(&eb, `<details class="fold-disk" data-report-file="%s"><summary><span>%s</span><span class="dsub">%s</span><span class="cnt">%d 条</span></summary><div class="fold-body">`,
-			html.EscapeString(fi.Name), html.EscapeString(fi.Name), sub, fi.Count)
-		before := shown
+		fmt.Fprintf(&eb, `<details class="fold-disk"><summary><span>%s</span><span class="dsub">%s</span><span class="cnt">%d 条</span></summary><div class="fold-body">`,
+			html.EscapeString(fi.Name), sub, fi.Count)
 		for _, is := range fi.Issues {
 			if shown >= maxEvidenceShow {
 				break
@@ -3419,14 +3367,6 @@ func buildDiagEvidenceFiles(name string, findings []diagFinding, sidebar bool) R
 				`<b style="color:%s">#%d</b> <span style="color:#6b7280">%s</span><br>`+
 				`<span>%s</span></div>`,
 				border, background, textColor, is.Line, html.EscapeString(is.Message), html.EscapeString(is.Context))
-		}
-		if sidebar && shown-before < fi.Count {
-			displayed := shown - before
-			if displayed == 0 {
-				eb.WriteString(`<p class="evidence-omitted">该文件明细已省略，请查阅原日志。</p>`)
-			} else {
-				fmt.Fprintf(&eb, `<p class="evidence-omitted">本文件展示 %d 条，另 %d 条已省略，请查阅原日志。</p>`, displayed, fi.Count-displayed)
-			}
 		}
 		eb.WriteString(`</div></details>`)
 	}

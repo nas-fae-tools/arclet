@@ -40,7 +40,7 @@ func scsiTestScan(t *testing.T, body string, rules []*compiledRule, maxPer int, 
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return scanFile(path, "kern.log", "", rules, maxPer, big, nil, &devMap{})
+	return scanFile(path, "kern.log", rules, maxPer, big, nil, &devMap{})
 }
 
 // 合成日志只验证诊断，不依赖真实报告或盘位快照；展示额度不能改变结论。
@@ -174,7 +174,7 @@ func TestSCSIFailedLimitAndMerge(t *testing.T) {
 		}
 	}
 	for _, big := range []bool{false, true} {
-		res := scanFile(filepath.Join(root, "kern.log"), "kern.log", "", scsiTestRules("SATA接触不良或硬盘故障", "", 3), 1, big, nil, &devMap{})
+		res := scanFile(filepath.Join(root, "kern.log"), "kern.log", scsiTestRules("SATA接触不良或硬盘故障", "", 3), 1, big, nil, &devMap{})
 		total, events, clipped := 0, 0, false
 		for _, rr := range res {
 			total += rr.Total
@@ -219,7 +219,7 @@ func TestSCSIFailedLimitAndMerge(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			scanFile(filepath.Join(root, "kern.log"), "kern.log", "", rules, 1, true, nil, &devMap{})
+			scanFile(filepath.Join(root, "kern.log"), "kern.log", rules, 1, true, nil, &devMap{})
 		}()
 	}
 	wg.Wait()

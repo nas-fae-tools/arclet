@@ -18,7 +18,6 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private bool _ctrl = true, _alt = true, _shift, _win;
     private int _closeMode, _sortOrder, _shortcutAction;
     private int _completionMode = 1;
-    private int _reportLayout;
     private int _recentCount = 5;
     private double _days = 3;
     private string _key = "O", _appliedShortcut = "Ctrl + Alt + O";
@@ -43,7 +42,6 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public bool Win { get => _win; set => Set(ref _win, value); }
     public int CloseMode { get => _closeMode; set => Set(ref _closeMode, value); }
     public int CompletionMode { get => _completionMode; set => Set(ref _completionMode, value); }
-    public int ReportLayout { get => _reportLayout; set => Set(ref _reportLayout, value); }
     public int SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
     public int RecentCount { get => _recentCount; set => Set(ref _recentCount, value); }
     public int ShortcutAction { get => _shortcutAction; set => Set(ref _shortcutAction, value); }
