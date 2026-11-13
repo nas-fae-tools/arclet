@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""在已配置共享访问的局域网 Windows 执行端，从公网拉取已签名正式包并同步 NAS。
+"""在已配置共享访问的局域网 Windows 执行端，从指定 GitHub 正式 Release 同步 NAS。
 
-不需要 GitHub 下载凭据或生产签名私钥。固定使用诊断助手来源和目录；上传前验证
+使用只读 GitHub 授权，不需要生产签名私钥。固定使用诊断助手目录；上传前验证
 签名、长度、SHA-256 与 PE，安装包匿名回读成功后才原子切换清单。
 """
 import argparse
@@ -9,38 +9,75 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import uuid
 
 import sign_manifest
-from publish_vps import validate_manifest
-from publish_vps_remote import version
+from sign_manifest import validate_manifest, version
 
-SOURCE = 'https://nasdiag.linyue.vip/nasdiag/'
+ROOT = Path(__file__).resolve().parents[1]
 LAN_SOURCE = 'http://192.168.101.41:8788/nasdiag/'
 TARGET = Path(r'\\192.168.101.41\docker\nasdiag-updates-lan\data\nasdiag')
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """发布材料只接受固定更新源，不把下载权限或信任扩展到重定向目标。"""
-    def redirect_request(self, request, fp, code, msg, headers, newurl):
-        raise ValueError('更新源返回重定向，停止同步并检查服务地址')
+def checked(command, label):
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, encoding='utf-8', errors='replace', timeout=600)
+    if result.returncode:
+        # 不回显认证输出或命令环境；只读凭据仅交给 GitHub CLI，不写入 NAS 或验收附件。
+        raise RuntimeError(f'{label}失败（退出码 {result.returncode}），请核对 GitHub 仓库读取权限、网络及本地 main 历史')
+    return result.stdout
 
 
-def download(url, target, limit):
-    with urllib.request.build_opener(NoRedirect).open(url, timeout=30) as response, target.open('xb') as output:
-        if response.status != 200:
-            raise ValueError('更新源没有返回完整文件')
-        size = 0
-        while block := response.read(1024 * 1024):
-            size += len(block)
-            if size > limit:
-                raise ValueError('更新源响应超过允许长度')
-            output.write(block)
+def fetch_release(tag, directory):
+    """授权下载指定正式版本，核对标签归属；不依赖公网 latest 或重新生成发布材料。"""
+    if not re_tag(tag):
+        raise ValueError('标签必须为 vX.Y.Z 正式版本')
+    repo = os.environ.get('GITHUB_REPOSITORY') or checked(
+        ['gh', 'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], '读取仓库').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+        raise ValueError('GitHub 仓库标识无效')
+    release = json.loads(checked(['gh', 'api', f'repos/{repo}/releases/tags/{tag}'], '读取正式 Release'))
+    if release['draft'] or release['prerelease'] or release['tag_name'] != tag:
+        raise ValueError('只同步标签一致的非草稿正式 Release')
+    reference = json.loads(checked(['gh', 'api', f'repos/{repo}/git/ref/tags/{tag}'], '读取发布标签'))['object']
+    while reference['type'] == 'tag':
+        reference = json.loads(checked(['gh', 'api', f'repos/{repo}/git/tags/{reference["sha"]}'], '解析发布标签'))['object']
+    if reference['type'] != 'commit' or not re.fullmatch('[0-9a-f]{40}', reference['sha']):
+        raise ValueError('发布标签没有指向有效提交')
+    commit = reference['sha']
+    checked(['git', 'merge-base', '--is-ancestor', commit, 'origin/main'], '核对标签已合入 main')
+    go_version = checked(['git', 'show', f'{commit}:internal/buildinfo/version.go'], '读取 Go 版本')
+    desktop_version = checked(['git', 'show', f'{commit}:desktop/Ugreen.Desktop/Ugreen.Desktop.csproj'], '读取桌面版本')
+    notes = checked(['git', 'show', f'{commit}:docs/releases/{tag}.md'], '读取版本说明')
+    if f'var Version = "{tag[1:]}"' not in go_version or not notes.strip():
+        raise ValueError('标签、Go 统一版本或更新说明不一致')
+    # 历史构建会用 -p:Version 覆盖项目默认值，最终仍由生产客户端核对安装包 PE 版本。
+    declared = re.search(r'<Version>\s*([^<]+?)\s*</Version>', desktop_version)
+    if not declared or declared.group(1) != tag[1:]:
+        print('注意：标签源码的 WinUI 默认版本与统一版本不同；最终以安装包 PE 校验为准，后续发版应同步项目默认版本。')
+    name = f'UGREEN-NasDiag-{tag[1:]}-Setup.exe'
+    for filename in ('latest.json', name):
+        assets = [asset for asset in release['assets'] if asset['name'] == filename and asset['state'] == 'uploaded']
+        if len(assets) != 1:
+            raise ValueError(f'Release 缺少唯一完整附件：{filename}，补齐后手动重试')
+    checked(['gh', 'release', 'download', tag, '--repo', repo, '--pattern', 'latest.json',
+             '--pattern', name, '--dir', str(directory)], '授权下载 Release 附件')
+    manifest_path = directory / 'latest.json'
+    if manifest_path.stat().st_size > 256 * 1024:
+        raise ValueError('Release 清单超过客户端长度限制')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    validate_manifest(manifest)
+    if manifest['version'] != tag[1:]:
+        raise ValueError('Release 清单版本与标签不一致')
+    package = directory / name
+    if package.stat().st_size != manifest['size'] or digest(package) != manifest['sha256'].lower():
+        raise ValueError('GitHub 授权下载的安装包与清单长度或 SHA-256 不一致')
+    sign_manifest.verify(argparse.Namespace(manifest=str(manifest_path), public_key=''))
+    return manifest, commit, release['html_url']
 
 
 def digest(path):
@@ -80,16 +117,9 @@ def sync(tag, verifier, target=TARGET):
     with tempfile.TemporaryDirectory(prefix='nasdiag-sync-') as temporary:
         local = Path(temporary)
         manifest_path = local / 'latest.json'
-        download(SOURCE + 'latest.json', manifest_path, 256 * 1024)
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        name = validate_manifest(manifest)
-        if manifest['version'] != tag[1:]:
-            raise ValueError('公网最新版本与本次标签不同，停止同步并核对 VPS 发布结果')
-        sign_manifest.verify(argparse.Namespace(manifest=str(manifest_path), public_key=''))
+        manifest, _, _ = fetch_release(tag, local)
+        name = Path(manifest['package']).name
         package = local / name
-        download(SOURCE + manifest['package'], package, manifest['size'])
-        if package.stat().st_size != manifest['size'] or digest(package) != manifest['sha256'].lower():
-            raise ValueError('公网安装包与清单不一致')
         verify(verifier, '--verify-release-installer', str(manifest_path), package)
         check_destination(target, manifest)
         directory = target / manifest['version']
@@ -122,7 +152,6 @@ def sync(tag, verifier, target=TARGET):
 
 
 def re_tag(tag):
-    import re
     return bool(re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag))
 
 

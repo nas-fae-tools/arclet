@@ -2,7 +2,7 @@
 """确认 main 的 CI 成功后构建正式 Release；重试复用草稿中的已签名候选，不覆盖附件。
 
 签名只使用仓库 Secret 中与客户端新签名公钥匹配的集中私钥。普通发布者不接触密钥，
-也不需要输入服务器地址。VPS 与 NAS 同步由调用工作流串联，分端结果分别记录。
+也不需要输入服务器地址。NAS 同步由调用工作流串联，分端结果分别记录。
 """
 import argparse
 import hashlib
@@ -17,8 +17,7 @@ import tempfile
 import zipfile
 
 import sign_manifest
-from publish_vps import validate_manifest
-from publish_vps_remote import version as version_tuple
+from sign_manifest import validate_manifest, version as version_tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 

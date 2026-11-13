@@ -9,7 +9,7 @@ namespace Ugreen.Desktop;
 
 /// <summary>发布者提供的更新清单只描述当前 Windows 安装包，不承载登录凭据或可执行命令。
 /// Sig 保留旧身份，SigV2 使用集中保管的新身份；两者均签署相同内容，局域网源必须验签。
-/// 旧客户端忽略 sig_v2，只能经原有 HTTPS 信任通道升级到支持新身份的版本。</summary>
+/// 旧客户端忽略 sig_v2，迁移到新身份可使用已验签安装包手工升级。</summary>
 internal sealed record UpdateManifest(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("package")] string Package,
@@ -28,13 +28,11 @@ internal sealed record UpdateSource(string BaseUrl, string Label)
 }
 
 /// <summary>
-/// 更新客户端：按顺序检查多个来源（局域网优先），取版本最高者，下载失败自动回落其它来源。
+/// 更新客户端：只访问显式配置的来源；多个来源按顺序检查，取版本最高者。
 /// 不跟随目录之外的重定向，不信任服务器提供的文件名；校验完整下载与签名后才交给安装助手。
 /// </summary>
 internal sealed class UpdateClient : IDisposable
 {
-    // 发布者固定的专用公开只读 HTTPS 目录；上传凭据仅保存在发布端，不进入客户端。
-    internal const string PublisherBaseUrl = "https://nasdiag.linyue.vip/nasdiag/";
     // 清单签名公钥（ECDSA P-256，SubjectPublicKeyInfo，Base64）。私钥只在发布端保存，
     // 用 scripts/sign_manifest.py 签发；换密钥需要发布带新公钥的客户端版本。
     internal const string ManifestPublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMEyhL2ngTDXmQ8OX8mteNOHgGb1DmntZMgd155YFhbHPortFXTirpTrjDXnE8dXF741+oJ5+Bbyt0Jz7RoKG/Q==";
@@ -48,19 +46,19 @@ internal sealed class UpdateClient : IDisposable
     private readonly string _publicKeyV2;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _availableSource = -1;
-    // 每个来源单独限时：局域网失联不能耗尽云端的检查额度；测试可缩短以验证回落。
+    // 每个显式来源单独限时，避免失联时一直占用更新操作；测试可缩短以验证超时处理。
     internal TimeSpan SourceCheckTimeout { get; init; } = TimeSpan.FromSeconds(5);
     internal TimeSpan SourceDownloadTimeout { get; init; } = TimeSpan.FromMinutes(5);
     public UpdateManifest? Available { get; private set; }
-    /// <summary>发现新版本时实际命中的来源标签（局域网/云端），供状态文案使用。</summary>
+    /// <summary>发现新版本时实际命中的来源标签，供状态文案使用。</summary>
     public string AvailableSourceLabel { get; private set; } = "";
     public string Status { get; private set; }
     public bool Busy { get; private set; }
     public double Progress { get; private set; }
     public event Action? Changed;
 
-    public UpdateClient(string source = PublisherBaseUrl, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
-        : this(source.Length == 0 ? [] : [new UpdateSource(source, "云端")], current, handler, publicKey, publicKeyV2) { }
+    public UpdateClient(string source = "", string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
+        : this(string.IsNullOrWhiteSpace(source) ? [] : [new UpdateSource(source.Trim(), "局域网")], current, handler, publicKey, publicKeyV2) { }
 
     public UpdateClient(IReadOnlyList<UpdateSource> sources, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
     {
@@ -74,7 +72,7 @@ internal sealed class UpdateClient : IDisposable
         _publicKeyV2 = publicKeyV2 ?? ManifestPublicKeyV2;
         _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("UGREEN-NasDiag/" + CurrentVersion);
-        Status = _sources.Count == 0 ? "发布者尚未配置更新服务" : "尚未检查更新";
+        Status = _sources.Count == 0 ? "尚未配置更新服务" : "尚未检查更新";
     }
 
     /// <summary>校验单个来源地址：公开只读目录、无凭据/查询/片段、以斜杠结尾；局域网源允许 http。</summary>
@@ -202,7 +200,7 @@ internal sealed class UpdateClient : IDisposable
         try
         {
             Available = null; AvailableSourceLabel = ""; _availableSource = -1;
-            if (_sources.Count == 0) { Notify("发布者尚未配置更新服务"); return; }
+            if (_sources.Count == 0) { Notify("尚未配置更新服务"); return; }
             Notify("正在检查更新…");
             var failures = new List<string>();
             Version? best = null;
@@ -214,7 +212,7 @@ internal sealed class UpdateClient : IDisposable
                 {
                     var manifest = await ReadManifestAsync(_sources[index], timeout.Token);
                     var version = ParseVersion(manifest.Version);
-                    // 局域网源排在前面：同版本时保留先命中的那个（局域网优先，省公网流量）。
+                    // 同版本时保留先命中的来源，不隐式添加或切换到其它服务。
                     if (version > _current && (best == null || version > best))
                     {
                         best = version;
@@ -268,7 +266,7 @@ internal sealed class UpdateClient : IDisposable
                 timeout.CancelAfter(SourceDownloadTimeout);
                 try
                 {
-                    // 跨来源下载仍按目标来源的信任策略验签，不能从无签名云端清单回落明文源。
+                    // 跨来源下载仍按目标来源的信任策略验签，无签名 HTTPS 清单不能用于明文源。
                     VerifyManifestSignature(manifest, source);
                     Progress = 0;
                     using var response = await ReadAsync(PackageUri(manifest, source), source, timeout.Token);

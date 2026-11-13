@@ -98,34 +98,24 @@ jobs:
           python scripts/create_release.py --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
           if ($LASTEXITCODE -ne 0) { throw 'GitHub 正式发布未完成，请按中文错误修正后重试' }
 
-  vps:
-    needs: release
-    uses: ./.github/workflows/publish-vps.yml
-    with:
-      tag: ${{ needs.release.outputs.tag }}
-    secrets:
-      VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
-      VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
-
   nas:
-    needs: [release, vps]
+    needs: release
     if: vars.NAS_SYNC_ENABLED == 'true'
     uses: ./.github/workflows/publish-nas.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
 
   summary:
-    needs: [release, vps, nas]
+    needs: [release, nas]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: 分端结果
         env:
           RELEASE_RESULT: ${{ needs.release.result }}
-          VPS_RESULT: ${{ needs.vps.result }}
           NAS_RESULT: ${{ needs.nas.result }}
         run: |
-          printf 'GitHub: %s\n\nVPS: %s\n\nNAS: %s\n\n' "$RELEASE_RESULT" "$VPS_RESULT" "$NAS_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          printf 'GitHub: %s\n\nNAS: %s\n\n' "$RELEASE_RESULT" "$NAS_RESULT" >> "$GITHUB_STEP_SUMMARY"
           if [ "$NAS_RESULT" != success ]; then
-            printf 'NAS 未完成同步与独立验收，不能宣称三端发布完成。一次性配置见 docs/RELEASING.md。\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'NAS 待完成同步与独立验收，不能宣称发布全部完成。一次性配置见 docs/RELEASING.md。\n' >> "$GITHUB_STEP_SUMMARY"
           fi

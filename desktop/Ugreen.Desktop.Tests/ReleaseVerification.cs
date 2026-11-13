@@ -5,7 +5,7 @@ using Ugreen.Desktop;
 
 /// <summary>
 /// 发布验收复用生产更新客户端，不启动安装器或读取用户配置。
-/// 候选模式只用 Release 清单替代 latest 响应，安装包仍从公网匿名下载；
+/// 候选模式只用 Release 清单替代 latest 响应，安装包仍从目标源匿名下载；
 /// 清单切换后的模式完全使用真实网络，分别报告两个阶段，避免把候选验收当作发布完成。
 /// </summary>
 internal static class ReleaseVerification
@@ -22,7 +22,8 @@ internal static class ReleaseVerification
         if (string.IsNullOrWhiteSpace(manifest.Sig) && string.IsNullOrWhiteSpace(manifest.SigV2))
             throw new IOException("Release 清单必须先由集中发布工作流签名。");
         using var client = new UpdateClient();
-        var source = new UpdateSource(UpdateClient.PublisherBaseUrl, "云端");
+        // 此占位目录仅复用路径约束与强制验签；本地安装包验收不会发起网络请求。
+        var source = new UpdateSource("http://localhost/nasdiag/", "本地验收");
         _ = client.PackageUri(manifest, source);
         client.VerifyManifestSignature(manifest, source);
         using var package = File.OpenRead(packagePath);
@@ -72,7 +73,7 @@ internal static class ReleaseVerification
         }
     }
 
-    /// <summary>只替代候选清单；下载及重定向仍由生产客户端与真实 HTTPS 处理器负责。</summary>
+    /// <summary>只替代候选清单；下载及重定向仍由生产客户端与真实网络处理器负责。</summary>
     private sealed class CandidateManifestHandler(string source, byte[] manifest) : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
     {
         private readonly Uri _manifest = new(new Uri(source), "latest.json");

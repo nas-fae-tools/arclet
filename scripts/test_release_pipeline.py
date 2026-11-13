@@ -48,6 +48,19 @@ class ReleasePipelineTests(unittest.TestCase):
         self.manifest = json.loads(self.path.read_text(encoding='utf-8'))
         (self.source / Path(self.manifest['package']).name).write_bytes(self.data)
         self.phases = []
+        self.release = dict(tag_name='v1.0.12', draft=False, prerelease=False,
+                            html_url='https://github.com/example/repo/releases/tag/v1.0.12',
+                            assets=[dict(name=name, state='uploaded') for name in
+                                    ('latest.json', Path(self.manifest['package']).name)])
+        self.reference = dict(type='commit', sha='a' * 40)
+        self.project_version = '1.0.12'
+        environment = patch.dict(os.environ, {'GITHUB_REPOSITORY': 'example/repo'})
+        environment.start()
+        self.addCleanup(environment.stop)
+        github = patch.object(sync_nas, 'checked', side_effect=lambda command, label:
+                              ReleasePipelineTests.github_command(self, command, label))
+        self.github = github.start()
+        self.addCleanup(github.stop)
 
     def test_environment_signing_matches_client_and_does_not_write_key(self):
         sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
@@ -138,10 +151,28 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(environment['GH_TOKEN'], 'test-token')
         self.assertEqual(environment['GIT_TERMINAL_PROMPT'], '0')
 
-    def download(self, url, target, limit):
-        content = (self.path if url.endswith('latest.json') else self.source / Path(self.manifest['package']).name).read_bytes()
-        self.assertLessEqual(len(content), limit)
-        target.write_bytes(content)
+    def github_command(self, command, label):
+        if command[:3] == ['gh', 'release', 'download']:
+            self.assertEqual(command[3], 'v1.0.12')
+            self.assertEqual(command[command.index('--repo') + 1], 'example/repo')
+            destination = Path(command[command.index('--dir') + 1])
+            for name in ('latest.json', Path(self.manifest['package']).name):
+                (destination / name).write_bytes((self.source / name).read_bytes())
+        elif command[:2] == ['gh', 'api']:
+            if '/git/ref/tags/' in command[-1]:
+                return json.dumps(dict(object=self.reference))
+            if '/git/tags/' in command[-1]:
+                return json.dumps(dict(object=dict(type='commit', sha='a' * 40)))
+            return json.dumps(self.release)
+        elif command[:2] == ['git', 'show']:
+            if command[-1].endswith('version.go'):
+                return 'var Version = "1.0.12"'
+            if command[-1].endswith('.csproj'):
+                return f'<Version>{self.project_version}</Version>'
+            return '隔离验收'
+        elif command[:3] != ['git', 'merge-base', '--is-ancestor']:
+            self.fail('unexpected command: ' + repr(command))
+        return ''
 
     def verify(self, verifier, mode, source, manifest):
         self.phases.append(mode)
@@ -156,8 +187,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 self.assertEqual(json.loads((self.target / 'latest.json').read_text(encoding='utf-8')), self.manifest)
 
     def test_nas_checks_candidate_before_switching_manifest(self):
-        with patch.object(sync_nas, 'download', side_effect=self.download), \
-             patch.object(sync_nas, 'verify', side_effect=self.verify):
+        with patch.object(sync_nas, 'verify', side_effect=self.verify):
             sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
         self.assertEqual(self.phases, ['--verify-release-installer', '--verify-update-candidate', '--verify-update-source'])
         self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
@@ -168,8 +198,7 @@ class ReleasePipelineTests(unittest.TestCase):
         def fail(verifier, mode, source, manifest):
             if mode == '--verify-update-candidate':
                 raise RuntimeError('模拟候选包下载失败')
-        with patch.object(sync_nas, 'download', side_effect=self.download), \
-             patch.object(sync_nas, 'verify', side_effect=fail), self.assertRaises(RuntimeError):
+        with patch.object(sync_nas, 'verify', side_effect=fail), self.assertRaises(RuntimeError):
             sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
         self.assertEqual(json.loads((self.target / 'latest.json').read_text()), old)
         self.assertEqual((self.target / self.manifest['package']).read_bytes(), self.data)
@@ -179,20 +208,102 @@ class ReleasePipelineTests(unittest.TestCase):
         for old in (dict(self.manifest, version='1.0.13'), dict(self.manifest, notes='different')):
             with self.subTest(version=old['version']):
                 (self.target / 'latest.json').write_text(json.dumps(old), encoding='utf-8')
-                with patch.object(sync_nas, 'download', side_effect=self.download), \
-                     patch.object(sync_nas, 'verify'), self.assertRaises(ValueError):
+                with patch.object(sync_nas, 'verify'), self.assertRaises(ValueError):
                     sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
                 self.assertFalse((self.target / '1.0.12').exists())
                 self.assertEqual(json.loads((self.target / 'latest.json').read_text()), old)
 
-    def test_nas_refuses_invalid_signature_before_downloading_package(self):
+    def test_nas_refuses_invalid_signature_before_writing_target(self):
         self.path.write_text(json.dumps(dict(self.manifest, notes='tampered')), encoding='utf-8')
-        with patch.object(sync_nas, 'download', side_effect=self.download) as download, \
-             patch.object(sync_nas, 'verify') as verify, self.assertRaises(SystemExit):
+        with patch.object(sync_nas, 'verify') as verify, self.assertRaises(SystemExit):
             sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual(download.call_count, 1)
         verify.assert_not_called()
         self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_signed_release_uses_requested_tag_and_main_commit(self):
+        destination = self.root / 'download'
+        destination.mkdir()
+        manifest, commit, url = sync_nas.fetch_release('v1.0.12', destination)
+        self.assertEqual(manifest, self.manifest)
+        self.assertEqual(commit, 'a' * 40)
+        self.assertEqual(url, self.release['html_url'])
+        self.assertEqual((destination / Path(manifest['package']).name).read_bytes(), self.data)
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_historical_project_default_drift_keeps_pe_verification(self):
+        self.project_version = '1.0.9'
+        with patch.object(sync_nas, 'verify') as verify:
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        self.assertEqual(verify.call_args_list[0].args[1], '--verify-release-installer')
+
+    def test_annotated_release_tag_resolves_to_main_commit(self):
+        self.reference = dict(type='tag', sha='b' * 40)
+        with patch.object(sync_nas, 'verify'):
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        self.assertTrue(any('/git/tags/' in call.args[0][-1] for call in self.github.call_args_list))
+
+    def test_draft_prerelease_and_tag_mismatch_never_write_nas(self):
+        for changed in (dict(draft=True), dict(prerelease=True), dict(tag_name='v1.0.13')):
+            with self.subTest(changed=changed):
+                release = dict(self.release, **changed)
+                with patch.object(self, 'release', release), patch.object(sync_nas, 'verify') as verify, \
+                     self.assertRaisesRegex(ValueError, '非草稿正式'):
+                    sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+                verify.assert_not_called()
+                self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_missing_duplicate_or_incomplete_assets_never_write_nas(self):
+        assets = self.release['assets']
+        for changed in ([], assets[:1], assets + assets[:1], [dict(assets[0], state='starter'), assets[1]]):
+            with self.subTest(assets=changed), patch.dict(self.release, {'assets': changed}), \
+                 patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, '唯一完整附件'):
+                sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+            verify.assert_not_called()
+            self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_manifest_version_mismatch_never_writes_nas(self):
+        changed = dict(self.manifest, version='1.0.13', package='1.0.13/UGREEN-NasDiag-1.0.13-Setup.exe')
+        self.path.write_text(json.dumps(changed), encoding='utf-8')
+        with patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, '版本与标签不一致'):
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        verify.assert_not_called()
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_corrupt_github_asset_never_writes_nas(self):
+        (self.source / Path(self.manifest['package']).name).write_bytes(b'corrupt github bytes')
+        with patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, 'GitHub 授权下载'):
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        verify.assert_not_called()
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_missing_read_permission_or_unmerged_tag_never_writes_nas(self):
+        for failure in ('读取正式 Release', '核对标签已合入 main'):
+            def denied(command, label):
+                if label == failure:
+                    raise RuntimeError(label + '失败，请核对 GitHub 仓库读取权限及本地 main 历史')
+                return self.github_command(command, label)
+            with self.subTest(phase=failure), patch.object(sync_nas, 'checked', side_effect=denied), \
+                 patch.object(sync_nas, 'verify') as verify, self.assertRaises(RuntimeError):
+                sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+            verify.assert_not_called()
+            self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_repeated_nas_sync_keeps_existing_package_and_cleans_staging(self):
+        with patch.object(sync_nas, 'verify'):
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        self.assertEqual((self.target / self.manifest['package']).read_bytes(), self.data)
+        self.assertEqual(json.loads((self.target / 'latest.json').read_text()), self.manifest)
+        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
+
+
+class NasCommandTests(unittest.TestCase):
+    def test_github_read_failure_reports_action_without_authentication_output(self):
+        result = SimpleNamespace(returncode=1, stdout='', stderr='private authentication output')
+        with patch.object(subprocess, 'run', return_value=result), \
+             self.assertRaisesRegex(RuntimeError, 'GitHub 仓库读取权限') as error:
+            sync_nas.checked(['gh', 'api', 'repos/example/repo/releases/tags/v1.0.12'], '读取正式 Release')
+        self.assertNotIn(result.stderr, str(error.exception))
 
 
 class CreateReleaseIntegrationTests(unittest.TestCase):

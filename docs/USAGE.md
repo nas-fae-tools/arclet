@@ -228,7 +228,7 @@ $diagProgram = "$env:LOCALAPPDATA\Programs\NasDiag\UGREEN-NasDiag.exe"
 
 ### 在线更新
 
-“关于与更新”提供版本、自动检查开关和检查更新；发现新版后才显示更新说明和安装操作。发布者固定更新目录为 [https://nasdiag.linyue.vip/nasdiag/](https://nasdiag.linyue.vip/nasdiag/)，由 VPS Docker 静态服务提供公开读取，客户端不包含发布凭据。安装版下载校验后等待现有任务结束再覆盖安装，更新重启补扫启用的监控目录；开发目录使用普通安装向导。发布流程、服务器部署和验收范围见[监控目录与在线更新](WINUI_UPDATES.md)。
+“关于与更新”提供版本、自动检查开关和检查更新；发现新版后才显示更新说明和安装操作。客户端仅使用 `config.json` 中 `lan_update_source` 配置的 NAS 更新目录，未配置时显示“尚未配置更新服务”且不联网；界面不提供地址输入项。配置方法见[客户端配置合并](WINUI_UPDATES.md#客户端配置合并)。HTTP 清单必须有效验签，客户端不包含发布凭据。外网可通过现有 UGLink 分享手工下载安装包。安装版下载校验后等待现有任务结束再覆盖安装，更新重启沿用普通启动规则，不自动补扫已有包；开发目录使用普通安装向导。发布流程、NAS 部署和验收范围见[监控目录与在线更新](WINUI_UPDATES.md)。
 
 ### 配置与处理记录
 

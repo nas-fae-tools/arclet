@@ -30,6 +30,32 @@ CLIENT = ROOT / 'desktop/Ugreen.Desktop/UpdateClient.cs'
 FIELDS = ('version', 'package', 'size', 'sha256', 'notes')
 
 
+def version(value):
+    if not isinstance(value, str) or not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', value):
+        raise ValueError('版本号必须是 X.Y.Z 正式版本')
+    return tuple(map(int, value.split('.')))
+
+
+def validate_manifest(manifest):
+    """正式发布与 NAS 同步共用清单校验；签名真实性仍由 verify 独立核对。"""
+    if not isinstance(manifest, dict):
+        raise ValueError('更新清单必须是 JSON 对象')
+    version(manifest.get('version'))
+    name = f"UGREEN-NasDiag-{manifest['version']}-Setup.exe"
+    if manifest.get('package') != f"{manifest['version']}/{name}":
+        raise ValueError('清单安装包路径与版本不一致')
+    if type(manifest.get('size')) is not int or manifest['size'] <= 0:
+        raise ValueError('清单缺少有效的安装包长度')
+    if not isinstance(manifest.get('sha256'), str) or not re.fullmatch('[0-9a-fA-F]{64}', manifest['sha256']):
+        raise ValueError('清单缺少有效的 SHA-256')
+    signatures = [manifest.get(field) for field in ('sig', 'sig_v2')]
+    if (not isinstance(manifest.get('notes'), str)
+            or not any(isinstance(value, str) and value.strip() for value in signatures)
+            or any(value is not None and not isinstance(value, str) for value in signatures)):
+        raise ValueError('Release 必须提供更新说明和已签名清单，请使用集中发布工作流生成最终附件')
+    return name
+
+
 def canonical(manifest: dict) -> bytes:
     """与客户端 UpdateClient.CanonicalPayload 完全一致的规范化文本。"""
     missing = [key for key in FIELDS if key not in manifest]

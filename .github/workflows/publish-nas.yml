@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 已在 VPS 发布的正式标签
+        description: 已在 GitHub Release 发布的正式标签
         required: true
         type: string
   workflow_call:
@@ -30,11 +30,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: 从已签名公网源同步并验收 NAS
+      - name: 从 GitHub 正式 Release 同步并验收 NAS
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
           DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
         run: |
           python -m pip install -r scripts/requirements-publish.txt
