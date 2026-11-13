@@ -29,6 +29,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/buildinfo"
 )
@@ -1757,14 +1758,21 @@ func scanWithDevMap(root string, cfg *Config, maxPer int, dm *devMap, runs ...*s
 		task.warningf("%s", w)
 	}
 	// 噪声忽略规则（如 resize-helper /rootfs/base 触摸时间戳，实测不影响使用）
-	var ignores []*regexp.Regexp
+	var ignores []*compiledRule
 	for _, p := range cfg.IgnorePatterns {
 		if task.ctx.Err() != nil {
 			break
 		}
 
 		if re, err := regexp.Compile("(?i)" + p); err == nil {
-			ignores = append(ignores, re)
+			// 只用标准库确认的必需前缀预筛，不从可选分支或字符类猜提示词。
+			// 大多数应用日志不含此前缀，无需逐行运行两条噪声正则。
+			plain, _ := regexp.Compile(p)
+			prefix, _ := plain.LiteralPrefix()
+			if utf8.RuneCountInString(prefix) != len(prefix) {
+				prefix = ""
+			}
+			ignores = append(ignores, &compiledRule{re: re, hint: strings.ToLower(prefix)})
 		} else {
 			task.warningf("忽略规则编译失败 [%s]: %v", p, err)
 		}
@@ -2036,7 +2044,7 @@ func matchOne(cr *compiledRule, line, low string) bool {
 
 // scanFile 扫描单个文件，返回 groupKey -> 结果（不修改共享状态，可并行调用）。
 // 命中按"归一化内容 + 日期"聚合：重复日志只累计次数，保留首条原文与上下文
-func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*regexp.Regexp, dm *devMap, runs ...*session) map[string]*RuleResult {
+func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ignores []*compiledRule, dm *devMap, runs ...*session) map[string]*RuleResult {
 	task := taskSession(runs)
 
 	res := map[string]*RuleResult{}
@@ -2049,13 +2057,17 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 		return rr
 	}
 
-	isIgnored := func(line string) bool {
+	isIgnored := func(line, low string) bool {
 		for _, ig := range ignores {
 			if task.ctx.Err() != nil {
 				break
 			}
 
-			if ig.MatchString(line) {
+			// Unicode 的正则折叠不等于 ToLower（如 ſ/S）；非 ASCII 行回退原正则。
+			if ig.hint != "" && !strings.Contains(low, ig.hint) && utf8.RuneCountInString(line) == len(line) {
+				continue
+			}
+			if ig.re.MatchString(line) {
 				atomic.AddInt64(&task.ignoredTotal, 1)
 				return true
 			}
@@ -2156,6 +2168,9 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 	// 每行：忽略噪声 → 逐规则（提示词预筛 + 回查）命中 → 归一化分组
 	evalLine := func(line string, lineNo int, keepContext bool, lines []string, i int) {
 		low := strings.ToLower(line)
+		if isIgnored(line, low) {
+			return
+		}
 		for _, cr := range rules {
 			if task.ctx.Err() != nil {
 				break
@@ -2197,9 +2212,7 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			if i >= len(window) {
 				break
 			}
-			if !isIgnored(window[i]) {
-				evalLine(window[i], baseLine+i, true, window, i)
-			}
+			evalLine(window[i], baseLine+i, true, window, i)
 			i++
 			if i > up {
 				shift := i - up
@@ -2228,9 +2241,6 @@ func scanFile(path, rel string, rules []*compiledRule, maxPer int, big bool, ign
 			break
 		}
 
-		if isIgnored(lines[i]) {
-			continue
-		}
 		evalLine(lines[i], i+1, true, lines, i)
 	}
 	return res
