@@ -123,7 +123,11 @@ func TestSinglePageReportRetainsContentAndNavigation(t *testing.T) {
 	if reportAttr(toc[0], "aria-label") != "报告章节" {
 		t.Error("章节导航缺少可访问名称")
 	}
-	previous := toc[0].PrevSibling
+	tools := reportElements(doc, "div", "report-tools")
+	if len(tools) != 1 {
+		t.Fatal("章节导航和搜索应位于同一个吸顶工具区")
+	}
+	previous := tools[0].PrevSibling
 	for previous != nil && previous.Type == html.TextNode {
 		previous = previous.PrevSibling
 	}

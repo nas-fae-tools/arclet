@@ -17,7 +17,7 @@ var reportInteractionsJS string
 
 // writeReportNavigation 沿用正文的章节条件与顺序，锚点在没有 JavaScript 时仍可直接访问。
 func writeReportNavigation(b *strings.Builder, in reportHTMLInput, appCatIdx int) {
-	b.WriteString(`<nav class="toc" aria-label="报告章节">`)
+	b.WriteString(`<div class="report-tools"><div class="chapter-bar"><nav class="toc" aria-label="报告章节">`)
 	link := func(id, label string, fault bool) {
 		class := ""
 		if fault {
@@ -46,5 +46,6 @@ func writeReportNavigation(b *strings.Builder, in reportHTMLInput, appCatIdx int
 	if in.AppVerRows != "" && appCatIdx < 0 {
 		link("appcenter", "应用中心", false)
 	}
-	b.WriteString(`</nav>`)
+	b.WriteString(`</nav><button class="chapter-more" type="button" aria-expanded="false" aria-controls="chapter-menu" hidden><span>更多章节</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="chapter-menu" class="chapter-menu" aria-label="全部报告章节" hidden></div></div>
+<div class="report-search" role="search"><span id="report-search-status" role="status" aria-live="polite" aria-atomic="true">搜索范围：磁盘、诊断条目与日志原文</span><div class="search-field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="q" type="search" aria-label="搜索磁盘、诊断条目、来源文件及日志原文" placeholder="搜索关键词或原文" aria-describedby="report-search-status" oninput="filterAll(this.value)"><button id="search-clear" type="button" hidden>清空</button></div></div></div>`)
 }

@@ -2665,33 +2665,38 @@ body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var
 .wrap{max-width:1600px;margin:0 auto;padding:24px 24px 60px;overflow-wrap:anywhere}
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
-.report-header{border-bottom:1px solid var(--line);padding-bottom:12px;line-height:1.6}
+.report-header{border-bottom:1px solid var(--line);padding-bottom:8px;line-height:1.6}
 .report-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 24px;flex-wrap:wrap}
-.report-heading h1{margin:0}
-.meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:12px}
-.device-overview{margin:12px 0 0;font-size:18px;font-weight:700}
-.device-primary{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 28px;margin:0}
+.report-heading-title{display:flex;align-items:baseline;flex:1;gap:16px;min-width:0}
+.report-heading h1{flex-shrink:0;margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.35}
+.meta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.device-overview{margin:8px 0 0}
+.device-primary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 26px;margin:0}
 .device-field{display:flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}
-.device-field dt{flex-shrink:0;color:var(--muted)}
-.device-field dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.device-field dt{flex-shrink:0;color:var(--muted);font-size:12.5px;font-weight:400}
+.device-field dd{margin:0;min-width:0;overflow-wrap:anywhere;font-size:15px;font-weight:600}
 .device-field.model dt{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.device-field.model dd{font-size:18px;font-weight:650;letter-spacing:-.02em}
 .device-field .missing{color:var(--muted)}
-.report-source,.report-statistics{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 24px;font-size:12.5px;color:var(--muted)}
-.report-source{margin-top:12px}
-.source-name{display:flex;gap:10px;min-width:0;flex:1}
+.source-name{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:12.5px;color:var(--muted)}
 .source-name>span:first-child{flex-shrink:0}
-.input-name{min-width:0;overflow-wrap:anywhere}
-.report-actions{display:flex;flex-wrap:wrap;gap:16px}
-.report-actions a,.report-actions button{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-decoration:none;white-space:nowrap}
-.report-actions a:hover,.report-actions button:hover{color:var(--acc)}
+.input-name{min-width:0;overflow-wrap:anywhere;color:var(--txt)}
+.report-actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.report-actions a,.report-actions button{background:none;border:0;border-radius:5px;padding:2px 6px;font:inherit;font-size:12px;color:var(--muted);cursor:pointer;text-decoration:none;white-space:nowrap}
+.report-actions a:hover,.report-actions button:hover{color:var(--acc);background:#edf2f9}
+.report-actions a:active,.report-actions button:active{background:#e5ebf4}
 .report-actions a:focus-visible,.report-actions button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
-.report-details{margin-top:8px;padding:8px 12px;background:#eef2f7;border-radius:4px;font-size:12px;color:var(--muted)}
+.report-details{margin-top:12px;padding:10px 14px;background:#f5f6f8;border-radius:8px;font-size:12px;color:var(--muted)}
 .report-details dl{margin:0}
 .report-details dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;margin:4px 0}
 .report-details dd{margin:0;overflow-wrap:anywhere}
-.report-statistics{margin-top:6px}
+.report-insights{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 20px;margin-top:4px}
+.report-statistics{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 20px;color:var(--muted)}
+.report-secondary{display:flex;align-items:baseline;justify-content:space-between;flex:1 1 auto;flex-wrap:wrap;gap:6px 20px}
 .summary{display:flex;flex-wrap:wrap;gap:4px 18px}
-.summary .num{font-weight:600;color:var(--txt)}
+.summary>span{display:flex;align-items:baseline;gap:7px;font-size:12px;white-space:nowrap}
+.summary .num{font-size:14px;font-weight:600;line-height:1.4;font-variant-numeric:tabular-nums;color:var(--txt)}
+.scan-meta{font-size:12px;font-variant-numeric:tabular-nums}
 .toc+h2{margin-top:22px}
 .match{border-top:1px solid var(--line);padding:10px 14px}
 .match .loc{color:var(--acc);font-size:12.5px;margin-bottom:4px}
@@ -2797,7 +2802,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 
 	// 整机身份已统一到抬头；无盘时不生成空磁盘章节。
 	if len(in.Disks) > 0 {
-		b.WriteString(`<h2 id="disksec">磁盘与 SMART 信息</h2>`)
+		b.WriteString(`<section class="report-section"><h2 id="disksec">磁盘与 SMART 信息</h2>`)
 		// v2.3.28：HDD（SMART 5/197/198/199 适用）与 NVMe（关键健康指标）拆开成两张表
 		var hddRows, nvRows []DiskRow
 		for _, d := range in.Disks {
@@ -2812,7 +2817,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 		}
 		if len(hddRows) > 0 {
-			b.WriteString(`<div class="table-scroll"><table class="disktbl"><tr>
+			b.WriteString(`<div data-report-search><div class="table-scroll"><table class="disktbl disk-table"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Reallocated_Sector_Ct，raw 不为 0 说明有扇区重映射">SMART 5<br><span style="font-weight:400">重映射扇区</span></th>
 <th title="Current_Pending_Sector，raw 不为 0 说明有坏道">SMART 197<br><span style="font-weight:400">待映射扇区</span></th>
@@ -2831,11 +2836,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					}
 					return `<span class="` + cls + `">` + html.EscapeString(c.Text) + `</span>`
 				}
-				// v2.3.77：盘位可点击复制 sysinfo 原始六字段（JSON 藏在 display:none span 里，
-				// copyText 走 textContent，display:none 不影响取值）
+				// 原始六字段只供盘位复制，不纳入搜索；hidden 不影响 copyText 读取 textContent。
 				// v2.3.78：盘位文字加虚线下划线（可点击的视觉暗示，不需 hover title 才发现）
-				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkH` + strconv.Itoa(hi) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span style="display:none" id="dkH` + strconv.Itoa(hi) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
-				b.WriteString(`<tr>
+				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkH` + strconv.Itoa(hi) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span hidden id="dkH` + strconv.Itoa(hi) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
+				b.WriteString(`<tr id="disk-hdd-` + strconv.Itoa(hi) + `">
 ` + slotCell + `
 <td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
 <td>` + html.EscapeString(d.Model) + `</td>
@@ -2851,14 +2855,15 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 </tr>`)
 			}
 			b.WriteString(`</table></div>
-<p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p>`)
+<p class="metric-note" data-search-ignore>红色为 SMART 指标提醒；累计值不能直接代表本次故障。点击盘位可复制原始信息。</p>
+<details class="metric-help" data-search-ignore><summary>指标说明与复制方法</summary><p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p></details></div>`)
 		}
 		// v2.3.28：NVMe/SSD 关键指标独立成表（percentage_used / available_spare / unsafe_shutdowns / 累计写入）
 		if len(nvRows) > 0 {
-			b.WriteString(`<h2 style="margin-top:26px">NVMe/SSD 健康信息（关键指标）</h2>
+			b.WriteString(`<div data-report-search><h3>NVMe/SSD 健康信息（关键指标）</h3>
 <div class="table-scroll">
-<table class="disktbl"><tr>
-<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
+<table class="disktbl disk-table"><tr>
+<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Percentage Used，标定寿命已消耗百分比，≥80% 标红">已用寿命<br><span style="font-weight:400">Percentage Used</span></th>
 <th title="Available Spare，备用空间百分比，低于阈值（默认 10%）标红">可用备用空间<br><span style="font-weight:400">Available Spare</span></th>
 <th title="Unsafe Shutdowns，非正常下电次数，&gt;0 标红（说明发生过异常断电/强拔）">不安全断电<br><span style="font-weight:400">Unsafe Shutdowns</span></th>
@@ -2877,15 +2882,15 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					return `<span class="` + cls + `">` + html.EscapeString(c.Text) + `</span>`
 				}
 				// v2.3.78：盘位文字加虚线下划线（同 HDD 表）
-				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkN` + strconv.Itoa(ni) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span style="display:none" id="dkN` + strconv.Itoa(ni) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
+				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkN` + strconv.Itoa(ni) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span hidden id="dkN` + strconv.Itoa(ni) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
 				pciCell := "-"
 				if d.PCI != "" {
 					pciCell = `<code>` + html.EscapeString(d.PCI) + `</code>`
 				}
-				b.WriteString(`<tr>
+				b.WriteString(`<tr id="disk-nvme-` + strconv.Itoa(ni) + `">
 ` + slotCell + `
-<td>` + pciCell + `</td>
 <td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
+<td>` + pciCell + `</td>
 <td style="white-space:nowrap">` + html.EscapeString(d.Model) + `</td>
 <td style="white-space:nowrap">` + html.EscapeString(d.Serial) + `</td>
 <td>` + html.EscapeString(d.Size) + `</td>
@@ -2900,8 +2905,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			b.WriteString(`</table>
 </div>
-<p class="hint">注：NVMe/SSD 不适用 SMART 5/197/198/199（无重映射/坏道概念），关键指标为：已用寿命（Percentage Used，≥80% 标红）、可用备用空间（Available Spare，低于阈值标红）、不安全断电（Unsafe Shutdowns，&gt;0 标红，说明发生过异常断电，可与上方开关机记录交叉印证）、累计写入（按 Data Units Written × 512KB 换算，对比盘标称 TBW 评估磨损速度）。PCI 列为 M.2 物理槽位地址：内核 nvme 编号（nvme0/1/2）每次开机会重排，槽位号也可能随插拔变化，PCI 地址恒定不变——报错条目的「盘位 nvme2（PCI 56:00.0）」标注与本列对照即可确认是哪根盘。</p>`)
+<p class="metric-note" data-search-ignore>不安全断电为累计记录，需结合开关机证据核对；其余红色指标请结合用途与原始记录判断。</p>
+<details class="metric-help" data-search-ignore><summary>NVMe 指标与物理槽位说明</summary><p class="hint">注：NVMe/SSD 不适用 SMART 5/197/198/199（无重映射/坏道概念），关键指标为：已用寿命（Percentage Used，≥80% 标红）、可用备用空间（Available Spare，低于阈值标红）、不安全断电（Unsafe Shutdowns，&gt;0 标红，说明发生过异常断电，可与开关机记录交叉印证）、累计写入（按 Data Units Written × 512KB 换算，对比盘标称 TBW 评估磨损速度）。PCI 列为 M.2 物理槽位地址：内核 nvme 编号（nvme0/1/2）每次开机会重排，槽位号也可能随插拔变化，PCI 地址恒定不变——报错条目的「盘位 nvme2（PCI 56:00.0）」标注与本列对照即可确认是哪根盘。</p></details></div>`)
 		}
+		b.WriteString(`</section>`)
 	}
 
 	// RAID 成员状态（v2.2.5：mdstat.log 解析，成员数量 + 是否缺盘降级）
@@ -2930,7 +2937,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			return ""
 		}
-		b.WriteString(`<h2 id="raidsec">RAID 成员状态</h2>`)
+		b.WriteString(`<section class="report-section"><h2 id="raidsec">RAID 成员状态</h2><div data-report-search>`)
 		// v2.3.18：与磁盘与 SMART 信息同一套 disktbl 带框外壳
 		b.WriteString(`<div class="table-scroll"><table class="disktbl"><tr>
 <th>阵列</th><th>级别</th><th>成员盘数量（在线/应有）</th><th>成员明细</th><th>降级状态</th></tr>`)
@@ -3032,13 +3039,13 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 </tr>`)
 		}
 		b.WriteString(`</table></div>
-<p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p>`)
+<p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p></div></section>`)
 	}
 
 	// 硬盘诊断（v1.8.7 引擎；v2.2.1：剔除与 SMART 表重复的"诊断结论"，
 	// 数据库分析/完整SMART记录默认折叠，仅标题可见）
 	if len(in.DiskDiag) > 0 {
-		b.WriteString(`<h2 id="diskdiag">硬盘诊断</h2>`)
+		b.WriteString(`<section class="report-section"><h2 id="diskdiag">硬盘诊断</h2>`)
 		for _, kw := range in.DiskDiag {
 			if task.ctx.Err() != nil {
 				break
@@ -3054,18 +3061,20 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" || kw.Name == "诊断事件时间线" ||
 				kw.Name == "内核异常" || kw.Name == "存储服务异常" || kw.Name == "SATA 链路状态" || kw.Name == "存储服务状态" {
 				// 顶部折叠：默认收起，点标题展开（内部按盘折叠的样式与 v1.8.7 一致）
-				b.WriteString(`<details class="fold-disk"><summary><span>` + html.EscapeString(kw.Name) +
+				b.WriteString(`<details class="fold-disk" data-report-search><summary><span>` + html.EscapeString(kw.Name) +
 					`</span><span class="dsub">共 ` + fmt.Sprint(kw.Count) + ` 条记录，点击展开</span></summary><div class="fold-body">` + content + `</div></details>`)
 				continue
 			}
-			b.WriteString(`<h3>` + html.EscapeString(kw.Name) + `</h3>`)
+			b.WriteString(`<div data-report-search><h3>` + html.EscapeString(kw.Name) + `</h3>`)
 			b.WriteString(content)
+			b.WriteString(`</div>`)
 		}
+		b.WriteString(`</section>`)
 	}
 
 	// 应用版本（v2.3.3：并入分类"应用中心"作折叠子项，样式与规则条目一致；分类未命中时兜底渲染）
 	writeAppVer := func() {
-		b.WriteString(`<details class="fold-disk" data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 ` + fmt.Sprint(in.AppVerCount) + ` 个应用服务，点击展开</span><span class="cnt">` + fmt.Sprint(in.AppVerCount) + ` 条</span></summary><div class="fold-body">`)
+		b.WriteString(`<details class="fold-disk" data-report-search data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 ` + fmt.Sprint(in.AppVerCount) + ` 个应用服务，点击展开</span><span class="cnt">` + fmt.Sprint(in.AppVerCount) + ` 条</span></summary><div class="fold-body">`)
 		if in.AppVerDesc != "" {
 			b.WriteString(`<p class="hint">` + in.AppVerDesc + `</p>`)
 		}
@@ -3074,7 +3083,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 
 	// 系统信息（工单模板；v2.2.1：默认折叠，供开 TAPD 单复制；v2.3.15：开关机记录移入本节作子项——它属于系统运行信息，与硬盘诊断不符）
 	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
-		b.WriteString(`<h2 id="sysinfo">系统信息</h2>`)
+		b.WriteString(`<section class="report-section"><h2 id="sysinfo">系统信息</h2>`)
 		if in.BasicInfo != "" || in.AfterSalesInfo != "" {
 			templates := []struct {
 				id, label, text string
@@ -3087,7 +3096,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			if in.BasicInfo == "" {
 				activeID, activeLabel = "afterSales", "售后模板"
 			}
-			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body">` +
+			b.WriteString(`<details class="fold-disk" data-search-persistent><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body">` +
 				`<div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板"><span class="template-indicator" aria-hidden="true"></span>`)
 			for _, template := range templates {
 				if template.text == "" {
@@ -3113,7 +3122,9 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			b.WriteString(`<p class="hint">可直接修改内容；修改仅在本次打开期间保留，刷新或重新打开后恢复初始内容。</p></div></details>`)
 		}
-		b.WriteString(in.MemoryInfo)
+		if in.MemoryInfo != "" {
+			b.WriteString(`<div data-report-search>` + in.MemoryInfo + `</div>`)
+		}
 		// 开关机记录（v2.3.0：syslog 内核启动横幅 + 重启标记；v2.3.13：fold-disk 外壳）
 		if len(in.Boots) > 0 {
 			bootN, offN, abnN, riskN := 0, 0, 0, 0
@@ -3175,15 +3186,15 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				bootWarn = `<span class="fic" style="color:#b45309">⚠</span> `
 				sum += fmt.Sprintf("，%d 次疑似恶意关机服务", riskN)
 			}
-			b.WriteString(`<details class="fold-disk` + bootFault + `" data-t="开关机记录 boot shutdown reboot"><summary><span>` + bootWarn + `开关机记录</span><span class="dsub">` + sum + `，点击展开</span><span class="cnt">` + fmt.Sprint(len(in.Boots)) + ` 条</span></summary><div class="fold-body">` + tb.String() + `</div></details>`)
+			b.WriteString(`<details id="boot-records" class="fold-disk` + bootFault + `" data-report-search data-t="开关机记录 boot shutdown reboot"><summary><span>` + bootWarn + `开关机记录</span><span class="dsub">` + sum + `，点击展开</span><span class="cnt">` + fmt.Sprint(len(in.Boots)) + ` 条</span></summary><div class="fold-body">` + tb.String() + `</div></details>`)
 		}
+		b.WriteString(`</section>`)
 	}
 
 	if totalIssues == 0 {
 		// 规则命中数量不覆盖 SMART 等独立诊断，不能据此判断设备没有故障。
 		b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
 	}
-	b.WriteString(`<input id="q" type="search" placeholder="输入关键词过滤问题条目…" oninput="filterAll(this.value)">`)
 
 	for i, c := range in.Cats {
 		if task.ctx.Err() != nil {
@@ -3199,8 +3210,8 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		if catHasMajor(c) {
 			h2cls = ` class="fault"`
 		}
-		b.WriteString(`<h2 id="cat` + fmt.Sprint(i) + `"` + h2cls + `>` + html.EscapeString(c.Category) + `</h2>`)
-		for _, r := range c.Rules {
+		b.WriteString(`<section class="report-section"><h2 id="cat` + fmt.Sprint(i) + `"` + h2cls + `>` + html.EscapeString(c.Category) + `</h2>`)
+		for ri, r := range c.Rules {
 			if task.ctx.Err() != nil {
 				break
 			}
@@ -3235,7 +3246,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				fdcls = ` fault`
 				warn = `<span class="fic">⚠</span> `
 			}
-			b.WriteString(`<details class="fold-disk` + fdcls + `" data-t="` + html.EscapeString(strings.ToLower(r.Term+" "+r.Result)) + `">`)
+			b.WriteString(`<details class="fold-disk` + fdcls + `" id="rule-` + fmt.Sprint(i) + `-` + fmt.Sprint(ri) + `" data-report-search data-t="` + html.EscapeString(strings.ToLower(r.Term+" "+r.Result)) + `">`)
 			// v2.3.19：左侧 标题+英文关键词，右侧浅色日志条数（.cnt）
 			if r.Result != "" {
 				// v2.3.80：标题只放关键信息（result 短句），排查建议（advice）小字从属展示
@@ -3271,7 +3282,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				// 才首末各输出一次。位置/时间不同不触发末次展示。
 				sameBlock := g.Last.Line == g.First.Line && strSliceEqual(stripTsLines(g.First.Context), stripTsLines(g.Last.Context))
 				showLast := g.Count > 1 && g.Last.Line != "" && !sameBlock
-				b.WriteString(`<div class="match"><div class="loc">`)
+				b.WriteString(`<div class="match"><div class="evidence-toolbar"><div class="loc">`)
 				if g.Count > 1 {
 					b.WriteString(`<b>×` + fmt.Sprint(g.Count) + `</b> ｜ `)
 				} else {
@@ -3305,7 +3316,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 					b.WriteString(` ｜ <span title="` + html.EscapeString(detail) + `" style="background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:0 8px;font-weight:700">` + html.EscapeString(lbl) + `</span>`)
 				}
 				b.WriteString(in.DevMap.identityCandidateHTML(g.Dev, g.First.Line))
-				b.WriteString(`</div>`)
+				b.WriteString(`</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div>`)
 				if g.Advice != "" {
 					b.WriteString(`<p class="hint">` + html.EscapeString(g.Advice) + `</p>`)
 				}
@@ -3405,12 +3416,14 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		if i == appCatIdx && in.AppVerRows != "" {
 			writeAppVer()
 		}
+		b.WriteString(`</section>`)
 	}
 
 	// v2.3.1：日志包"应用中心"分类零命中时兜底独立渲染应用版本
 	if in.AppVerRows != "" && appCatIdx < 0 {
-		b.WriteString(`<h2 id="appcenter">应用中心</h2>`)
+		b.WriteString(`<section class="report-section"><h2 id="appcenter">应用中心</h2>`)
 		writeAppVer()
+		b.WriteString(`</section>`)
 	}
 
 	b.WriteString(`
@@ -3438,32 +3451,10 @@ document.querySelectorAll('summary.disk-info').forEach(function(summary){
     }
   });
 });
-// 将折叠中的设备、错误码和原文纳入主搜索，索引只读取 textContent，不执行日志内容。
-document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
-  if(el.querySelector('.same-family')) el.setAttribute('data-t',el.getAttribute('data-t')+' '+el.textContent.toLowerCase());
-});
-function filterAll(q){
-  q=q.toLowerCase();
-  document.querySelectorAll('.same-family, .family-subtype').forEach(function(el){
-    if(q && el.textContent.toLowerCase().indexOf(q)>=0){
-      el.open=true;
-      for(var p=el.parentElement;p;p=p.parentElement) if(p.tagName==='DETAILS') p.open=true;
-    }
-  });
-  document.querySelectorAll('details.fold-disk[data-t]').forEach(function(el){
-    var t=el.getAttribute('data-t')||'';
-    el.style.display = (q===''||t.indexOf(q)>=0)?'':'none';
-  });
-  document.querySelectorAll('.wrap > h2').forEach(function(h){
-    var sib=h.nextElementSibling, vis=false, n=0;
-    while(sib && sib.tagName==='DETAILS'){ if(sib.style.display!=='none'){vis=true;n++;} sib=sib.nextElementSibling; }
-    h.style.display=(q===''||vis)?'':'none';
-  });
-}
-// 手风琴：同一时间只展开一条规则，点开新的自动收起之前展开的
+// 普通阅读保留单开手风琴；搜索时允许多个匹配项展开，清空后恢复搜索前的状态。
 document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
   d.addEventListener('toggle', function(){
-    if (!d.open) return;
+    if (!d.open || document.getElementById('q').value.trim()) return;
     document.querySelectorAll('details.fold-disk[data-t][open]').forEach(function(o){
       if (o !== d) o.open = false;
     });
@@ -3484,20 +3475,36 @@ function copyText(id, btn){
   var source = document.getElementById(id);
   // 编辑框必须读取当前 value；空白输入同样有效，其他复制入口继续读取静态文本。
   var p = source && source.tagName === 'TEXTAREA' ? source.value : (source || {}).textContent || '';
-  var done = function(){ toast('✅ 已复制'); };
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(p).then(done).catch(function(){ fallbackCopy(p); done(); });
-  } else { fallbackCopy(p); done(); }
+  copyReportText(p);
 }
-function toast(msg){
+function copyEvidence(button){
+  var match = button.closest('.match');
+  var raw = match.querySelector('pre.evidence-full') || match.querySelector('pre');
+  var advice = match.querySelector('.hint');
+  copyReportText(match.querySelector('.loc').textContent.trim() + '\n' + (advice ? advice.textContent.trim() + '\n' : '') + raw.textContent);
+}
+function copyReportText(p){
+  var done = function(){ toast('✅ 已复制'); };
+  var fallback = function(){
+    if (fallbackCopy(p)) done();
+    else toast('复制失败，请选中文字后按 Ctrl+C。', true);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(p).then(done).catch(fallback);
+  } else { fallback(); }
+}
+function toast(msg, failed){
   var t=document.getElementById('copyToast');
   if(!t){ t=document.createElement('div'); t.id='copyToast';
     t.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;background:#16a34a;color:#fff;padding:6px 20px;border-radius:20px;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.25);transition:opacity .3s;pointer-events:none;opacity:0';
-    document.body.appendChild(t); }
+    t.setAttribute('role','status'); document.body.appendChild(t); }
+  t.style.background=failed?'#b91c1c':'#16a34a';
   t.textContent=msg; t.style.opacity='1';
   clearTimeout(t._tm); t._tm=setTimeout(function(){ t.style.opacity='0'; },1500);
 }
 function fallbackCopy(text){
+  var focused=document.activeElement, selection=window.getSelection(), ranges=[];
+  if(selection) for(var i=0;i<selection.rangeCount;i++) ranges.push(selection.getRangeAt(i).cloneRange());
   var ta=document.createElement('textarea');
   ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
   document.body.appendChild(ta); ta.select();
@@ -3506,9 +3513,13 @@ function fallbackCopy(text){
     if(event.clipboardData){ event.clipboardData.setData('text/plain', text); event.preventDefault(); }
   };
   document.addEventListener('copy', onCopy);
-  try{ document.execCommand('copy'); }catch(e){}
+  var copied=false;
+  try{ copied=document.execCommand('copy'); }catch(e){}
   document.removeEventListener('copy', onCopy);
   document.body.removeChild(ta);
+  if(focused) focused.focus({preventScroll:true});
+  if(selection){selection.removeAllRanges();ranges.forEach(function(range){selection.addRange(range);});}
+  return copied;
 }
 ` + reportInteractionsJS + `
 </script>

@@ -7,20 +7,141 @@
  * Source notice: Retain source notices and design-reference attribution;
  * no blanket license is assigned by the catalog.
  */
+// 长证据只折叠展示；原始 pre 节点保留，搜索和复制始终读取完整原文。
+(function(){
+  document.querySelectorAll('.match > pre').forEach(function(raw){
+    raw.classList.add('evidence-full');
+    var lines = raw.textContent.split('\n');
+    if (lines.length <= 12) return;
+    var preview = document.createElement('pre');
+    preview.className = 'evidence-preview';
+    preview.setAttribute('data-search-ignore', '');
+    var hit = document.createElement('span');
+    hit.className = 'hl';
+    hit.textContent = lines[0];
+    preview.append(hit, document.createTextNode('\n' + lines.slice(1,12).join('\n') + '\n…'));
+    var extra = document.createElement('details');
+    extra.className = 'evidence-extra';
+    var summary = document.createElement('summary');
+    summary.setAttribute('data-search-ignore', '');
+    function update(){
+      preview.hidden = extra.open;
+      summary.textContent = (extra.open ? '收起完整原文' : '展开完整原文') + '（' + lines.length + ' 行）';
+    }
+    raw.before(preview, extra);
+    extra.append(summary, raw);
+    extra.addEventListener('toggle', update);
+    update();
+  });
+})();
+
+// 搜索单位与章节边界由生成器标注，避免只隐藏标题却留下表格。索引不含模板、说明和控件。
+(function(){
+  var input = document.getElementById('q');
+  var clear = document.getElementById('search-clear');
+  var status = document.getElementById('report-search-status');
+  function textNodes(root){
+    var nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      var node = walker.currentNode;
+      if (!node.parentElement.closest('[data-search-ignore], [hidden], button, .evidence-preview')) nodes.push(node);
+    }
+    return nodes;
+  }
+  var items = Array.from(document.querySelectorAll('[data-report-search]')).map(function(root){
+    return {root:root, text:(textNodes(root).map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '')).toLowerCase()};
+  });
+  var sections = Array.from(document.querySelectorAll('.report-section'));
+  var saved = null;
+  function highlight(root, query){
+    textNodes(root).forEach(function(node){
+      var text = node.nodeValue, lower = text.toLowerCase(), start = 0, index = lower.indexOf(query);
+      if (index < 0) return;
+      var fragment = document.createDocumentFragment();
+      while (index >= 0) {
+        fragment.append(document.createTextNode(text.slice(start, index)));
+        var mark = document.createElement('mark');
+        mark.className = 'search-hit';
+        mark.textContent = text.slice(index, index + query.length);
+        fragment.append(mark);
+        start = index + query.length;
+        index = lower.indexOf(query, start);
+      }
+      fragment.append(document.createTextNode(text.slice(start)));
+      node.replaceWith(fragment);
+    });
+    root.querySelectorAll('mark.search-hit').forEach(function(mark){
+      for (var parent = mark.parentElement; parent && parent !== root.parentElement; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+    });
+  }
+  window.filterAll = function(value){
+    var query = value.trim().toLowerCase(), count = 0;
+    if (query && !saved) {
+      saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search]')).map(function(node){return {node:node, open:node.open};});
+    }
+    document.querySelectorAll('mark.search-hit').forEach(function(mark){mark.replaceWith(document.createTextNode(mark.textContent));});
+    // 先恢复章节，后查找原文；上一轮过滤产生的 hidden 不参与本轮索引。
+    sections.forEach(function(section){section.hidden = false;});
+    items.forEach(function(item){
+      item.root.hidden = false;
+      item.root.normalize();
+      var match = !query || item.text.indexOf(query) >= 0;
+      item.root.hidden = !match;
+      if (!match) return;
+      count++;
+      if (query) {
+        if (item.root.tagName === 'DETAILS') item.root.open = true;
+        highlight(item.root, query);
+      }
+    });
+    sections.forEach(function(section){
+      section.hidden = !!query && !section.querySelector('[data-search-persistent]') && !Array.from(section.querySelectorAll('[data-report-search]')).some(function(item){return !item.hidden;});
+    });
+    if (!query && saved) {
+      saved.forEach(function(state){state.node.open = state.open;});
+      saved = null;
+    }
+    clear.hidden = !query;
+    input.closest('.report-search').classList.toggle('has-query', !!query);
+    status.textContent = query ? (count ? '找到 ' + count + ' 项匹配内容（表格 / 诊断条目）' : '未找到匹配内容，请更换关键词或清空搜索。') : '搜索范围：磁盘、诊断条目与日志原文';
+    document.dispatchEvent(new Event('report-search-change'));
+  };
+  clear.addEventListener('click', function(){input.value = ''; filterAll(''); input.focus({preventScroll:true});});
+  input.addEventListener('keydown', function(event){if (event.key === 'Escape') {input.value = ''; filterAll('');}});
+})();
+
 (function(){
   var nav = document.querySelector('nav.toc');
   if (!nav) return;
+  var tools = nav.closest('.report-tools');
+  var more = tools.querySelector('.chapter-more'), menu = document.getElementById('chapter-menu');
   var entries = Array.from(nav.querySelectorAll('a')).map(function(link){
-    return {link:link, target:document.getElementById(link.hash.slice(1))};
+    var alternate = link.cloneNode(true);
+    menu.append(alternate);
+    return {link:link, alternate:alternate, target:document.getElementById(link.hash.slice(1))};
   });
   var active = null, frame = 0, revealCurrent = true;
+  function closeMenu(){menu.hidden = true; more.setAttribute('aria-expanded','false');}
+  more.addEventListener('click', function(){
+    menu.hidden = !menu.hidden;
+    more.setAttribute('aria-expanded', String(!menu.hidden));
+    if (!menu.hidden) menu.querySelector('a:not([hidden])').focus();
+  });
+  menu.addEventListener('click', function(event){if (event.target.closest('a')) closeMenu();});
+  document.addEventListener('click', function(event){if (!menu.contains(event.target) && !more.contains(event.target)) closeMenu();});
+  tools.addEventListener('keydown', function(event){if (event.key === 'Escape' && !menu.hidden) {closeMenu(); more.focus();}});
   function update(){
     frame = 0;
     var visible = entries.filter(function(entry){
       entry.link.hidden = !entry.target || !entry.target.getClientRects().length;
+      entry.alternate.hidden = entry.link.hidden;
       return !entry.link.hidden;
     });
-    var offset = nav.offsetHeight + 12;
+    more.hidden = nav.scrollWidth <= nav.parentElement.clientWidth + 1;
+    if (more.hidden) closeMenu();
+    var offset = tools.offsetHeight + 12;
     document.documentElement.style.setProperty('--report-nav-offset', offset + 'px');
     if (!visible.length) return;
     var current = visible[0];
@@ -33,8 +154,9 @@
     }
     var changed = active !== current;
     if (changed) {
-      entries.forEach(function(entry){ entry.link.removeAttribute('aria-current'); });
+      entries.forEach(function(entry){ entry.link.removeAttribute('aria-current'); entry.alternate.removeAttribute('aria-current'); });
       current.link.setAttribute('aria-current', 'location');
+      current.alternate.setAttribute('aria-current', 'location');
       active = current;
     }
     if (changed || revealCurrent) {
@@ -52,13 +174,41 @@
   window.addEventListener('hashchange', layout);
   window.addEventListener('pageshow', layout);
   document.addEventListener('toggle', layout, true);
-  // 在输入事件冒泡阶段读取结果，确保原有 filterAll 已完成隐藏，不改变搜索范围和折叠行为。
-  document.addEventListener('input', function(event){ if (event.target.id === 'q') layout(); });
+  document.addEventListener('report-search-change', layout);
   var observer = new ResizeObserver(layout);
-  observer.observe(nav);
+  observer.observe(tools);
   observer.observe(document.querySelector('.wrap'));
   window.addEventListener('pagehide', function(){ cancelAnimationFrame(frame); frame = 0; });
   layout();
+})();
+
+// 关注入口和章节菜单仍使用原生锚点；先展开目标，确保折叠证据与当前搜索不会挡住跳转。
+(function(){
+  var previous = null, timer = 0;
+  document.addEventListener('click', function(event){
+    var link = event.target.closest('a[href^="#"]');
+    if (!link || !link.closest('.report-attention, .report-tools')) return;
+    var target = document.getElementById(link.hash.slice(1));
+    if (!target) return;
+    var input = document.getElementById('q');
+    if (target.closest('[hidden]')) {input.value = ''; filterAll('');}
+    for (var node = target; node; node = node.parentElement) if (node.tagName === 'DETAILS') node.open = true;
+    if (previous) previous.classList.remove('report-target');
+    previous = target;
+    target.classList.add('report-target');
+    clearTimeout(timer);
+    timer = setTimeout(function(){target.classList.remove('report-target');}, 1800);
+    if (target.tagName === 'TR') {
+      // 横向滚动只调整所属表格，正文滚动交给浏览器原生锚点与历史记录。
+      target.closest('.table-scroll').scrollLeft = 0;
+    }
+  });
+  var observer = new ResizeObserver(function(entries){
+    entries.forEach(function(entry){
+      entry.target.style.setProperty('--disk-pin-offset', entry.target.rows[0].cells[0].getBoundingClientRect().width + 'px');
+    });
+  });
+  document.querySelectorAll('.disk-table').forEach(function(table){observer.observe(table);});
 })();
 
 // 模板切换只隐藏现有面板；选中背景独立移动，不重建编辑框或持久化用户填写的信息。

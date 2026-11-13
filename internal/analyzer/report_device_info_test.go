@@ -50,8 +50,8 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 				t.Fatal("顶部身份包含未转义内容、磁盘 SN 或过期 UGlink")
 			}
 			position := strings.Index(report, `id="device-info"`)
-			if position < strings.Index(report, "<h1>") || position > strings.Index(report, `<div class="report-source">`) || position > strings.Index(report, `<div class="summary">`) {
-				t.Fatal("设备概览未位于标题之后、来源操作和问题统计之前")
+			if position < strings.Index(report, "<h1>") || position > strings.Index(report, `<div class="report-actions">`) || position > strings.Index(report, `<div class="summary">`) {
+				t.Fatal("设备概览未位于标题之后、报告操作和问题统计之前")
 			}
 			if got := strings.Contains(report, `id="disksec"`); got != tc.disks {
 				t.Fatalf("磁盘章节显示错误：got %v, want %v", got, tc.disks)
@@ -106,7 +106,7 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 		`<div id="report-details" class="report-details" hidden>`,
 		`<dd id="folderPath">` + html.EscapeString(in.Root) + `</dd>`,
 		html.EscapeString(in.Input), "构建日期", in.BuildDate, "456 行", "123", "2s",
-		`命中分类 <strong class="num">1</strong>`, `命中规则 <strong class="num">1</strong>`, `问题记录 <strong class="num">3</strong>`,
+		`<strong class="num">1</strong><span>命中分类</span>`, `<strong class="num">1</strong><span>命中规则</span>`, `<strong class="num">3</strong><span>规则命中记录</span>`,
 		`onclick="copyText('folderPath')"`, "打开日志目录",
 	} {
 		if !strings.Contains(header, want) {

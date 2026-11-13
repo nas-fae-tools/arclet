@@ -84,7 +84,7 @@ func TestMemoryCompatibilityReport(t *testing.T) {
 			if !strings.Contains(report, ">"+tc.status+"</td>") || !strings.Contains(report, tc.advice) || strings.Contains(report, `class="memory-notice"`) != tc.warn {
 				t.Fatalf("兼容状态或黄色提示错误：期望 %s / warn=%v", tc.status, tc.warn)
 			}
-			if len(warnings) != 0 || !strings.Contains(report, `问题记录 <strong class="num">0</strong>`) {
+			if len(warnings) != 0 || !strings.Contains(report, `<strong class="num">0</strong><span>规则命中记录</span>`) {
 				t.Fatal("兼容提示被当作界面告警或故障记录", warnings)
 			}
 			for _, escaped := range []string{"英文品牌 &lt;test&gt; &amp;", "DEMO &lt;serial&gt;"} {
