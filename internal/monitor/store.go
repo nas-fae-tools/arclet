@@ -35,7 +35,7 @@ type Config struct {
 	UpdateCheck  bool   `json:"update_check"`
 	// 局域网更新源（可选）：形如 http://192.168.1.10:8788/nasdiag/ 的公开只读目录。
 	// 只在配置文件中预置，界面不提供输入项；局域网走明文传输，清单必须带签名（见 UpdateClient）。
-	// 与云端源并存：客户端按版本取最高、优先局域网、失败回落云端。
+	// 客户端仅使用此来源；为空时不连接更新服务，无效配置不影响分析和监控启动。
 	LANUpdateSource string `json:"lan_update_source,omitempty"`
 	HotkeyAction    string `json:"hotkey_action"`
 	RecentCount     int    `json:"recent_count"`

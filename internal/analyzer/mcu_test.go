@@ -1,9 +1,7 @@
 package analyzer
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,10 +26,8 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "syslog.2"), []byte(older+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{}
 	defaults := builtinRulesForTest(t)
-	ensureMCUVersionRule(cfg, defaults)
-	cats, _, err := scan(root, cfg, 500)
+	cats, _, err := scan(root, defaults, 500)
 	if err != nil || len(cats) != 1 || cats[0].Category != "系统日志" || len(cats[0].Rules) != 1 {
 		t.Fatal("MCU 分类识别失败", cats, err)
 	}
@@ -148,8 +144,7 @@ func TestMCUVersionLatestByTime(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cfg := &Config{}
-			ensureMCUVersionRule(cfg, builtinRulesForTest(t))
+			cfg := builtinRulesForTest(t)
 			// 上限为 1 时也必须比较全部命中，不能让较新的版本落进溢出桶。
 			cats, _, err := scan(root, cfg, 1)
 			if err != nil || len(cats) != 1 || len(cats[0].Rules) != 1 {
@@ -182,42 +177,6 @@ func TestMCUVersionAdvice(t *testing.T) {
 		if advice := mcuVersionAdvice("DH4300 Plus", tc.line, rule); !strings.Contains(advice, tc.want) {
 			t.Fatalf("%s 的升级提示错误：%s", tc.line, advice)
 		}
-	}
-}
-
-func TestMCURuleUpgradePreservesExternalFileAndCustomRule(t *testing.T) {
-	for _, custom := range []bool{false, true} {
-		t.Run(map[bool]string{false: "old", true: "custom"}[custom], func(t *testing.T) {
-			t.Setenv("APPDATA", t.TempDir())
-			cfg := Config{Files: []FileGroup{{Name: "syslog", Category: "系统日志", Keywords: []Keyword{{Term: "existing", Result: "用户规则"}}}}}
-			if custom {
-				cfg.Files[0].Keywords = append(cfg.Files[0].Keywords, Keyword{Term: "mcu_ver:", Result: "自定义 MCU", Advice: "用户建议", ContextLines: 2})
-			}
-			dir := filepath.Join(os.Getenv("APPDATA"), "ugreen-Log-Analyzer")
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			file := filepath.Join(dir, "rules.json")
-			before, _ := json.Marshal(cfg)
-			if err := os.WriteFile(file, before, 0600); err != nil {
-				t.Fatal(err)
-			}
-			loaded, source, err := loadRules()
-			if err != nil || source != file || len(loaded.Files[0].Keywords) != 2 {
-				t.Fatal("规则未补齐或重复", loaded, source, err)
-			}
-			ensureMCUVersionRule(loaded, builtinRulesForTest(t))
-			if len(loaded.Files[0].Keywords) != 2 {
-				t.Fatal("重复加载产生重复规则")
-			}
-			if custom && loaded.Files[0].Keywords[1] != cfg.Files[0].Keywords[1] {
-				t.Fatal("用户 MCU 规则被覆盖")
-			}
-			after, _ := os.ReadFile(file)
-			if !bytes.Equal(before, after) {
-				t.Fatal("磁盘上的外部规则被改写")
-			}
-		})
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 // 只在临时目录合成 SQLite；状态断言仅覆盖已明确的 1/6，其余保留原值。
@@ -65,6 +67,13 @@ func TestSMARTStateHistorySQLite(t *testing.T) {
 			}
 			history := sections["数据库分析"]
 			full := sections["完整SMART记录"]
+			for _, markup := range []string{history, full} {
+				doc, err := html.Parse(strings.NewReader(markup))
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertReportTableScrollContainers(t, reportElements(doc, "table", "smart-table"))
+			}
 			if !strings.Contains(history, ">"+tc.label+"</td>") {
 				t.Errorf("历史表未保留状态含义：期望 %q", tc.label)
 			}

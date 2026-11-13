@@ -50,8 +50,8 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 				t.Fatal("顶部身份包含未转义内容、磁盘 SN 或过期 UGlink")
 			}
 			position := strings.Index(report, `id="device-info"`)
-			if position < strings.Index(report, "<h1>") || position > strings.Index(report, `<div class="report-source">`) || position > strings.Index(report, `<div class="summary">`) {
-				t.Fatal("设备概览未位于标题之后、来源操作和问题统计之前")
+			if position < strings.Index(report, "<h1>") || position > strings.Index(report, `<div class="report-actions">`) || position > strings.Index(report, `<div class="summary">`) {
+				t.Fatal("设备概览未位于标题之后、报告操作和问题统计之前")
 			}
 			if got := strings.Contains(report, `id="disksec"`); got != tc.disks {
 				t.Fatalf("磁盘章节显示错误：got %v, want %v", got, tc.disks)
@@ -67,16 +67,15 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 }
 
 func TestReportDeviceOverviewMissingUGlinkAndRetainsMCU(t *testing.T) {
-	installDiagnosticRules(t, `{}`)
 	root := diagnosticFixture(t, "DH4300 Plus", map[string]string{
-		"syslog": "2026-10-26T12:00:00+08:00 kernel: mcu_ver:13\ncustom\n",
+		"syslog": "2026-10-26T12:00:00+08:00 kernel: mcu_ver:13\n",
 	})
 	report := diagnosticReport(t, root, Options{})
 	overview := reportDeviceOverview(t, report)
 	if got := reportDeviceField(t, overview, "UGlink ID"); got != "未采集" {
 		t.Fatalf("未采集的 UGlink 显示错误：%q", got)
 	}
-	if strings.Contains(strings.ToLower(overview), "mcu") || !strings.Contains(report, "需要升级至15") || !strings.Contains(report, "用户MCU") || !strings.Contains(report, "系统日志（2）") {
+	if strings.Contains(strings.ToLower(overview), "mcu") || !strings.Contains(report, "需要升级至15") || !strings.Contains(report, "MCU版本") || !strings.Contains(report, "系统日志（1）") {
 		t.Fatal("顶部加入 MCU，或原有 MCU 证据、建议和统计被修改")
 	}
 }
@@ -107,7 +106,7 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 		`<div id="report-details" class="report-details" hidden>`,
 		`<dd id="folderPath">` + html.EscapeString(in.Root) + `</dd>`,
 		html.EscapeString(in.Input), "构建日期", in.BuildDate, "456 行", "123", "2s",
-		`命中分类 <strong class="num">1</strong>`, `命中规则 <strong class="num">1</strong>`, `问题记录 <strong class="num">3</strong>`,
+		`<strong class="num">1</strong><span>命中分类</span>`, `<strong class="num">1</strong><span>命中规则</span>`, `<strong class="num">3</strong><span>规则命中记录</span>`,
 		`onclick="copyText('folderPath')"`, "打开日志目录",
 	} {
 		if !strings.Contains(header, want) {

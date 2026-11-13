@@ -3,7 +3,6 @@ package analyzer
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -89,15 +88,7 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 		{"repeated_print", "SYNTHETIC-SAME", 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rulesFile := installDiagnosticRules(t, `{}`)
-			before, err := os.ReadFile(rulesFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg, source, err := loadRules()
-			if err != nil || source != rulesFile || cfg.diagnostics.Memory == nil {
-				t.Fatalf("外部规则环境未加载内存规则: source=%q err=%v", source, err)
-			}
+			cfg := builtinRulesForTest(t)
 			const memorySource = "cmd/dmidecode.log"
 			text := ""
 			// 每次打印一段证据：该次打印的全部块原文连续保留（从首个块到最后一个块结束）。
@@ -178,42 +169,7 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 			if strings.Contains(report, "Memory Array Mapped Address") || strings.Contains(report, "Handle 0x2000") {
 				t.Fatal("HTML 混入非内存 type 19 块")
 			}
-			after, err := os.ReadFile(rulesFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(before, after) {
-				t.Fatal("分析改写了外部规则文件")
-			}
 		})
-	}
-}
-
-func TestLegacyMemoryReplacementKeepsCustomRulesAndFile(t *testing.T) {
-	legacy := Keyword{Term: "dmidecode 3.4", Result: "内存信息", ContextLines: 81, ContextDirection: "down", SearchDirection: "up"}
-	custom := legacy
-	custom.ContextLines = 120
-	withAdvice := legacy
-	withAdvice.Advice = "用户处理建议"
-	cfg := Config{Files: []FileGroup{{Name: "syslog", Keywords: []Keyword{legacy, custom, withAdvice, {Term: "custom", Result: "用户规则"}}}}}
-	appData := t.TempDir()
-	t.Setenv("APPDATA", appData)
-	rulesDir := filepath.Join(appData, "ugreen-Log-Analyzer")
-	if err := os.MkdirAll(rulesDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(rulesDir, "rules.json")
-	original, _ := json.Marshal(cfg)
-	if err := os.WriteFile(file, original, 0600); err != nil {
-		t.Fatal(err)
-	}
-	loaded, source, err := loadRules()
-	if err != nil || source != file || len(loaded.Files[0].Keywords) != 3 || loaded.Files[0].Keywords[0].ContextLines != 120 || loaded.Files[0].Keywords[1].Advice != withAdvice.Advice || loaded.Files[0].Keywords[2].Term != "custom" {
-		t.Fatal("来源优先级或自定义规则被改写", source, loaded, err)
-	}
-	data, _ := os.ReadFile(file)
-	if !bytes.Equal(original, data) {
-		t.Fatal("磁盘上的用户规则被改写")
 	}
 }
 

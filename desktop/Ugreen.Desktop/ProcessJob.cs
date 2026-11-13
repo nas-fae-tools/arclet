@@ -9,6 +9,27 @@ namespace Ugreen.Desktop;
 internal sealed class ProcessJob : IDisposable
 {
     private readonly SafeFileHandle _handle;
+    internal static ProcessJob? ForCli(Process process, IReadOnlyList<string> arguments)
+    {
+        try { return new ProcessJob(process); }
+        catch (Win32Exception error) when (error.NativeErrorCode == 5 && process.HasExited &&
+            arguments is ["-version" or "--version" or "-h" or "--h" or "-help" or "--help"])
+        {
+            // 信息命令可能在关联作业之前正常退出；它们不会启动分析或后台工作。
+            return null;
+        }
+        catch
+        {
+            // 无法关联仍运行的核心时必须停止并等待，不能让前端报错后继续写文件。
+            try
+            {
+                if (!process.HasExited) process.Kill(true);
+                process.WaitForExit();
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException && process.HasExited) { }
+            throw;
+        }
+    }
     public ProcessJob(Process process)
     {
         _handle = CreateJobObjectW(0, null);

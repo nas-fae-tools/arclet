@@ -47,7 +47,7 @@ python build_release.py --winui --no-deploy
 & .\dev-data\winui\app\UGREEN-NasDiag.exe --data-dir "$PWD\dev-data\monitor-dev"
 ```
 
-开发启动使用独立数据目录；CLI、旧版入口和纯内置规则验收还需按[隔离说明](docs/DEVELOPMENT.md#隔离启动与数据)设置测试进程的 `APPDATA`。Linux/macOS 使用 `analyzer` 范围，命令见[准备依赖与检查](docs/DEVELOPMENT.md#准备依赖与检查)。
+开发启动使用独立数据目录；CLI 和旧版入口还需按[隔离说明](docs/DEVELOPMENT.md#隔离启动与数据)设置测试进程的 `APPDATA`。报告仅使用编译进程序的[内置规则](docs/USAGE.md#内置规则)，旧外部自定义规则不再生效。Linux/macOS 使用 `analyzer` 范围，命令见[准备依赖与检查](docs/DEVELOPMENT.md#准备依赖与检查)。
 
 [build_release.py](build_release.py) 是唯一产品构建入口，本地构建不部署或发布：
 

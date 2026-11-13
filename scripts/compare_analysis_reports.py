@@ -1,6 +1,7 @@
 """按规则比对完整命中组，允许原报告同日期/同次数组的展示顺序不同。"""
 import argparse
 from collections import Counter
+from html import escape
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -54,8 +55,14 @@ def load_groups(metadata):
     html = (Path(root) / 'report/report.html').read_text(encoding='utf-8')
     # 只去除本次验证产生的输出位置、生成时间和计时，不改日志原文或专业字段。
     html = html.replace(root, 'TEST_OUTPUT')
+    html = html.replace(f'<title>系统日志分析报告 · {escape(Path(root).name)}</title>',
+                        '<title>系统日志分析报告 · TEST_OUTPUT</title>')
     html = re.sub(r'生成时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', '生成时间：TEST_TIME', html)
     html = re.sub(r'总耗时：[^｜]+｜', '总耗时：TEST_ELAPSED｜', html)
+    html = re.sub(r'生成于 <time datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})">'
+                  r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}</time>',
+                  '生成于 <time datetime="TEST_TIME">TEST_TIME</time>', html)
+    html = re.sub(r'(<div class="scan-meta">扫描 \d+ 个文件 · 耗时 )[^<]+', r'\1TEST_ELAPSED', html)
     parser = ReportGroups(html)
     parser.feed(html)
     if len(parser.groups) != html.count('<div class="match">'):

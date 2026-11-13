@@ -117,7 +117,7 @@ func TestPresentationReportXSSFilterAndOriginalEvidence(t *testing.T) {
 		if strings.Count(body, `class="match"`) != 3 || strings.Count(body, `class="fold-mid same-family"`) != 1 || strings.Count(body, `class="fold-mid family-subtype"`) != 2 {
 			t.Fatal("报告子组或子分类丢失")
 		}
-		for _, want := range []string{"3 组 / 3 条", "journal-5days.log : 1", "journal-5days.log : 2", "journal-5days.log : 3", "&lt;img", "el.textContent.toLowerCase()", "p.tagName==='DETAILS'", "if (o !== d) o.open = false"} {
+		for _, want := range []string{"3 组 / 3 条", "journal-5days.log : 1", "journal-5days.log : 2", "journal-5days.log : 3", "&lt;img", "data-report-search"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("缺少 %s", want)
 			}

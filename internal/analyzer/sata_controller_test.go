@@ -102,16 +102,6 @@ func TestSATAControllerAnalysisGeneratesReport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "syslog"), []byte(latest), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// 用户沿用旧外部规则时也应得到此项诊断，且不改写规则文件。
-	rulesDir := filepath.Join(os.Getenv("APPDATA"), "ugreen-Log-Analyzer")
-	if err := os.MkdirAll(rulesDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	ruleFile := filepath.Join(rulesDir, "rules.json")
-	rules := `{"files":[{"name":"syslog","category":"系统日志","keywords":[{"term":"custom","result":"用户规则"}]}]}`
-	if err := os.WriteFile(ruleFile, []byte(rules), 0600); err != nil {
-		t.Fatal(err)
-	}
 	result, err := Analyze(context.Background(), Options{Target: root})
 	if err != nil {
 		t.Fatal(err)
@@ -127,9 +117,5 @@ func TestSATAControllerAnalysisGeneratesReport(t *testing.T) {
 	}
 	if strings.Contains(string(data), sataPCIController) {
 		t.Error("历史正常快照不应成为当前缺失告警的证据")
-	}
-	unchanged, err := os.ReadFile(ruleFile)
-	if err != nil || string(unchanged) != rules {
-		t.Fatal("分析改写了用户规则", err)
 	}
 }

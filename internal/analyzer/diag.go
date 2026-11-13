@@ -784,6 +784,19 @@ func containsAny(line string, literals ...string) bool {
 	return false
 }
 
+// 预筛只排除必不命中正则的行；同一行的结果在开关机和用户态判断中复用。
+func isBootOffMarker(line string) bool {
+	return containsAny(line, "reboot", "shutdown", "poweroff", "System halted", "Powering off", "powerkey:", "btn_monitor,", "storageStop:", "mainloop:", "acpid:") && bootOffRe.MatchString(line)
+}
+
+func isShutdownTail(line string) bool {
+	return containsAny(line, "shutdown", "acpid:", "SIGTERM", "Leaving mDNS", "restart-manager", "terminated", "Interrupted system call", "port_close_start", "exiting.", "blkdeactivate", "System halted", "Power down", "Unmounting ", "ups") && shutdownTailRe.MatchString(line)
+}
+
+func isShutdownContradiction(line string) bool {
+	return containsAny(line, "starting up", "Server startup complete", "Joining mDNS multicast group", "Registering new address record", "Successfully activated service", "Starting ", "Started ", "Reached target ") && shutdownContradictRe.MatchString(line)
+}
+
 // v2.3.75：pstore 复位原因（新固件 x86_intel 每次开机把上次复位原因落盘
 // /proc/ug_stability/ug_reset_reason，诊断包收集为 pstore/ug_reset_reason.log）。
 // 记录形如：
@@ -1066,16 +1079,18 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					nulNext = parsed
 				}
 				lastLogAt, lastLogRef = parsed, ref
-				if shutdownStartRe.MatchString(line) {
+				offMarker := isBootOffMarker(line)
+				contradiction := isShutdownContradiction(line)
+				if offMarker && shutdownStartRe.MatchString(line) {
 					if shutdownStart.IsZero() {
 						shutdownStart, startRef = parsed, ref
 					}
 				}
-				if shutdownCompleteRe.MatchString(line) {
+				if offMarker && shutdownCompleteRe.MatchString(line) {
 					shutdownComplete = true
 				}
 				// 截断前又恢复服务运行，说明不是关机尾部；截断后的启动回写不能清除证据。
-				if nulAt.IsZero() && shutdownContradictRe.MatchString(line) {
+				if nulAt.IsZero() && contradiction {
 					shutdownStart, startRef = time.Time{}, ""
 					shutdownComplete = false
 				}
@@ -1095,12 +1110,13 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 				// 行距被不断归零（debug 实测 tailGap 恒为 ~100），衰减形同虚设。
 				// 真正的守门在 1018 行：豁免时额外要求「标记→本次开机 ≤ markerQuietWindow」，
 				// 用**时间**判定会话是否在标记后仍持续运行（这才是"标记后还在跑"的本质）。
-				if containsAny(line, "shutdown", "acpid:", "SIGTERM", "Leaving mDNS", "restart-manager", "terminated", "Interrupted system call", "port_close_start", "exiting.", "blkdeactivate", "System halted", "Power down", "Unmounting ", "ups") && shutdownTailRe.MatchString(line) {
+				shutdownTail := isShutdownTail(line)
+				if shutdownTail {
 					shutdownTailAge++
 				}
 				// v2.3.86：服务/模块又开始启动 → 前面的"退出类"日志只是服务重启，
 				// 不是关机尾巴，累计与挂起位一并作废（关机流程中不会有服务拉起）。
-				if shutdownContradictRe.MatchString(line) {
+				if contradiction {
 					shutdownTailAge = 0
 					shutdownTailPending = false
 				}
@@ -1126,7 +1142,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 						shutdownTailPending = true
 					}
 					addSnap(ts, parsed, "开机", "内核启动") // x86：内核版本横幅（[0.000000]）
-				} else if containsAny(line, "reboot", "shutdown", "poweroff", "System halted", "Powering off", "powerkey:", "btn_monitor,", "storageStop:", "mainloop:", "acpid:") && bootOffRe.MatchString(line) {
+				} else if offMarker {
 					linesSinceMarker = 0 // v2.3.26：命中关机/重启流程标记，重置行距计数
 					// v2.3.66：新的关机标记出现 → 此前累计的退出证据作废（属于上一次关机）
 					shutdownTailAge = 0
@@ -1194,7 +1210,7 @@ func extractBootEventsWithNotifications(root string, notifications []shutdownNot
 					// 必须有用户态日志头；内核、关机进程与退出尾巴不能当作前次业务运行。
 					if m := bootUserActivityRe.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(line, ts))); m != nil &&
 						!containsAny(m[1], "kernel", "shutdown", "poweroff", "reboot", "systemctl") &&
-						!bootOffRe.MatchString(line) && !shutdownTailRe.MatchString(line) {
+						!offMarker && !shutdownTail {
 						recentUser = append(recentUser, bootEvidence{parsed, ref + "（" + ts + " " + m[1] + "）"})
 						if len(recentUser) > 512 {
 							recentUser = recentUser[len(recentUser)-512:]
@@ -1803,7 +1819,7 @@ func buildAppVersionRows(root string, cfg *Config, runs ...*session) (rowsHTML, 
 	}
 
 	var tb strings.Builder
-	tb.WriteString(`<div style="max-height:70vh;overflow-y:auto;margin-top:6px"><table class="smart-table"><thead><tr>
+	tb.WriteString(`<div class="table-scroll" style="max-height:70vh;margin-top:6px"><table class="smart-table"><thead><tr>
 <th style="min-width:150px">服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th></tr></thead><tbody>`)
 	for _, r := range rows {
 		if task.ctx.Err() != nil {
@@ -1851,18 +1867,20 @@ func extractAppBuildInfo(root string, cfg *Config, runs ...*session) string {
 // =====================================================================
 
 type diagFinding struct {
-	TS      string
-	File    string
-	Line    int
-	Pattern string
-	Text    string
+	TS            string
+	File          string
+	Line          int
+	Pattern       string
+	Text          string
+	Informational bool
 }
 
 // diagPattern 诊断模式
 type diagPattern struct {
-	Name string
-	Re   *regexp.Regexp
-	Lits []string // 提取的字面子串（小写），用于字符串 Contains 快速预判，避免每行都跑正则
+	Name          string
+	Re            *regexp.Regexp
+	Lits          []string // 提取的字面子串（小写），用于字符串 Contains 快速预判，避免每行都跑正则
+	Informational bool     // 单行只能证明状态变化，不能直接判定故障
 }
 
 // newDiagPattern 构造诊断模式并提取字面预判子串（剥掉 (?i) 前缀后提取，预判用小写比较，
@@ -1875,6 +1893,12 @@ func newDiagPattern(name, re string) diagPattern {
 		}
 		p.Lits = lits
 	}
+	return p
+}
+
+func newDiagStatusPattern(name, re string) diagPattern {
+	p := newDiagPattern(name, re)
+	p.Informational = true
 	return p
 }
 
@@ -1893,7 +1917,15 @@ func diagLiterals(re string) []string {
 		c := re[i]
 		switch {
 		case c == '\\' && i+1 < len(re):
-			cur.WriteByte(re[i+1]) // 反转义
+			next := re[i+1]
+			switch {
+			case next == 'b' || next == 'B':
+				flush() // 单词边界不出现在原文，只保留两侧的字面量。
+			case next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z' || next >= '0' && next <= '9':
+				return nil // 字符类及其它转义不能当作原文字面量预筛。
+			default:
+				cur.WriteByte(next)
+			}
 			i++
 		case c == '.' && i+1 < len(re) && re[i+1] == '*':
 			flush()
@@ -1920,10 +1952,10 @@ var diagKernPatterns = []diagPattern{
 	newDiagPattern("UNC 不可纠正读取错误（盘片物理缺陷）", `error: \{ UNC \}`),
 	newDiagPattern("SCSI Medium Error", `(?i)Sense Key.*Medium Error`),
 	newDiagPattern("介质格式损坏（物理损坏）", `(?i)Medium format corrupted`),
-	newDiagPattern("块层 I/O 错误", `I/O error, dev sd[a-z]`),
+	newDiagPattern("块层 I/O 错误", `I/O error, dev `),
 	newDiagPattern("Buffer I/O error（文件系统缓冲读取失败）", `Buffer I/O error`),
-	newDiagPattern("分区表不可读（致命）", `(?i)unable to read.*partition table`),
-	newDiagPattern("SATA link down（盘物理掉线）", `(?i)SATA link down`),
+	newDiagPattern("分区表读取失败（原因待核对）", `(?i)unable to read.*partition table`),
+	newDiagStatusPattern("SATA link down（空端口也可能出现，需结合上下文核对）", `(?i)SATA link down`),
 	newDiagPattern("COMRESET failed（SATA 通信复位失败）", `(?i)COMRESET failed`),
 	newDiagPattern("DID_BAD_TARGET（设备从总线消失）", `DID_BAD_TARGET`),
 	newDiagPattern("DID_TIME_OUT（命令超时）", `DID_TIME_OUT`),
@@ -1952,10 +1984,11 @@ var diagSlogPatterns = []diagPattern{
 	newDiagPattern("磁盘无响应 exit status 5", `exit status 5`),
 	newDiagPattern("DID_BAD_TARGET", `DID_BAD_TARGET`),
 	newDiagPattern("I/O error", `(?i)I/O error`),
-	newDiagPattern("阵列剔除 kicked", `(?i)kicked`),
-	newDiagPattern("阵列剔除 faulty", `(?i)faulty`),
-	newDiagPattern("阵列剔除 marked", `(?i)marked`),
-	newDiagPattern("阵列剔除 removed", `(?i)removed`),
+	newDiagPattern("外接设备状态缓存删除失败（需结合移除记录核对）", `(?i)extDiskStatCache\.DeleteExtDiskByDevName\(.*\) error: disk .* not exist`),
+	newDiagStatusPattern("kicked（需结合上下文核对）", `(?i)\bkicked\b`),
+	newDiagStatusPattern("faulty（需结合上下文核对）", `(?i)\bfaulty\b`),
+	newDiagStatusPattern("marked（需结合上下文核对）", `(?i)\bmarked\b`),
+	newDiagStatusPattern("removed（需结合上下文核对）", `(?i)\bremoved\b`),
 }
 
 // diagTSLayouts 时间戳解析格式
@@ -2012,12 +2045,55 @@ func diagFindTS(line string) string {
 	return ""
 }
 
-// scanDiagLogs 流式扫描指定前缀的日志文件，返回命中的证据（按行号顺序）
-func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session) []diagFinding {
+// diskDiagCaptureRoot 只接受唯一采集根，避免跨设备组合诊断证据。
+func diskDiagCaptureRoot(root string, task *session) string {
+	isDiagLog := func(name string) bool {
+		return !strings.HasSuffix(name, ".gz") && (strings.HasPrefix(name, "kern.log") || strings.HasPrefix(name, "syslog") || strings.HasPrefix(name, "storage_serv"))
+	}
+	storageDBName := regexp.MustCompile(`(?i)^storage[\s_.-]*db(\.\w+)?$`)
+	roots := map[string]bool{}
+	_ = task.walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.IsDir() {
+			if strings.EqualFold(info.Name(), "report") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := info.Name()
+		if !info.Mode().IsRegular() || !(isDiagLog(name) || strings.EqualFold(name, "sysinfo.json") || strings.EqualFold(name, "mdstat.log") || storageDBName.MatchString(name)) {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		if strings.EqualFold(filepath.Base(dir), "log") || strings.EqualFold(filepath.Base(dir), "appLog") {
+			dir = filepath.Dir(dir)
+		}
+		roots[dir] = true
+		return nil
+	})
+	if len(roots) == 1 {
+		for dir := range roots {
+			return dir
+		}
+	}
+	if len(roots) > 1 {
+		task.warningf("发现多个采集目录，已省略硬盘诊断，避免混合不同设备；请分别选择采集目录单独分析。")
+		return ""
+	}
+	return root
+}
+
+// scanDiagLogs 流式扫描唯一采集根的日志，保留来源文件名及真实行号。
+func scanDiagLogs(captureRoot, prefix string, patterns []diagPattern, runs ...*session) []diagFinding {
 	task := taskSession(runs)
 
 	var out []diagFinding
-	dirs := []string{root, filepath.Join(root, "log"), filepath.Join(root, "appLog")}
+	if captureRoot == "" {
+		return out
+	}
+	dirs := []string{captureRoot, filepath.Join(captureRoot, "log"), filepath.Join(captureRoot, "appLog")}
 	for _, dir := range dirs {
 		if task.ctx.Err() != nil {
 			break
@@ -2033,7 +2109,7 @@ func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session)
 			}
 
 			name := e.Name()
-			if e.IsDir() || !strings.HasPrefix(name, prefix) || strings.HasSuffix(name, ".gz") {
+			if !e.Type().IsRegular() || !strings.HasPrefix(name, prefix) || strings.HasSuffix(name, ".gz") {
 				continue
 			}
 			fp := filepath.Join(dir, name)
@@ -2075,11 +2151,12 @@ func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session)
 					}
 					if p.Re.MatchString(line) {
 						out = append(out, diagFinding{
-							TS:      diagFindTS(line),
-							File:    name,
-							Line:    lineNum,
-							Pattern: p.Name,
-							Text:    strings.TrimSpace(line),
+							TS:            diagFindTS(line),
+							File:          name,
+							Line:          lineNum,
+							Pattern:       p.Name,
+							Text:          strings.TrimSpace(line),
+							Informational: p.Informational,
 						})
 						break // 一行只记第一条命中，避免重复
 					}
@@ -2089,6 +2166,17 @@ func scanDiagLogs(root, prefix string, patterns []diagPattern, runs ...*session)
 		}
 	}
 	return out
+}
+
+func splitDiagFindings(findings []diagFinding) (faults, states []diagFinding) {
+	for _, finding := range findings {
+		if finding.Informational {
+			states = append(states, finding)
+		} else {
+			faults = append(faults, finding)
+		}
+	}
+	return faults, states
 }
 
 // diagMDStat mdstat.log 解析结果
@@ -2763,13 +2851,23 @@ func calcDiagVerdict(disks []diagDisk) diagVerdict {
 func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 	task := taskSession(runs)
 
-	kernFindings := scanDiagLogs(root, "kern.log", diagKernPatterns, task)
+	captureRoot := diskDiagCaptureRoot(root, task)
+	if captureRoot == "" {
+		if task.ctx.Err() != nil {
+			return nil
+		}
+		return []ReportKeyword{{
+			Name: "硬盘诊断未生成", Count: 1,
+			RichHTML: `<p>发现多个采集目录，无法确认属于同一设备，已省略硬盘诊断；请分别选择采集目录单独分析。</p>`,
+		}}
+	}
+	kernFindings, kernStates := splitDiagFindings(scanDiagLogs(captureRoot, "kern.log", diagKernPatterns, task))
 	// syslog 只扫 SMART 变化类（最后 7 个模式）
-	syslogFindings := scanDiagLogs(root, "syslog", diagKernPatterns[17:], task)
-	slogFindings := scanDiagLogs(root, "storage_serv", diagSlogPatterns, task)
-	disks := extractDiagDisks(root, task)
-	md := parseDiagMDStat(root, task)
-	db := queryStorageDB(root, task)
+	syslogFindings := scanDiagLogs(captureRoot, "syslog", diagKernPatterns[17:], task)
+	slogFindings, slogStates := splitDiagFindings(scanDiagLogs(captureRoot, "storage_serv", diagSlogPatterns, task))
+	disks := extractDiagDisks(captureRoot, task)
+	md := parseDiagMDStat(captureRoot, task)
+	db := queryStorageDB(captureRoot, task)
 	verdict := calcDiagVerdict(disks)
 
 	var kws []ReportKeyword
@@ -2787,7 +2885,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 	if len(disks) > 0 {
 		var mb strings.Builder
 		mb.WriteString(`<div style="margin-top:10px"><b>介质健康诊断（id5 重映射 / id197 待映射 / id198 离线不可纠）：</b>
-<table class="smart-table" style="margin-top:6px"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th><th>结论</th></tr></thead><tbody>`)
+<div class="table-scroll"><table class="smart-table" style="margin-top:6px"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th><th>结论</th></tr></thead><tbody>`)
 		for _, d := range disks {
 			if task.ctx.Err() != nil {
 				break
@@ -2797,7 +2895,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 			mb.WriteString(fmt.Sprintf(`<tr><td>%d</td><td>%s</td><td>%s</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td%s><b>%s</b> %s</td></tr>`,
 				d.Index, d.Name, d.Model, warnTd(d.Realloc), d.Realloc, warnTd(d.Pending), d.Pending, warnTd(d.Offline), d.Offline, cls, label, detail))
 		}
-		mb.WriteString(`</tbody></table>
+		mb.WriteString(`</tbody></table></div>
 <p style="font-size:12px;color:#666">分级规则：id5 重映射 &gt;0 起计（≥100 中级 / ≥1000 严重）；id197 待映射 &gt;0 即警告（扇区读不出，数据风险）；id198 离线不可纠 &gt;0 即严重（数据已不可读）。任一级别非健康即建议尽快备份数据。</p></div>`)
 		summary += mb.String()
 	}
@@ -2822,7 +2920,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 	if len(disks) > 0 {
 		var sb strings.Builder
 		sb.WriteString(`<div class="disk-item"><div class="disk-head">每块硬盘 CRC 与介质属性（id199 高亮 = 线缆/背板信号问题）</div>
-<table class="smart-table"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>序列号</th><th>盘位</th><th>状态</th><th>通电(h)</th><th>CRC(id199)</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th></tr></thead><tbody>`)
+<div class="table-scroll"><table class="smart-table"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>序列号</th><th>盘位</th><th>状态</th><th>通电(h)</th><th>CRC(id199)</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th></tr></thead><tbody>`)
 		for _, d := range disks {
 			if task.ctx.Err() != nil {
 				break
@@ -2842,12 +2940,12 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				warnTd(d.Realloc), d.Realloc, warnTd(d.Pending), d.Pending, warnTd(d.Offline), d.Offline))
 			_ = sizeGB
 		}
-		sb.WriteString(`</tbody></table>
+		sb.WriteString(`</tbody></table></div>
 <p style="font-size:12px;color:#666">规则：单盘 CRC(raw) 远高于同阵列其他盘、且介质属性全 0 → SATA 线缆/连接器/背板信号错误（优先换线，而非换盘）；介质属性非零 → 盘体坏道。状态 4 = 故障/异常。</p></div>`)
 		kws = append(kws, ReportKeyword{Name: "硬盘CRC与介质属性", Count: len(disks), RichHTML: sb.String()})
 	}
 
-	// ---- 3. 故障时间线 ----
+	// ---- 3. 诊断事件时间线 ----
 	type tlItem struct {
 		ts   time.Time
 		raw  string
@@ -2877,6 +2975,14 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 
 		tl = append(tl, tlItem{parseDiagTS(f.TS), f.TS, f.File, "slog", f.Pattern + " — " + truncateStr(f.Text, 160)})
 	}
+	for _, states := range [][]diagFinding{kernStates, slogStates} {
+		for _, f := range states {
+			if task.ctx.Err() != nil {
+				break
+			}
+			tl = append(tl, tlItem{parseDiagTS(f.TS), f.TS, f.File, "state", f.Pattern + " — " + truncateStr(f.Text, 160)})
+		}
+	}
 	for _, f := range db.Fails {
 		if task.ctx.Err() != nil {
 			break
@@ -2889,7 +2995,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 
 	if len(tl) > 0 {
 		var tb strings.Builder
-		tb.WriteString(`<div class="disk-item"><div class="disk-head">故障时间线（最新 → 最早，共 ` + fmt.Sprintf("%d", len(tl)) + ` 条，展示最新 60 条）</div>`)
+		tb.WriteString(`<div class="disk-item"><div class="disk-head">诊断事件时间线（最新 → 最早，共 ` + fmt.Sprintf("%d", len(tl)) + ` 条，展示最新 60 条）</div><p>包含需结合上下文核对的状态，不代表均为故障。</p>`)
 		show := tl
 		if len(show) > 60 {
 			show = show[:60]
@@ -2904,20 +3010,26 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				ts = "（无时间戳）"
 			}
 			tb.WriteString(fmt.Sprintf(`<div style="margin:6px 0;padding:6px 10px;border-left:3px solid %s;background:#f9fafb;border-radius:4px;font-size:12.5px"><b style="color:#1565c0">%s</b> [%s] %s</div>`,
-				tlColor(t.sev), ts, t.src, t.text))
+				tlColor(t.sev), html.EscapeString(ts), html.EscapeString(t.src), html.EscapeString(t.text)))
 		}
 		tb.WriteString(`</div>`)
-		kws = append(kws, ReportKeyword{Name: "故障时间线", Count: len(tl), RichHTML: tb.String()})
+		kws = append(kws, ReportKeyword{Name: "诊断事件时间线", Count: len(tl), RichHTML: tb.String()})
 	}
 
 	// ---- 4. 内核异常（三级目录） ----
 	if len(kernFindings)+len(syslogFindings) > 0 {
 		kws = append(kws, buildDiagEvidence("内核异常", append(kernFindings, syslogFindings...)))
 	}
+	if len(kernStates) > 0 {
+		kws = append(kws, buildDiagEvidence("SATA 链路状态", kernStates))
+	}
 
 	// ---- 5. 存储服务异常（三级目录） ----
 	if len(slogFindings) > 0 {
 		kws = append(kws, buildDiagEvidence("存储服务异常", slogFindings))
+	}
+	if len(slogStates) > 0 {
+		kws = append(kws, buildDiagEvidence("存储服务状态", slogStates))
 	}
 
 	// ---- 6. 数据库分析（按硬盘聚合，含每块盘全部 SMART 检测历史）----
@@ -2978,7 +3090,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				h.DiskID, h.Model, h.Serial, diagSizeTxt(h.Type, h.Size),
 				shortTime(h.Created), shortTime(h.LastReg), n, short, long, warnMark, smartDiskBadge(h.Records)))
 			if n > 0 {
-				dbB.WriteString(`<div style="max-height:320px;overflow-y:auto;margin-top:6px"><table class="smart-table"><thead><tr>
+				dbB.WriteString(`<div class="table-scroll" style="max-height:320px;margin-top:6px"><table class="smart-table"><thead><tr>
 <th>时间节点</th><th>类型</th><th>状态</th><th>Raw_Read_Error_Rate(id1)*</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线(id198)</th><th>CRC(id199)</th><th>温度℃</th><th>通电h</th><th>错误计数</th></tr></thead><tbody>`)
 				warn := func(v int64) string {
 					if v > 0 {
@@ -3114,7 +3226,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					sb.WriteString(fmt.Sprintf(`<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">%s · %s · <span%s>%s</span> · %d 项属性%s</summary>
-<table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>`,
+<div class="table-scroll"><table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>`,
 						humanTime(r.CreatedAt), runTypeText(r.RunType), stCls, stTxt, len(r.Attrs), smartRecBadge(&r)))
 					for _, a := range r.Attrs {
 						if task.ctx.Err() != nil {
@@ -3130,7 +3242,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 						sb.WriteString(fmt.Sprintf(`<tr><td>%d</td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td%s>%s</td></tr>`,
 							a.ID, orDash(a.Name), a.Value, a.Worst, a.Thresh, cls, a.Raw))
 					}
-					sb.WriteString(`</tbody></table></details>`)
+					sb.WriteString(`</tbody></table></div></details>`)
 				}
 				if n == 0 {
 					sb.WriteString(`<div style="font-size:12px;color:#999;margin-top:4px">该盘无 SMART 检测记录</div>`)
@@ -3172,17 +3284,19 @@ func diagSizeTxt(typ string, size int64) string {
 	return fmt.Sprintf("%s %.1fGB", strings.ToUpper(typ), float64(size)/1024/1024/1024)
 }
 
-// buildDiagEvidence 把诊断证据构造成三级目录关键词（关键词 → 文件 → 日志行）
+// buildDiagEvidence 按文件组织诊断证据，保留真实计数及有限明细。
 func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 	kw := ReportKeyword{Name: name}
-	fileMap := map[string]*ReportFile{}
+	state := name == "SATA 链路状态" || name == "存储服务状态"
+	fileMap := map[string]int{}
 	for _, f := range findings {
-		fi, ok := fileMap[f.File]
+		index, ok := fileMap[f.File]
 		if !ok {
+			index = len(kw.Files)
 			kw.Files = append(kw.Files, ReportFile{Name: f.File})
-			fi = &kw.Files[len(kw.Files)-1]
-			fileMap[f.File] = fi
+			fileMap[f.File] = index
 		}
+		fi := &kw.Files[index]
 		msg := f.Pattern
 		if f.TS != "" {
 			msg = f.TS + " " + msg
@@ -3218,10 +3332,17 @@ func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 <div style="font-size:12px;color:#666;margin:4px 0">共 %d 个文件、%d 条命中；行号为原日志行号，可直接去对应日志文件检索定位。%s</div>`,
 		html.EscapeString(name), len(kw.Files), kw.Count, func() string {
 			if kw.Count > maxEvidenceShow {
-				return fmt.Sprintf("明细仅展示最新 %d 条（其余 %d 条省略）。</div>", maxEvidenceShow, kw.Count-maxEvidenceShow)
+				return fmt.Sprintf("明细仅展示最新 %d 条（其余 %d 条省略）。", maxEvidenceShow, kw.Count-maxEvidenceShow)
 			}
-			return "</div>"
+			return ""
 		}())
+	if state {
+		eb.WriteString(`<p>这些记录只表示状态，需结合设备和上下文核对，不能单独判定故障或阵列剔除。</p>`)
+	}
+	border, background, textColor := "#ef4444", "#fef2f2", "#b91c1c"
+	if state {
+		border, background, textColor = "#64748b", "#f1f5f9", "#475569"
+	}
 	eb.WriteString(`<div style="max-height:60vh;overflow-y:auto">`)
 	for _, fi := range kw.Files {
 		linesTxt, lastTS := fileSummary(fi.Issues)
@@ -3242,10 +3363,10 @@ func buildDiagEvidence(name string, findings []diagFinding) ReportKeyword {
 				break
 			}
 			shown++
-			fmt.Fprintf(&eb, `<div style="margin:6px 0;padding:6px 10px;border-left:3px solid #ef4444;background:#fef2f2;border-radius:4px;font-size:12.5px">`+
-				`<b style="color:#b91c1c">#%d</b> <span style="color:#6b7280">%s</span><br>`+
+			fmt.Fprintf(&eb, `<div style="margin:6px 0;padding:6px 10px;border-left:3px solid %s;background:%s;border-radius:4px;font-size:12.5px">`+
+				`<b style="color:%s">#%d</b> <span style="color:#6b7280">%s</span><br>`+
 				`<span>%s</span></div>`,
-				is.Line, html.EscapeString(is.Message), html.EscapeString(is.Context))
+				border, background, textColor, is.Line, html.EscapeString(is.Message), html.EscapeString(is.Context))
 		}
 		eb.WriteString(`</div></details>`)
 	}
@@ -3381,6 +3502,8 @@ func turtleWarn(mb float64) string {
 
 func tlColor(sev string) string {
 	switch sev {
+	case "state":
+		return "#64748b"
 	case "db":
 		return "#c62828"
 	case "slog":
@@ -3524,7 +3647,7 @@ func extractDiskSmart(root string, runs ...*session) string {
 			di := d.DiskInfo
 			b.WriteString(fmt.Sprintf(`<div class="disk-item"><div class="disk-head">硬盘%d：%s smart信息</div>`, i+1, di.Name))
 			b.WriteString(fmt.Sprintf(`<div class="disk-serial">型号 %s · 序列号 %s · 槽位 %s</div>`, di.Model, di.Serial, di.Slot))
-			b.WriteString(`<table class="smart-table"><thead><tr><th>属性</th><th>当前值</th><th>最差值</th><th>阈值</th><th>Raw值</th></tr></thead><tbody>`)
+			b.WriteString(`<div class="table-scroll"><table class="smart-table"><thead><tr><th>属性</th><th>当前值</th><th>最差值</th><th>阈值</th><th>Raw值</th></tr></thead><tbody>`)
 			for _, r := range d.SmartInfo.Report {
 				if task.ctx.Err() != nil {
 					break
@@ -3542,7 +3665,7 @@ func extractDiskSmart(root string, runs ...*session) string {
 				b.WriteString(fmt.Sprintf(`<tr%s><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>`,
 					class, name, r.Value, r.Worst, r.Thresh, r.Raw))
 			}
-			b.WriteString(`</tbody></table></div>`)
+			b.WriteString(`</tbody></table></div></div>`)
 		}
 		return nil
 	})

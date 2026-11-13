@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// DiagnosticRules 是一次分析专属的结构化诊断参数。默认知识来自内置 JSON，
-// 外部规则仅覆盖声明的字段；无效项目为 nil，避免使用错误参数输出故障结论。
+// DiagnosticRules 是一次分析专属的结构化诊断参数，来自内置 JSON。
 // 加载完成后只读使用，不与其它任务共享可变集合。
 type DiagnosticRules struct {
 	Memory              *MemoryRule
 	MemoryCompatibility *MemoryCompatibilityRule
 	MCU                 *MCURule
 	SATAController      *SATAControllerRule
+	FactorySpace        *FactorySpaceRule
 }
 
 // MemoryRule 选择包内的 DMI 数据，不改变完整块解析及来源证据的保留方式。
@@ -44,31 +44,22 @@ type SATAControllerRule struct {
 	Advice       string   `json:"advice"`
 }
 
-// decodeDiagnosticBlock 按字段覆盖后再解码到新对象，确保 map、slice 整体替换，
-// 而不是把未声明的默认机型混进用户集合。null 不能充当隐含的停用开关。
-func decodeDiagnosticBlock[T any](base, override json.RawMessage, validate func(*T) error) (*T, error) {
+// FactorySpaceRule 只配置展示信息；证据路径和跨快照判断由核心固定核对。
+type FactorySpaceRule struct {
+	Category string `json:"category"`
+	Result   string `json:"result"`
+	Major    bool   `json:"major"`
+	Advice   string `json:"advice"`
+}
+
+// 内置参数必须是完整有效的对象，不能在规则损坏时输出缺少依据的诊断。
+func decodeDiagnosticBlock[T any](raw json.RawMessage, validate func(*T) error) (*T, error) {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(base, &fields); err != nil || fields == nil {
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return nil, fmt.Errorf("缺少有效的内置默认参数")
 	}
-	if len(override) > 0 {
-		var changes map[string]json.RawMessage
-		if err := json.Unmarshal(override, &changes); err != nil || changes == nil {
-			return nil, fmt.Errorf("参数必须为 JSON 对象，不能为 null")
-		}
-		for key, value := range changes {
-			if _, known := fields[key]; known && string(value) == "null" {
-				return nil, fmt.Errorf("%s 不能为 null", key)
-			}
-			fields[key] = value
-		}
-	}
-	data, err := json.Marshal(fields)
-	if err != nil {
-		return nil, err
-	}
 	var rule T
-	if err := json.Unmarshal(data, &rule); err != nil {
+	if err := json.Unmarshal(raw, &rule); err != nil {
 		return nil, fmt.Errorf("参数类型错误：%w", err)
 	}
 	if err := validate(&rule); err != nil {
@@ -77,34 +68,30 @@ func decodeDiagnosticBlock[T any](base, override json.RawMessage, validate func(
 	return &rule, nil
 }
 
-// parseDiagnosticRules 分项处理错误；参数错误不会使合法的关键词规则被内置规则替换。
-// 本函数不写回规则文件，也不在采集或渲染阶段重新读取配置。
-func parseDiagnosticRules(raw, defaults json.RawMessage) (DiagnosticRules, []string) {
-	var base, overrides map[string]json.RawMessage
-	if err := json.Unmarshal(defaults, &base); err != nil || base == nil {
+// 分项校验内置参数，错误由加载阶段统一返回，不生成不完整报告。
+func parseDiagnosticRules(raw json.RawMessage) (DiagnosticRules, []string) {
+	var base map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &base); err != nil || base == nil {
 		return DiagnosticRules{}, []string{"内置 diagnostics 参数必须为 JSON 对象"}
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &overrides); err != nil || overrides == nil {
-			return DiagnosticRules{}, []string{"diagnostics 参数必须为 JSON 对象；已省略结构化诊断判断，请修正规则后重新分析。"}
-		}
 	}
 	var rules DiagnosticRules
 	var warnings []string
 	warn := func(name string, err error) {
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("diagnostics.%s 参数无效：%v；已省略该项采集或判断，请修正规则后重新分析。", name, err))
+			warnings = append(warnings, fmt.Sprintf("diagnostics.%s 参数无效：%v；请修正内置规则后重新构建。", name, err))
 		}
 	}
 	var err error
-	rules.Memory, err = decodeDiagnosticBlock(base["memory"], overrides["memory"], validateMemoryRule)
+	rules.Memory, err = decodeDiagnosticBlock(base["memory"], validateMemoryRule)
 	warn("memory", err)
-	rules.MemoryCompatibility, err = decodeDiagnosticBlock(base["memory_compatibility"], overrides["memory_compatibility"], validateMemoryCompatibilityRule)
+	rules.MemoryCompatibility, err = decodeDiagnosticBlock(base["memory_compatibility"], validateMemoryCompatibilityRule)
 	warn("memory_compatibility", err)
-	rules.MCU, err = decodeDiagnosticBlock(base["mcu"], overrides["mcu"], validateMCURule)
+	rules.MCU, err = decodeDiagnosticBlock(base["mcu"], validateMCURule)
 	warn("mcu", err)
-	rules.SATAController, err = decodeDiagnosticBlock(base["sata_controller"], overrides["sata_controller"], validateSATAControllerRule)
+	rules.SATAController, err = decodeDiagnosticBlock(base["sata_controller"], validateSATAControllerRule)
 	warn("sata_controller", err)
+	rules.FactorySpace, err = decodeDiagnosticBlock(base["factory_space"], validateFactorySpaceRule)
+	warn("factory_space", err)
 	return rules, warnings
 }
 
@@ -172,6 +159,13 @@ func validateSATAControllerRule(rule *SATAControllerRule) error {
 	return nil
 }
 
+func validateFactorySpaceRule(rule *FactorySpaceRule) error {
+	if strings.TrimSpace(rule.Category) == "" || strings.TrimSpace(rule.Result) == "" || strings.TrimSpace(rule.Advice) == "" {
+		return fmt.Errorf("category、result 和 advice 不能为空")
+	}
+	return nil
+}
+
 // loadEmbeddedRules 每次返回独立配置，内置规则缺陷直接报错，不能伪装成采集缺失。
 func loadEmbeddedRules() (*Config, error) {
 	data, err := embeddedRules.ReadFile("rules.json")
@@ -183,7 +177,7 @@ func loadEmbeddedRules() (*Config, error) {
 		return nil, err
 	}
 	var warnings []string
-	cfg.diagnostics, warnings = parseDiagnosticRules(nil, cfg.Diagnostics)
+	cfg.diagnostics, warnings = parseDiagnosticRules(cfg.Diagnostics)
 	if len(warnings) > 0 {
 		return nil, fmt.Errorf("内置诊断规则无效：%s", strings.Join(warnings, "；"))
 	}

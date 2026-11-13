@@ -182,11 +182,11 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	}
 	task.logger.Printf("解压阶段耗时：%.2f 秒", time.Since(phaseStarted).Seconds())
 	phaseStarted = time.Now()
-	cfg, source, err := loadRules(task)
+	cfg, err := loadEmbeddedRules()
 	if err != nil {
 		return result, fmt.Errorf("规则加载失败：%w", err)
 	}
-	task.logger.Printf("规则库加载完成（来源：%s，%d 个文件分组，%d 条规则）", source, len(cfg.Files), countRules(cfg))
+	task.logger.Printf("规则库加载完成（来源：内置，%d 个文件分组，%d 条规则）", len(cfg.Files), countRules(cfg))
 	// 必须先建立历史映射，再逐条归并；只回查首末记录会吞掉中途换盘、换位的故障。
 	stage("正在定位硬盘和卷组")
 	si := findSysInfo(root, task)
@@ -215,6 +215,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 	var device deviceInfo
 	var memory *RuleResult
 	var sataController *RuleResult
+	var factorySpace []*RuleResult
 	var boots []BootEvent
 	var shutdown shutdownEvidence
 	var appMain int
@@ -232,6 +233,7 @@ func Analyze(ctx context.Context, opts Options) (result Result, err error) {
 			basic, afterSales = device.reportTemplates()
 			memory = collectMemoryInfo(root, cfg.diagnostics.Memory, task)
 			sataController = collectSATAControllerInfo(root, model, cfg.diagnostics.SATAController, task)
+			factorySpace = collectFactorySpaceInfo(root, cfg.diagnostics.FactorySpace, task)
 		}},
 		{"开关机记录", func() {
 			shutdown = collectShutdownEvidence(root, task)
@@ -264,6 +266,9 @@ collect:
 	collected.Wait()
 	if sataController != nil {
 		cats = addDiagnosticInfo(cats, sataController, cfg.diagnostics.SATAController.Category)
+	}
+	for _, result := range factorySpace {
+		cats = addDiagnosticInfo(cats, result, cfg.diagnostics.FactorySpace.Category)
 	}
 	// v2.3.86（用户定规则，2026-10-12）：删除「系统报告异常关机」独立卡片——通知证据已并入
 	// 开关机记录的异常标记（AbnormalEvidence 保留通知时间与来源），不再单独刷一条大项。
