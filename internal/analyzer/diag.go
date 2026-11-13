@@ -1819,7 +1819,7 @@ func buildAppVersionRows(root string, cfg *Config, runs ...*session) (rowsHTML, 
 	}
 
 	var tb strings.Builder
-	tb.WriteString(`<div style="max-height:70vh;overflow-y:auto;margin-top:6px"><table class="smart-table"><thead><tr>
+	tb.WriteString(`<div class="table-scroll" style="max-height:70vh;margin-top:6px"><table class="smart-table"><thead><tr>
 <th style="min-width:150px">服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th></tr></thead><tbody>`)
 	for _, r := range rows {
 		if task.ctx.Err() != nil {
@@ -2885,7 +2885,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 	if len(disks) > 0 {
 		var mb strings.Builder
 		mb.WriteString(`<div style="margin-top:10px"><b>介质健康诊断（id5 重映射 / id197 待映射 / id198 离线不可纠）：</b>
-<table class="smart-table" style="margin-top:6px"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th><th>结论</th></tr></thead><tbody>`)
+<div class="table-scroll"><table class="smart-table" style="margin-top:6px"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th><th>结论</th></tr></thead><tbody>`)
 		for _, d := range disks {
 			if task.ctx.Err() != nil {
 				break
@@ -2895,7 +2895,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 			mb.WriteString(fmt.Sprintf(`<tr><td>%d</td><td>%s</td><td>%s</td><td%s>%d</td><td%s>%d</td><td%s>%d</td><td%s><b>%s</b> %s</td></tr>`,
 				d.Index, d.Name, d.Model, warnTd(d.Realloc), d.Realloc, warnTd(d.Pending), d.Pending, warnTd(d.Offline), d.Offline, cls, label, detail))
 		}
-		mb.WriteString(`</tbody></table>
+		mb.WriteString(`</tbody></table></div>
 <p style="font-size:12px;color:#666">分级规则：id5 重映射 &gt;0 起计（≥100 中级 / ≥1000 严重）；id197 待映射 &gt;0 即警告（扇区读不出，数据风险）；id198 离线不可纠 &gt;0 即严重（数据已不可读）。任一级别非健康即建议尽快备份数据。</p></div>`)
 		summary += mb.String()
 	}
@@ -2920,7 +2920,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 	if len(disks) > 0 {
 		var sb strings.Builder
 		sb.WriteString(`<div class="disk-item"><div class="disk-head">每块硬盘 CRC 与介质属性（id199 高亮 = 线缆/背板信号问题）</div>
-<table class="smart-table"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>序列号</th><th>盘位</th><th>状态</th><th>通电(h)</th><th>CRC(id199)</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th></tr></thead><tbody>`)
+<div class="table-scroll"><table class="smart-table"><thead><tr><th>#</th><th>盘</th><th>型号</th><th>序列号</th><th>盘位</th><th>状态</th><th>通电(h)</th><th>CRC(id199)</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线不可纠(id198)</th></tr></thead><tbody>`)
 		for _, d := range disks {
 			if task.ctx.Err() != nil {
 				break
@@ -2940,7 +2940,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				warnTd(d.Realloc), d.Realloc, warnTd(d.Pending), d.Pending, warnTd(d.Offline), d.Offline))
 			_ = sizeGB
 		}
-		sb.WriteString(`</tbody></table>
+		sb.WriteString(`</tbody></table></div>
 <p style="font-size:12px;color:#666">规则：单盘 CRC(raw) 远高于同阵列其他盘、且介质属性全 0 → SATA 线缆/连接器/背板信号错误（优先换线，而非换盘）；介质属性非零 → 盘体坏道。状态 4 = 故障/异常。</p></div>`)
 		kws = append(kws, ReportKeyword{Name: "硬盘CRC与介质属性", Count: len(disks), RichHTML: sb.String()})
 	}
@@ -3090,7 +3090,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 				h.DiskID, h.Model, h.Serial, diagSizeTxt(h.Type, h.Size),
 				shortTime(h.Created), shortTime(h.LastReg), n, short, long, warnMark, smartDiskBadge(h.Records)))
 			if n > 0 {
-				dbB.WriteString(`<div style="max-height:320px;overflow-y:auto;margin-top:6px"><table class="smart-table"><thead><tr>
+				dbB.WriteString(`<div class="table-scroll" style="max-height:320px;margin-top:6px"><table class="smart-table"><thead><tr>
 <th>时间节点</th><th>类型</th><th>状态</th><th>Raw_Read_Error_Rate(id1)*</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线(id198)</th><th>CRC(id199)</th><th>温度℃</th><th>通电h</th><th>错误计数</th></tr></thead><tbody>`)
 				warn := func(v int64) string {
 					if v > 0 {
@@ -3226,7 +3226,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 						stCls = ` style="color:#b91c1c;font-weight:700"`
 					}
 					sb.WriteString(fmt.Sprintf(`<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">%s · %s · <span%s>%s</span> · %d 项属性%s</summary>
-<table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>`,
+<div class="table-scroll"><table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>`,
 						humanTime(r.CreatedAt), runTypeText(r.RunType), stCls, stTxt, len(r.Attrs), smartRecBadge(&r)))
 					for _, a := range r.Attrs {
 						if task.ctx.Err() != nil {
@@ -3242,7 +3242,7 @@ func buildDiskDiag(root string, runs ...*session) []ReportKeyword {
 						sb.WriteString(fmt.Sprintf(`<tr><td>%d</td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td%s>%s</td></tr>`,
 							a.ID, orDash(a.Name), a.Value, a.Worst, a.Thresh, cls, a.Raw))
 					}
-					sb.WriteString(`</tbody></table></details>`)
+					sb.WriteString(`</tbody></table></div></details>`)
 				}
 				if n == 0 {
 					sb.WriteString(`<div style="font-size:12px;color:#999;margin-top:4px">该盘无 SMART 检测记录</div>`)
@@ -3647,7 +3647,7 @@ func extractDiskSmart(root string, runs ...*session) string {
 			di := d.DiskInfo
 			b.WriteString(fmt.Sprintf(`<div class="disk-item"><div class="disk-head">硬盘%d：%s smart信息</div>`, i+1, di.Name))
 			b.WriteString(fmt.Sprintf(`<div class="disk-serial">型号 %s · 序列号 %s · 槽位 %s</div>`, di.Model, di.Serial, di.Slot))
-			b.WriteString(`<table class="smart-table"><thead><tr><th>属性</th><th>当前值</th><th>最差值</th><th>阈值</th><th>Raw值</th></tr></thead><tbody>`)
+			b.WriteString(`<div class="table-scroll"><table class="smart-table"><thead><tr><th>属性</th><th>当前值</th><th>最差值</th><th>阈值</th><th>Raw值</th></tr></thead><tbody>`)
 			for _, r := range d.SmartInfo.Report {
 				if task.ctx.Err() != nil {
 					break
@@ -3665,7 +3665,7 @@ func extractDiskSmart(root string, runs ...*session) string {
 				b.WriteString(fmt.Sprintf(`<tr%s><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>`,
 					class, name, r.Value, r.Worst, r.Thresh, r.Raw))
 			}
-			b.WriteString(`</tbody></table></div>`)
+			b.WriteString(`</tbody></table></div></div>`)
 		}
 		return nil
 	})

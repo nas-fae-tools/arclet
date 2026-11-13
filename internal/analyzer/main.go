@@ -2662,7 +2662,7 @@ func generateReport(path string, in reportHTMLInput, runs ...*session) error {
 :root{--bg:#f5f7fa;--card:#fff;--line:#e3e8ef;--txt:#24292f;--muted:#57606a;--acc:#0969da;--bad:#cf222e;--chip:#ddf4ff}
 *{box-sizing:border-box}
 body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt);font-size:14px}
-.wrap{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+.wrap{padding:24px 24px 60px;overflow-wrap:anywhere}
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
 .report-header{border-bottom:1px solid var(--line);padding-bottom:12px;line-height:1.6}
@@ -2692,9 +2692,7 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 .report-statistics{margin-top:6px}
 .summary{display:flex;flex-wrap:wrap;gap:4px 18px}
 .summary .num{font-weight:600;color:var(--txt)}
-.report-header+h2{margin-top:22px}
-.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
-.toc a{background:var(--chip);color:var(--acc);border-radius:16px;padding:4px 12px;text-decoration:none;font-size:13px}
+.toc+h2{margin-top:22px}
 .match{border-top:1px solid var(--line);padding:10px 14px}
 .match .loc{color:var(--acc);font-size:12.5px;margin-bottom:4px}
 .match pre{margin:0;background:#f6f8fa;color:#24292f;border:1px solid var(--line);padding:10px;border-radius:6px;overflow-x:auto;font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
@@ -2706,6 +2704,8 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 .btn{display:inline-block;background:var(--acc);color:#fff;border-radius:8px;padding:8px 14px;text-decoration:none;font-size:13px;border:none;cursor:pointer;font-family:inherit}
 .btn:hover{opacity:.88}
 .btn.ghost{background:#eaeef2;color:var(--txt)}
+/* 宽表格在自身容器中滚动；恢复正常断词，避免型号、序列号和数值被强制拆开。 */
+.table-scroll,.memory-scroll{max-width:100%;overflow:auto;overflow-wrap:normal}
 .disktbl{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px;margin:10px 0}
 .disktbl th{background:#eef2f7;text-align:left;padding:8px 10px;border-bottom:2px solid var(--line);white-space:nowrap}
 .disktbl td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -2719,8 +2719,6 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 h3{font-size:15px;margin:18px 0 8px}
 .basic-pre{font-family:inherit;font-size:13.5px;line-height:1.9;white-space:pre-wrap;word-break:break-all;color:#1f2937;margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 18px}
 .template-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 12px}
-.template-tabs{display:flex;gap:4px;flex-wrap:wrap}
-.template-tabs .btn[aria-selected="true"]{background:var(--acc);color:#fff}
 .template-editor{display:block;width:100%;min-height:12em;max-height:70vh;resize:vertical}
 .disk-item{border:1px solid var(--border);border-radius:8px;padding:14px 18px;margin-bottom:12px;background:var(--card)}
 .disk-head{font-size:14px;font-weight:700;margin-bottom:6px}
@@ -2732,7 +2730,7 @@ h3{font-size:15px;margin:18px 0 8px}
 .smart-table td:first-child{font-family:monospace}
 .smart-table tr.bold td{font-weight:700}
 .smart-table tr.warn td{color:#b91c1c;font-weight:700;background:#fef2f2}
-.memory-scroll{overflow-x:auto;margin:8px 0}
+.memory-scroll{margin:8px 0}
 .memory-table td{white-space:nowrap}
 .memory-table td:first-child{font-family:inherit}
 .memory-warn{color:#9a6700;font-weight:600}
@@ -2769,6 +2767,7 @@ details.fold-mid[open]>summary::before{transform:rotate(90deg)}
 details.fold-mid>summary:hover{color:#24292f}
 details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 .no-build{color:#9ca3af}
+` + reportInteractionsCSS + `
 </style>
 </head>
 <body>
@@ -2785,7 +2784,16 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		totalIssues += c.Total
 		totalRules += len(c.Rules)
 	}
+	// 应用版本仅并入实际渲染的分类；去重后的空分类仍使用文末的版本兜底章节。
+	appCatIdx := -1
+	for i, c := range in.Cats {
+		if c.Category == "应用中心" && len(c.Rules) > 0 {
+			appCatIdx = i
+			break
+		}
+	}
 	writeReportHeader(&b, in, totalRules, totalIssues)
+	writeReportNavigation(&b, in, appCatIdx)
 
 	// 整机身份已统一到抬头；无盘时不生成空磁盘章节。
 	if len(in.Disks) > 0 {
@@ -2804,7 +2812,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 		}
 		if len(hddRows) > 0 {
-			b.WriteString(`<table class="disktbl"><tr>
+			b.WriteString(`<div class="table-scroll"><table class="disktbl"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Reallocated_Sector_Ct，raw 不为 0 说明有扇区重映射">SMART 5<br><span style="font-weight:400">重映射扇区</span></th>
 <th title="Current_Pending_Sector，raw 不为 0 说明有坏道">SMART 197<br><span style="font-weight:400">待映射扇区</span></th>
@@ -2842,13 +2850,13 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + cell(d.Smart199) + `</td>
 </tr>`)
 			}
-			b.WriteString(`</table>
+			b.WriteString(`</table></div>
 <p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p>`)
 		}
 		// v2.3.28：NVMe/SSD 关键指标独立成表（percentage_used / available_spare / unsafe_shutdowns / 累计写入）
 		if len(nvRows) > 0 {
 			b.WriteString(`<h2 style="margin-top:26px">NVMe/SSD 健康信息（关键指标）</h2>
-<div style="overflow-x:auto">
+<div class="table-scroll">
 <table class="disktbl"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Percentage Used，标定寿命已消耗百分比，≥80% 标红">已用寿命<br><span style="font-weight:400">Percentage Used</span></th>
@@ -2924,7 +2932,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		}
 		b.WriteString(`<h2 id="raidsec">RAID 成员状态</h2>`)
 		// v2.3.18：与磁盘与 SMART 信息同一套 disktbl 带框外壳
-		b.WriteString(`<table class="disktbl"><tr>
+		b.WriteString(`<div class="table-scroll"><table class="disktbl"><tr>
 <th>阵列</th><th>级别</th><th>成员盘数量（在线/应有）</th><th>成员明细</th><th>降级状态</th></tr>`)
 		for _, arr := range in.RAIDs {
 			if task.ctx.Err() != nil {
@@ -3023,7 +3031,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + degradedCell + `</td>
 </tr>`)
 		}
-		b.WriteString(`</table>
+		b.WriteString(`</table></div>
 <p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p>`)
 	}
 
@@ -3056,17 +3064,6 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 	}
 
 	// 应用版本（v2.3.3：并入分类"应用中心"作折叠子项，样式与规则条目一致；分类未命中时兜底渲染）
-	appCatIdx := -1
-	for i, c := range in.Cats {
-		if task.ctx.Err() != nil {
-			break
-		}
-
-		if c.Category == "应用中心" {
-			appCatIdx = i
-			break
-		}
-	}
 	writeAppVer := func() {
 		b.WriteString(`<details class="fold-disk" data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 ` + fmt.Sprint(in.AppVerCount) + ` 个应用服务，点击展开</span><span class="cnt">` + fmt.Sprint(in.AppVerCount) + ` 条</span></summary><div class="fold-body">`)
 		if in.AppVerDesc != "" {
@@ -3091,7 +3088,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				activeID, activeLabel = "afterSales", "售后模板"
 			}
 			b.WriteString(`<details class="fold-disk"><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body">` +
-				`<div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板">`)
+				`<div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板"><span class="template-indicator" aria-hidden="true"></span>`)
 			for _, template := range templates {
 				if template.text == "" {
 					continue
@@ -3124,7 +3121,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			// v2.3.76：时间/事件列 white-space:nowrap 不换行（用户提报：100% 缩放下时间戳
 			// 换行成两行没法看日期），说明列允许换行 + word-break 防超长串撑表。
 			// 事件列着色样式（Abnormal/Risk）在 kindStyle 里合并 nowrap，避免双 style 属性。
-			tb.WriteString(`<div style="max-height:70vh;overflow-y:auto"><table class="smart-table"><tr>
+			tb.WriteString(`<div class="table-scroll" style="max-height:70vh"><table class="smart-table"><tr>
 <th style="white-space:nowrap">时间</th><th style="white-space:nowrap">事件</th><th>说明</th></tr>`)
 			for i, e := range in.Boots {
 				if task.ctx.Err() != nil {
@@ -3186,46 +3183,6 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		// 规则命中数量不覆盖 SMART 等独立诊断，不能据此判断设备没有故障。
 		b.WriteString(`<p class="empty">未命中规则，不代表设备无故障。</p>`)
 	}
-	b.WriteString(`<div class="toc"><a href="#device-info">设备信息</a>`)
-	if len(in.Disks) > 0 {
-		b.WriteString(`<a href="#disksec">磁盘与SMART</a>`)
-	}
-	if len(in.DiskDiag) > 0 {
-		b.WriteString(`<a href="#diskdiag">硬盘诊断</a>`)
-	}
-	if in.BasicInfo != "" || in.AfterSalesInfo != "" || in.MemoryInfo != "" || len(in.Boots) > 0 {
-		b.WriteString(`<a href="#sysinfo">系统信息</a>`)
-	}
-	if in.AppVerRows != "" {
-		if appCatIdx >= 0 {
-			b.WriteString(`<a href="#cat` + fmt.Sprint(appCatIdx) + `">应用中心</a>`)
-		} else {
-			b.WriteString(`<a href="#appcenter">应用中心</a>`)
-		}
-	}
-	if totalIssues > 0 {
-		for i, c := range in.Cats {
-			if task.ctx.Err() != nil {
-				break
-			}
-
-			if i == appCatIdx && in.AppVerRows != "" {
-				continue // 应用版本已并入该分类，避免导航重复
-			}
-			// v2.3.16：去重后空分类不进导航
-			if len(c.Rules) == 0 {
-				continue
-			}
-			// v2.3.27：分类含重大故障命中时，导航胶囊标红
-			cls := ""
-			if catHasMajor(c) {
-				cls = ` class="fault"`
-			}
-			b.WriteString(`<a href="#cat` + fmt.Sprint(i) + `"` + cls + `>` + html.EscapeString(c.Category) + `（` + fmt.Sprint(c.Total) + `）</a>`)
-		}
-	}
-	b.WriteString(`</div>`)
-
 	b.WriteString(`<input id="q" type="search" placeholder="输入关键词过滤问题条目…" oninput="filterAll(this.value)">`)
 
 	for i, c := range in.Cats {
@@ -3460,44 +3417,6 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <div class="foot">` + html.EscapeString(buildinfo.Name) + ` ` + html.EscapeString(in.Version) + ` · 规则库使用内置诊断规则（源自原版 log_analyzer 并持续补充）</div>
 </div>
 <script>
-// 模板切换只隐藏面板，保留各自的编辑框；不重建正文，也不持久化用户填写的信息。
-(function(){
-  var tabs = Array.from(document.querySelectorAll('#infoTemplateTabs [role="tab"]'));
-  if (!tabs.length) return;
-  var copy = document.getElementById('templateCopyButton');
-  function select(tab){
-    tabs.forEach(function(item){
-      var selected = item === tab;
-      item.setAttribute('aria-selected', String(selected));
-      item.tabIndex = selected ? 0 : -1;
-      document.getElementById(item.getAttribute('aria-controls')).hidden = !selected;
-    });
-    copy.setAttribute('data-text-id', tab.getAttribute('data-text-id'));
-    copy.textContent = '📋 复制' + tab.textContent;
-  }
-  tabs.forEach(function(tab, index){
-    tab.addEventListener('click', function(){ select(tab); });
-    tab.addEventListener('keydown', function(event){
-      var next;
-      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-      else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = tabs.length - 1;
-      else return;
-      event.preventDefault();
-      select(tabs[next]);
-      tabs[next].focus();
-    });
-  });
-  // 浏览器可能恢复表单或往返缓存；重新显示文档时明确恢复报告生成时的内容。
-  window.addEventListener('pageshow', function(){
-    tabs.forEach(function(tab){
-      var editor = document.getElementById(tab.getAttribute('data-text-id'));
-      editor.value = editor.defaultValue;
-    });
-    select(tabs[0]);
-  });
-})();
 // 硬盘标题允许原生选中复制；仅拦截从当前标题拖选产生的点击，避免松手时折叠。
 // 记录本次按下位置，防止旧选区阻止后续普通单击；键盘激活仍保留默认行为。
 document.querySelectorAll('summary.disk-info').forEach(function(summary){
@@ -3591,6 +3510,7 @@ function fallbackCopy(text){
   document.removeEventListener('copy', onCopy);
   document.body.removeChild(ta);
 }
+` + reportInteractionsJS + `
 </script>
 </body>
 </html>
