@@ -2662,7 +2662,7 @@ func generateReport(path string, in reportHTMLInput, runs ...*session) error {
 :root{--bg:#f5f7fa;--card:#fff;--line:#e3e8ef;--txt:#24292f;--muted:#57606a;--acc:#0969da;--bad:#cf222e;--chip:#ddf4ff}
 *{box-sizing:border-box}
 body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--txt);font-size:14px}
-.wrap{padding:24px 24px 60px;overflow-wrap:anywhere}
+.wrap{max-width:1600px;margin:0 auto;padding:24px 24px 60px;overflow-wrap:anywhere}
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
 .report-header{border-bottom:1px solid var(--line);padding-bottom:12px;line-height:1.6}
