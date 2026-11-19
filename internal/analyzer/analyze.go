@@ -31,6 +31,8 @@ type Options struct {
 	OnWarning  func(string) // 可恢复的问题单独通知界面；详细日志仍完整写入 Logger。
 	// 只在外层日志包完整解压后调用；保存失败立即返回，避免重启后误认旧结果。
 	OnExtracted func(string, time.Time) error
+	// WinUI 的本地报告由安装版协议打开日志目录。
+	ReportFolderLink bool
 }
 
 // Result 使用实际路径通知调用方，避免打开前一次任务留下的报告。
@@ -293,7 +295,7 @@ collect:
 	}
 	reportPath := filepath.Join(reportDir, "report.html")
 	absRoot, _ := filepath.Abs(root)
-	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
+	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, ReportFolderLink: opts.ReportFolderLink, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
 	if err != nil {
 		return result, fmt.Errorf("生成报告失败：%w", err)
 	}

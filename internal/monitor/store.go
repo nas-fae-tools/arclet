@@ -115,15 +115,11 @@ func NewStore(dir string) (*Store, error) {
 		name  string
 		value any
 	}{{"config.json", &s.cfg}, {"processed.json", &s.records}} {
-		data, err := os.ReadFile(filepath.Join(dir, item.name))
+		err := readJSON(filepath.Join(dir, item.name), item.value)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			s.Logger.Printf("读取 %s 失败：%v", item.name, err)
-			continue
-		}
-		if err = json.Unmarshal(data, item.value); err != nil {
 			s.Logger.Printf("读取 %s 失败：%v", item.name, err)
 		}
 	}
@@ -195,6 +191,15 @@ func (s *Store) UpdateRecords(update func(map[string]Record)) error {
 	s.records = next
 	return nil
 }
+
+func readJSON(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, value)
+}
+
 func saveJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

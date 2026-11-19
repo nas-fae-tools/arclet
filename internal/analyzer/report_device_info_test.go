@@ -107,7 +107,7 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 		`<dd id="folderPath">` + html.EscapeString(in.Root) + `</dd>`,
 		html.EscapeString(in.Input), "构建日期", in.BuildDate, "456 行", "123", "2s",
 		`<strong class="num">1</strong><span>命中分类</span>`, `<strong class="num">1</strong><span>命中规则</span>`, `<strong class="num">3</strong><span>规则命中记录</span>`,
-		`onclick="copyText('folderPath')"`, "打开日志目录",
+		`onclick="copyText('folderPath')"`, `href="../"`, "打开日志目录",
 	} {
 		if !strings.Contains(header, want) {
 			t.Errorf("报告抬头缺少元信息、统计或操作：%s", want)

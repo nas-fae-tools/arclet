@@ -23,6 +23,7 @@
     <Content Include="../../internal/desktop/assets/*.ico" Link="Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/ReportFile.cs" Link="ReportFile.cs"/>
     <Compile Include="../Ugreen.Desktop/ReportOpener.cs" Link="ReportOpener.cs"/>
+    <Compile Include="../Ugreen.Desktop/ReportFolderProtocol.cs" Link="ReportFolderProtocol.cs"/>
     <Compile Include="../Ugreen.Desktop/BrowserReportTabs.cs" Link="BrowserReportTabs.cs"/>
     <Compile Include="../Ugreen.Desktop/InstallerStartup.cs" Link="InstallerStartup.cs"/>
     <Compile Include="../Ugreen.Desktop/ExplorerContextMenu.cs" Link="ExplorerContextMenu.cs"/>

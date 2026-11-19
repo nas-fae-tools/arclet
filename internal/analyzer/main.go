@@ -2640,6 +2640,8 @@ type reportHTMLInput struct {
 	DeviceInfo deviceInfo  // 顶部概览与工单、售后模板共用的设备身份。
 	Boots      []BootEvent // v2.3.0：开关机记录（syslog）
 	Ignored    int64
+
+	ReportFolderLink bool
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
 	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
 	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
