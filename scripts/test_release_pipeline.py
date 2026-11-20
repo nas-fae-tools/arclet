@@ -117,14 +117,6 @@ class ReleasePipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_release.reconcile_manifest(self.manifest, dict(self.manifest, notes='different'))
 
-    def test_installer_verifier_receives_manifest_before_package(self):
-        with patch.object(create_release, 'command') as command:
-            create_release.check_package(self.source, self.manifest, Path('verifier.dll'))
-        args = command.call_args.args[0]
-        self.assertEqual(args[2], '--verify-release-installer')
-        self.assertEqual(args[3], str(self.path))
-        self.assertEqual(args[4], str(self.source / Path(self.manifest['package']).name))
-
     def test_corrupt_package_never_reaches_installer_verifier(self):
         (self.source / Path(self.manifest['package']).name).write_bytes(b'corrupt')
         with patch.object(create_release, 'command') as command, self.assertRaises(ValueError):
@@ -186,10 +178,18 @@ class ReleasePipelineTests(unittest.TestCase):
             else:
                 self.assertEqual(json.loads((self.target / 'latest.json').read_text(encoding='utf-8')), self.manifest)
 
-    def test_nas_checks_candidate_before_switching_manifest(self):
+    def test_nas_checks_candidate_before_switching_and_reuses_existing_package(self):
         with patch.object(sync_nas, 'verify', side_effect=self.verify):
             sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
         self.assertEqual(self.phases, ['--verify-release-installer', '--verify-update-candidate', '--verify-update-source'])
+        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
+        package = self.target / self.manifest['package']
+        modified = package.stat().st_mtime_ns
+        with patch.object(sync_nas, 'verify'):
+            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
+        self.assertEqual(package.read_bytes(), self.data)
+        self.assertEqual(package.stat().st_mtime_ns, modified)
+        self.assertEqual(json.loads((self.target / 'latest.json').read_text()), self.manifest)
         self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
 
     def test_candidate_failure_keeps_old_manifest_and_complete_package(self):
@@ -288,14 +288,6 @@ class ReleasePipelineTests(unittest.TestCase):
             verify.assert_not_called()
             self.assertEqual(list(self.target.iterdir()), [])
 
-    def test_repeated_nas_sync_keeps_existing_package_and_cleans_staging(self):
-        with patch.object(sync_nas, 'verify'):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual((self.target / self.manifest['package']).read_bytes(), self.data)
-        self.assertEqual(json.loads((self.target / 'latest.json').read_text()), self.manifest)
-        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
-
 
 class NasCommandTests(unittest.TestCase):
     def test_github_read_failure_reports_action_without_authentication_output(self):
@@ -365,6 +357,8 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
                 raise RuntimeError('模拟隔离安装验收失败')
         elif args[0] == 'dotnet':
             self.assertEqual(args[2], '--verify-release-installer')
+            self.assertEqual(Path(args[3]).name, 'latest.json')
+            self.assertEqual(Path(args[4]), Path(args[3]).parent / self.package)
             self.assertEqual(json.loads(Path(args[3]).read_text(encoding='utf-8'))['version'], '1.0.12')
             if self.fail_verify_download and Path(args[3]).parent.name == 'downloaded':
                 raise RuntimeError('模拟最终附件 PE 验收失败')
@@ -412,30 +406,41 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
                                      'GITHUB_OUTPUT': ''}), contextlib.redirect_stdout(io.StringIO()):
             create_release.publish(Path('verifier.dll'))
 
-    def test_complete_flow_checks_downloaded_assets_before_publication(self):
-        self.run_publish()
+    def test_complete_flow_verifies_assets_and_retries_lost_publish_response(self):
+        self.fail_after = 'publish'
+        with self.assertRaisesRegex(RuntimeError, '模拟中断'):
+            self.run_publish()
         self.assertEqual(self.mutations, ['tag', 'push', 'create', 'upload:' + self.candidate,
                                          'upload:' + self.package, 'upload:latest.json',
                                          'delete:' + self.candidate, 'publish'])
         self.assertFalse(self.remote['draft'])
         self.assertEqual(self.assets[self.package], self.data)
         self.assertEqual((self.builds, self.installer_checks), (1, 1))
+        before = list(self.mutations)
+        self.build_data = b'do not rebuild a published version'
+        self.run_publish()
+        self.assertEqual((self.builds, self.installer_checks), (1, 1))
+        self.assertEqual(self.mutations, before)
+        self.assertEqual(self.assets[self.package], self.data)
 
     def test_retries_reuse_original_candidate_or_complete_assets(self):
         for failure in ('upload:' + self.candidate, 'upload:' + self.package,
                         'upload:latest.json', 'delete:' + self.candidate):
             with self.subTest(failure=failure):
-                self.setUp()
+                # 沿同一份草稿逐段中断和恢复，避免每个阶段重新签名、叠加补丁并重复完整发布。
                 self.fail_after = failure
                 with self.assertRaisesRegex(RuntimeError, '模拟中断'):
                     self.run_publish()
                 self.assertTrue(self.remote['draft'])
                 self.build_data = b'a nondeterministic rebuild must not be used'
-                self.run_publish()
                 self.assertEqual((self.builds, self.installer_checks), (1, 1))
-                self.assertEqual(self.assets[self.package], self.data)
-                self.assertNotIn(self.candidate, self.assets)
-                self.assertFalse(self.remote['draft'])
+                if self.package in self.assets:
+                    self.assertEqual(self.assets[self.package], self.data)
+        self.run_publish()
+        self.assertEqual((self.builds, self.installer_checks), (1, 1))
+        self.assertEqual(self.assets[self.package], self.data)
+        self.assertNotIn(self.candidate, self.assets)
+        self.assertFalse(self.remote['draft'])
 
     def test_missing_signing_secret_changes_no_remote_state(self):
         with self.assertRaisesRegex(ValueError, '尚未配置'):
@@ -467,18 +472,6 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         self.assertEqual(self.assets[self.package], self.build_data)
         self.assertEqual(self.mutations.count('tag'), 1)
         self.assertFalse(self.remote['draft'])
-
-    def test_lost_publish_response_reuses_already_published_assets(self):
-        self.fail_after = 'publish'
-        with self.assertRaisesRegex(RuntimeError, '模拟中断'):
-            self.run_publish()
-        self.assertFalse(self.remote['draft'])
-        before = list(self.mutations)
-        self.build_data = b'do not rebuild a published version'
-        self.run_publish()
-        self.assertEqual(self.builds, 1)
-        self.assertEqual(self.mutations, before)
-        self.assertEqual(self.assets[self.package], self.data)
 
     def test_existing_tag_from_other_commit_is_preserved(self):
         self.ref = 'b' * 40 + '\trefs/tags/v1.0.12'

@@ -526,6 +526,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 	defer store.Close()
 	s := &Server{store: store, writer: json.NewEncoder(output), tasks: map[string]*Task{}}
 	s.engine = monitor.NewEngine(store, s.event)
+	s.engine.EnableReportFolderLink()
 	defer s.engine.Stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	var scans sync.WaitGroup

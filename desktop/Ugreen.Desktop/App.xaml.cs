@@ -30,8 +30,11 @@ public partial class App : Application
     public App()
     {
         var installerArguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (installerArguments.FirstOrDefault() == ReportFolderProtocol.Option && !ReportFolderProtocol.HasSingleUri(installerArguments))
+        { WindowsError.Show(ReportFolderProtocol.Error); Environment.Exit(2); return; }
         if (!IsPreview && installerArguments.FirstOrDefault() is "--installer-migrate" or "--installer-remove-startup" or
-            "--installer-add-context-menu" or "--installer-remove-context-menu")
+            "--installer-add-context-menu" or "--installer-remove-context-menu" or
+            "--installer-add-report-protocol" or "--installer-remove-report-protocol")
         { Environment.Exit(InstallerStartup.Run(installerArguments)); return; }
         if (!IsPreview && installerArguments.Contains("--installer-test-root"))
         {
@@ -51,7 +54,7 @@ public partial class App : Application
         { updating.Dispose(); WindowsError.Show("正在安装更新，请等待完成后再打开 NAS诊断助手。"); Environment.Exit(1); return; }
         // GUI、托盘驻留和 CLI 的整个前端生命周期都阻止覆盖安装，安装内部入口除外。
         _installerMutex = new Mutex(false, RuntimeMutexName);
-        if (!IsPreview)
+        if (!IsPreview && installerArguments.FirstOrDefault() != ReportFolderProtocol.Option)
             Diagnostics = new DesktopDiagnostics(MainWindow.Argument("data-dir") ??
                 Path.Combine(Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ugreen-tgz-monitor"));
         InitializeComponent();
@@ -68,6 +71,8 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (!IsPreview && arguments.FirstOrDefault() == ReportFolderProtocol.Option)
+        { Environment.Exit(await CliRunner.RunAsync(arguments, WindowsError.Show)); return; }
         if (_installerTestRoot != null)
         {
             var index = Array.IndexOf(arguments, "--installer-test-root");

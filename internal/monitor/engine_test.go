@@ -56,7 +56,7 @@ func makeOldOutput(t *testing.T, root, name string) string {
 
 func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	dir := t.TempDir()
-	config := `{"extractor":"D:\\old\\analyzer.exe","watch_dirs":["D:\\诊断 包"],"hotkey_enabled":true,"hotkey_key":"F9","clean_days":7,"recent_sort":"new","open_mode":"both"}`
+	config := `{"extractor":"D:\\old\\analyzer.exe","watch_dirs":["D:\\诊断 包"],"hotkey_enabled":true,"hotkey_key":"F9","clean_days":7,"recent_sort":"new","open_mode":"both","report_layout":"sidebar","recent_count":7,"monitor_enabled":false}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(config), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +69,11 @@ func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	}
 	defer s.Close()
 	c := s.Config()
-	if c.Extractor != `D:\old\analyzer.exe` || !c.HotkeyEnabled || c.HotkeyKey != "F9" || !c.CloseToTray || c.CleanEnabled || c.Autostart || c.CleanDays != 7 {
+	if c.Extractor != `D:\old\analyzer.exe` || !c.HotkeyEnabled || c.HotkeyKey != "F9" || !c.CloseToTray || c.CleanEnabled || c.Autostart || c.CleanDays != 7 || c.RecentCount != 7 || c.MonitorEnabled {
 		t.Fatalf("旧配置未保留: %+v", c)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err != nil || string(data) != config {
+		t.Fatalf("读取旧配置不应改写文件：%s, %v", data, err)
 	}
 	if rec := s.Records()[`d:\old.tgz`]; rec.Status != "ok" || rec.Time != 1700000000.5 || rec.Size != 2048 {
 		t.Fatal(rec)
@@ -82,6 +85,9 @@ func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	if err := s.Update(func(c *Config) { c.RecentCount = 9 }); err != nil {
 		t.Fatal(err)
 	}
+	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err != nil || strings.Contains(string(data), "report_layout") {
+		t.Fatalf("保存后仍包含已移除的布局字段：%s, %v", data, err)
+	}
 	s.Logger.Print("兼容日志")
 	data, err := os.ReadFile(filepath.Join(dir, "monitor.log"))
 	if err != nil {
@@ -89,6 +95,14 @@ func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	}
 	if !strings.Contains(string(data), " [INFO] 兼容日志") || string(data)[4] != '-' {
 		t.Fatal(string(data))
+	}
+	reopened, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if c := reopened.Config(); c.OpenMode != "both" || c.RecentCount != 9 || c.MonitorEnabled || c.WatchDirs[0] != `D:\诊断 包` {
+		t.Fatalf("保存并重开后旧配置丢失：%+v", c)
 	}
 }
 

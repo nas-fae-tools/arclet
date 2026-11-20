@@ -24,6 +24,21 @@ import (
 
 func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "--open-report-folder" {
+		if len(args) != 2 {
+			win.HWND(0).MessageBox("日志目录链接无效，请从本机的分析报告中重试。", "NAS诊断助手", co.MB_ICONERROR)
+			return 2
+		}
+		path, err := monitor.ResolveReportFolder(desktop.DataDirectory(), args[1])
+		if err == nil {
+			err = desktop.ExploreFolder(path)
+		}
+		if err != nil {
+			win.HWND(0).MessageBox(err.Error(), "NAS诊断助手", co.MB_ICONERROR)
+			return 1
+		}
+		return 0
+	}
 	if len(args) == 1 && args[0] == "--apply-update" {
 		return updater.Apply(os.Stdin, os.Stdout, os.Stderr)
 	}

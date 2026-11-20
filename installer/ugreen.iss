@@ -223,6 +223,8 @@ begin
   begin
     if not RunStartupAction('--installer-migrate') then
       RaiseException('自启迁移失败。请检查用户数据目录中的 installer.log，修复路径或权限后重新安装。已有数据已保留。');
+    if not RunStartupAction('--installer-add-report-protocol') then
+      RaiseException('报告日志目录协议注册失败，请检查 installer.log 后重新安装。');
     if WizardIsTaskSelected('contextmenu') then
     begin
       if not RunStartupAction('--installer-add-context-menu') then
@@ -244,8 +246,9 @@ begin
     SuppressibleMsgBox('请先从托盘退出 NAS诊断助手，再继续卸载。', mbError, MB_OK, IDOK);
     Exit;
   end;
-  Result := RunStartupAction('--installer-remove-context-menu');
+  Result := RunStartupAction('--installer-remove-report-protocol');
+  if Result then Result := RunStartupAction('--installer-remove-context-menu');
   if Result then Result := RunStartupAction('--installer-remove-startup');
   if not Result then
-    MsgBox('无法移除本安装的自启或右键菜单入口。请检查路径或权限后重试；程序和用户数据已保留。', mbError, MB_OK);
+    MsgBox('无法移除本安装的自启、右键菜单或报告协议入口。请检查路径或权限后重试。程序和用户数据已保留。', mbError, MB_OK);
 end;

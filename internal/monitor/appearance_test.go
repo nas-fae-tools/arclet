@@ -6,41 +6,13 @@ import (
 	"testing"
 )
 
-// 新外观字段缺省不影响旧配置；重开 Store 必须保留用户的主题和相对背景路径。
-func TestAppearanceSettingsRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c := s.Config(); c.UITheme != "" || c.UIBackground != "" || c.UIBackgroundTransparency != 80 {
-		t.Fatal(c)
-	}
-	if err := s.Update(func(c *Config) {
-		c.UITheme = "starry"
-		c.UIBackground = "backgrounds/background-example.png"
-		c.OpenMode = "none"
-	}); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if c := s.Config(); c.UITheme != "starry" || c.UIBackground != "backgrounds/background-example.png" || c.OpenMode != "none" {
-		t.Fatal(c)
-	}
-}
-
-// 缺省值与显式 0 必须区分；非法旧值回到默认，合法值原样跨重启保留。
+// 缺省值与显式 0 必须区分；复用兼容加载和重开流程核对主题、背景及其它设置。
 func TestBackgroundTransparencyCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		json string
 		want int
 	}{
-		{`{"ui_theme":"softlight"}`, 80},
+		{`{}`, 80},
 		{`{"ui_background_transparency":0}`, 0},
 		{`{"ui_background_transparency":100}`, 100},
 		{`{"ui_background_transparency":37}`, 37},
@@ -55,10 +27,14 @@ func TestBackgroundTransparencyCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Config().UIBackgroundTransparency != tc.want {
-			t.Fatalf("%s: %+v", tc.json, s.Config())
+		if c := s.Config(); c.UITheme != "" || c.UIBackground != "" || c.UIBackgroundTransparency != tc.want {
+			t.Fatalf("%s: %+v", tc.json, c)
 		}
-		if err := s.Update(func(c *Config) { c.UITheme = "package:0123456789abcdef0123456789abcdef" }); err != nil {
+		if err := s.Update(func(c *Config) {
+			c.UITheme = "package:0123456789abcdef0123456789abcdef"
+			c.UIBackground = "backgrounds/background-example.png"
+			c.OpenMode = "none"
+		}); err != nil {
 			t.Fatal(err)
 		}
 		s.Close()
@@ -66,8 +42,8 @@ func TestBackgroundTransparencyCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.Config().UIBackgroundTransparency != tc.want || s.Config().UITheme != "package:0123456789abcdef0123456789abcdef" {
-			t.Fatal(s.Config())
+		if c := s.Config(); c.UIBackgroundTransparency != tc.want || c.UITheme != "package:0123456789abcdef0123456789abcdef" || c.UIBackground != "backgrounds/background-example.png" || c.OpenMode != "none" {
+			t.Fatalf("%s: %+v", tc.json, c)
 		}
 		s.Close()
 	}

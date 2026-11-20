@@ -65,11 +65,20 @@ func DataDirectory() string {
 
 // Open 使用 Windows Shell 打开报告或目录，不启动独立的分析器或命令解释器。
 func Open(path string) error {
+	return openShellPath(path, "open")
+}
+
+// ExploreFolder 使用文件夹动词，避免通用打开动作执行同名文件。
+func ExploreFolder(path string) error {
+	return openShellPath(path, "explore")
+}
+
+func openShellPath(path, action string) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}
-	verb, _ := windows.UTF16PtrFromString("open")
+	verb, _ := windows.UTF16PtrFromString(action)
 	result, _, _ := shellDLL.NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(p)), 0, 0, 1)
 	if result <= 32 {
 		return fmt.Errorf("打开失败（Windows 错误 %d）：%s", result, path)

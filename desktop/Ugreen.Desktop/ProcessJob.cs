@@ -13,9 +13,10 @@ internal sealed class ProcessJob : IDisposable
     {
         try { return new ProcessJob(process); }
         catch (Win32Exception error) when (error.NativeErrorCode == 5 && process.HasExited &&
-            arguments is ["-version" or "--version" or "-h" or "--h" or "-help" or "--help"])
+            arguments is ["-version" or "--version" or "-h" or "--h" or "-help" or "--help"] or
+                [ReportFolderProtocol.Option, _])
         {
-            // 信息命令可能在关联作业之前正常退出；它们不会启动分析或后台工作。
+            // 信息命令和报告目录入口可能先于作业关联退出，不会留下分析任务。
             return null;
         }
         catch

@@ -128,36 +128,41 @@ func TestLegacySuccessIgnoresInitializationNotification(t *testing.T) {
 }
 
 func TestColdRestartBaselinesWithoutReplayingOldStates(t *testing.T) {
-	for _, status := range []string{"", "ok", "running", "failed", "incomplete"} {
-		t.Run("status_"+status, func(t *testing.T) {
-			root := t.TempDir()
-			old := filepath.Join(root, "diag_old.tgz")
-			putArchive(t, old, "old")
-			e, now := watchEngine(t, root)
-			if status != "" {
-				fi, _ := os.Stat(old)
-				e.store.Record(keyFor(old), Record{Status: status, Size: fi.Size(), Modified: fi.ModTime().UnixNano()})
-			}
-			before := e.store.Records()
-			e.Stop()
-			offline := filepath.Join(root, "diag_offline.tgz")
-			putArchive(t, offline, "offline new")
-			next := NewEngine(e.store, nil)
-			defer next.Stop()
-			next.now = func() time.Time { return *now }
-			next.RefreshWatchFolders()
-			advance(now, stableDuration)
-			next.scan()
-			if len(next.jobs) != 0 || len(next.pending) != 0 || len(next.retries) != 0 {
-				t.Fatal("旧成功或中断记录恢复为待办")
-			}
-			if !reflect.DeepEqual(before, e.store.Records()) {
-				t.Fatal("登记已有包改写了处理状态")
-			}
-			if next.EnqueueNewInputs([]string{offline}) != 1 {
-				t.Fatal("基线旧包无法通过明确拖入处理")
-			}
-		})
+	// 各历史状态按文件独立处理，一次混合启动即可检查全部状态，无需反复重建引擎。
+	root := t.TempDir()
+	statuses := []string{"", "ok", "running", "failed", "incomplete"}
+	for _, status := range statuses {
+		putArchive(t, filepath.Join(root, "diag_old_"+status+".tgz"), "old")
+	}
+	e, now := watchEngine(t, root)
+	for _, status := range statuses[1:] {
+		path := filepath.Join(root, "diag_old_"+status+".tgz")
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.store.Record(keyFor(path), Record{Status: status, Size: fi.Size(), Modified: fi.ModTime().UnixNano()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := e.store.Records()
+	e.Stop()
+	offline := filepath.Join(root, "diag_offline.tgz")
+	putArchive(t, offline, "offline new")
+	next := NewEngine(e.store, nil)
+	defer next.Stop()
+	next.now = func() time.Time { return *now }
+	next.RefreshWatchFolders()
+	advance(now, stableDuration)
+	next.scan()
+	if len(next.jobs) != 0 || len(next.pending) != 0 || len(next.retries) != 0 {
+		t.Fatal("旧成功或中断记录恢复为待办")
+	}
+	if !reflect.DeepEqual(before, e.store.Records()) {
+		t.Fatal("登记已有包改写了处理状态")
+	}
+	if next.EnqueueNewInputs([]string{offline}) != 1 {
+		t.Fatal("基线旧包无法通过明确拖入处理")
 	}
 }
 

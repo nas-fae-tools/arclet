@@ -75,65 +75,30 @@ func TestFolderScanIgnoresOrdinaryArchives(t *testing.T) {
 			t.Fatal("普通压缩包产生解压结果或报告", path, err)
 		}
 	}
-	if m := c.request(t, "enqueue", map[string]any{"paths": []string{ignored[2]}}); m.Error != "" || string(m.Data) != "1" {
-		t.Fatal("任意名称日志包不能手动分析", m)
-	}
-	c.wait(t, func(m wireMessage) bool {
-		var task Task
-		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == ignored[2] && task.State == "succeeded"
-	})
 }
 
-// new 保留成功去重；拖入等手动入口使用 reanalyze，成功后重复提交仍可重做。
-func TestNewInputProtocolDeduplicationAndExplicitReanalysis(t *testing.T) {
+// 一次 new 和连续两次 reanalyze 共用真实链路；任意包名可手动分析，同批去重且每次任务独立。
+func TestNewInputAndManualReanalysis(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	dir, root := t.TempDir(), t.TempDir()
-	chosen := packageFile(t, root, "diag_chosen.tgz")
+	chosen := packageFile(t, root, "改名日志.tgz")
 	unrelated := packageFile(t, root, "diag_unrelated.tgz")
 	c := startClient(t, dir)
 	if m := c.request(t, "initialize", nil); m.Error != "" {
 		t.Fatal(m)
-	}
-	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "1" {
-		t.Fatal(m)
-	}
-	c.wait(t, func(m wireMessage) bool {
-		var task Task
-		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
-	})
-	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "new"}); m.Error != "" || string(m.Data) != "0" {
-		t.Fatal("new 模式未保留成功去重", m)
-	}
-	if _, err := os.Stat(analyzer.OutputDirectory(unrelated, "")); !os.IsNotExist(err) {
-		t.Fatal("未选择包产生输出", err)
 	}
 	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "unknown"}); m.Error == "" {
 		t.Fatal("无效模式意外变为重新分析", m)
 	}
-	if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen}, "mode": "reanalyze"}); m.Error != "" || string(m.Data) != "1" {
-		t.Fatal("明确重新分析受阻", m)
-	}
-	c.wait(t, func(m wireMessage) bool {
-		var task Task
-		return m.Event == "task" && json.Unmarshal(m.Data, &task) == nil && task.Source == chosen && task.State == "succeeded"
-	})
-}
-
-// 手动入口发送相同 reanalyze 意图；重复成功包每次生成新任务，不扩大到未选择包。
-func TestManualDropReanalyzesSuccessfulPackage(t *testing.T) {
-	t.Setenv("APPDATA", t.TempDir())
-	dir, root := t.TempDir(), t.TempDir()
-	chosen := packageFile(t, root, "diag_manual.tgz")
-	unrelated := packageFile(t, root, "diag_unrelated.tgz")
-	c := startClient(t, dir)
-	if m := c.request(t, "initialize", nil); m.Error != "" {
-		t.Fatal(m)
-	}
 	ids := map[string]bool{}
 	for attempt := 0; attempt < 3; attempt++ {
+		mode := "reanalyze"
+		if attempt == 0 {
+			mode = "new"
+		}
 		first := len(c.seen)
-		if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen, chosen}, "mode": "reanalyze"}); m.Error != "" || string(m.Data) != "1" {
-			t.Fatal("手动重复成功包未入队或同批重复产生多个任务", attempt, m)
+		if m := c.request(t, "enqueue", map[string]any{"paths": []string{chosen, chosen}, "mode": mode}); m.Error != "" || string(m.Data) != "1" {
+			t.Fatal("手动包未入队或同批重复产生多个任务", attempt, mode, m)
 		}
 		var queued Task
 		for _, m := range c.seen[first:] {

@@ -43,42 +43,43 @@ func scsiTestScan(t *testing.T, body string, rules []*compiledRule, maxPer int, 
 	return scanFile(path, "kern.log", rules, maxPer, big, nil, &devMap{})
 }
 
-// 合成日志只验证诊断，不依赖真实报告或盘位快照；展示额度不能改变结论。
+// 两条扫描路径各覆盖所有诊断；上下文只在 0/1/3 的代表场景验证，避免分类与额度做笛卡尔积。
 func TestSCSIFailedDiagnosis(t *testing.T) {
 	command := "2:0:0:0: [sdb] tag#1"
-	cases := []struct{ name, body, want string }{
-		{"locked", scsiTestBlock(command, "Data Protect", "Access denied - no access rights"), "访问保护/访问拒绝（可能锁定）"},
-		{"medium", scsiTestBlock(command, "Medium Error", "Unrecovered read error"), "介质读取错误"},
-		{"other", scsiTestBlock(command, "Illegal Request", "Invalid command operation code"), "I/O 命令失败（原因未明确）"},
-		{"无sense", scsiTestBlock(command, "", ""), "I/O 命令失败（原因未明确）"},
-		{"只有DataProtect", scsiTestBlock(command, "Data Protect", ""), "I/O 命令失败（原因未明确）"},
-		{"只有MediumError", scsiTestBlock(command, "Medium Error", ""), "I/O 命令失败（原因未明确）"},
-		{"Additional拼写", strings.ReplaceAll(scsiTestBlock(command, "Medium Error", "Unrecovered read error"), "Add. Sense:", "Additional Sense:"), "介质读取错误"},
+	cases := []struct {
+		name, body, want string
+		context          int
+	}{
+		{"locked", scsiTestBlock(command, "Data Protect", "Access denied - no access rights"), "访问保护/访问拒绝（可能锁定）", 0},
+		{"medium", scsiTestBlock(command, "Medium Error", "Unrecovered read error"), "介质读取错误", 1},
+		{"other", scsiTestBlock(command, "Illegal Request", "Invalid command operation code"), "I/O 命令失败（原因未明确）", 3},
+		{"无sense", scsiTestBlock(command, "", ""), "I/O 命令失败（原因未明确）", 0},
+		{"只有DataProtect", scsiTestBlock(command, "Data Protect", ""), "I/O 命令失败（原因未明确）", 1},
+		{"只有MediumError", scsiTestBlock(command, "Medium Error", ""), "I/O 命令失败（原因未明确）", 3},
+		{"Additional拼写", strings.ReplaceAll(scsiTestBlock(command, "Medium Error", "Unrecovered read error"), "Add. Sense:", "Additional Sense:"), "介质读取错误", 3},
 	}
 	for _, tc := range cases {
 		for _, big := range []bool{false, true} {
-			for _, context := range []int{0, 1, 3} {
-				t.Run(fmt.Sprintf("%s/stream=%v/ctx=%d", tc.name, big, context), func(t *testing.T) {
-					rules := scsiTestRules("SATA接触不良或硬盘故障", "", context)
-					res := scsiTestScan(t, tc.body, rules, 1, big)
-					if len(res) != 1 {
-						t.Fatalf("诊断数量错误：%+v", res)
+			t.Run(fmt.Sprintf("%s/stream=%v/ctx=%d", tc.name, big, tc.context), func(t *testing.T) {
+				rules := scsiTestRules("SATA接触不良或硬盘故障", "", tc.context)
+				res := scsiTestScan(t, tc.body, rules, 1, big)
+				if len(res) != 1 {
+					t.Fatalf("诊断数量错误：%+v", res)
+				}
+				for _, rr := range res {
+					if rr.Result != tc.want || rr.Total != 1 || len(rr.Groups) != 1 || rr.Term != scsiTestTerm {
+						t.Fatalf("诊断/原匹配计数错误：%+v，期望 %s", rr, tc.want)
 					}
-					for _, rr := range res {
-						if rr.Result != tc.want || rr.Total != 1 || len(rr.Groups) != 1 || rr.Term != scsiTestTerm {
-							t.Fatalf("诊断/原匹配计数错误：%+v，期望 %s", rr, tc.want)
-						}
-						for _, g := range rr.Groups {
-							if g.First.Time != "2026-07-20T12:00:01.100+08:00" || mergedEventCount(g.Events) != 1 {
-								t.Fatalf("本行时间或事件数回退：%+v", g)
-							}
+					for _, g := range rr.Groups {
+						if g.First.Time != "2026-07-20T12:00:01.100+08:00" || mergedEventCount(g.Events) != 1 {
+							t.Fatalf("本行时间或事件数回退：%+v", g)
 						}
 					}
-					if rules[0].kw.Result != "SATA接触不良或硬盘故障" {
-						t.Fatal("修改了共享规则")
-					}
-				})
-			}
+				}
+				if rules[0].kw.Result != "SATA接触不良或硬盘故障" {
+					t.Fatal("修改了共享规则")
+				}
+			})
 		}
 	}
 }

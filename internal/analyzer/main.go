@@ -2255,6 +2255,7 @@ type DiskInfo struct {
 	Name         string `json:"name"`
 	DevName      string `json:"dev_name"`
 	Slot         string `json:"slot"`
+	Label        string `json:"label"`
 	UsedFor      string `json:"used_for"`
 	Temperature  int    `json:"temperature"`
 	PowerOnHours int    `json:"power_on_hours"`
@@ -2295,6 +2296,7 @@ type DiskRow struct {
 	Model    string
 	Serial   string
 	Size     string
+	Label    string
 	UsedFor  string
 	Temp     string
 	Smart5   SmartCell
@@ -2559,7 +2561,8 @@ func buildDiskRows(si *SysInfo) []DiskRow {
 			Model:    orDash(di.Model),
 			Serial:   orDash(di.Serial),
 			Size:     humanSize(di.Size),
-			UsedFor:  orDash(di.UsedFor),
+			Label:    diskLabelText(di.Label),
+			UsedFor:  diskUsageText(di.UsedFor),
 			Temp:     tempStr(di.Temperature),
 			Smart5:   smartCell(attrs, 5),
 			Smart197: smartCell(attrs, 197),
@@ -2609,6 +2612,38 @@ func buildDiskRows(si *SysInfo) []DiskRow {
 	return rows
 }
 
+var (
+	reDiskLabel = regexp.MustCompile(`(?i)^(Hard Drive|M\.2 SSD)\s+([0-9]+)$`)
+	reDiskUsage = regexp.MustCompile(`(?i)^(Storage Pool|SSD Cache)\s+([0-9]+)$`)
+)
+
+// 仅转换完整的系统标准名称；自定义名称保留，避免把未知字段误认成盘位或用途。
+// 转换不写回 sysinfo，盘位复制仍使用原始六字段。
+func diskLabelText(label string) string {
+	label = strings.TrimSpace(label)
+	if m := reDiskLabel.FindStringSubmatch(label); m != nil {
+		if strings.EqualFold(m[1], "Hard Drive") {
+			return "硬盘" + m[2]
+		}
+		return "M.2硬盘" + m[2]
+	}
+	return orDash(label)
+}
+
+func diskUsageText(usedFor string) string {
+	usedFor = strings.TrimSpace(usedFor)
+	if strings.EqualFold(usedFor, "Unused") {
+		return "未使用"
+	}
+	if m := reDiskUsage.FindStringSubmatch(usedFor); m != nil {
+		if strings.EqualFold(m[1], "Storage Pool") {
+			return "存储池" + m[2]
+		}
+		return "SSD缓存" + m[2]
+	}
+	return orDash(usedFor)
+}
+
 func orDash(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return "-"
@@ -2640,6 +2675,8 @@ type reportHTMLInput struct {
 	DeviceInfo deviceInfo  // 顶部概览与工单、售后模板共用的设备身份。
 	Boots      []BootEvent // v2.3.0：开关机记录（syslog）
 	Ignored    int64
+
+	ReportFolderLink bool
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
 	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
 	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。
@@ -2828,7 +2865,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		}
 		if len(hddRows) > 0 {
 			b.WriteString(`<div data-report-search><div class="table-scroll"><table class="disktbl disk-table"><tr>
-<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
+<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>硬盘名</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Reallocated_Sector_Ct，raw 不为 0 说明有扇区重映射">SMART 5<br><span style="font-weight:400">重映射扇区</span></th>
 <th title="Current_Pending_Sector，raw 不为 0 说明有坏道">SMART 197<br><span style="font-weight:400">待映射扇区</span></th>
 <th title="Offline_Uncorrectable，raw 不为 0 说明有无法校正扇区">SMART 198<br><span style="font-weight:400">无法校正扇区</span></th>
@@ -2855,6 +2892,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + html.EscapeString(d.Model) + `</td>
 <td>` + html.EscapeString(d.Serial) + `</td>
 <td>` + html.EscapeString(d.Size) + `</td>
+<td>` + html.EscapeString(d.Label) + `</td>
 <td>` + html.EscapeString(d.UsedFor) + `</td>
 <td>` + html.EscapeString(d.Temp) + `</td>
 <td>` + html.EscapeString(d.PowerOnH) + `</td>
@@ -2873,7 +2911,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			b.WriteString(`<div data-report-search><h3>NVMe/SSD 健康信息（关键指标）</h3>
 <div class="table-scroll">
 <table class="disktbl disk-table"><tr>
-<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>型号</th><th>序列号</th><th>容量</th><th>用途</th><th>温度</th><th>通电时间</th>
+<th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>型号</th><th>序列号</th><th>容量</th><th>硬盘名</th><th>用途</th><th>温度</th><th>通电时间</th>
 <th title="Percentage Used，标定寿命已消耗百分比，≥80% 标红">已用寿命<br><span style="font-weight:400">Percentage Used</span></th>
 <th title="Available Spare，备用空间百分比，低于阈值（默认 10%）标红">可用备用空间<br><span style="font-weight:400">Available Spare</span></th>
 <th title="Unsafe Shutdowns，非正常下电次数，&gt;0 标红（说明发生过异常断电/强拔）">不安全断电<br><span style="font-weight:400">Unsafe Shutdowns</span></th>
@@ -2904,6 +2942,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td style="white-space:nowrap">` + html.EscapeString(d.Model) + `</td>
 <td style="white-space:nowrap">` + html.EscapeString(d.Serial) + `</td>
 <td>` + html.EscapeString(d.Size) + `</td>
+<td>` + html.EscapeString(d.Label) + `</td>
 <td>` + html.EscapeString(d.UsedFor) + `</td>
 <td>` + html.EscapeString(d.Temp) + `</td>
 <td>` + html.EscapeString(d.PowerOnH) + `</td>

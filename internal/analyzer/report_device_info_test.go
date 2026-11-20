@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"html"
 	"os"
 	"path/filepath"
@@ -59,8 +60,26 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 			if regexp.MustCompile(`<p\b[^>]*>NAS型号：`).MatchString(report) || strings.Contains(overview, `id="memory-info"`) {
 				t.Fatal("整机摘要仍重复展示，或无 DMI 时生成了内存项")
 			}
-			if tc.wantSN != "未采集" && !strings.Contains(reportTemplateText(t, report, "afterSalesText"), "设备SN号："+tc.wantSN) {
-				t.Fatal("顶部身份与售后模板不一致")
+			// 复用本次完整分析核对两份模板，不再为相同身份边界另跑一组报告。
+			model, sn, version := tc.wantModel, tc.wantSN, tc.wantVersion
+			if model == "未识别" {
+				model = ""
+			}
+			if sn == "未采集" {
+				sn = ""
+			}
+			if version == "未采集" {
+				version = ""
+			}
+			ticket := reportTemplateText(t, report, "sysinfoText")
+			for _, want := range []string{"固件版本：" + version + "\n", "NAS型号：" + model + "\n", "设备SN: " + sn + "\n", "UGlinkID：NEW<&>-ID\n", "【操作步骤】", "【实际结果】", "【预期结果】", "详见附件信息或日志"} {
+				if !strings.Contains(ticket, want) {
+					t.Errorf("工单模板缺少内容或与顶部身份不一致：%q", want)
+				}
+			}
+			wantAfterSales := fmt.Sprintf("麻烦您提供以下信息，这边创建诊断单，请您联系购买平台客服发送诊断单号审核\n\n购买平台/店铺名称：\n订单号：\n收件人：\n联系方式：\n寄回地址：\n设备型号：%s\n设备SN号：%s", model, sn)
+			if got := reportTemplateText(t, report, "afterSalesText"); got != wantAfterSales {
+				t.Errorf("售后模板内容错误\ngot:  %q\nwant: %q", got, wantAfterSales)
 			}
 		})
 	}
@@ -71,6 +90,10 @@ func TestReportDeviceOverviewMissingUGlinkAndRetainsMCU(t *testing.T) {
 		"syslog": "2026-10-26T12:00:00+08:00 kernel: mcu_ver:13\n",
 	})
 	report := diagnosticReport(t, root, Options{})
+	// 浏览器多报告标签依靠来源名区分，复用本次完整分析检查标题传递。
+	if want := "<title>系统日志分析报告 · " + html.EscapeString(filepath.Base(root)) + "</title>"; !strings.Contains(report, want) {
+		t.Fatalf("报告标题未带上来源目录名：%q", want)
+	}
 	overview := reportDeviceOverview(t, report)
 	if got := reportDeviceField(t, overview, "UGlink ID"); got != "未采集" {
 		t.Fatalf("未采集的 UGlink 显示错误：%q", got)
@@ -96,6 +119,9 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := string(data)
+	if want := "<title>系统日志分析报告 · " + html.EscapeString(filepath.Base(in.Root)) + "</title>"; !strings.Contains(report, want) {
+		t.Fatal("标题未采用日志根目录名或未转义")
+	}
 	parts := regexp.MustCompile(`(?s)<header class="report-header">(.*?)</header>`).FindStringSubmatch(report)
 	if len(parts) != 2 {
 		t.Fatal("顶部未整合为报告抬头")
@@ -107,7 +133,7 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 		`<dd id="folderPath">` + html.EscapeString(in.Root) + `</dd>`,
 		html.EscapeString(in.Input), "构建日期", in.BuildDate, "456 行", "123", "2s",
 		`<strong class="num">1</strong><span>命中分类</span>`, `<strong class="num">1</strong><span>命中规则</span>`, `<strong class="num">3</strong><span>规则命中记录</span>`,
-		`onclick="copyText('folderPath')"`, "打开日志目录",
+		`onclick="copyText('folderPath')"`, `href="../"`, "打开日志目录",
 	} {
 		if !strings.Contains(header, want) {
 			t.Errorf("报告抬头缺少元信息、统计或操作：%s", want)

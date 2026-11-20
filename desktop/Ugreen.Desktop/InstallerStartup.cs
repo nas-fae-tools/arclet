@@ -6,7 +6,7 @@ using Microsoft.Win32;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 安装器迁移当前用户自启与旧 EXE 旁规则，并按安装选项注册右键菜单；不运行分析或改写已有有效设置。
+/// 安装器迁移当前用户自启与旧 EXE 旁规则，注册报告协议，并按安装选项注册右键菜单。
 /// 卸载只移除指向本安装目录的入口，保留用户数据及已改指向其它版本的入口。
 /// </summary>
 internal static class InstallerStartup
@@ -41,6 +41,8 @@ internal static class InstallerStartup
                 "--installer-remove-startup" => Remove(executable, key, name, link),
                 "--installer-add-context-menu" => ExplorerContextMenu.Set(true, executable, classes),
                 "--installer-remove-context-menu" => ExplorerContextMenu.Set(false, executable, classes),
+                "--installer-add-report-protocol" => ReportFolderProtocol.Set(true, executable, classes),
+                "--installer-remove-report-protocol" => ReportFolderProtocol.Set(false, executable, classes),
                 _ => throw new IOException("安装器操作无效。")
             };
             if (arguments[0] == "--installer-migrate") MigrateProductNames(executable, programs, desktop);

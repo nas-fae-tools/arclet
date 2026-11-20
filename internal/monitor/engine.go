@@ -101,6 +101,7 @@ type Engine struct {
 	lastClean                 time.Time
 	analyze                   func(context.Context, analyzer.Options) (analyzer.Result, error)
 	timeout                   time.Duration
+	reportFolderLink          bool
 }
 
 func NewEngine(s *Store, emit func(Event)) *Engine {
@@ -113,6 +114,10 @@ func NewEngine(s *Store, emit func(Event)) *Engine {
 	e.listen, e.walk = newDirectoryListener, filepath.Walk
 	return e
 }
+
+// EnableReportFolderLink 由 WinUI 管道入口在启动队列前调用。旧窗口仍生成浏览器目录链接。
+func (e *Engine) EnableReportFolderLink() { e.reportFolderLink = true }
+
 func (e *Engine) event(ev Event) {
 	if e.emit != nil {
 		e.emit(ev)
@@ -557,7 +562,7 @@ func (e *Engine) execute(j job) {
 	startedEvent := j.taskEvent("started", "")
 	startedEvent.Started = processingStarted
 	e.event(startedEvent)
-	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, OutputDir: j.output, MaxPerRule: 500, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
+	result, err := e.analyze(ctx, analyzer.Options{Target: j.path, OutputDir: j.output, MaxPerRule: 500, ReportFolderLink: e.reportFolderLink, Logger: logger, OnWarning: func(msg string) { e.event(j.taskEvent("log", filepath.Base(j.path)+"："+msg)) }, OnProgress: func(msg string) { e.event(j.taskEvent("status", msg)) }, OnExtracted: func(output string, at time.Time) error {
 		j.extractedAt = at
 		err := e.store.UpdateRecords(func(records map[string]Record) {
 			rec := records[j.key]

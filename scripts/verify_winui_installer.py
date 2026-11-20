@@ -32,6 +32,8 @@ data.mkdir()
 config = data / 'config.json'
 startup_key = 'Software\\UGREEN-Diagnostic-Installer-Tests\\' + test.name
 context_key = startup_key + '\\Classes'
+report_protocol_key = context_key + '\\ugreen-nasdiag-report'
+report_protocol_command = report_protocol_key + '\\shell\\open\\command'
 context_entries = ['AllFilesystemObjects', 'Directory']
 uninstall_key = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\UGREENTest-' + identity + '_is1'
 installer = output / 'ugreen-installer-verification.exe'
@@ -101,6 +103,8 @@ try:
     check(read_value(uninstall_key, 'DisplayName') == 'NAS诊断助手', '卸载列表使用短名称')
     check(read_value(uninstall_key, 'InstallLocation').rstrip('\\') == str(installed), '安装目录可包含中文及空格')
     check(read_value(startup_key, 'test') is None and not (test / 'startup.lnk').exists(), '新安装不开启自启')
+    check(read_value(report_protocol_key, 'URL Protocol') == '' and
+          read_value(report_protocol_command, '') == f'"{executable}" --open-report-folder "%1"', '首次安装注册报告目录协议')
     for entry in context_entries:
         key = context_key + '\\' + entry + '\\shell\\NasDiag.Analyze'
         check(read_value(key, 'MultiSelectModel') == 'Single' and
@@ -171,6 +175,8 @@ try:
     check(not executable.exists() and not core.exists(), '卸载移除程序组件')
     check(read_value(uninstall_key, 'DisplayVersion') is None, '卸载移除当前用户程序登记')
     check(read_value(startup_key, 'test') is None, '卸载移除本安装拥有的自启入口')
+    check(read_value(report_protocol_key, 'URL Protocol') is None and read_value(report_protocol_command, '') is None,
+          '卸载移除本安装拥有的报告目录协议')
     check(all(read_value(context_key + '\\' + entry + '\\shell\\' + verb, 'MultiSelectModel') is None
               for entry in context_entries for verb in ('NasDiag.Analyze', 'NasDiag.Archive')), '卸载移除本安装拥有的所有右键菜单')
     check(config.read_text(encoding='utf-8') == config_text and (data / 'processed.json').exists(), '卸载保留配置与处理记录')
@@ -195,19 +201,23 @@ try:
     install('context-menu-off-upgrade')
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze', 'MultiSelectModel') is None, '升级保留关闭菜单的安装选择')
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Archive', 'MultiSelectModel') is None, '关闭菜单的安装选择同时移除归档入口')
+    check(read_value(report_protocol_command, '') == f'"{executable}" --open-report-folder "%1"', '关闭右键菜单仍保留报告目录协议')
     install('context-menu-on', tasks='contextmenu')
     installed = test / '迁移后的 安装目录'
     install('context-menu-relocated', directory=installed)
     executable = installed / 'UGREEN-NasDiag.exe'
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Analyze\\command', '') == f'"{executable}" --shell-analyze "%1"', '安装目录变化后菜单更新为新 EXE 路径')
     check(read_value(context_key + '\\Directory\\shell\\NasDiag.Archive\\command', '') == f'"{executable}" --shell-archive "%1"', '安装目录变化后归档菜单更新 EXE 路径')
+    check(read_value(report_protocol_command, '') == f'"{executable}" --open-report-folder "%1"', '安装目录变化后报告协议更新 EXE 路径')
     foreign_menu = context_key + '\\Directory\\shell\\NasDiag.Analyze\\command'
     foreign_archive_menu = context_key + '\\Directory\\shell\\NasDiag.Archive\\command'
     write_value(foreign_menu, '', f'"{foreign}" --shell-analyze "%1"')
     write_value(foreign_archive_menu, '', f'"{foreign}" --shell-archive "%1"')
+    write_value(report_protocol_command, '', f'"{foreign}" --open-report-folder "%1"')
     uninstall('context-menu-foreign-uninstall')
     check(read_value(foreign_menu, '') == f'"{foreign}" --shell-analyze "%1"', '卸载保留已改指向其它程序的同名菜单')
     check(read_value(foreign_archive_menu, '') == f'"{foreign}" --shell-archive "%1"', '卸载保留已改指向其它安装的归档菜单')
+    check(read_value(report_protocol_command, '') == f'"{foreign}" --open-report-folder "%1"', '卸载保留已改指向其它安装的报告协议')
     install('context-menu-final-install', directory=installed, tasks='contextmenu')
     run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', root / 'scripts/verify_installer_close.ps1',
          '-Installer', installer, '-Executable', executable, '-TestRoot', test, '-Output', output / 'native-close'], timeout=360)
