@@ -27,6 +27,7 @@ public sealed partial class SettingsWindow : Window
     private readonly WindowAppearance _appearance;
     private bool _updatingAppearanceFields;
     private bool _closed, _scanning;
+    private bool _updateSourceDraftDirty, _syncUpdateSourceText;
     private ContentDialog? _scanDialog;
 
     public SettingsWindow(MainWindow owner, PreviewSettings settings, ObservableCollection<string> folders)
@@ -36,10 +37,7 @@ public sealed partial class SettingsWindow : Window
         WatchFolders = folders;
         _lastDays = settings.RetentionDays;
         InitializeComponent();
-        if (!_owner.IsPreview)
-        {
-            SettingsFeedback.Text = "设置有效后自动保存";
-        }
+        if (_owner.IsPreview) SettingsTitleBar.Title = "设置 · 界面预览";
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
@@ -144,9 +142,8 @@ public sealed partial class SettingsWindow : Window
         BackgroundDefaultHint.Visibility = _appearance.Background == null ? Visibility.Visible : Visibility.Collapsed;
         BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" :
             _owner.Themes.Find(Settings.ThemeId) != null || Settings.ThemeId is "obsidian" or "softlight" or "starry" ? "主题底色" : "系统毛玻璃";
-        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" :
-            _appearance.Warning.Length > 0 ? _appearance.Warning :
-            Settings.Background.Length > 0 ? "自定义背景 · 切换主题保留图片" : "支持 PNG、JPG";
+        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" : _appearance.Warning;
+        BackgroundHint.Visibility = BackgroundHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private async Task LoadThemeThumbnailsAsync()
     {
@@ -163,7 +160,6 @@ public sealed partial class SettingsWindow : Window
         if (!_ready || _updatingAppearanceFields || sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Tag: string id }) return;
         Settings.ThemeId = id;
         UpdateAppearanceFields();
-        if (_owner.IsPreview) Feedback("预览主题已更新");
     }
     private void BackgroundTransparency_Changed(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -186,8 +182,7 @@ public sealed partial class SettingsWindow : Window
         try { await _owner.ChangeBackgroundAsync(null); }
         catch (Exception ex) { Feedback($"无法恢复主题背景：{ex.Message}"); }
     }
-    private void PreviewSetting_Changed(object sender, RoutedEventArgs e) { if (_ready && _owner.IsPreview) Feedback("预览设置已更新"); }
-    private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) { UpdateFields(); if (_owner.IsPreview) Feedback("预览设置已更新"); } }
+    private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void CleanupEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void RecentCount_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -200,7 +195,6 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         Settings.RecentCount = (int)sender.Value;
-        if (_owner.IsPreview) Feedback("预览设置已更新");
     }
     private void RetentionDays_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
@@ -212,7 +206,6 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         _lastDays = sender.Value;
-        if (_owner.IsPreview) Feedback("预览设置已更新");
     }
     private async void ApplyShortcut_Click(object sender, RoutedEventArgs e)
     {
@@ -328,7 +321,12 @@ public sealed partial class SettingsWindow : Window
         FlyoutBase.ShowAttachedFlyout((FrameworkElement)sender);
     }
     private void CloseUsageHelp_Click(object sender, RoutedEventArgs e) => UsageHelp.Hide();
-    private void Feedback(string message) => SettingsFeedback.Text = message;
+    private void Feedback(string message)
+    {
+        SettingsFeedback.Text = message;
+        SettingsFeedback.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(SettingsFeedback, message.Length > 0 ? message : null);
+    }
     public void ShowRuntimeFeedback(string message)
     {
         Feedback(message); UpdateFields();
@@ -346,13 +344,57 @@ public sealed partial class SettingsWindow : Window
         UpdateStatusText.Visibility = string.IsNullOrWhiteSpace(UpdateStatusText.Text) || UpdateStatusText.Text == "尚未检查更新" ? Visibility.Collapsed : Visibility.Visible;
         UpdateNotes.Text = _owner.Updates.Available?.Notes ?? "";
         UpdateNotes.Visibility = string.IsNullOrWhiteSpace(UpdateNotes.Text) ? Visibility.Collapsed : Visibility.Visible;
-        CheckUpdate.IsEnabled = !_owner.Updates.Busy && !_owner.UpdateInProgress;
+        CheckUpdate.IsEnabled = !_owner.UpdateSourceBusy && _owner.RuntimeReady;
+        if (!_updateSourceDraftDirty) SetUpdateSourceText(Settings.LANUpdateSource);
+        UpdateSource.IsEnabled = SaveUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
+        EditUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
+        ToolTipService.SetToolTip(EditUpdateSource, string.IsNullOrWhiteSpace(Settings.LANUpdateSource)
+            ? "修改更新地址（当前已停用）" : "修改更新地址：" + Settings.LANUpdateSource);
         InstallUpdate.Visibility = _owner.Updates.Available != null ? Visibility.Visible : Visibility.Collapsed;
         InstallUpdate.IsEnabled = CheckUpdate.IsEnabled;
         CancelUpdate.Visibility = _owner.UpdateInProgress ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgress.Visibility = _owner.UpdateInProgress ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgress.Value = _owner.Updates.Progress;
         UpdateCheckEnabled.IsEnabled = _owner.RuntimeReady;
+    }
+    private void SetUpdateSourceText(string source)
+    {
+        _syncUpdateSourceText = true;
+        try { UpdateSource.Text = source; }
+        finally { _syncUpdateSourceText = false; }
+    }
+    private void EditUpdateSource_Click(object sender, RoutedEventArgs e)
+    {
+        _updateSourceDraftDirty = false;
+        SetUpdateSourceText(Settings.LANUpdateSource);
+        UpdateSourceError.Visibility = Visibility.Collapsed;
+        UpdateSourceEditor.Visibility = UpdateSourceEditor.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (UpdateSourceEditor.Visibility == Visibility.Visible) UpdateSource.Focus(FocusState.Programmatic);
+    }
+    private void UpdateSource_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready || _syncUpdateSourceText) return;
+        _updateSourceDraftDirty = true;
+        UpdateSourceError.Visibility = Visibility.Collapsed;
+    }
+    private async void SaveUpdateSource_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            UpdateSourceError.Visibility = Visibility.Collapsed;
+            await _owner.SaveUpdateSourceAsync(UpdateSource.Text);
+            _updateSourceDraftDirty = false;
+            SetUpdateSourceText(Settings.LANUpdateSource);
+            // 保存即收起；后续检查失败通过原有状态区反馈，不重新占用编辑空间。
+            UpdateSourceEditor.Visibility = Visibility.Collapsed;
+            EditUpdateSource.Focus(FocusState.Programmatic);
+            await _owner.CheckUpdatesAsync(true);
+        }
+        catch (Exception ex)
+        {
+            UpdateSourceError.Text = ex.Message;
+            UpdateSourceError.Visibility = Visibility.Visible;
+        }
     }
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e) => await _owner.CheckUpdatesAsync(true);
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e) => await _owner.InstallUpdateAsync();

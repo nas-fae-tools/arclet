@@ -227,7 +227,7 @@ internal sealed class UpdateClient : IDisposable
             }
             if (Available == null)
             {
-                if (failures.Count == _sources.Count) throw new IOException("检查更新失败：" + string.Join("；", failures));
+                if (failures.Count == _sources.Count) throw new IOException(string.Join("；", failures));
                 Notify("当前已是最新版本");
             }
             else

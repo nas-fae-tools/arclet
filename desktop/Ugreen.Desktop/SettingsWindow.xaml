@@ -119,28 +119,24 @@
                                     <StackPanel Spacing="4">
                                         <Border Height="44" CornerRadius="4" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"><FontIcon Glyph="&#xE790;" FontSize="20" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/></Border>
                                         <TextBlock Text="默认" FontSize="14"/>
-                                        <TextBlock Text="跟随系统 · 毛玻璃" Style="{StaticResource Description}"/>
                                     </StackPanel>
                                 </ToggleButton>
                                 <ToggleButton x:Name="ThemeObsidian" Grid.Column="1" Tag="obsidian" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="曜石" AutomationProperties.AutomationId="ThemeObsidian">
                                     <StackPanel Spacing="4">
                                         <Border Height="44" CornerRadius="4"><Image x:Name="ObsidianThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
                                         <TextBlock Text="曜石" FontSize="14"/>
-                                        <TextBlock Text="深灰 · 电蓝" Style="{StaticResource Description}"/>
                                     </StackPanel>
                                 </ToggleButton>
                                 <ToggleButton x:Name="ThemeSoftlight" Grid.Row="1" Tag="softlight" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="柔光" AutomationProperties.AutomationId="ThemeSoftlight">
                                     <StackPanel Spacing="4">
                                         <Border Height="44" CornerRadius="4"><Image x:Name="SoftlightThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
                                         <TextBlock Text="柔光" FontSize="14"/>
-                                        <TextBlock Text="暖白 · 玫瑰粉" Style="{StaticResource Description}"/>
                                     </StackPanel>
                                 </ToggleButton>
                                 <ToggleButton x:Name="ThemeStarry" Grid.Row="1" Grid.Column="1" Tag="starry" Checked="ThemeCard_Click" Unchecked="ThemeCard_Click" Style="{StaticResource ThemeCardStyle}" AutomationProperties.Name="星绘" AutomationProperties.AutomationId="ThemeStarry">
                                     <StackPanel Spacing="4">
                                         <Border Height="44" CornerRadius="4"><Image x:Name="StarryThumbnail" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/></Border>
                                         <TextBlock Text="星绘" FontSize="14"/>
-                                        <TextBlock Text="蓝紫 · 原创星空插画" Style="{StaticResource Description}"/>
                                     </StackPanel>
                                 </ToggleButton>
                             </Grid>
@@ -172,7 +168,7 @@
                                     </Grid>
                                 </Border>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="ChooseBackground" Content="选择图片…" Click="ChooseBackground_Click" AutomationProperties.AutomationId="ChooseBackground"/>
+                                    <Button x:Name="ChooseBackground" Content="选择图片…" Click="ChooseBackground_Click" ToolTipService.ToolTip="支持 PNG、JPG；切换主题会保留自定义图片。" AutomationProperties.AutomationId="ChooseBackground"/>
                                     <Button x:Name="ResetBackground" Content="恢复主题背景" Click="ResetBackground_Click" AutomationProperties.AutomationId="ResetBackground"/>
                                 </StackPanel>
                                 <StackPanel x:Name="BackgroundTransparencyPanel" Spacing="4" Visibility="Collapsed">
@@ -182,7 +178,7 @@
                                     </Grid>
                                     <Slider x:Name="BackgroundTransparency" Minimum="0" Maximum="100" StepFrequency="1" Value="80" ValueChanged="BackgroundTransparency_Changed" AutomationProperties.Name="背景透明度" AutomationProperties.AutomationId="BackgroundTransparency" ToolTipService.ToolTip="0% 完整显示，100% 隐藏图片"/>
                                 </StackPanel>
-                                <TextBlock x:Name="BackgroundHint" Text="支持 PNG、JPG；切换主题会保留自定义图片。" Style="{StaticResource Description}" AutomationProperties.AutomationId="BackgroundStatus"/>
+                                <TextBlock x:Name="BackgroundHint" Visibility="Collapsed" Style="{StaticResource Description}" AutomationProperties.AutomationId="BackgroundStatus"/>
                             </StackPanel>
                         </StackPanel>
                     </ContentControl>
@@ -193,19 +189,13 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="开机启动" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="启动后驻留托盘" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.Autostart, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="AutostartSwitch" AutomationProperties.Name="开机启动"/>
+                            <TextBlock Text="开机启动" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="启动后驻留托盘"/>
+                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.Autostart, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="AutostartSwitch" AutomationProperties.Name="开机启动"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="悬浮球" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="隐藏到托盘时显示；点击打开窗口，拖入日志包或已解压日志文件夹分析" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.FloatingBallEnabled, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="FloatingBallSwitch" AutomationProperties.Name="悬浮球"/>
+                            <TextBlock Text="悬浮球" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="隐藏到托盘时显示；点击打开窗口，拖入日志包或已解压日志文件夹分析"/>
+                            <ToggleSwitch Grid.Column="1" IsOn="{x:Bind Settings.FloatingBallEnabled, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.AutomationId="FloatingBallSwitch" AutomationProperties.Name="悬浮球"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
                             <Grid.ColumnDefinitions>
@@ -213,7 +203,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="关闭窗口时" Style="{StaticResource SettingLabel}"/>
-                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CloseMode, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="关闭窗口时">
+                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CloseMode, Mode=TwoWay}" AutomationProperties.Name="关闭窗口时">
                                 <ComboBoxItem Content="隐藏到托盘"/>
                                 <ComboBoxItem Content="退出软件"/>
                             </ComboBox>
@@ -223,11 +213,8 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="完成后" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="适用于自动监控和手动分析" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CompletionMode, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="完成后" AutomationProperties.AutomationId="CompletionMode">
+                            <TextBlock Text="完成后" Style="{StaticResource SettingLabel}"/>
+                            <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.CompletionMode, Mode=TwoWay}" AutomationProperties.Name="完成后" AutomationProperties.AutomationId="CompletionMode">
                                 <ComboBoxItem Content="不自动打开"/>
                                 <ComboBoxItem Content="打开报告"/>
                                 <ComboBoxItem Content="打开文件夹"/>
@@ -240,18 +227,15 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="列表顺序" Style="{StaticResource SettingLabel}"/>
-                            <ComboBox x:Name="SortOrder" Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.SortOrder, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="列表顺序">
+                            <ComboBox x:Name="SortOrder" Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.SortOrder, Mode=TwoWay}" AutomationProperties.Name="列表顺序">
                                 <ComboBoxItem Content="最新在前"/>
                                 <ComboBoxItem Content="最新在后"/>
                             </ComboBox>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="最近记录数量" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="1–20 条，可在主窗口查看全部记录" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                            <NumberBox x:Name="RecentCount" Grid.Column="1" Width="100" Value="{x:Bind Settings.RecentCount, Mode=OneWay}" ValueChanged="RecentCount_Changed" SmallChange="1" SpinButtonPlacementMode="Compact" AutomationProperties.Name="最近记录数量" AutomationProperties.AutomationId="RecentCount"/>
+                            <TextBlock Text="最近记录数量" Style="{StaticResource SettingLabel}"/>
+                            <NumberBox x:Name="RecentCount" Grid.Column="1" Width="100" Value="{x:Bind Settings.RecentCount, Mode=OneWay}" ValueChanged="RecentCount_Changed" SmallChange="1" SpinButtonPlacementMode="Compact" ToolTipService.ToolTip="1–20 条，可在主窗口查看全部记录" AutomationProperties.Name="最近记录数量" AutomationProperties.AutomationId="RecentCount"/>
                         </Grid>
                     </StackPanel>
                     </ContentControl>
@@ -262,10 +246,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="自动分析" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="处理新增或变化的包；已有包需手动扫描。" Style="{StaticResource Description}"/>
-                            </StackPanel>
+                            <TextBlock Text="自动分析" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="处理新增或变化的包；已有包需手动扫描。"/>
                             <ToggleSwitch x:Name="MonitorEnabled" Grid.Column="1" IsOn="{x:Bind Settings.MonitorEnabled, Mode=TwoWay}" Toggled="MonitorEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动分析" AutomationProperties.AutomationId="MonitorEnabled"/>
                         </Grid>
                         <ContentControl x:Name="MonitorFields" HorizontalContentAlignment="Stretch">
@@ -378,10 +359,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="清理过期解压文件夹，保留源包。" Style="{StaticResource Description}"/>
-                            </StackPanel>
+                            <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="清理过期解压文件夹；是否删除源包由下方开关决定。"/>
                             <ToggleSwitch x:Name="CleanupEnabled" Grid.Column="1" IsOn="{x:Bind Settings.CleanupEnabled, Mode=TwoWay}" Toggled="CleanupEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动清理"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
@@ -397,10 +375,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="关闭时「清理…」只删解压文件夹；源包是原始证据，默认保留。" Style="{StaticResource Description}"/>
-                            </StackPanel>
+                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="关闭时只清理解压文件夹。源日志包是原始证据，默认保留。"/>
                             <ToggleSwitch x:Name="CleanSources" Grid.Column="1" IsOn="{x:Bind Settings.CleanSources, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="同时删除源日志包"/>
                         </Grid>
                     </StackPanel>
@@ -434,7 +409,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="触发后" Style="{StaticResource SettingLabel}"/>
-                                    <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.ShortcutAction, Mode=TwoWay}" SelectionChanged="PreviewSetting_Changed" AutomationProperties.Name="快捷键触发后">
+                                    <ComboBox Grid.Column="1" Width="180" SelectedIndex="{x:Bind Settings.ShortcutAction, Mode=TwoWay}" AutomationProperties.Name="快捷键触发后">
                                         <ComboBoxItem Content="打开最新文件夹"/>
                                         <ComboBoxItem Content="显示任务列表"/>
                                     </ComboBox>
@@ -450,7 +425,22 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="CurrentVersionText" Style="{StaticResource SettingLabel}" AutomationProperties.AutomationId="CurrentVersion"/>
-                            <Button x:Name="CheckUpdate" Grid.Column="1" Content="检查更新" Click="CheckUpdate_Click" AutomationProperties.AutomationId="CheckUpdate"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="EditUpdateSource" Style="{StaticResource FolderActionButton}" Click="EditUpdateSource_Click" AutomationProperties.Name="修改更新地址" AutomationProperties.AutomationId="EditUpdateSource">
+                                    <FontIcon Glyph="&#xE70F;" FontSize="16"/>
+                                </Button>
+                                <Button x:Name="CheckUpdate" Content="检查更新" Click="CheckUpdate_Click" AutomationProperties.AutomationId="CheckUpdate"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid x:Name="UpdateSourceEditor" Style="{StaticResource CompactSettingRow}" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="UpdateSource" TextChanged="UpdateSource_TextChanged" PlaceholderText="更新地址" ToolTipService.ToolTip="填写 HTTP/HTTPS 更新目录，以 / 结尾；清空可停用更新服务。" MinWidth="0" AutomationProperties.Name="更新地址" AutomationProperties.AutomationId="UpdateSource"/>
+                                    <Button x:Name="SaveUpdateSource" Grid.Column="1" Content="保存并检查" Click="SaveUpdateSource_Click" AutomationProperties.AutomationId="SaveUpdateSource"/>
+                                </Grid>
+                                <TextBlock x:Name="UpdateSourceError" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.AutomationId="UpdateSourceError"/>
+                            </StackPanel>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
                             <Grid.ColumnDefinitions>
@@ -458,7 +448,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="自动检查更新" Style="{StaticResource SettingLabel}"/>
-                            <ToggleSwitch x:Name="UpdateCheckEnabled" Grid.Column="1" IsOn="{x:Bind Settings.UpdateCheck, Mode=TwoWay}" Toggled="PreviewSetting_Changed" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动检查更新"/>
+                            <ToggleSwitch x:Name="UpdateCheckEnabled" Grid.Column="1" IsOn="{x:Bind Settings.UpdateCheck, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动检查更新"/>
                         </Grid>
                         <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Style="{StaticResource Description}" Margin="0,12,0,0" AutomationProperties.AutomationId="UpdateStatus"/>
                         <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="100" Visibility="Collapsed" AutomationProperties.AutomationId="UpdateProgress"/>
@@ -472,11 +462,8 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center" Spacing="4">
-                                <TextBlock Text="诊断日志" Style="{StaticResource SettingLabel}"/>
-                                <TextBlock Text="包含日志、配置和错误记录，含本机路径。" TextWrapping="Wrap" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                            <Button x:Name="ExportDiagnostics" Grid.Column="1" Content="导出日志…" Click="ExportDiagnostics_Click" VerticalAlignment="Center" AutomationProperties.AutomationId="ExportDiagnostics"/>
+                            <TextBlock Text="诊断日志" Style="{StaticResource SettingLabel}"/>
+                            <Button x:Name="ExportDiagnostics" Grid.Column="1" Content="导出日志…" Click="ExportDiagnostics_Click" ToolTipService.ToolTip="包含日志、配置和错误记录，含本机路径。" VerticalAlignment="Center" AutomationProperties.AutomationId="ExportDiagnostics"/>
                         </Grid>
                     </StackPanel>
                 </Grid>
@@ -486,7 +473,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SettingsFeedback" Text="界面预览 · 设置仅在本次预览中生效" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SettingsFeedback"/>
+                <TextBlock x:Name="SettingsFeedback" Visibility="Collapsed" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SettingsFeedback"/>
                 <HyperlinkButton x:Name="OpenHelpButton" Grid.Column="1" Content="使用说明" Click="Help_Click" Padding="4,0" AutomationProperties.AutomationId="OpenHelp">
                     <FlyoutBase.AttachedFlyout>
                         <Flyout x:Name="UsageHelp" Placement="TopEdgeAlignedRight" ShouldConstrainToRootBounds="True">

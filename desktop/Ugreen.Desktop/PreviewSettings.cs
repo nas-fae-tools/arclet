@@ -54,7 +54,7 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public string Background { get => _background; set => Set(ref _background, value); }
     public int BackgroundTransparency { get => _backgroundTransparency; set => Set(ref _backgroundTransparency, value); }
     public string ArchiveDirectory { get => _archiveDirectory; set => Set(ref _archiveDirectory, value); }
-    // NAS 更新源只在配置文件里预置，界面不提供输入项；为空表示尚未配置更新服务。
+    // 仅保存已提交的地址；设置窗口中的输入草稿不参与其他设置的自动保存。
     public string LANUpdateSource { get => _lanUpdateSource; set => Set(ref _lanUpdateSource, value); }
     public event PropertyChangedEventHandler? PropertyChanged;
 

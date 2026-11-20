@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     internal UpdateClient Updates => _updates ??= CreateUpdates();
 
     /// <summary>
-    /// 仅使用配置文件 lan_update_source 预置的 NAS 源，界面不提供输入项。
+    /// 仅使用已保存的 lan_update_source；默认地址由核心配置层提供。
     /// 未配置或地址无效时停用更新来源，不能因更新配置影响分析服务启动。
     /// </summary>
     private UpdateClient CreateUpdates()
@@ -22,33 +22,61 @@ public sealed partial class MainWindow
         try { return new UpdateClient(lan); }
         catch (Exception ex)
         {
-            AppendLog($"NAS 更新源配置无效，已停用该来源；请检查 config.json 中的 lan_update_source：{ex.Message}");
+            AppendLog($"NAS 更新源配置无效，已停用该来源；请在设置 → 关于与更新中修改更新地址：{ex.Message}");
             return new UpdateClient();
         }
     }
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(24) };
     private CancellationTokenSource? _updateCancellation;
-    private bool _updatesInitialized, _updateWaiting;
+    private bool _updatesInitialized, _updateWaiting, _savingUpdateSource;
     private string? _installationStatus;
     public bool FileOperationsReady => RuntimeReady && !_updateWaiting;
     internal bool UpdateInProgress => _updateCancellation != null;
+    internal bool UpdateSourceBusy => _savingUpdateSource || Updates.Busy || UpdateInProgress;
     internal string UpdateStatusText => _installationStatus ?? Updates.Status;
 
     private void InitializeUpdates()
     {
         if (_updatesInitialized || IsPreview || !RuntimeReady) return;
         // 设置窗口可能在核心配置到达前读取过状态；配置就绪后重建，确保使用实际 NAS 配置。
-        _updates?.Dispose();
-        _updates = CreateUpdates();
+        ReplaceUpdates(CreateUpdates());
         _updatesInitialized = true;
-        Updates.Changed += () => DispatcherQueue.TryEnqueue(() => _settingsWindow?.RefreshUpdateState());
         _updateTimer.Tick += (_, _) => { if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false); };
         _updateTimer.Start();
         if (Settings.UpdateCheck) _ = CheckUpdatesAsync(false);
     }
+    private void ReplaceUpdates(UpdateClient client)
+    {
+        _updates?.Dispose();
+        _updates = client;
+        _installationStatus = null;
+        client.Changed += () => DispatcherQueue.TryEnqueue(() => _settingsWindow?.RefreshUpdateState());
+    }
+    internal async Task SaveUpdateSourceAsync(string draft)
+    {
+        if (UpdateSourceBusy) throw new IOException("正在检查或安装更新，请稍后修改更新地址。");
+        // 构造候选客户端复用生产地址校验；配置持久化成功前不替换正在使用的来源。
+        var source = draft.Trim();
+        UpdateClient? candidate = new(source);
+        _savingUpdateSource = true;
+        _settingsWindow?.RefreshUpdateState();
+        try
+        {
+            if (IsPreview) Settings.LANUpdateSource = source;
+            else await SaveSettingsAsync(updateSource: source);
+            ReplaceUpdates(candidate);
+            candidate = null;
+        }
+        finally
+        {
+            candidate?.Dispose();
+            _savingUpdateSource = false;
+            _settingsWindow?.RefreshUpdateState();
+        }
+    }
     internal async Task CheckUpdatesAsync(bool manual)
     {
-        if (UpdateInProgress) return;
+        if (_savingUpdateSource || UpdateInProgress) return;
         // 核心配置加载前不发起请求，避免初始化释放仍被手动检查使用的客户端。
         if (!RuntimeReady && !IsPreview)
         {
@@ -71,7 +99,7 @@ public sealed partial class MainWindow
     internal void CancelUpdate() => _updateCancellation?.Cancel();
     internal async Task InstallUpdateAsync()
     {
-        if (IsPreview || UpdateInProgress || Updates.Busy || Updates.Available is not { } manifest) return;
+        if (IsPreview || UpdateSourceBusy || Updates.Available is not { } manifest) return;
         using var cancellation = new CancellationTokenSource();
         _updateCancellation = cancellation;
         var preparing = false;

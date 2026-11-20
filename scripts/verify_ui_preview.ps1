@@ -223,6 +223,26 @@ function Toggle-Element($Element) {
 function Assert-SettingsFit([string]$Section) {
     $scroll = Find-Id 'SettingsScroll'
     $viewport = $scroll.Current.BoundingRectangle
+    if ($Section -eq '关于与更新') {
+        $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        Assert-Preview (!$pattern.Current.HorizontallyScrollable) '更新设置无需水平滚动'
+        if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0); Start-Sleep -Milliseconds 200 }
+        $editorCollapsed = !(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen
+        if ($editorCollapsed) { Invoke-Element (Find-Id 'EditUpdateSource') }
+        $ids = @('CheckUpdate','EditUpdateSource','UpdateCheckEnabled','ExportDiagnostics','UpdateSource','SaveUpdateSource')
+        foreach ($id in $ids) {
+            $element = Find-Id $id
+            for ($percent = 0; $percent -le 100; $percent += 25) {
+                if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,$percent); Start-Sleep -Milliseconds 150 }
+                $bounds = $element.Current.BoundingRectangle
+                if (!$element.Current.IsOffscreen -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) { break }
+            }
+            Assert-Preview (!$element.Current.IsOffscreen -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -le $viewport.Right+1 -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "更新设置完整可访问：$id"
+        }
+        if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0) }
+        if ($editorCollapsed) { Invoke-Element (Find-Id 'EditUpdateSource') }
+        return
+    }
     if ($Section -eq '目录管理') {
         # 合并页按视口纵向滚动，分别检查目录操作和底部清理设置，不能把正常滚动内容判为裁切。
         $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
@@ -867,7 +887,13 @@ try {
     Save-Preview 'cleanup-confirm'
     Invoke-Element (Find-Name '取消')
     Select-Section '关于与更新'
-    Assert-Preview ([bool](Find-Id 'CheckUpdate') -and !(Find-Id 'UpdateSource')) '关于与更新提供检查入口，地址由发布者固定'
+    Assert-Preview ([bool](Find-Id 'CheckUpdate') -and [bool](Find-Id 'EditUpdateSource') -and (!(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen)) '关于与更新提供地址编辑入口，默认收起输入框'
+    Invoke-Element (Find-Id 'EditUpdateSource')
+    Assert-SettingsFit '关于与更新'
+    (Find-Id 'UpdateSource').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('http://127.0.0.1:1/nasdiag/')
+    Invoke-Element (Find-Id 'SaveUpdateSource')
+    Assert-Preview ((Find-Id 'UpdateStatus').Current.Name -eq '界面预览不会连接更新服务') '地址保存预览不联网'
+    Assert-Preview (!(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen) '预览保存成功后输入框收起'
     Invoke-Element (Find-Id 'CheckUpdate')
     Assert-Preview ((Find-Id 'UpdateStatus').Current.Name -eq '界面预览不会连接更新服务') '更新预览不联网'
     Assert-SettingsFit '关于与更新'

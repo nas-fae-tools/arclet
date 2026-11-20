@@ -183,7 +183,6 @@ public sealed partial class MainWindow : Window
         if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var mode))
         {
             Settings.CompletionMode = mode;
-            Feedback("预览设置已更新");
         }
     }
 

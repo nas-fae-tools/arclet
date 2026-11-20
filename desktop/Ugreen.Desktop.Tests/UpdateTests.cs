@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Ugreen.Desktop;
 
-/// <summary>网络回归使用注入的 HTTPS 响应，不接触发布服务器；所有下载写入现有隔离测试目录。</summary>
+/// <summary>网络回归使用注入响应及回环 HTTP 清单服务，不接触发布服务器；下载仅写隔离目录。</summary>
 internal static class UpdateTests
 {
     internal static async Task RunAsync(string directory, string? installer)
@@ -66,6 +66,28 @@ internal static class UpdateTests
             return Json(signedLan);
         }),testKey))
         { await client.CheckAsync(); Check(client.Available?.Version=="1.0.10"&&client.AvailableSourceLabel=="局域网","局域网签名清单可用并标注命中来源"); }
+        // 用真实回环连接补充配置地址的网络链路；只读取签名清单，不下载安装包。
+        using (var port = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+        {
+            port.Start();
+            var endpoint = (IPEndPoint)port.LocalEndpoint;
+            using var client = new UpdateClient($"http://127.0.0.1:{endpoint.Port}/nasdiag/", "1.0.9", publicKey:testKey);
+            var responseTask = Task.Run(async () =>
+            {
+                using var peer = await port.AcceptTcpClientAsync();
+                using var stream = peer.GetStream();
+                using var reader = new StreamReader(stream, leaveOpen:true);
+                var request = await reader.ReadLineAsync();
+                while (await reader.ReadLineAsync() is { Length: > 0 }) { }
+                var body = JsonSerializer.SerializeToUtf8Bytes(signedLan);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"));
+                await stream.WriteAsync(body);
+                return request;
+            });
+            await client.CheckAsync();
+            Check(await responseTask.WaitAsync(TimeSpan.FromSeconds(5)) == "GET /nasdiag/latest.json HTTP/1.1" && client.Available?.Version == "1.0.10",
+                "真实本地更新目录经过生产客户端验签并检测新版，不下载安装包");
+        }
         using (var client=new UpdateClient([new UpdateSource("http://nas.lan.test/nasdiag/","局域网")],"1.0.0",new Handler(_=>Json(signedLan with { Size=signedLan.Size+1 })),testKey))
         { try {await client.CheckAsync();throw new Exception("接受篡改清单");}catch(IOException){Check(true,"签名覆盖清单字段，改动即拒绝");} }
         // 其它密钥签的清单（内容合法但签名不是发布者）在 HTTPS 源同样必须拒绝。
@@ -135,7 +157,7 @@ internal static class UpdateTests
         {
             using var client=new UpdateClient(source,"1.0.0",handler);
             try {await client.CheckAsync();throw new Exception("无效响应仍提示可安装");}catch(IOException){}
-            Check(!client.Busy&&client.Available==null&&client.Status.StartsWith("检查更新失败"),"网络或清单失败显示中文原因并恢复检查状态");
+            Check(!client.Busy&&client.Available==null&&client.Status.StartsWith("检查更新失败：")&&!client.Status.Contains("检查更新失败：检查更新失败："),"网络或清单失败只显示一次失败前缀并恢复检查状态");
         }
 
         // 真实本地安装包使测试同时覆盖 PE 版本检查，不用伪造一个只有文件名的可执行文件。

@@ -470,7 +470,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -482,9 +482,16 @@ public sealed partial class MainWindow
             next = CandidateConfig(shortcut);
             if (background != null) next["ui_background"] = background;
             if (theme != null) next["ui_theme"] = theme;
+            if (updateSource != null) next["lan_update_source"] = updateSource;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (updateSource != null)
+            {
+                _syncSettings = true;
+                try { Settings.LANUpdateSource = updateSource; }
+                finally { _syncSettings = false; }
+            }
             if (theme != null)
             {
                 // 当前主题删除前先持久化默认选择，成功后才通知外观，避免重复自动保存。
@@ -503,8 +510,8 @@ public sealed partial class MainWindow
             if (previous["ui_background"]?.GetValue<string>() is { Length: > 0 } oldBackground &&
                 oldBackground != _savedConfig["ui_background"]?.GetValue<string>()) RemoveBackgroundCopy(oldBackground);
             if (shortcut) Settings.AppliedShortcut = ShortcutLabel(_savedConfig);
-            Feedback("设置已保存");
-            _settingsWindow?.ShowRuntimeFeedback("设置已保存");
+            Feedback("");
+            _settingsWindow?.ShowRuntimeFeedback("");
         }
         catch (Exception ex)
         {
@@ -557,7 +564,7 @@ public sealed partial class MainWindow
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
-            // NAS 更新源由配置文件预置（界面无输入项）；为空时不连接更新服务。
+            // 默认地址由核心配置层提供；显式空值表示停用更新服务。
             Settings.LANUpdateSource = c["lan_update_source"]?.GetValue<string>()?.Trim() ?? "";
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";
