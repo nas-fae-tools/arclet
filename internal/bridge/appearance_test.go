@@ -51,7 +51,8 @@ func TestImportedThemeAndTransparency(t *testing.T) {
 	if m := c.request(t, "initialize", nil); m.Error != "" {
 		t.Fatal(m)
 	}
-	for _, transparency := range []int{0, 100, 37, 80} {
+	// 管道只检查可接受的两端；中间值、缺省及跨重启由 Store 的兼容测试覆盖。
+	for _, transparency := range []int{0, 100} {
 		m := c.request(t, "config", map[string]any{"config": map[string]any{"ui_theme": "package:0123456789abcdef0123456789abcdef", "ui_background_transparency": transparency}})
 		if m.Error != "" {
 			t.Fatal(m)

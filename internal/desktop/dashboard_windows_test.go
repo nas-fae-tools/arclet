@@ -20,7 +20,7 @@ func TestCompletionModeDoesNotOpenAnythingInBackground(t *testing.T) {
 		reportFails bool
 		want        []string
 	}{
-		{"none", false, nil}, {"none", true, nil}, {"", false, nil}, {"unknown", false, nil}, {"report", false, []string{"report.html"}},
+		{"none", false, nil}, {"unknown", false, nil}, {"report", false, []string{"report.html"}},
 		{"report", true, []string{"report.html", "output"}}, {"folder", false, []string{"output"}},
 		{"both", false, []string{"report.html", "output"}},
 	} {

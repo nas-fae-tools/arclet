@@ -63,13 +63,17 @@ setup 总将 goversioninfo 安装到 `envs/tools`；若覆盖变量或 PATH 指�
 继续使用唯一产品构建入口，不另建包装脚本。构建前从托盘“退出”正常结束正在使用对应产物目录的开发实例，避免文件被锁。以下 Windows 命令在仓库目录执行：
 
 ```powershell
-python -m unittest discover -s scripts -p test_dev.py
+python -m unittest discover -s scripts -p 'test_*.py'
 python build_release.py --no-deploy
 python build_release.py --winui --no-deploy
 python scripts/verify_winui_cli.py
 ```
 
 默认构建执行全部 Go 测试和静态检查，生成图标、manifest、版本资源并校验 CLI 与 Windows 版本，替换 `release/UGREEN-NasDiag.exe`；数字版本归档在 `release/backup`，保留最近 8 个版本。WinUI 构建额外运行 .NET 分析器及隔离检查，生成 `dev-data/winui/app` 整个自包含目录，必须保留全部运行文件。CLI 烟测覆盖帮助、版本、相对目录分析和退出码 0/1/2/3。
+
+测试按行为边界维护：共享格式转换在单元层覆盖输入边界，整份报告用混合样本核对解析、转义和数据对应；队列稳定时限使用已有模拟时钟验证，管道层保留真实请求、事件、副作用和代表性的分析完成链路。避免把无交互关系的分类、上下文、路径组合全部相乘，或为同一场景反复生成报告、枚举 Shell 菜单。独立的错误、兼容、安全和竞态场景继续保留。
+
+比较效率时使用 `go test -count=1 ./...` 和相同构建状态，区分 Go 子测试、Python 测试方法与 .NET 控制台断言数；不能仅合并名称来宣称减少用例。Python 全量发现还会运行发布签名回归，新环境按 `scripts/requirements-publish.txt` 安装依赖；这些回归使用临时文件、测试密钥及模拟传输，不执行真实发布。
 
 统一入口的 WinUI、界面预览和安装包构建仅保留 `zh-CN`、`en-us` 两种 WinUI 原生语言资源。构建成功后裁剪其他语种的已知 `.mui` 文件和空语言目录，已有构建目录也按同一规则处理；`Assets`、`Microsoft.UI.Xaml`、`.pri`、`.xbf` 及其他运行文件保留。不要自行删除剩余资源目录。
 

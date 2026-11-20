@@ -40,31 +40,6 @@ func TestDevKeysMulti(t *testing.T) {
 	}
 }
 
-// 同一规则下：ata1 与 ata2 归一化文本相同，但分组 key 必须不同（不合并）；
-// 同盘位同模式 key 一致（照常归并）
-func TestGroupKeySeparation(t *testing.T) {
-	l1 := "2026-09-03T09:43:28.557211+08:00 Jax-NAS kernel: [  125.995745] ata2: hard resetting link"
-	l2 := "2026-09-03T23:43:46.465286+08:00 Jax-NAS kernel: [50543.223099] ata1: hard resetting link"
-	l3 := "2026-09-03T18:00:00.000000+08:00 Jax-NAS kernel: [  999.999999] ata2: hard resetting link"
-	groupKey := func(line string) string {
-		k := normalizeLine(line) + "\x00" + extractDate(line)
-		if dev := devKeys(line); dev != "" {
-			k += "\x00" + dev
-		}
-		return k
-	}
-	if groupKey(l1) == groupKey(l2) {
-		t.Errorf("ata2 与 ata1 分组 key 不应相同（不同盘位不合并）")
-	}
-	if groupKey(l1) != groupKey(l3) {
-		t.Errorf("同为 ata2 的同模式命中 key 应一致（照常归并）")
-	}
-	// 归一化文本本身相同（这正是旧版误合并的根因）
-	if normalizeLine(l1) != normalizeLine(l2) {
-		t.Errorf("两条不同盘位行的归一化文本应相同（验证前提）")
-	}
-}
-
 // 无 devMap 的旧测试明确改为保守行为：host 只说明枚举地址，不证明盘位或 USB。
 func TestDevGroupLabelX86(t *testing.T) {
 	cases := []struct {

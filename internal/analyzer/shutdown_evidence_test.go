@@ -53,33 +53,6 @@ func TestShutdownEvidenceRealGRPCFormat(t *testing.T) {
 	}
 }
 
-func TestShutdownEvidenceRealGRPCBoundaries(t *testing.T) {
-	at := time.Date(2026, 10, 10, 14, 48, 38, 0, pstoreCST)
-	for _, tc := range []struct {
-		name, line   string
-		notice, bind bool
-	}{
-		{"legacy_format", shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at), true, true},
-		{"historical_grpc_resend", shutdownGRPCNotice(at.AddDate(0, 0, -1)), true, false},
-		{"row_different_second", strings.Replace(shutdownGRPCNotice(at), "14:48:38.520632", "14:48:39.520632", 1), true, false},
-		{"unproven_utc_wall", strings.Replace(shutdownGRPCNotice(at), "14:48:38.520632", "06:48:38.520632", 1), true, false},
-		{"will_send", strings.Replace(shutdownGRPCNotice(at), "grpc server recv SendMessage, req:", "will send", 1), false, false},
-		{"unread", strings.Replace(shutdownGRPCNotice(at), "grpc server recv SendMessage, req:", "unread", 1), false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := diagnosticFixture(t, "DH4300 Plus", map[string]string{"log/syslog": shutdownTail + shutdownBoot, "appLog/entry_serv.slog": tc.line})
-			evidence := collectShutdownEvidence(root, taskSession(nil))
-			if (evidence.notice != nil) != tc.notice {
-				t.Fatal("明确通知收集边界错误")
-			}
-			evs := extractBootEvents(root)
-			if len(evs) != 2 || evs[0].Abnormal != tc.bind {
-				t.Fatal("新产生通知绑定边界错误", evs)
-			}
-		})
-	}
-}
-
 func TestShutdownEvidencePanicMarkerExact(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
@@ -100,28 +73,42 @@ func TestShutdownEvidencePanicMarkerExact(t *testing.T) {
 	}
 }
 
-// 同样的正常关机尾巴下，只有生成时间与日志行同秒的明确通知可以覆盖豁免。
+// 新旧格式共用时间和归属判定，只保留一套边界；两种格式的成功链路由报告测试覆盖。
 func TestShutdownEvidenceNotificationBoot(t *testing.T) {
 	at := time.Date(2026, 10, 10, 14, 48, 38, 0, pstoreCST)
 	for _, tc := range []struct {
-		name, notices string
-		abnormal      bool
+		name, notices                  string
+		notice, abnormal, unassociated bool
 	}{
-		{"current", shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at), true},
-		{"historical_resend", shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at.AddDate(0, 0, -1)), false},
-		{"will_send", shutdownNotice("2026-10-10 14:48:38.520632", "will send", at), false},
-		{"unread", shutdownNotice("2026-10-10 14:48:38.520632", "unread", at), false},
-		{"body_not_abnormal", strings.ReplaceAll(shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at), "abnormal_shutdown", "normal_shutdown"), false},
-		{"time_only_in_payload", shutdownNotice("unknown", "SendMessage req payload 2026-10-10 14:48:38", at), false},
-		{"row_second_mismatch", shutdownNotice("2026-10-10 14:48:39.520632", "SendMessage req", at), false},
-		{"no_row_time", shutdownNotice("unknown", "SendMessage req", at), false},
-		{"before_boot", shutdownNotice("2026-10-10 14:47:28.999999", "SendMessage req", at.Add(-70*time.Second)), false},
-		{"explicit_offset", shutdownNotice("2026-10-10T06:48:38.520632+00:00", "SendMessage req", at), true},
-		{"normal_tail_only", "", false},
+		{"historical_resend", shutdownGRPCNotice(at.AddDate(0, 0, -1)), true, false, true},
+		{"row_second_mismatch", strings.Replace(shutdownGRPCNotice(at), "14:48:38.520632", "14:48:39.520632", 1), true, false, true},
+		{"unproven_utc_wall", strings.Replace(shutdownGRPCNotice(at), "14:48:38.520632", "06:48:38.520632", 1), true, false, true},
+		{"will_send", strings.Replace(shutdownGRPCNotice(at), "grpc server recv SendMessage, req:", "will send", 1), false, false, false},
+		{"unread", shutdownNotice("2026-10-10 14:48:38.520632", "unread", at), false, false, false},
+		{"body_not_abnormal", strings.ReplaceAll(shutdownNotice("2026-10-10 14:48:38.520632", "SendMessage req", at), "abnormal_shutdown", "normal_shutdown"), false, false, false},
+		{"time_only_in_payload", shutdownNotice("unknown", "SendMessage req payload 2026-10-10 14:48:38", at), true, false, true},
+		{"no_row_time", shutdownNotice("unknown", "SendMessage req", at), true, false, true},
+		{"before_boot", shutdownNotice("2026-10-10 14:47:28.999999", "SendMessage req", at.Add(-70*time.Second)), true, false, false},
+		{"explicit_offset", shutdownNotice("2026-10-10T06:48:38.520632+00:00", "SendMessage req", at), true, true, false},
+		{"normal_tail_only", "", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := diagnosticFixture(t, "DH4300 Plus", map[string]string{"log/syslog": shutdownTail + shutdownBoot, "appLog/entry_serv.slog": tc.notices})
-			evs := extractBootEvents(root)
+			evidence := collectShutdownEvidence(root, taskSession(nil))
+			if (evidence.notice != nil) != tc.notice {
+				t.Fatal("明确通知收集边界错误")
+			}
+			if tc.notice {
+				if evidence.notice.Total != 1 {
+					t.Fatal("时间偏差时仍应保留独立通知")
+				}
+				for _, g := range evidence.notice.Groups {
+					if strings.Contains(g.Advice, "不关联开机") != tc.unassociated {
+						t.Fatal("未关联通知的说明错误", g)
+					}
+				}
+			}
+			evs := extractBootEventsWithNotifications(root, evidence.notifications, taskSession(nil))
 			if len(evs) != 2 || evs[0].Kind != "开机" || evs[0].Abnormal != tc.abnormal {
 				t.Fatalf("当前通知判定错误，期望 abnormal=%v，实际 %+v", tc.abnormal, evs)
 			}
@@ -218,18 +205,6 @@ func TestShutdownEvidenceCollectionBoundaries(t *testing.T) {
 	}
 	if evs := extractBootEvents(root); !evs[0].Abnormal || !strings.Contains(evs[0].AbnormalEvidence, "appLog/entry_serv.slog.1:1") || !strings.Contains(evs[0].AbnormalEvidence, "2026-10-10T14:48:38+08:00") {
 		t.Fatalf("缺少纯文本证据时间及来源：%+v", evs)
-	}
-	for _, text := range []string{stale, shutdownNotice("2026-10-10 14:48:39", "SendMessage req", at)} {
-		root := diagnosticFixture(t, "DH4300 Plus", map[string]string{"log/syslog": shutdownTail + shutdownBoot, "appLog/entry_serv.slog": text})
-		evidence := collectShutdownEvidence(root, taskSession(nil))
-		if evidence.notice == nil || evidence.notice.Total != 1 {
-			t.Fatal("时间偏差时仍应保留独立告警")
-		}
-		for _, g := range evidence.notice.Groups {
-			if !strings.Contains(g.Advice, "不关联开机") {
-				t.Fatal("偏差通知必须明确未关联", g)
-			}
-		}
 	}
 }
 

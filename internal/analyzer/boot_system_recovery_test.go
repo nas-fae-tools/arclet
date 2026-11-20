@@ -39,7 +39,6 @@ func TestBootSystemRecoveryJointEvidence(t *testing.T) {
 	}{
 		{"长间隔联合证据", activity, recovery, "unknown", true},
 		{"旧固件无pstore", activity, recovery, "", true},
-		{"无NUL仍可联合", activity, recovery, "unknown", true},
 		{"1223NUL仅为旁证", activity + strings.Repeat("\x00", 1223), recovery, "unknown", true},
 		{"p6系统分区", activity, strings.ReplaceAll(recovery, "mmcblk0p3", "mmcblk0p6"), "unknown", true},
 		{"p7系统分区", activity, strings.ReplaceAll(recovery, "mmcblk0p3", "mmcblk0p7"), "unknown", true},

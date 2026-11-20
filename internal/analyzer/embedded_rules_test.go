@@ -59,48 +59,49 @@ func TestEmbeddedRulesIgnoreExternalFiles(t *testing.T) {
 	valid := []byte(`{"files":[{"name":"syslog","category":"系统日志","keywords":[{"term":"custom","result":"用户自定义规则"},{"term":"mcu_ver","result":"用户自定义MCU"}]}],"diagnostics":{"mcu":{"latest_versions":{"DH4300 Plus":99}}}}`)
 	broken := []byte(`{"files":[`)
 	files := map[string][]byte{"valid": valid, "broken": broken}
-	for _, exeRule := range []string{"none", "valid", "broken"} {
-		for _, appRule := range []string{"none", "valid", "broken"} {
-			if exeRule == "none" && appRule == "none" {
-				continue
+	// 分别验证两个旧位置的有效/损坏文件，再保留一组冲突；不重复启动所有路径组合。
+	for _, tc := range []struct{ exeRule, appRule string }{
+		{"valid", "none"}, {"broken", "none"},
+		{"none", "valid"}, {"none", "broken"},
+		{"valid", "broken"},
+	} {
+		exeRule, appRule := tc.exeRule, tc.appRule
+		t.Run("exe_"+exeRule+"_appdata_"+appRule, func(t *testing.T) {
+			dir := t.TempDir()
+			copyPath := filepath.Join(dir, filepath.Base(executable))
+			if err := os.WriteFile(copyPath, binary, 0700); err != nil {
+				t.Fatal(err)
 			}
-			t.Run("exe_"+exeRule+"_appdata_"+appRule, func(t *testing.T) {
-				dir := t.TempDir()
-				copyPath := filepath.Join(dir, filepath.Base(executable))
-				if err := os.WriteFile(copyPath, binary, 0700); err != nil {
+			appData := filepath.Join(dir, "appdata")
+			paths := map[string][]byte{
+				filepath.Join(dir, "rules.json"):                            files[exeRule],
+				filepath.Join(appData, "ugreen-Log-Analyzer", "rules.json"): files[appRule],
+			}
+			for path, content := range paths {
+				if content == nil {
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
-				appData := filepath.Join(dir, "appdata")
-				paths := map[string][]byte{
-					filepath.Join(dir, "rules.json"):                            files[exeRule],
-					filepath.Join(appData, "ugreen-Log-Analyzer", "rules.json"): files[appRule],
+				if err := os.WriteFile(path, content, 0600); err != nil {
+					t.Fatal(err)
 				}
-				for path, content := range paths {
-					if content == nil {
-						continue
-					}
-					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(path, content, 0600); err != nil {
-						t.Fatal(err)
-					}
+			}
+			cmd := exec.Command(copyPath, "-test.run=^TestEmbeddedRulesIgnoreExternalFiles$")
+			cmd.Env = append(os.Environ(), "APPDATA="+appData, "UGREEN_RULES_TEST_CHILD=1")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("隔离分析失败：%v\n%s", err, out)
+			}
+			for path, before := range paths {
+				if before == nil {
+					continue
 				}
-				cmd := exec.Command(copyPath, "-test.run=^TestEmbeddedRulesIgnoreExternalFiles$")
-				cmd.Env = append(os.Environ(), "APPDATA="+appData, "UGREEN_RULES_TEST_CHILD=1")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Errorf("隔离分析失败：%v\n%s", err, out)
+				after, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Errorf("分析更改或删除了用户规则 %s: %v", path, err)
 				}
-				for path, before := range paths {
-					if before == nil {
-						continue
-					}
-					after, err := os.ReadFile(path)
-					if err != nil || !bytes.Equal(before, after) {
-						t.Errorf("分析更改或删除了用户规则 %s: %v", path, err)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }

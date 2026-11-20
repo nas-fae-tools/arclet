@@ -34,30 +34,35 @@ internal static class ShellMenuTests
                 using (var tar = new TarWriter(gzip))
                 using (var content = new MemoryStream(Encoding.UTF8.GetBytes("ordinary diagnostic log\n")))
                     tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "logs/messages") { DataStream = content });
-                check(MenuContains([path], label), "真实 Shell 菜单显示受支持日志包：" + name);
-                check(MenuContains([path], archiveLabel), "真实 Shell 菜单显示原包归档入口：" + name);
+                var menu = ReadMenu([path]);
+                check(menu.Any(text => text.Contains(label)) && menu.Any(text => text.Contains(archiveLabel)),
+                    "真实 Shell 菜单显示日志分析和原包归档入口：" + name);
             }
             foreach (var name in new[] { "普通.gz", "普通.temp", "普通.txt", "日志.tar.gz.bak", "日志.tgz.temp.bak" })
             {
                 var path = Path.Combine(directory, name); File.WriteAllText(path, "fixture");
-                check(!MenuContains([path], label), "真实 Shell 菜单隐藏不支持格式：" + name);
-                check(!MenuContains([path], archiveLabel), "真实 Shell 归档菜单隐藏不支持格式：" + name);
+                var menu = ReadMenu([path]);
+                check(!menu.Any(text => text.Contains(label) || text.Contains(archiveLabel)),
+                    "真实 Shell 菜单隐藏不支持格式的分析和归档入口：" + name);
             }
-            check(MenuContains([directory], label), "真实 Shell 菜单显示单个文件夹分析入口");
-            check(MenuContains([directory], archiveLabel), "真实 Shell 菜单显示单个结果目录归档入口");
-            check(!MenuContains([Path.Combine(directory, "日志 空格.tgz"), Path.Combine(directory, "日志.TGZ")], archiveLabel), "真实 Shell 隐藏多选归档入口");
-            check(!MenuContains([Path.Combine(directory, "日志 空格.tgz"), Path.Combine(directory, "日志.TGZ")], label), "真实 Shell 菜单隐藏多选日志包入口");
+            var folderMenu = ReadMenu([directory]);
+            check(folderMenu.Any(text => text.Contains(label)) && folderMenu.Any(text => text.Contains(archiveLabel)),
+                "真实 Shell 菜单显示单个文件夹分析和结果目录归档入口");
+            var multipleMenu = ReadMenu([Path.Combine(directory, "日志 空格.tgz"), Path.Combine(directory, "日志.TGZ")]);
+            check(!multipleMenu.Any(text => text.Contains(label) || text.Contains(archiveLabel)), "真实 Shell 菜单隐藏多选日志包的分析和归档入口");
             var folder = Path.Combine(directory, "日志 文件夹"); Directory.CreateDirectory(folder);
-            check(!MenuContains([Path.Combine(directory, "日志.tar.gz"), folder], label), "真实 Shell 菜单隐藏日志包与文件夹混选入口");
+            var mixedMenu = ReadMenu([Path.Combine(directory, "日志.tar.gz"), folder]);
+            check(!mixedMenu.Any(text => text.Contains(label) || text.Contains(archiveLabel)), "真实 Shell 菜单隐藏日志包与文件夹混选入口");
             var archiveNamedFolder = Path.Combine(directory, "目录.tgz"); Directory.CreateDirectory(archiveNamedFolder);
-            check(MenuCount([archiveNamedFolder], label) == 1, "目录名称带日志包后缀时不重复显示菜单");
+            var namedFolderMenu = ReadMenu([archiveNamedFolder]);
+            check(namedFolderMenu.Count(text => text.Contains(label)) == 1 && namedFolderMenu.Count(text => text.Contains(archiveLabel)) == 1,
+                "目录名称带日志包后缀时不重复显示分析或归档菜单");
         }
         finally { ExplorerContextMenu.Set(false, executable, verb: verb); }
     }
 
-    private static bool MenuContains(string[] paths, string label) => MenuCount(paths, label) > 0;
-
-    private static int MenuCount(string[] paths, string label)
+    // 同一选择只枚举一次真实 COM 菜单，同时检查分析与归档动词，避免重复调用 Shell 扩展。
+    private static List<string> ReadMenu(string[] paths)
     {
         var pidls = paths.Select(ILCreateFromPathW).ToArray();
         IShellItemArray? items = null; IContextMenu? context = null;
@@ -69,13 +74,13 @@ internal static class ShellMenuTests
             var iid = typeof(IContextMenu).GUID;
             items.BindToHandler(0, ref handler, ref iid, out context);
             Marshal.ThrowExceptionForHR(context.QueryContextMenu(menu, 0, 1, 0x7FFF, 0));
-            var matches = 0;
+            var entries = new List<string>();
             for (var i = 0; i < GetMenuItemCount(menu); i++)
             {
                 var text = new StringBuilder(512); GetMenuStringW(menu, (uint)i, text, text.Capacity, 0x400);
-                if (text.ToString().Replace("&", "").Contains(label)) matches++;
+                entries.Add(text.ToString().Replace("&", ""));
             }
-            return matches;
+            return entries;
         }
         finally
         {

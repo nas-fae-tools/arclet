@@ -9,47 +9,46 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestMemoryBlocksPreserveDMIAndRealLines(t *testing.T) {
 	rule := builtinRulesForTest(t).diagnostics.Memory
-	for _, version := range []string{"2.12", "3.4", "3.6"} {
-		text := "# dmidecode " + version + "\n\nHandle 0x0001, DMI type 16, 23 bytes\nPhysical Memory Array\n\tMaximum Capacity: 64 GB\n\tNumber Of Devices: 2\n\n" +
-			"Handle 0x0002, DMI type 17, 92 bytes\nMemory Device\n\tSize: 16 GB\n" + strings.Repeat("\tExtended detail\n", 100) +
-			"\tLocator: DIMM 0\n\nHandle 0x0003, DMI type 17, 92 bytes\nMemory Device\n\tSize: No Module Installed\n\tLocator: DIMM 1\n\n" +
-			"Handle 0x0004, DMI type 19, 31 bytes\nMemory Array Mapped Address\n"
-		result := memoryBlocks(strings.ReplaceAll(text, "\n", "\r\n"), "cmd/dmidecode.log", rule)
-		// v2.3.86：同一次 dmidecode 打印里的内存块合成一个子项（用户定规则，2026-10-12）。
-		if result == nil || result.Total != 1 || len(result.Groups) != 1 {
-			t.Fatalf("版本 %s 未把同一次打印的内存块合成一个子项: %+v", version, result)
+	text := "# dmidecode 3.6\n\nHandle 0x0001, DMI type 16, 23 bytes\nPhysical Memory Array\n\tMaximum Capacity: 64 GB\n\tNumber Of Devices: 2\n\n" +
+		"Handle 0x0002, DMI type 17, 92 bytes\nMemory Device\n\tSize: 16 GB\n" + strings.Repeat("\tExtended detail\n", 100) +
+		"\tLocator: DIMM 0\n\nHandle 0x0003, DMI type 17, 92 bytes\nMemory Device\n\tSize: No Module Installed\n\tLocator: DIMM 1\n\n" +
+		"Handle 0x0004, DMI type 19, 31 bytes\nMemory Array Mapped Address\n"
+	result := memoryBlocks(strings.ReplaceAll(text, "\n", "\r\n"), "cmd/dmidecode.log", rule)
+	// v2.3.86：同一次 dmidecode 打印里的内存块合成一个子项（用户定规则，2026-10-12）。
+	if result == nil || result.Total != 1 || len(result.Groups) != 1 {
+		t.Fatalf("未把同一次打印的内存块合成一个子项: %+v", result)
+	}
+	lines := strings.Split(text, "\n")
+	var raw strings.Builder
+	for _, group := range result.Groups {
+		hit := group.First
+		if hit.File != "cmd/dmidecode.log" || hit.Line != lines[hit.LineNo-1] || hit.Time != "" || group.Last.Time != "" || group.Date != "未知日期" {
+			t.Fatalf("来源/真实行号/时间不正确: %+v", group)
 		}
-		lines := strings.Split(text, "\n")
-		var raw strings.Builder
-		for _, group := range result.Groups {
-			hit := group.First
-			if hit.File != "cmd/dmidecode.log" || hit.Line != lines[hit.LineNo-1] || hit.Time != "" || group.Last.Time != "" || group.Date != "未知日期" {
-				t.Fatalf("来源/真实行号/时间不正确: %+v", group)
-			}
-			if !reflect.DeepEqual(hit, group.Last) {
-				t.Fatal("静态 DMI 伪造了末次记录")
-			}
-			for i, line := range hit.Context {
-				if line != lines[hit.LineNo+i] {
-					t.Fatal("原文被截断或修改")
-				}
-			}
-			raw.WriteString(hit.Line + "\n" + strings.Join(hit.Context, "\n"))
+		if !reflect.DeepEqual(hit, group.Last) {
+			t.Fatal("静态 DMI 伪造了末次记录")
 		}
-		for _, value := range []string{"Maximum Capacity: 64 GB", "Size: 16 GB", "Size: No Module Installed", "Locator: DIMM 0", "Locator: DIMM 1"} {
-			if !strings.Contains(raw.String(), value) {
-				t.Fatal("内存容量或空槽丢失", value)
+		for i, line := range hit.Context {
+			if line != lines[hit.LineNo+i] {
+				t.Fatal("原文被截断或修改")
 			}
 		}
-		if strings.Contains(raw.String(), "Mapped Address") {
-			t.Fatal("混入非内存设备块")
+		raw.WriteString(hit.Line + "\n" + strings.Join(hit.Context, "\n"))
+	}
+	for _, value := range []string{"Maximum Capacity: 64 GB", "Size: 16 GB", "Size: No Module Installed", "Locator: DIMM 0", "Locator: DIMM 1"} {
+		if !strings.Contains(raw.String(), value) {
+			t.Fatal("内存容量或空槽丢失", value)
 		}
+	}
+	if strings.Contains(raw.String(), "Mapped Address") {
+		t.Fatal("混入非内存设备块")
 	}
 	for _, text := range []string{"", "# dmidecode 3.5\nThis platform is not supported", "Handle 0x00, DMI type 17, 92 bytes\n"} {
 		if memoryBlocks(text, "cmd/dmidecode.log", rule) != nil {
@@ -80,8 +79,6 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 		arrays int
 		prints int
 	}{
-		{"same_serial", "SYNTHETIC-SAME", 1, 1},
-		{"empty_serial", "", 1, 1},
 		{"missing_serial", "missing", 1, 1},
 		{"multiple_arrays_same_locators", "SYNTHETIC-SAME", 2, 1},
 		// 多次打印（采集脚本重复执行）分别保留原始证据，展示仍只有一个内存子项。
@@ -105,10 +102,14 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 				var printBlocks []string
 				for i := 0; i < tc.arrays; i++ {
 					array := fmt.Sprintf("0x%04X", 0x1000+i*0x10)
+					serialB := tc.serial
+					if tc.serial == "missing" {
+						serialB = "" // 同一份采集同时覆盖缺失与空序列号，均须保留独立内存条。
+					}
 					printBlocks = append(printBlocks,
 						arrayBlock(array),
 						dimmBlock(fmt.Sprintf("0x%04X", 0x1001+i*0x10), array, "DIMM_A", tc.serial, i == 0),
-						dimmBlock(fmt.Sprintf("0x%04X", 0x1002+i*0x10), array, "DIMM_B", tc.serial, false),
+						dimmBlock(fmt.Sprintf("0x%04X", 0x1002+i*0x10), array, "DIMM_B", serialB, false),
 					)
 				}
 				firstLineNo := strings.Count(text, "\n") + 1
@@ -152,6 +153,10 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 				}
 			}
 			report := diagnosticReport(t, root, Options{Logger: log.New(&detail, "", 0)})
+			table := regexp.MustCompile(`(?s)<table[^>]*id="memory-table".*?<tbody>(.*?)</tbody>`).FindStringSubmatch(report)
+			if len(table) != 2 || strings.Count(table[1], "<tr") != 2*tc.arrays {
+				t.Fatal("表格应保留最后一次打印的全部内存条，不按序列号去重或累加旧快照")
+			}
 			// 每个打印只应有一条定位记录；同一次打印的其余块必须落在同一记录里。
 			if count := strings.Count(report, "来源 "+memorySource+" : "); count != tc.prints {
 				t.Fatalf("HTML 来源记录数量不符: 实际 %d，期望 %d", count, tc.prints)
@@ -175,8 +180,10 @@ func TestMemoryMultiDIMMEndToEnd(t *testing.T) {
 
 func TestMemoryAbsenceIsOneRecoverableWarning(t *testing.T) {
 	rule := builtinRulesForTest(t).diagnostics.Memory
+	var root string
+	var detail bytes.Buffer
 	for _, value := range []string{"missing", "", "# dmidecode 3.6\nUnsupported platform"} {
-		root := t.TempDir()
+		root = t.TempDir()
 		if value != "missing" {
 			if err := os.MkdirAll(filepath.Join(root, "cmd"), 0700); err != nil {
 				t.Fatal(err)
@@ -186,16 +193,17 @@ func TestMemoryAbsenceIsOneRecoverableWarning(t *testing.T) {
 			}
 		}
 		var warnings []string
-		var detail bytes.Buffer
+		detail.Reset()
 		s := taskSession(nil)
 		s.logger = log.New(&detail, "", 0)
 		s.onWarning = func(text string) { warnings = append(warnings, text) }
 		if collectMemoryInfo(root, rule, s) != nil || len(warnings) != 1 || !strings.Contains(detail.String(), warnings[0]) {
 			t.Fatal("缺失信息未省略/提示重复", warnings, detail.String())
 		}
-		result, err := Analyze(context.Background(), Options{Target: root, Logger: log.New(&detail, "", 0)})
-		if err != nil || result.ReportPath == "" {
-			t.Fatal("缺少内存信息阻断分析", err)
-		}
+	}
+	// 三种输入已验证同一可恢复结果，完整分析只需检查一次继续生成报告。
+	result, err := Analyze(context.Background(), Options{Target: root, Logger: log.New(&detail, "", 0)})
+	if err != nil || result.ReportPath == "" {
+		t.Fatal("缺少内存信息阻断分析", err)
 	}
 }
