@@ -41,7 +41,7 @@ public sealed partial class SettingsWindow : Window
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
-        WindowLayout.Initialize(this, 580, 440, SettingsTitleBar, owner);
+        WindowLayout.Initialize(this, 580, 350, SettingsTitleBar, owner);
         _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, owner.Themes, Feedback);
         _appearance.Changed += UpdateAppearanceFields;
         owner.Themes.Changed += RebuildImportedThemes;
@@ -85,6 +85,14 @@ public sealed partial class SettingsWindow : Window
         SettingsScroll.ChangeView(null, 0, null, true);
         RefreshUpdateState();
     }
+    private void ShortcutChord_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Auto 列可能把子网格撑出可见区域，因此以滚动视口判断是否需要换行。
+        var width = SettingsScroll.ViewportWidth - ShortcutFields.Margin.Left - ShortcutFields.Margin.Right;
+        var fits = ShortcutModifiers.DesiredSize.Width + ShortcutKeyActions.DesiredSize.Width + 8 <= width;
+        Grid.SetRow(ShortcutKeyActions, fits ? 0 : 1);
+        Grid.SetColumn(ShortcutKeyActions, fits ? 1 : 0);
+    }
     private void SettingsSections_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     { if (_ready) UpdateSettingsPanel(); }
     private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
@@ -110,6 +118,7 @@ public sealed partial class SettingsWindow : Window
         MonitorPanel.IsEnabled = _owner.FileOperationsReady;
         MonitorEnabled.IsEnabled = runtimeReady;
         ShortcutFields.IsEnabled = Settings.ShortcutEnabled;
+        UpdateChoiceMenus();
         RetentionDays.IsEnabled = Settings.CleanupEnabled;
         MonitorFields.IsEnabled = _owner.FileOperationsReady;
         FolderEmptyHint.Visibility = WatchFolders.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -120,11 +129,40 @@ public sealed partial class SettingsWindow : Window
         ShortcutApplied.Text = $"当前组合：{Settings.AppliedShortcut}";
         RefreshUpdateState();
     }
+    // 点击才写回共享模型；刷新只同步显示，避免单选状态变化触发重复保存。
+    private void UpdateChoiceMenus()
+    {
+        UpdateChoiceMenu(CloseMode, "关闭窗口时", Settings.CloseMode, [SettingsCloseMode0, SettingsCloseMode1]);
+        UpdateChoiceMenu(CompletionMode, "完成后", Settings.CompletionMode, [SettingsCompletionMode0, SettingsCompletionMode1, SettingsCompletionMode2, SettingsCompletionMode3]);
+        UpdateChoiceMenu(SortOrder, "列表顺序", Settings.SortOrder, [SettingsSortOrder0, SettingsSortOrder1]);
+        UpdateChoiceMenu(ShortcutAction, "快捷键触发后", Settings.ShortcutAction, [SettingsShortcutAction0, SettingsShortcutAction1]);
+    }
+    private static void UpdateChoiceMenu(DropDownButton button, string label, int value, RadioMenuFlyoutItem[] items)
+    {
+        var selected = Math.Clamp(value, 0, items.Length - 1);
+        for (var i = 0; i < items.Length; i++) items[i].IsChecked = i == selected;
+        button.Content = items[selected].Text;
+        AutomationProperties.SetName(button, $"{label}：{items[selected].Text}");
+    }
+    private void CloseMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.CloseMode = value;
+    }
+    private void CompletionMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.CompletionMode = value;
+    }
+    private void SortOrder_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.SortOrder = value;
+    }
+    private void ShortcutAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.ShortcutAction = value;
+    }
     public void RefreshRuntimeState() => UpdateFields();
     private void UpdateAppearanceFields()
     {
-        // 插画随原有外观通知显隐；高对比度保留文字，避免装饰影响系统配色。
-        FolderEmptyIllustration.Visibility = _appearance.HighContrast ? Visibility.Collapsed : Visibility.Visible;
         _updatingAppearanceFields = true;
         ThemeSystem.IsChecked = Settings.ThemeId == "system";
         ThemeObsidian.IsChecked = Settings.ThemeId == "obsidian";
@@ -264,14 +302,6 @@ public sealed partial class SettingsWindow : Window
         WatchFolders.Remove(row.Path);
         Feedback(_owner.IsPreview ? "已停止预览监控，未删除文件" : "已移除监控文件夹，文件保留");
     }
-    private void FolderRow_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        var grid = (Grid)sender;
-        var actions = grid.Children.OfType<StackPanel>().Single();
-        var narrow = e.NewSize.Width < 480;
-        Grid.SetRow(actions, narrow ? 2 : 0); Grid.SetColumn(actions, narrow ? 0 : 2);
-        Grid.SetColumnSpan(actions, narrow ? 3 : 1); Grid.SetRowSpan(actions, narrow ? 1 : 2);
-    }
     private async void CleanupFolder_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: WatchFolderItem row } || row.Busy) return;
@@ -284,9 +314,16 @@ public sealed partial class SettingsWindow : Window
                 var result = await _owner.CoreRequestAsync("cleanup_list", new { root = row.Path, mode = "all" });
                 var outputs = result.GetProperty("outputs").EnumerateArray().Select(p => p.GetString()!).ToArray();
                 var sources = result.GetProperty("sources").EnumerateArray().Select(p => p.GetString()!).ToArray();
-                if (outputs.Length == 0) { Feedback("没有可清理的解压结果"); return; }
-                var message = "解压文件夹及报告：\n" + string.Join("\n", outputs) + "\n\n" + (sources.Length == 0 ? "无可删除源包。" : "对应源包：\n" + string.Join("\n", sources)) + "\n\n无源包时，删除后无法恢复。";
-                if (await ShowDialog($"清理 {outputs.Length} 个文件夹？", message, "清理") == ContentDialogResult.Primary)
+                if (outputs.Length + sources.Length == 0)
+                {
+                    Feedback(Settings.CleanSources ? "没有可清理的解压结果或已分析源包；未分析或已变化的源包会保留。" : "没有可清理的解压结果；清理已分析源包需开启“同时删除源日志包”。");
+                    return;
+                }
+                var sections = new List<string>();
+                if (outputs.Length > 0) sections.Add("解压文件夹及报告：\n" + string.Join("\n", outputs));
+                if (sources.Length > 0) sections.Add("源日志包：\n" + string.Join("\n", sources));
+                var message = string.Join("\n\n", sections) + "\n\n删除后无法恢复，请确认保留了所需日志。";
+                if (await ShowDialog($"清理 {outputs.Length} 个文件夹、{sources.Length} 个源包？", message, "清理") == ContentDialogResult.Primary)
                 {
                     Feedback("正在清理…");
                     var accepted = await _owner.CoreRequestAsync("cleanup", new { root = row.Path, mode = "all", paths = outputs.Concat(sources).ToArray() });

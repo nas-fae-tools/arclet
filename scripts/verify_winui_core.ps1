@@ -104,13 +104,14 @@ try {
     Save-Preview '02-settings-monitor'
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
-    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](440*$testedDpi/96),0x16)
+    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](350*$testedDpi/96),0x16)
     Start-Sleep -Milliseconds 300
     Assert-SettingsFit '目录管理'
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$watch
     $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
     $folderPath = (Find-Id 'WatchFolderList').FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.AndCondition $nameCondition,$textCondition))
-    Assert-Preview ($folderPath -and (Find-Id 'ScanWatchFolder').Current.BoundingRectangle.Top -gt $folderPath.Current.BoundingRectangle.Bottom) '窄窗口将操作移动到长路径下方右侧，完整路径仍可通过可访问名称读取'
+    $scanBounds = (Find-Id 'ScanWatchFolder').Current.BoundingRectangle
+    Assert-Preview ($folderPath -and $scanBounds.Left -ge $folderPath.Current.BoundingRectangle.Right -and $scanBounds.Top -lt $folderPath.Current.BoundingRectangle.Bottom -and $scanBounds.Width -eq 32*$testedDpi/96 -and $scanBounds.Height -eq 32*$testedDpi/96) '窄窗口长路径与操作同排，按钮保持原生尺寸且完整路径可通过可访问名称读取'
     Save-Preview '02-settings-folder-narrow'
     [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,$settingsRect.Right-$settingsRect.Left,$settingsRect.Bottom-$settingsRect.Top,0x16)
     Start-Sleep -Milliseconds 200
@@ -211,11 +212,23 @@ try {
     Wait-Core { (Read-Config).open_mode -eq 'folder' } '完成后选项真实保存'
     Set-CompletionSetting '不自动打开'
     Wait-Core { (Read-Config).open_mode -eq 'none' } '不自动打开选项保留'
+    Set-SettingsChoice 'SortOrder' '最新在后'
+    Wait-Core { (Read-Config).recent_sort -eq 'old' } '列表顺序保留原编号映射并真实保存'
+    Set-SettingsChoice 'SortOrder' '最新在前'
+    Wait-Core { (Read-Config).recent_sort -eq 'new' } '恢复列表顺序'
     Move-Item -LiteralPath $configPath -Destination ($configPath + '.saved')
     [void][IO.Directory]::CreateDirectory($configPath)
     Set-CompletionSetting '打开报告'
-    Wait-Core { (Find-Id 'CompletionMode').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()[0].Current.Name -eq '不自动打开' } '保存失败恢复原设置'
+    Wait-Core { (Find-Id 'CompletionMode').Current.Name -eq '完成后：不自动打开' } '保存失败恢复原设置'
+    Assert-SettingsChoice 'CompletionMode' '完成后' '不自动打开'
     Save-Preview '07-settings-save-failure'
+    Close-Settings
+    Start-Sleep -Seconds 9
+    Assert-Preview ((Find-Id 'PreviewFeedback').Current.Name -like '保存设置失败：*' -and (Find-Id 'DismissFeedback').Current.IsEnabled) '保存错误持续显示完整原因且支持关闭'
+    Invoke-Element (Find-Id 'DismissFeedback')
+    Assert-Preview (!(Find-Id 'PreviewFeedback') -or (Find-Id 'PreviewFeedback').Current.IsOffscreen) '关闭错误后底栏完全收起'
+    [void](Open-Settings)
+
     [IO.Directory]::Delete($configPath)
     Move-Item -LiteralPath ($configPath + '.saved') -Destination $configPath
     Select-Section '关于与更新'
@@ -268,6 +281,10 @@ try {
     Wait-Core { (Read-Config).open_mode -eq 'none' } '恢复本次验收的完成后选项'
     Select-Section '快捷键'
     Toggle-Element (Find-Name '启用快捷键')
+    Set-SettingsChoice 'ShortcutAction' '显示任务列表'
+    Wait-Core { (Read-Config).hotkey_action -eq 'list' } '快捷键触发动作保留原编号映射并真实保存'
+    Set-SettingsChoice 'ShortcutAction' '打开最新文件夹'
+    Wait-Core { (Read-Config).hotkey_action -eq 'open' } '恢复快捷键触发动作'
     Set-ShortcutKey 'F24'
     Invoke-Element (Find-Name '应用')
     Wait-Core { (Read-Config).hotkey_key -eq 'F24' } '快捷键应用后真实保存'
@@ -298,9 +315,7 @@ try {
 
     # 关闭到托盘、单实例恢复和 Job Object 清理。
     [void](Open-Settings)
-    $close = Find-Combo '关闭窗口时'
-    $pattern = $close.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $pattern.Expand(); Select-Section '隐藏到托盘'; $pattern.Collapse()
+    Set-SettingsChoice 'CloseMode' '隐藏到托盘'
     Wait-Core { (Read-Config).close_to_tray } '关闭行为真实保存'
     Close-Settings
     $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -334,8 +349,7 @@ try {
     Start-Sleep -Seconds 9
     Assert-Preview ((Task-Count) -eq 1) '完全退出后恢复仍存在的解压目录，停机新增包不补扫'
     [void](Open-Settings)
-    $pattern = (Find-Combo '关闭窗口时').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $pattern.Expand(); Select-Section '退出软件'; $pattern.Collapse()
+    Set-SettingsChoice 'CloseMode' '退出软件'
     Wait-Core { !(Read-Config).close_to_tray } '切换为退出程序'
 
     Close-Settings

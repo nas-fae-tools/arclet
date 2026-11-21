@@ -84,12 +84,7 @@ function Set-RecentCount([string]$Value) {
     Start-Sleep -Milliseconds 250
 }
 function Set-HistorySort([string]$Value) {
-    $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),'列表顺序'
-    $typeCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ComboBox)
-    $condition = New-Object System.Windows.Automation.AndCondition $nameCondition,$typeCondition
-    $combo = $script:Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
-    $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Select-Section $Value
+    Set-SettingsChoice 'SortOrder' $Value
 }
 function Refresh-HistoryWindow {
     [void](Open-Settings)

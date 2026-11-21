@@ -59,6 +59,8 @@
             <TitleBar.Resources>
                 <!-- 图标与短软件名使用 8 像素间距，保持系统标题栏模板及拖动行为。 -->
                 <Thickness x:Key="TitleBarIconMargin">0,0,8,0</Thickness>
+                <!-- RightHeader 默认使标题栏扩展到 48；本页仅放 32 像素设置按钮，沿用原生模板收紧高度。 -->
+                <x:Double x:Key="TitleBarExpandedHeight">32</x:Double>
                 <!-- 中央空白已保留拖动区域，设置右侧不再额外预留 48 像素。 -->
                 <x:Double x:Key="TitleBarMinDragRegionWidth">0</x:Double>
             </TitleBar.Resources>
@@ -73,12 +75,12 @@
             </TitleBar.RightHeader>
         </TitleBar>
         <!-- 普通 Grid 对齐监控与分析；标题栏设置使用原生交互区，不占用窗口拖动区域。 -->
-        <Grid Grid.Row="1" Margin="16,0,11,0" ColumnSpacing="16">
+        <Grid Grid.Row="1" Height="32" Margin="16,0,11,0" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <DropDownButton x:Name="MonitorButton" HorizontalAlignment="Left" VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Padding="0,8,8,8" AutomationProperties.Name="自动监控" AutomationProperties.AutomationId="MonitorStatus">
+            <DropDownButton x:Name="MonitorButton" Height="32" HorizontalAlignment="Left" VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Padding="0,0,8,0" AutomationProperties.Name="自动监控" AutomationProperties.AutomationId="MonitorStatus">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Grid Width="12" Height="14" VerticalAlignment="Center">
                         <Ellipse x:Name="MonitorActiveDot" Width="6" Height="6" Fill="{ThemeResource SystemFillColorSuccessBrush}"/>
@@ -104,7 +106,11 @@
                 </DropDownButton.Flyout>
             </DropDownButton>
             <!-- 两个操作沿用原生模板和主题，统一尺寸；选择的蓝色由 ToggleButton 选中态提供。 -->
-            <CommandBar x:Name="MainCommandBar" Grid.Column="1" Padding="0" Background="Transparent" IsDynamicOverflowEnabled="False" VerticalContentAlignment="Center" AutomationProperties.Name="操作" AutomationProperties.AutomationId="MainCommandBar">
+            <CommandBar x:Name="MainCommandBar" Grid.Column="1" Height="32" Padding="0" Background="Transparent" IsDynamicOverflowEnabled="False" VerticalContentAlignment="Center" AutomationProperties.Name="操作" AutomationProperties.AutomationId="MainCommandBar">
+                <CommandBar.Resources>
+                    <!-- 原生模板另有最小高度；局部收紧，避免 32 像素按钮外仍留空行。 -->
+                    <x:Double x:Key="AppBarThemeCompactHeight">32</x:Double>
+                </CommandBar.Resources>
                 <CommandBar.Content>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Button x:Name="AnalyzeButton" Click="AnalyzeArchives_Click" Style="{StaticResource TaskActionButton}" VerticalAlignment="Center" ToolTipService.ToolTip="分析日志包…" AutomationProperties.Name="分析…" AutomationProperties.HelpText="多选日志包或存放日志包的文件夹；文件夹递归扫描 TGZ、TAR.GZ、TGZ.TEMP" AutomationProperties.AutomationId="AnalyzeArchives">
@@ -117,21 +123,15 @@
                 </CommandBar.Content>
             </CommandBar>
         </Grid>
-        <Grid x:Name="Workbench" Grid.Row="2" Margin="16,0,16,0" AllowDrop="True" DragOver="Workbench_DragOver" DragLeave="Workbench_DragLeave" Drop="Workbench_Drop">
+        <Grid x:Name="Workbench" Grid.Row="2" Margin="16,0,16,8" AllowDrop="True" DragOver="Workbench_DragOver" DragLeave="Workbench_DragLeave" Drop="Workbench_Drop">
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <InfoBar x:Name="MonitorError" Margin="0,0,0,8" IsOpen="False" IsClosable="False" Visibility="Collapsed" Severity="Error" Title="分析服务已停止" Message="恢复服务后可继续监控，中断任务可手动重试。" AutomationProperties.AutomationId="MonitorError">
-                <InfoBar.ActionButton>
-                    <Button Content="恢复服务" Click="RecoverService_Click" AutomationProperties.AutomationId="RecoverService"/>
-                </InfoBar.ActionButton>
-            </InfoBar>
             <!-- 沿用原生列表的选择、悬停和焦点样式；时间放在名称下方，不绘制表头或外层卡片。 -->
-            <Grid Grid.Row="1">
+            <Grid Grid.Row="0">
                 <ListView x:Name="TaskList" Margin="-12,0,-12,0" Background="Transparent" SelectionMode="Single" IsMultiSelectCheckBoxEnabled="False" ItemsSource="{x:Bind VisibleTasks}" SelectionChanged="TaskList_SelectionChanged" DoubleTapped="TaskList_DoubleTapped" KeyDown="TaskList_KeyDown" ContextRequested="TaskList_ContextRequested" AutomationProperties.Name="任务记录" AutomationProperties.AutomationId="TaskList">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
@@ -219,13 +219,13 @@
                     </ListView.ItemTemplate>
                 </ListView>
                 <!-- 可收缩的图片行优先让出高度，窄窗口仍完整显示文案和原生按钮。 -->
-                <Grid x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" RowSpacing="8" Margin="24,12" MaxHeight="164" Visibility="Collapsed" AutomationProperties.AutomationId="EmptyState">
+                <Grid x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" RowSpacing="6" Margin="24,8" MaxHeight="148" Visibility="Collapsed" AutomationProperties.AutomationId="EmptyState">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" MaxHeight="96"/>
+                        <RowDefinition Height="*" MaxHeight="80"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <local:ThemeSlot x:Name="EmptyIllustration" Key="empty-analysis" MaxWidth="96" MaxHeight="96"><Image Source="ms-appx:///Assets/Illustrations/empty-analysis.png" MaxWidth="96" MaxHeight="96" Stretch="Uniform"/></local:ThemeSlot>
+                    <local:ThemeSlot x:Name="EmptyIllustration" Key="empty-analysis" MaxWidth="80" MaxHeight="80"><Image Source="ms-appx:///Assets/Illustrations/empty-analysis.png" MaxWidth="80" MaxHeight="80" Stretch="Uniform"/></local:ThemeSlot>
                     <FontIcon x:Name="EmptyStateIcon" Glyph="" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                     <TextBlock Grid.Row="1" Text="选择或拖入日志包" FontSize="16" HorizontalAlignment="Center"/>
                     <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
@@ -233,15 +233,11 @@
                         <Button Content="目录管理" Click="MonitorSettings_Click"/>
                     </StackPanel>
                 </Grid>
-                <Border x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="8">
-                    <Border Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Padding="16,8" CornerRadius="4" Margin="16" VerticalAlignment="Bottom" HorizontalAlignment="Center">
-                        <TextBlock Text="松开以加入本次任务" FontSize="14"/>
-                    </Border>
-                </Border>
+                <Border x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="8"/>
             </Grid>
             <!-- 整条批量栏及其间距只在选择模式出现，普通浏览不预留空行。 -->
-            <HyperlinkButton x:Name="HistoryToggle" Grid.Row="2" Content="查看全部记录" Click="HistoryToggle_Click" Visibility="Collapsed" HorizontalAlignment="Left" Padding="0" MinHeight="24" Margin="0,4,0,0" FontSize="12" AutomationProperties.AutomationId="HistoryToggle"/>
-            <Grid x:Name="TaskToolbar" Grid.Row="3" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="TaskToolbar">
+            <HyperlinkButton x:Name="HistoryToggle" Grid.Row="1" Content="查看全部记录" Click="HistoryToggle_Click" Visibility="Collapsed" HorizontalAlignment="Left" Padding="0" MinHeight="24" Margin="0,4,0,0" FontSize="12" AutomationProperties.AutomationId="HistoryToggle"/>
+            <Grid x:Name="TaskToolbar" Grid.Row="2" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.AutomationId="TaskToolbar">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <CheckBox x:Name="SelectAll" Content="全选" MinWidth="0" IsThreeState="True" Click="SelectAll_Click" AutomationProperties.Name="全选任务" AutomationProperties.AutomationId="SelectAllTasks"/>
                     <TextBlock x:Name="SelectionText" Style="{StaticResource Description}" VerticalAlignment="Center" Margin="4,0"/>
@@ -280,7 +276,7 @@
                 </StackPanel>
             </Grid>
             <!-- 收起时只保留轻量文字入口；展开内容仍使用原生面板与文本选择，高对比度保留系统边界。 -->
-            <Expander x:Name="RunLogPanel" Grid.Row="4" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
+            <Expander x:Name="RunLogPanel" Grid.Row="3" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
                 <Expander.Header>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
@@ -312,13 +308,20 @@
                 <RichEditBox x:Name="RunLog" Height="132" IsReadOnly="True" IsSpellCheckEnabled="False" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Padding="0" BorderThickness="0" Background="Transparent" Foreground="{ThemeResource TextFillColorPrimaryBrush}" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Loaded="RunLog_Loaded" SelectionChanged="RunLog_SelectionChanged" AutomationProperties.Name="统一运行日志" AutomationProperties.AutomationId="RunLog"/>
             </Expander>
         </Grid>
-        <Grid x:Name="FeedbackBar" Grid.Row="3" Margin="16,4,16,8" ColumnSpacing="16">
+        <!-- 全局反馈共用单行，不铺设警告色背景；详情保留在原生悬停提示中。 -->
+        <Grid x:Name="FeedbackBar" Grid.Row="3" Margin="16,0,16,8" MinHeight="32" ColumnSpacing="8" Visibility="Collapsed">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="SessionHint" Text="界面预览 · 示例数据" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-            <TextBlock x:Name="PreviewFeedback" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <FontIcon x:Name="FeedbackIcon" Glyph="&#xE946;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
+            <TextBlock x:Name="PreviewFeedback" Grid.Column="1" FontSize="12" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="PreviewFeedback" AutomationProperties.LiveSetting="Polite"/>
+            <Button x:Name="RecoverService" Grid.Column="2" Content="恢复服务" Click="RecoverService_Click" Style="{StaticResource SubtleButtonStyle}" MinHeight="32" Padding="8,0" Visibility="Collapsed" AutomationProperties.AutomationId="RecoverService"/>
+            <Button x:Name="DismissFeedback" Grid.Column="3" Click="DismissFeedback_Click" Style="{StaticResource SubtleButtonStyle}" Width="32" Height="32" MinWidth="0" MinHeight="0" Padding="0" Visibility="Collapsed" ToolTipService.ToolTip="关闭提示" AutomationProperties.Name="关闭提示" AutomationProperties.AutomationId="DismissFeedback">
+                <FontIcon Glyph="&#xE711;" FontSize="12"/>
+            </Button>
         </Grid>
     </Grid>
 </Window>

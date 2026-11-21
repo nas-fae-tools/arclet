@@ -9,7 +9,13 @@
 | 柔光 | 暖白、玫瑰粉，柔和玻璃光影 |
 | 星绘 | 蓝紫，原创二次元星空插画 |
 
-三个预设图片随程序离线提供。任务列表直接透出背景，主窗口顶部、任务行、多选栏及目录管理的图标操作常态透明无边框，设置卡片使用半透明底色，保留原生焦点、悬停、按下及状态反馈。目录说明使用字段旁的信息角标，不另占文字行。
+三个预设图片随程序离线提供。任务列表直接透出背景，主窗口顶部、任务行、多选栏及目录管理的图标操作常态透明无边框。设置页的普通设置行统一使用透明背景、无常驻描边，以间距和对齐区分内容，融入窗口毛玻璃或主题背景。下拉框、数字框及地址输入框的常态底色和描边同样透明；“关闭窗口时”“完成后”“列表顺序”和“快捷键触发后”使用原生下拉按钮与独立单选菜单，当前值与箭头靠拢并整体右对齐；菜单优先在按钮下方与右边缘对齐，最小宽度为 180 逻辑像素，空间不足时由系统调整到窗口可用范围内。四个菜单沿用原生模板，以系统主题实色底板隔开底层设置文字，保留边界、阴影和单选标记。“按键”继续使用支持滚动及键盘查找的原生 ComboBox。最近记录数量与保留天数数字框统一宽 72 逻辑像素，适配两位数并保留原生增减入口。保留原生箭头、增减按钮，以及悬停、聚焦、按下和禁用反馈；弹出列表保持原生底色，主题选项保留选中描边。高对比度下输入控件恢复系统底色和边界。
+
+普通设置行最低高 40 逻辑像素、水平内边距 12、无额外纵向内边距及行间距；控件保留原生尺寸，多行内容自然增高。目录分组保留 4 像素上间距、2 像素下间距，目录行上下内边距为 2；快捷键编辑区上下间距为 4、内部纵向间距为 8，可用宽度不足时将按键和应用按钮移至下一行，保留控件原生尺寸。外观页区块间距为 8、主题卡纵向间距为 4；更新状态与诊断区上方间距为 4。
+
+使用说明浮层的关闭按钮沿用无边框原生图标按钮，保留 32×32 逻辑像素点击区域、悬停、焦点反馈及 Esc 关闭；关闭后焦点返回帮助入口。
+
+目录说明使用字段旁的信息角标，不另占文字行。目录管理标题沿用设置行的 12 像素水平内边距；监控、归档路径列表使用相同缩进，路径与第二行状态左对齐，右侧图标操作与上方添加入口对齐。
 
 “选择图片…”使用系统文件窗口，支持 PNG、JPG、JPEG。导入会复制并验证图片，不修改原图；原图移动或删除后仍可使用副本。切换主题保留自定义图片，“恢复主题背景”才重新使用当前主题默认图。图片导入或配置保存失败时保留原设置，并显示中文原因；保存成功后仅回收程序创建的上一张副本。
 
@@ -25,9 +31,9 @@
 
 ## 状态插画
 
-主窗口无任务时显示机器人接收日志包的插画和“选择或拖入日志包”；图片最大 96 逻辑像素，高度不足时先缩小图片，保留分析及监控设置按钮。自动监控未配置文件夹时显示 64 逻辑像素的文件夹插画和“添加文件夹，自动分析”，保留原有监控范围说明；添加文件夹后收起。
+主窗口无任务时显示机器人接收日志包的插画和“选择或拖入日志包”；图片最大 80 逻辑像素，高度不足时先缩小图片，保留分析及监控设置按钮。自动监控未配置文件夹时，在“监控文件夹”标题行右侧显示淡色“未添加”，与原有添加按钮相隔 8 逻辑像素，不另占插画或说明行；添加文件夹后收起状态文字，路径列表仍在下方显示，监控范围说明保留在信息入口。
 
-两张插画均为离线透明 PNG，不播放动画、不参与鼠标命中或键盘焦点。高对比度下主窗口恢复原系统图标，监控设置只显示文字；退出后恢复插画。素材规格与制作提示见[插画资源](ILLUSTRATIONS.md)。
+主窗口插画为离线透明 PNG，不播放动画、不参与鼠标命中或键盘焦点。高对比度下恢复原系统图标，退出后恢复插画；目录状态文字使用系统主题颜色。原监控空态插画资源仍保留以兼容已有主题包，当前目录页不再展示。素材规格与制作提示见[插画资源](ILLUSTRATIONS.md)。
 
 ## 配置
 
@@ -52,6 +58,8 @@
 ```powershell
 python build_release.py --winui --no-deploy
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe -OutputDirectory dev-data/winui/appearance-regression
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_ui_preview.ps1 -PreviewExe dev-data/winui/app/UGREEN-NasDiag.exe -OutputDirectory dev-data/settings-choice-verification/screenshots -SettingsChoicesOnly
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/verify_winui_display.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_appearance.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_appearance_display.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_themes.ps1
@@ -70,3 +78,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_the
 ```
 
 `--preview-style` 接受三个预设 ID，也可与 `--preview-theme=light|dark|default` 配合查看默认主题。`--preview-background=backgrounds/<文件名>.png` 可配合隔离的 `--data-dir` 检查自定义图片。
+
+2026-11-21，Windows 11 x64 设置页间距专项：浅色、深色 121 项及实际 100%／150% 缩放、高对比度 277 项通过；覆盖 580×400 默认窗口、420 宽窗口、常规六项的 40 像素中心间距、目录滚动、快捷键宽窗口单行及窄窗口分行、更新地址错误换行与预览不联网。显示设置已恢复。统一构建包含的 Go 测试、静态检查及 .NET 检查通过，WinUI 构建 0 警告、0 错误。
+
+本轮完整预览回归在完成 267 项后，停于主窗口“退出选择后收起整条批量栏并恢复列表空间”断言；未执行到此前失败的 `icon-archived-light-tooltip`，不能据设置专项结果判定完整界面回归通过。随后快捷键响应布局经上述专项复验。200% 缩放、跨显示器及 Windows 10 未实测。截图与结果位于忽略目录 `dev-data/settings-density-verification/`，完整回归失败记录位于 `dev-data/settings-density-full/validation.json`。
+
+2026-11-21，继续收紧设置窗口底部留白：默认外框由 580×400 改为 580×350，普通行仍为 40 逻辑像素，保留原生控件尺寸、手动调整窗口及长页滚动。浅色／深色专项 126 项、实际 100%／150% 缩放和高对比度专项 289 项通过，覆盖 580／420 宽窗口、常规六项及最后数字框完整显示、目录操作滚动、快捷键换行、更新地址错误与预览不联网、帮助浮层及关闭后的焦点返回；系统显示设置已恢复。统一构建的 Go 测试、go vet、.NET 检查通过，WinUI 构建 0 警告、0 错误。截图与结果位于忽略目录 `dev-data/settings-height-verification/`。本轮未重跑完整主窗口回归，上述批量栏断言和 tooltip 问题仍未确认解决；200%、跨显示器及 Windows 10 未实测。
+
+2026-11-21，数字框与独立窗口专项：最近记录数量和保留天数的数字框收紧为 72 逻辑像素，保留原生增减控件及键盘操作。浅色／深色 130 项、实际 100%／150% 缩放及高对比度 301 项通过，覆盖 580／420 宽设置窗口、两位数输入和键盘减量；系统显示设置已恢复。真实双窗口专项 65 项通过，覆盖 12 次分别最小化／恢复、各自最大化状态、未保存更新地址草稿，以及主窗口关闭到托盘后设置仍显示。隔离真实清理专项 15 项通过：先分析再仅删除解压结果，剩余源包可单独确认，取消或关闭源包清理开关时保留，确认后删除，未分析包保留。未操作真实用户数据。
+
+最新 `python build_release.py --winui --no-deploy` 通过，包含全部 Go 测试、`go vet`、.NET 检查，WinUI 为 0 警告、0 错误。截图与结果位于忽略目录 `dev-data/settings-controls-verification/{themes,display,minimize-final,cleanup}`，最终构建及清理日志分别为 `dev-data/settings-controls-build-final.log`、`dev-data/settings-controls-cleanup-final.log`。本轮未重跑完整主窗口回归；既有批量栏及 tooltip 断言失败尚未确认解决，200%、跨显示器及 Windows 10 未实测。未提交、推送、合并或发布。
+
+2026-11-21，设置选择菜单专项：四个固定选项改用原生下拉按钮与独立单选菜单；展开背景使用系统主题实色，修复底层设置值和开关穿透菜单的问题。浅色、深色及 580／420 宽窗口通过鼠标选择、Enter／Space 打开、方向键提交、Esc 关闭、焦点返回、唯一选中及展开前后尺寸和行对齐检查。帮助关闭按钮使用轻量原生图标，保留 32×32 命中区域。`verify_ui_preview.ps1 -SettingsChoicesOnly` 复用默认回归的同一组菜单断言，并复用完成后选项的双向同步检查，不增加独立测试套件。
+
+真实核心回归通过，包括设置持久化、模拟保存失败后恢复按钮与菜单选中状态、原生按键 ComboBox 选择及快捷键冲突；列表顺序与快捷键触发动作的配置映射另行使用相同核心和 UIA 工具实测通过。完整显示回归通过 100%、150%、存活窗口 DPI 切换及高对比度检查，系统设置已恢复；本机不支持 200%，跨显示器及 Windows 10 未实测。统一构建包含 Go 测试、go vet 和 .NET 检查，WinUI 构建 0 警告、0 错误。
+
+本轮未运行完整 `verify_ui_preview.ps1`，历史完整预览中的归档 tooltip 和批量栏断言仍未复核；显示脚本内的失败任务 tooltip 断言本次通过。浮球、历史、计时和独立窗口脚本仅同步选择控件的操作方式并检查语法，未重跑其全部专项。截图、JSON 结果和构建日志位于忽略目录 `dev-data/settings-choice-{verification,display,core,mapping}` 及 `dev-data/settings-choice-build.log`。本次未提交、推送、合并或发布。

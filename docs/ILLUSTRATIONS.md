@@ -4,8 +4,8 @@
 
 | 资源 | 像素尺寸 | 用途 |
 |---|---|---|
-| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-analysis.png` | 512×512 | 主窗口无任务；显示最大 96 逻辑像素 |
-| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-monitor.png` | 256×256 | 自动监控无文件夹；显示 64 逻辑像素 |
+| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-analysis.png` | 512×512 | 主窗口无任务；显示最大 80 逻辑像素 |
+| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-monitor.png` | 256×256 | 保留的监控空态素材；当前目录页改为标题行内状态，不再展示 |
 | `installer/assets/wizard.png` | 656×1256 | 安装完成页；164:314 比例 |
 
 最终 PNG 在保留透明通道和主体比例的前提下缩小到消费尺寸；安装图以透明留白适配画布，不拉伸机器人。三个文件共 1,106,882 字节，约 1.06 MiB。大图与小图分别采用 Inno 原生 [WizardImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardimagefile.htm)、[WizardSmallImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardsmallimagefile.htm)；小图复用桌面品牌标识。

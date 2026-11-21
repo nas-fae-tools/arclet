@@ -119,7 +119,8 @@ try {
         Assert-Preview ([PreviewWindowNative]::GetDpiForWindow($script:MainHandle) -eq ($percent * 96 / 100)) "真实窗口 DPI 与 $percent% 缩放一致"
         $rect = New-Object PreviewWindowNative+Rect
         [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$rect)
-        Assert-Preview (($rect.Right-$rect.Left) -eq (600*$percent/100) -and ($rect.Bottom-$rect.Top) -eq (400*$percent/100)) "$percent% 主窗口按逻辑尺寸缩放"
+        Assert-Preview (($rect.Right-$rect.Left) -eq (600*$percent/100) -and ($rect.Bottom-$rect.Top) -eq (360*$percent/100)) "$percent% 主窗口按逻辑尺寸缩放"
+        Assert-Preview ((Find-Id 'MainTitleBar').Current.BoundingRectangle.Height -eq (32*$percent/100)) "$percent% 主标题栏保持 32 逻辑像素高度"
         Assert-Preview (!(Find-Id 'SettingsButton').Current.IsOffscreen -and !(Find-Name '分析…').Current.IsOffscreen) "$percent% 主操作和标题栏设置可访问"
         Assert-CaptionAlignment "$percent%"
         Assert-DurationFit "$percent%"
@@ -131,6 +132,7 @@ try {
         Click-CaptionSettings "$percent%"
         [void](Open-Settings)
         foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+        Verify-SettingsChoices "choices-$percent"
         Save-Preview "settings-$percent"
         Close-Settings
         Stop-Preview
@@ -149,7 +151,7 @@ try {
     Switch-Root $settingsHandle
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
-    Assert-Preview ([PreviewWindowNative]::GetDpiForWindow($settingsHandle) -eq 144 -and $settingsRect.Right-$settingsRect.Left -eq 870 -and $settingsRect.Bottom-$settingsRect.Top -eq 660) '已有设置窗口重开只换算一次逻辑尺寸'
+    Assert-Preview ([PreviewWindowNative]::GetDpiForWindow($settingsHandle) -eq 144 -and $settingsRect.Right-$settingsRect.Left -eq 870 -and $settingsRect.Bottom-$settingsRect.Top -eq 525) '已有设置窗口重开只换算一次逻辑尺寸'
     foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
     Save-Preview 'settings-live-150'
     $settingsPattern = $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
@@ -169,7 +171,7 @@ try {
     Set-LogExpanded $false
     $collapsedRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$collapsedRect)
-    Assert-Preview ($collapsedRect.Bottom-$collapsedRect.Top -eq 600 -and $collapsedRect.Left -eq $expandedRect.Left -and $collapsedRect.Top -eq $expandedRect.Top) 'DPI 变化后日志收起恢复 400 逻辑高度且不抬高窗口'
+    Assert-Preview ($collapsedRect.Bottom-$collapsedRect.Top -eq 540 -and $collapsedRect.Left -eq $expandedRect.Left -and $collapsedRect.Top -eq $expandedRect.Top) 'DPI 变化后日志收起恢复 360 逻辑高度且不抬高窗口'
     Save-Preview 'main-live-150-collapsed'
     Stop-Preview
     [DisplayAcceptance]::Scale(100)
@@ -184,6 +186,7 @@ try {
     Click-CaptionSettings '高对比度'
     [void](Open-Settings)
     foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
+    Verify-SettingsChoices 'choices-high-contrast'
     Save-Preview 'settings-high-contrast'
     Invoke-Element (Find-Id 'OpenHelp')
     Assert-Preview ([bool](Find-Id 'CloseUsageHelp') -and !(Find-Id 'CloseUsageHelp').Current.IsOffscreen) '高对比度使用说明及关闭按钮可访问'

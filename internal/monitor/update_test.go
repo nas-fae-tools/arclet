@@ -251,7 +251,7 @@ func TestUpdateRetryTransferRemainsFullyCounted(t *testing.T) {
 	}
 }
 
-func TestManualFolderCleanupDeletesOnlyPairedSources(t *testing.T) {
+func TestManualFolderCleanupDeletesOnlyKnownSources(t *testing.T) {
 	store := testStore(t)
 	root, other := t.TempDir(), t.TempDir()
 	out := makeOldOutput(t, root, "one")
@@ -260,6 +260,9 @@ func TestManualFolderCleanupDeletesOnlyPairedSources(t *testing.T) {
 	putArchive(t, paired, "source")
 	putArchive(t, untouched, "source")
 	recordProcessedSource(t, store, paired, out)
+	orphan := filepath.Join(root, "diag_without_output.tgz")
+	putArchive(t, orphan, "source")
+	recordProcessedSource(t, store, orphan, filepath.Join(root, "diag_without_output"))
 	now := time.Now()
 	os.Chtimes(out, now, now)
 	// 只有显式开启「同时删除源日志包」时手动清理才会带上源包。
@@ -268,14 +271,14 @@ func TestManualFolderCleanupDeletesOnlyPairedSources(t *testing.T) {
 	e := NewEngine(store, func(ev Event) { events <- ev })
 	defer e.Stop()
 	plan, err := e.CleanupPlan(root)
-	if err != nil || len(plan.Outputs) != 1 || len(plan.Sources) != 1 {
+	if err != nil || len(plan.Outputs) != 1 || len(plan.Sources) != 2 {
 		t.Fatal(plan, err)
 	}
 	if accepted, err := e.CleanSelectedIn(root, true, append(plan.Outputs, plan.Sources...)); !accepted || err != nil {
 		t.Fatal(accepted, err)
 	}
 	awaitEvent(t, events, "clean_done")
-	for _, p := range []string{out, paired} {
+	for _, p := range []string{out, paired, orphan} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatal("应清理但仍存在", p, err)
 		}
@@ -439,7 +442,7 @@ func TestManualCleanupPreservesSourceWithoutSignature(t *testing.T) {
 	source := filepath.Join(root, "legacy.tgz")
 	putArchive(t, source, "data")
 	store.Record(keyFor(source), Record{Size: 4, Status: "ok", OutputDir: out})
-	store.Update(func(c *Config) { c.WatchDirs = []string{root} })
+	store.Update(func(c *Config) { c.WatchDirs = []string{root}; c.CleanSources = true })
 	events := make(chan Event, 100)
 	e := NewEngine(store, func(ev Event) { events <- ev })
 	defer e.Stop()
@@ -468,5 +471,62 @@ func TestManualCleanupRejectsUnavailableRoot(t *testing.T) {
 	}
 	if _, err := e.CleanupCandidates(); err != nil {
 		t.Fatal("旧全局过期清理仍应跳过不可用目录", err)
+	}
+}
+
+func TestManualCleanupOfSourcesWithoutOutputs(t *testing.T) {
+	store := testStore(t)
+	root := t.TempDir()
+	source := filepath.Join(root, "diag_only_source.tgz")
+	putArchive(t, source, "original")
+	recordProcessedSource(t, store, source, filepath.Join(root, "diag_only_source"))
+	unknown := filepath.Join(root, "diag_unprocessed.tgz")
+	putArchive(t, unknown, "unprocessed")
+	store.Update(func(c *Config) { c.WatchDirs = []string{root} })
+	events := make(chan Event, 100)
+	e := NewEngine(store, func(ev Event) { events <- ev })
+	defer e.Stop()
+	plan, err := e.CleanupPlan(root)
+	if err != nil || len(plan.Outputs)+len(plan.Sources) != 0 {
+		t.Fatal("默认不能列入源包", plan, err)
+	}
+	store.Update(func(c *Config) { c.CleanSources = true })
+	e.queued[keyFor(source)] = job{path: source, output: filepath.Join(root, "diag_only_source")}
+	plan, err = e.CleanupPlan(root)
+	if err != nil || len(plan.Sources) != 0 {
+		t.Fatal("活动源包必须保留", plan, err)
+	}
+	delete(e.queued, keyFor(source))
+	plan, err = e.CleanupPlan(root)
+	if err != nil || len(plan.Outputs) != 0 || len(plan.Sources) != 1 || plan.Sources[0] != source {
+		t.Fatal("缺少已分析的独立源包，或扩大到了未分析文件", plan, err)
+	}
+	store.Update(func(c *Config) { c.WatchDirs = nil })
+	if paths, err := e.cleanupSources([]string{filepath.Join(root, "diag_only_source")}, ""); err != nil || len(paths) != 0 {
+		t.Fatal("移除监控范围后不能沿用旧输出清理源包", paths, err)
+	}
+	store.Update(func(c *Config) { c.WatchDirs = []string{root} })
+	if accepted, err := e.CleanSelectedIn(root, true, nil); !accepted || err != nil {
+		t.Fatal(accepted, err)
+	}
+	awaitEvent(t, events, "clean_done")
+	e.Stop()
+	if _, err := os.Stat(source); err != nil {
+		t.Fatal("未确认源包时不能删除", err)
+	}
+	next := NewEngine(store, func(ev Event) { events <- ev })
+	defer next.Stop()
+	if accepted, err := next.CleanSelectedIn(root, true, plan.Sources); !accepted || err != nil {
+		t.Fatal(accepted, err)
+	}
+	ev := awaitEvent(t, events, "clean_done")
+	if !strings.Contains(ev.Message, "1 个源包") || len(ev.Paths) != 0 {
+		t.Fatal(ev)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatal("确认后未清理源包", err)
+	}
+	if _, err := os.Stat(unknown); err != nil {
+		t.Fatal("未分析源包应保留", err)
 	}
 }

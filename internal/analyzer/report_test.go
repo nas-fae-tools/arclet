@@ -108,6 +108,14 @@ func TestSinglePageReportRetainsContentAndNavigation(t *testing.T) {
 	if len(tables) != 3 {
 		t.Fatalf("HDD、NVMe 和 RAID 表格数量错误：%d", len(tables))
 	}
+	notes := reportElements(doc, "p", "metric-note")
+	if len(notes) != 3 {
+		t.Fatalf("HDD、NVMe 和 RAID 应各保留一条标题提示，实际 %d", len(notes))
+	}
+	raidHeadings := reportElements(notes[2].Parent, "h2", "")
+	if len(raidHeadings) != 1 || reportAttr(raidHeadings[0], "id") != "raidsec" || !strings.Contains(reportNodeText(notes[2]), "mdstat.log") {
+		t.Error("RAID 来源与降级说明应紧邻 RAID 标题")
+	}
 	assertReportTableScrollContainers(t, tables)
 	assertReportTableScrollContainers(t, reportElements(doc, "table", "smart-table"))
 	ids := map[string]bool{}

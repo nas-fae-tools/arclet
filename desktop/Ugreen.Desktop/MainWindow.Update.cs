@@ -94,7 +94,7 @@ public sealed partial class MainWindow
                 AppendLog($"发现新版本：{Updates.Available.Version}。");
             }
         }
-        catch (Exception ex) { AppendLog(ex.Message); if (manual) Feedback(ex.Message); }
+        catch (Exception ex) { AppendLog(ex.Message); if (manual) Feedback(ex.Message, error: true); }
     }
     internal void CancelUpdate() => _updateCancellation?.Cancel();
     internal async Task InstallUpdateAsync()

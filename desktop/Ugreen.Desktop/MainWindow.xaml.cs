@@ -26,6 +26,9 @@ public sealed partial class MainWindow : Window
     private SettingsWindow? _settingsWindow;
     private bool _ready, _serviceInterrupted, _updatingSelection, _selectionMode;
     private bool _selectingInputs;
+    private string _feedbackMessage = "", _serviceError = "";
+    private bool _feedbackError;
+    private readonly DispatcherTimer _feedbackTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     private double _logHeightAdded;
     private bool _logScrollPending;
     private bool _selectingLog, _logHasSelection;
@@ -46,6 +49,7 @@ public sealed partial class MainWindow : Window
         Themes = new ThemeCatalog(Backgrounds.DataDirectory, message => DispatcherQueue.TryEnqueue(() => ReportAppearanceIssue(message)));
         Visuals = new ThemeVisuals(Settings, Themes, ReportAppearanceIssue);
         Visuals.Changed += UpdateThemedResources;
+        _feedbackTimer.Tick += (_, _) => Feedback("");
         _backgroundSaveTimer.Tick += (_, _) => _ = FlushBackgroundSaveAsync();
         RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
@@ -59,12 +63,12 @@ public sealed partial class MainWindow : Window
         RunLog.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(LogPointerReleased), true);
         var programTitle = $"NAS诊断助手 v{UpdateClient.CurrentVersion}";
         Title = IsPreview ? programTitle + " · 界面预览" : programTitle;
-        MainTitleBar.Title = programTitle;
+        MainTitleBar.Title = Title;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(MainTitleBar);
-        // RightHeader 使原生 TitleBar 使用 48 像素展开高度，系统窗口按钮必须同步。
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        WindowLayout.Initialize(this, Dimension("preview-width", 600, 560), Dimension("preview-height", 400, MinimumWindowHeight), MainTitleBar);
+        // 与 XAML 的 32 像素标题栏同步，避免设置与系统窗口按钮上下错位。
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+        WindowLayout.Initialize(this, Dimension("preview-width", 600, 560), Dimension("preview-height", 360, MinimumWindowHeight), MainTitleBar);
         Settings.Theme = Theme(Argument("preview-theme"));
         Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
         Settings.Background = Argument("preview-background") ?? "";
@@ -91,7 +95,7 @@ public sealed partial class MainWindow : Window
             if (_floatingBall?.StatusVisible == true) UpdateFloatingBall();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _backgroundSaveTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
+        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _feedbackTimer.Stop(); _backgroundSaveTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
     }
 
@@ -420,19 +424,18 @@ public sealed partial class MainWindow : Window
         // 菜单始终可打开管理文件夹，只禁用当前不可执行的监控和扫描操作。
         var available = !_serviceInterrupted && WatchFolders.Count > 0;
         var active = available && Settings.MonitorEnabled;
-        MonitorStatusText.Text = _serviceInterrupted ? "服务已停止" : WatchFolders.Count == 0 ? "未配置监控" :
+        MonitorStatusText.Text = _serviceInterrupted ? "自动监控" : WatchFolders.Count == 0 ? "未配置监控" :
             $"{(active ? "监控中" : "已暂停")} · {WatchFolders.Count} 个文件夹";
         MonitorActiveDot.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        MonitorInactiveDot.Visibility = !active && !_serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
-        MonitorErrorIcon.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(MonitorButton, $"自动监控：{MonitorStatusText.Text}");
+        MonitorInactiveDot.Visibility = !active ? Visibility.Visible : Visibility.Collapsed;
+        MonitorErrorIcon.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(MonitorButton, $"自动监控：{(_serviceInterrupted ? "服务已停止" : MonitorStatusText.Text)}");
         ToolTipService.SetToolTip(MonitorButton, WatchFolders.Count == 0 ? "设置监控文件夹" : string.Join("\n", WatchFolders));
         ToggleMonitor.Text = Settings.MonitorEnabled ? "暂停监控" : "启用监控";
         ToggleMonitor.Icon = new SymbolIcon(Settings.MonitorEnabled ? Symbol.Pause : Symbol.Play);
         ToggleMonitor.IsEnabled = available;
         ScanMonitor.IsEnabled = active;
-        MonitorError.IsOpen = _serviceInterrupted;
-        MonitorError.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        RefreshFeedback();
     }
     private void ToggleMonitor_Click(object sender, RoutedEventArgs e)
     {
@@ -450,6 +453,7 @@ public sealed partial class MainWindow : Window
     {
         if (!IsPreview) { _ = StartCoreAsync(); return; }
         _serviceInterrupted = false;
+        Feedback("服务已恢复，中断任务可重试");
         UpdateMonitorStatus();
         AppendLog("示例服务已恢复；中断任务由用户重试。");
     }
@@ -825,16 +829,33 @@ public sealed partial class MainWindow : Window
     }
     private void Settings_Click(object sender, RoutedEventArgs e) => ShowSettings();
     private void MonitorSettings_Click(object sender, RoutedEventArgs e) => ShowSettings("monitor");
-    private void Feedback(string message)
+    private void Feedback(string message, bool error = false)
     {
+        _feedbackTimer.Stop();
+        _feedbackMessage = message;
+        _feedbackError = error;
+        // 错误等待用户关闭；普通结果短暂显示，服务中断始终优先且不能被关闭。
+        if (message.Length > 0 && !error) _feedbackTimer.Start();
+        RefreshFeedback();
+    }
+    private void DismissFeedback_Click(object sender, RoutedEventArgs e) => Feedback("");
+    private void RefreshFeedback()
+    {
+        var dragging = DropHint.Visibility == Visibility.Visible;
+        var message = _serviceInterrupted ? (_starting ? "正在恢复分析服务…" : "分析服务已停止") :
+            dragging ? "松开以加入本次任务" : _feedbackMessage;
+        var detail = _serviceInterrupted ? (_serviceError.Length > 0 ? _serviceError + "\n" : "") +
+            "恢复服务后可继续监控，中断任务可手动重试。" : message;
         PreviewFeedback.Text = message;
-        // 长路径在底栏省略显示时，原生悬停提示仍保留完整原因和路径。
-        ToolTipService.SetToolTip(PreviewFeedback, message.Length > 0 ? message : null);
-        if (IsPreview) return;
-        // 仅有操作反馈时显示底栏，日常监控不留空白状态栏；预览保留示例标识。
+        ToolTipService.SetToolTip(PreviewFeedback, message.Length > 0 ? detail : null);
+        AutomationProperties.SetHelpText(PreviewFeedback, detail);
+        FeedbackIcon.Glyph = _serviceInterrupted || _feedbackError && !dragging ? "\uE7BA" : "\uE946";
+        RecoverService.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        RecoverService.IsEnabled = !_starting;
+        DismissFeedback.Visibility = !_serviceInterrupted && !dragging && message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var visible = message.Length > 0;
         FeedbackBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        Workbench.Margin = new Thickness(16, 0, 16, visible ? 0 : 12);
+        Workbench.Margin = new Thickness(16, 0, 16, visible ? 0 : 8);
     }
 
     /// <summary>按钮选中的目录是日志包容器，先完整展开再入队；拖入的已解压目录仍走原直接分析流程。</summary>
@@ -863,7 +884,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             var message = ex is TimeoutException ? "扫描日志包超时，请缩小目录范围后重试。" : $"无法选择或扫描日志包：{ex.Message}";
-            Feedback(message); AppendLog(message);
+            Feedback(message, error: true); AppendLog(message);
         }
         finally
         {
@@ -902,20 +923,25 @@ public sealed partial class MainWindow : Window
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "加入本次任务";
         DropHint.Visibility = Visibility.Visible;
+        RefreshFeedback();
         e.Handled = true;
     }
     private void Workbench_DragLeave(object sender, DragEventArgs e) => ResetDrop();
-    private void ResetDrop() => DropHint.Visibility = Visibility.Collapsed;
+    private void ResetDrop()
+    {
+        DropHint.Visibility = Visibility.Collapsed;
+        RefreshFeedback();
+    }
     private async void Workbench_Drop(object sender, DragEventArgs e)
     {
-        if (!FileOperationsReady) { Feedback("正在准备更新，请取消更新后再添加任务。"); return; }
+        if (!FileOperationsReady) { ResetDrop(); Feedback("正在准备更新，请取消更新后再添加任务。"); return; }
         var deferral = e.GetDeferral();
         try
         {
             if (e.DataView.Contains(StandardDataFormats.StorageItems))
                 AddPreviewInputs((await e.DataView.GetStorageItemsAsync()).Select(item => item.Path));
         }
-        catch (Exception ex) { Feedback($"无法读取拖入内容：{ex.Message}"); }
+        catch (Exception ex) { Feedback($"无法读取拖入内容：{ex.Message}", error: true); }
         finally { ResetDrop(); deferral.Complete(); }
     }
 }

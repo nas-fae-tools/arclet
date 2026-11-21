@@ -484,12 +484,7 @@ function Stop-Preview {
     if (!$script:PreviewProcess -or $script:PreviewProcess.HasExited) { return }
     Show-BallMain
     [void](Open-Settings)
-    $name = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty),'关闭窗口时'
-    $type = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty),([Windows.Automation.ControlType]::ComboBox)
-    $combo = $script:Root.FindFirst([Windows.Automation.TreeScope]::Descendants,(New-Object Windows.Automation.AndCondition $name,$type))
-    $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Select-Section '退出软件'
-    $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    Set-SettingsChoice 'CloseMode' '退出软件'
     Wait-Ball { !(Read-BallConfig).close_to_tray } '仅测试配置切换为完全退出'
     Close-Settings
     [void][BallTestNative]::PostMessageW($script:MainHandle,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)

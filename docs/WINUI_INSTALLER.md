@@ -1,6 +1,6 @@
 # WinUI 3 第四阶段：安装交付与验收
 
-本阶段交付当前用户 Inno Setup 安装包，包含 WinUI 前端、隐藏 Go 核心、.NET 10 和 Windows App SDK 2.5.1 自包含运行文件。保持 600×400 主窗口、580×440 独立设置窗口及原生 Desktop Acrylic；诊断算法、HTML 报告、解压文件夹和报告路径保持现有实现。
+本阶段交付当前用户 Inno Setup 安装包，包含 WinUI 前端、隐藏 Go 核心、.NET 10 和 Windows App SDK 2.5.1 自包含运行文件。保持 600×360 主窗口、580×400 独立设置窗口及原生 Desktop Acrylic；诊断算法、HTML 报告、解压文件夹和报告路径保持现有实现。
 
 实际 150% 验收发现原生 TitleBar 将系统按钮的物理像素留白再次缩放，导致设置远离最小化。现按 XAML 缩放换算模板留白列，并在缩放变化时更新；保留原生按钮与拖动。新增位置及真实鼠标点击检查，100%/150% 和高对比度均通过。修复前失败记录保留在 `dev-data/winui/installation/display-before-fix`。
 

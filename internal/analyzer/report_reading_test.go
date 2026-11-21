@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,77 @@ import (
 
 	"golang.org/x/net/html"
 )
+
+func TestBlockDeviceReportShowsCompleteOriginalFirst(t *testing.T) {
+	root := t.TempDir()
+	raw := "\n采集原文\nNAME MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS\n" +
+		strings.Repeat("└─sda1  8:1  0  1T  0 part /data\n", 610) + "<script>完整尾部 & end</script>\n"
+	sources := map[string]string{
+		"capture&copy/cmd/lsblk.log": raw,
+		"capture-2/lsblk.log":        "NAME SIZE TYPE\nnvme0n1 2T disk\n",
+	}
+	for path, text := range sources {
+		writeDiskDiagFixture(t, root, path, text)
+	}
+	writeDiskDiagFixture(t, root, "report/lsblk.log", "NAME 不应读取旧报告目录\n")
+	result, err := Analyze(context.Background(), Options{Target: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Issues != len(sources) {
+		t.Fatalf("移动展示不能改变扫描命中统计：%+v", result)
+	}
+	data, err := os.ReadFile(result.ReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var section *html.Node
+	for _, h := range reportElements(doc, "h2", "") {
+		if reportAttr(h, "id") == "diskdiag" {
+			section = h.Parent
+		}
+	}
+	if section == nil {
+		t.Fatal("只有 lsblk 文件时也应生成硬盘诊断章节")
+	}
+	folds := reportElements(section, "details", "fold-disk")
+	if len(folds) == 0 || reportNodeText(reportElements(folds[0], "summary", "")[0]) != "块设备信息" {
+		t.Fatal("块设备信息应为硬盘诊断第一项，标题不再附带 NAME")
+	}
+	block := folds[0]
+	for _, attr := range block.Attr {
+		if attr.Key == "open" {
+			t.Error("块设备信息应默认收起")
+		}
+	}
+	if len(reportElements(block, "details", "")) != 1 || len(reportElements(block, "div", "match")) != 0 || len(reportElements(block, "script", "")) != 0 {
+		t.Error("完整原文不应再次折叠、截断或执行日志中的 HTML")
+	}
+	panels := reportElements(block, "div", "block-device-source")
+	if len(panels) != len(sources) {
+		t.Fatalf("每份采集应独立显示来源和完整原文：%d", len(panels))
+	}
+	for _, panel := range panels {
+		path := reportNodeText(reportElements(panel, "div", "loc")[0])
+		pre := reportElements(panel, "pre", "block-device-raw")
+		if len(pre) != 1 || reportNodeText(pre[0]) != sources[path] {
+			t.Errorf("%s 原文缺失或发生变化", path)
+		}
+	}
+	for _, link := range reportElements(doc, "nav", "toc") {
+		text := reportNodeText(link)
+		if strings.Contains(text, "lsblk") || !strings.Contains(text, "硬盘诊断") {
+			t.Errorf("导航应保留硬盘诊断并移除重复分类：%s", text)
+		}
+	}
+	if strings.Contains(string(data), `<h2 id="cat`) {
+		t.Error("旧 lsblk 分类不应重复渲染")
+	}
+}
 
 // 关注入口只引用已有证据；零规则命中也不能漏掉 SMART 和异常关机提醒。
 func TestReportAttentionUsesExistingFindings(t *testing.T) {

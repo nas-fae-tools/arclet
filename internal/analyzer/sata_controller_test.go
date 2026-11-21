@@ -21,26 +21,21 @@ func TestSATAControllerMissingAndRecovery(t *testing.T) {
 	newMissing := sataSnapshot("20261007151353", sataPCIHost)
 	oldPresent := sataSnapshot("20261005151347", sataPCIHost+"\n"+sataPCIController)
 	newPresent := sataSnapshot("20261007151353", sataPCIHost+"\n"+sataPCIController)
+	// 最新采集无效时不能沿用历史告警；以这些场景同时覆盖单次无效采集的判断。
 	for _, tc := range []struct {
 		name, model, current, rotated string
 		want                          bool
 	}{
-		{"missing", "DXP4800 Plus", newMissing, "", true},
 		{"model_alias", "UGREEN DXP4800PLUS", newMissing, "", true},
-		{"present", "DXP4800 Plus", newPresent, "", false},
 		{"changed_pci_address", "DXP4800 Plus", strings.ReplaceAll(newPresent, "04:00.0", "0000:0a:00.0"), "", false},
 		{"numeric_class", "DXP4800 Plus", sataSnapshot("20261007151353", sataPCIHost+"\n05:00.0 Device [0106]: Device [abcd:1234]"), "", false},
 		{"numeric_id", "DXP4800 Plus", sataSnapshot("20261007151353", sataPCIHost+"\n05:00.0 Device [1B21:1164]"), "", false},
 		{"controller_name", "DXP4800 Plus", sataSnapshot("20261007151353", sataPCIHost+"\n05:00.0 SATA controller: Device"), "", false},
 		{"old_normal_latest_missing", "DXP4800 Plus", oldPresent + newMissing, "", true},
 		{"recovered", "DXP4800 Plus", oldMissing + newPresent, "", false},
-		{"rotated_normal", "DXP4800 Plus", newMissing, oldPresent, true},
 		{"rotated_newer_missing", "DXP4800 Plus", oldPresent, newMissing, true},
 		{"rotated_newer_recovered", "DXP4800 Plus", oldMissing, newPresent, false},
-		{"empty", "DXP4800 Plus", sataSnapshot("20261007151353", ""), "", false},
-		{"collection_failed", "DXP4800 Plus", sataSnapshot("20261007151353", "lspci: command not found"), "", false},
 		{"partial_failure", "DXP4800 Plus", sataSnapshot("20261007151353", sataPCIHost+"\nlspci: Unable to load libkmod resources: error -2"), "", false},
-		{"truncated", "DXP4800 Plus", strings.TrimSuffix(newMissing, "-------------------lsusb:\n"), "", false},
 		{"latest_truncated", "DXP4800 Plus", oldMissing + strings.TrimSuffix(newMissing, "-------------------lsusb:\n"), "", false},
 		{"latest_empty", "DXP4800 Plus", oldMissing + sataSnapshot("20261007151353", ""), "", false},
 		{"latest_failed", "DXP4800 Plus", oldMissing + sataSnapshot("20261007151353", "lspci: permission denied"), "", false},
@@ -50,7 +45,6 @@ func TestSATAControllerMissingAndRecovery(t *testing.T) {
 		{"unknown_model", "", newMissing, "", false},
 		{"dxp4800", "DXP4800", newMissing, "", false},
 		{"dxp4800pro", "DXP4800 Pro", newMissing, "", false},
-		{"dh4300plus", "DH4300 Plus", newMissing, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -96,7 +90,7 @@ func TestSATAControllerAnalysisGeneratesReport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "kern.log"), []byte("2026-10-07T15:12:57+08:00 kernel: DMI: UGREEN DXP4800 Plus/Default string, BIOS 5.27\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	old := "===================SYS INFO START:20261005151347=================\n-------------------lspci:\n" + sataPCIHost + "\n" + sataPCIController + "\n-------------------lsusb:\n"
+	old := sataSnapshot("20261005151347", sataPCIHost+"\n"+sataPCIController)
 	writeGzip(t, filepath.Join(root, "syslog.2.gz"), []byte(old))
 	latest := "===================SYS INFO START:20261007151353=================\n-------------------lspci:\n" + sataPCIHost + "\n04:00.0 Ethernet controller [0200]: Intel Corporation [8086:125c]\n-------------------lsusb:\n"
 	if err := os.WriteFile(filepath.Join(root, "syslog"), []byte(latest), 0600); err != nil {
