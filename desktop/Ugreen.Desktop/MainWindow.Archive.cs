@@ -119,7 +119,7 @@ public sealed partial class MainWindow
                 }
             }
         }
-        catch (Exception ex) { Feedback($"归档未执行或未完成：{ex.Message}"); AppendLog($"归档：{ex.Message}"); }
+        catch (Exception ex) { Feedback($"归档未执行或未完成：{ex.Message}", error: true); AppendLog($"归档：{ex.Message}"); }
         finally { if (!started) SetArchiveBusy(false); }
     }
 
@@ -133,6 +133,6 @@ public sealed partial class MainWindow
     private void ApplyArchiveDone(JsonElement data)
     {
         var error = data.GetProperty("error").GetString();
-        Feedback(string.IsNullOrEmpty(error) ? $"原包已归档：{data.GetProperty("destination").GetString()}" : $"归档未完成：{error}");
+        Feedback(string.IsNullOrEmpty(error) ? $"原包已归档：{data.GetProperty("destination").GetString()}" : $"归档未完成：{error}", error: !string.IsNullOrEmpty(error));
     }
 }

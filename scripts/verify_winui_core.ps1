@@ -100,17 +100,18 @@ try {
     Save-Preview '01-empty'
     $settingsHandle = Open-Settings
     Select-Section '目录管理'
-    Assert-Preview (!(Find-Name '界面预览 · 设置仅在本次预览中生效') -and (Find-Name '设置有效后自动保存')) '正式设置不显示预览提示'
+    Assert-Preview (!(Find-Name '设置 · 界面预览') -and (!(Find-Id 'SettingsFeedback') -or (Find-Id 'SettingsFeedback').Current.IsOffscreen)) '正式设置不显示预览标记或常驻保存说明'
     Save-Preview '02-settings-monitor'
     $settingsRect = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($settingsHandle,[ref]$settingsRect)
-    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](440*$testedDpi/96),0x16)
+    [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](420*$testedDpi/96),[int](350*$testedDpi/96),0x16)
     Start-Sleep -Milliseconds 300
     Assert-SettingsFit '目录管理'
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$watch
     $textCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Text)
     $folderPath = (Find-Id 'WatchFolderList').FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.AndCondition $nameCondition,$textCondition))
-    Assert-Preview ($folderPath -and (Find-Id 'ScanWatchFolder').Current.BoundingRectangle.Top -gt $folderPath.Current.BoundingRectangle.Bottom) '窄窗口将操作移动到长路径下方右侧，完整路径仍可通过可访问名称读取'
+    $scanBounds = (Find-Id 'ScanWatchFolder').Current.BoundingRectangle
+    Assert-Preview ($folderPath -and $scanBounds.Left -ge $folderPath.Current.BoundingRectangle.Right -and $scanBounds.Top -lt $folderPath.Current.BoundingRectangle.Bottom -and $scanBounds.Width -eq 32*$testedDpi/96 -and $scanBounds.Height -eq 32*$testedDpi/96) '窄窗口长路径与操作同排，按钮保持原生尺寸且完整路径可通过可访问名称读取'
     Save-Preview '02-settings-folder-narrow'
     [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,$settingsRect.Right-$settingsRect.Left,$settingsRect.Bottom-$settingsRect.Top,0x16)
     Start-Sleep -Milliseconds 200
@@ -211,15 +212,79 @@ try {
     Wait-Core { (Read-Config).open_mode -eq 'folder' } '完成后选项真实保存'
     Set-CompletionSetting '不自动打开'
     Wait-Core { (Read-Config).open_mode -eq 'none' } '不自动打开选项保留'
+    Set-SettingsChoice 'SortOrder' '最新在后'
+    Wait-Core { (Read-Config).recent_sort -eq 'old' } '列表顺序保留原编号映射并真实保存'
+    Set-SettingsChoice 'SortOrder' '最新在前'
+    Wait-Core { (Read-Config).recent_sort -eq 'new' } '恢复列表顺序'
     Move-Item -LiteralPath $configPath -Destination ($configPath + '.saved')
     [void][IO.Directory]::CreateDirectory($configPath)
     Set-CompletionSetting '打开报告'
-    Wait-Core { (Find-Id 'CompletionMode').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()[0].Current.Name -eq '不自动打开' } '保存失败恢复原设置'
+    Wait-Core { (Find-Id 'CompletionMode').Current.Name -eq '完成后：不自动打开' } '保存失败恢复原设置'
+    Assert-SettingsChoice 'CompletionMode' '完成后' '不自动打开'
     Save-Preview '07-settings-save-failure'
+    Close-Settings
+    Start-Sleep -Seconds 9
+    Assert-Preview ((Find-Id 'PreviewFeedback').Current.Name -like '保存设置失败：*' -and (Find-Id 'DismissFeedback').Current.IsEnabled) '保存错误持续显示完整原因且支持关闭'
+    Invoke-Element (Find-Id 'DismissFeedback')
+    Assert-Preview (!(Find-Id 'PreviewFeedback') -or (Find-Id 'PreviewFeedback').Current.IsOffscreen) '关闭错误后底栏完全收起'
+    [void](Open-Settings)
+
     [IO.Directory]::Delete($configPath)
     Move-Item -LiteralPath ($configPath + '.saved') -Destination $configPath
+    Select-Section '关于与更新'
+    Assert-Preview (!(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen) '更新地址输入框默认收起，不占用设置页空间'
+    Invoke-Element (Find-Id 'EditUpdateSource')
+    $sourceBox = (Find-Id 'UpdateSource').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    Assert-Preview ($sourceBox.Current.Value -eq 'http://192.168.101.41:8788/nasdiag/') '缺少字段的旧配置回显默认 NAS 更新源'
+    Save-Preview '07-update-source-editor'
+    $sourceBox.SetValue('http://127.0.0.1:1/nasdiag')
+    Invoke-Element (Find-Id 'SaveUpdateSource')
+    Wait-Core { (Find-Id 'UpdateSourceError').Current.Name -like '*以斜杠结尾*' } '地址格式错误显示原因且保留草稿'
+    Assert-Preview ($sourceBox.Current.Value -eq 'http://127.0.0.1:1/nasdiag' -and (Read-Config).lan_update_source -eq 'http://192.168.101.41:8788/nasdiag/') '非法草稿不污染已保存地址'
+    # 暂缓本地响应，直接观察真实请求期间的禁用状态；不访问正式更新源或下载安装包。
+    $updateListener = New-Object System.Net.Sockets.TcpListener ([Net.IPAddress]::Loopback),0
+    $updateListener.Start()
+    $testSource = "http://127.0.0.1:$($updateListener.LocalEndpoint.Port)/nasdiag/"
+    $sourceBox.SetValue('  ' + $testSource + '  ')
+    Move-Item -LiteralPath $configPath -Destination ($configPath + '.saved')
+    [void][IO.Directory]::CreateDirectory($configPath)
+    Invoke-Element (Find-Id 'SaveUpdateSource')
+    Wait-Core { (Find-Id 'UpdateSourceError').Current.Name -like '*保存设置失败*' } '地址保存失败显示错误'
+    Assert-Preview ((Find-Id 'UpdateStatus').Current.Name -ne '尚未配置更新服务' -and $sourceBox.Current.Value -eq ('  ' + $testSource + '  ')) '保存失败保留原来源及输入草稿'
+    [IO.Directory]::Delete($configPath)
+    Move-Item -LiteralPath ($configPath + '.saved') -Destination $configPath
+    foreach ($action in @('SaveUpdateSource','CheckUpdate')) {
+        Invoke-Element (Find-Id $action)
+        Wait-Core { $updateListener.Pending() } '已保存地址实际收到更新检查请求'
+        Assert-Preview (!(Find-Id 'EditUpdateSource').Current.IsEnabled -and !(Find-Id 'CheckUpdate').Current.IsEnabled -and (!(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen)) '请求期间禁用地址编辑与重复检查，输入框已收起'
+        $peer = $updateListener.AcceptTcpClient()
+        try {
+            $response = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 503 Service Unavailable`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+            $peer.GetStream().Write($response,0,$response.Length)
+        } finally { $peer.Dispose() }
+        Wait-Core { (Read-Config).lan_update_source -eq $testSource -and (Find-Id 'UpdateStatus').Current.Name -like '*检查更新失败*' -and (Find-Id 'CheckUpdate').Current.IsEnabled } '连接失败保留新地址，允许使用已保存地址重试'
+    }
+    $updateListener.Stop()
+    Wait-Core { (Find-Id 'EditUpdateSource').Current.IsEnabled } '检查结束恢复地址编辑入口'
+    Assert-Preview (!(Find-Id 'UpdateSource') -or (Find-Id 'UpdateSource').Current.IsOffscreen) '保存成功后输入框收起，连接失败不重新展开'
+    Save-Preview '07-update-source-collapsed'
+    Invoke-Element (Find-Id 'EditUpdateSource')
+    $sourceBox = (Find-Id 'UpdateSource').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    Assert-Preview ($sourceBox.Current.Value -eq $testSource) '再次编辑回显去空白后的已保存地址'
+    $sourceBox.SetValue('')
+    Invoke-Element (Find-Id 'SaveUpdateSource')
+    Wait-Core { (Find-Id 'UpdateStatus').Current.Name -eq '尚未配置更新服务' } '清空地址立即停用并清除旧来源的失败结果'
+    Select-Section '常规'
+    Set-CompletionSetting '打开文件夹'
+    Wait-Core { (Read-Config).open_mode -eq 'folder' -and (Read-Config).lan_update_source -eq '' } '其他设置保存不覆盖已清空的地址'
+    Set-CompletionSetting '不自动打开'
+    Wait-Core { (Read-Config).open_mode -eq 'none' } '恢复本次验收的完成后选项'
     Select-Section '快捷键'
     Toggle-Element (Find-Name '启用快捷键')
+    Set-SettingsChoice 'ShortcutAction' '显示任务列表'
+    Wait-Core { (Read-Config).hotkey_action -eq 'list' } '快捷键触发动作保留原编号映射并真实保存'
+    Set-SettingsChoice 'ShortcutAction' '打开最新文件夹'
+    Wait-Core { (Read-Config).hotkey_action -eq 'open' } '恢复快捷键触发动作'
     Set-ShortcutKey 'F24'
     Invoke-Element (Find-Name '应用')
     Wait-Core { (Read-Config).hotkey_key -eq 'F24' } '快捷键应用后真实保存'
@@ -242,12 +307,15 @@ try {
     Invoke-Element (Find-Id 'RecoverService')
     Wait-Core { $p = Core-Process; $p -and $p.ProcessId -ne $core.ProcessId } '恢复启动新核心'
     Wait-Core { !(Find-Id 'RecoverService') } '恢复成功移除异常提示'
+    [void](Open-Settings)
+    Select-Section '关于与更新'
+    Invoke-Element (Find-Id 'EditUpdateSource')
+    Assert-Preview ((Find-Id 'UpdateSource').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq '' -and (Find-Id 'UpdateStatus').Current.Name -eq '尚未配置更新服务') '核心重启后显式空地址保持停用'
+    Close-Settings
 
     # 关闭到托盘、单实例恢复和 Job Object 清理。
     [void](Open-Settings)
-    $close = Find-Combo '关闭窗口时'
-    $pattern = $close.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $pattern.Expand(); Select-Section '隐藏到托盘'; $pattern.Collapse()
+    Set-SettingsChoice 'CloseMode' '隐藏到托盘'
     Wait-Core { (Read-Config).close_to_tray } '关闭行为真实保存'
     Close-Settings
     $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -281,8 +349,7 @@ try {
     Start-Sleep -Seconds 9
     Assert-Preview ((Task-Count) -eq 1) '完全退出后恢复仍存在的解压目录，停机新增包不补扫'
     [void](Open-Settings)
-    $pattern = (Find-Combo '关闭窗口时').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $pattern.Expand(); Select-Section '退出软件'; $pattern.Collapse()
+    Set-SettingsChoice 'CloseMode' '退出软件'
     Wait-Core { !(Read-Config).close_to_tray } '切换为退出程序'
 
     Close-Settings
@@ -404,6 +471,7 @@ try {
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'core-results.json') -Encoding UTF8
     throw $failure
 } finally {
+    if ($updateListener) { $updateListener.Stop() }
     [void][CoreTestNative]::UnregisterHotKey([IntPtr]::Zero,991)
     [void][CoreTestNative]::UnregisterHotKey([IntPtr]::Zero,992)
     if ($script:PreviewProcess -and !$script:PreviewProcess.HasExited) { $script:PreviewProcess.Kill(); [void]$script:PreviewProcess.WaitForExit(5000) }

@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.ComponentModel;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -11,7 +10,7 @@ namespace Ugreen.Desktop;
 
 /// <summary>
 /// 两个窗口共用尺寸、工作区及系统标题栏适配。尺寸使用逻辑像素，
-/// Resize 设置外框尺寸，避免重复放大客户区。设置归属主窗口但不阻塞主窗口。
+/// Resize 设置外框尺寸，避免重复放大客户区。两个窗口独立最小化和恢复。
 /// 主窗口与设置统一使用原生 Desktop Acrylic；透明效果及实色回退由系统管理。
 /// </summary>
 internal static class WindowLayout
@@ -19,11 +18,6 @@ internal static class WindowLayout
     public static void Initialize(Window window, int width, int height, TitleBar titleBar, Window? owner = null)
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        if (owner != null)
-        {
-            SetWindowLongPtr(hwnd, -8, WinRT.Interop.WindowNative.GetWindowHandle(owner));
-            MinimizeWithOwner(window, owner, hwnd);
-        }
         Place(window, width, height, owner);
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "normal.ico"));
         window.SystemBackdrop = new DesktopAcrylicBackdrop();
@@ -81,47 +75,6 @@ internal static class WindowLayout
         titleBar.SizeChanged += (_, _) => UpdateTitleBarInsets();
     }
     /// <summary>
-    /// 设置没有独立任务栏入口，单独最小化会被 Windows 缩成桌面左下角的标题条。
-    /// 在系统执行最小化前转交主窗口，设置只隐藏，保留最大化状态和编辑内容；
-    /// 主窗口从任务栏恢复后再显示设置。消息回调只排入 UI 队列，避免原生回调中重入布局。
-    /// 委托由关闭事件持有，随设置关闭解除子类和主窗口监听，不延长窗口生命周期。
-    /// </summary>
-    private static void MinimizeWithOwner(Window window, Window owner, nint hwnd)
-    {
-        var together = false;
-        SubclassProc callback = (handle, message, wParam, lParam, id, data) =>
-        {
-            if (message == 0x0112 && (wParam & 0xfff0) == 0xf020) // WM_SYSCOMMAND / SC_MINIMIZE
-            {
-                window.DispatcherQueue.TryEnqueue(() =>
-                {
-                    window.AppWindow.Hide();
-                    owner.AppWindow.Show();
-                    together = true;
-                    if (owner.AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
-                });
-                return 0;
-            }
-            return DefSubclassProc(handle, message, wParam, lParam);
-        };
-        if (!SetWindowSubclass(hwnd, callback, 74, 0))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "无法注册设置窗口最小化处理。");
-        void OwnerChanged(AppWindow sender, AppWindowChangedEventArgs args)
-        {
-            if (!together || !args.DidSizeChange || sender.Presenter is not OverlappedPresenter presenter ||
-                presenter.State == OverlappedPresenterState.Minimized) return;
-            together = false;
-            window.AppWindow.Show();
-            window.Activate();
-        }
-        owner.AppWindow.Changed += OwnerChanged;
-        window.Closed += (_, _) =>
-        {
-            owner.AppWindow.Changed -= OwnerChanged;
-            RemoveWindowSubclass(hwnd, callback, 74);
-        };
-    }
-    /// <summary>
     /// 重新显示设置时跟随主窗口所在屏幕，保留用户调整后的逻辑尺寸。
     /// 必须先移动再读取目标窗口 DPI：owner DPI 不能用于提前放大待跨屏窗口。
     /// </summary>
@@ -169,9 +122,4 @@ internal static class WindowLayout
         window.AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
-    [UnmanagedFunctionPointer(CallingConvention.Winapi)] private delegate nint SubclassProc(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data);
-    [DllImport("comctl32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowSubclass(nint hwnd, SubclassProc callback, nuint id, nuint data);
-    [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint hwnd, SubclassProc callback, nuint id);
-    [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
 }

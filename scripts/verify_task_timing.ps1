@@ -148,10 +148,7 @@ try {
     Assert-Preview ((Find-TaskPart (Find-Task $name) 'TaskDuration').Current.Name -eq $interrupted -and (Task-Count) -eq 3) '恢复登记保留计时，不自动续跑'
 
     [void](Open-Settings)
-    $comboCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ComboBox)
-    $close = $script:Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$comboCondition) | Where-Object { $_.Current.Name -eq '关闭窗口时' } | Select-Object -First 1
-    $close.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    Select-Section '退出软件'
+    Set-SettingsChoice 'CloseMode' '退出软件'
     Close-Settings
     Wait-Timing { !(Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).close_to_tray } '测试窗口设为完全退出'
     $core = Timing-Core

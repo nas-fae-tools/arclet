@@ -891,14 +891,10 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 		}
 		targets = filtered
-		if len(targets) == 0 {
-			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有可清理的解压文件夹"})
-			return
-		}
 		confirmedSources := map[string]bool{}
 		// 源日志包只在用户显式开启「同时删除源日志包」时才纳入清理，默认保留。
 		if all && cfg.CleanSources {
-			sources, sourceErr := e.cleanupSources(targets)
+			sources, sourceErr := e.cleanupSources(targets, root)
 			if sourceErr != nil {
 				e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
 				return
@@ -906,6 +902,10 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			for _, p := range sources {
 				confirmedSources[keyFor(p)] = true
 			}
+		}
+		if len(targets)+len(confirmedSources) == 0 {
+			e.event(Event{Kind: "clean_done", Path: marker, Message: "没有可清理的解压结果或已确认源包"})
+			return
 		}
 		if !auto && (confirm == nil || !confirm(targets)) {
 			return
@@ -931,7 +931,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 			targets = current
 			if all && cfg.CleanSources {
-				sources, sourceErr := e.cleanupSources(targets)
+				sources, sourceErr := e.cleanupSources(targets, root)
 				if sourceErr != nil {
 					e.event(Event{Kind: "clean_done", Message: sourceErr.Error()})
 					return
@@ -979,25 +979,6 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 			e.deleting = p
 			e.mu.Unlock()
-			if all && cfg.CleanSources {
-				sources, sourceErr := e.cleanupSources([]string{p})
-				if sourceErr != nil {
-					e.message(sourceErr.Error())
-					failures++
-				}
-				for _, source := range sources {
-					if !confirmedSources[keyFor(source)] {
-						continue
-					}
-					if err := os.Remove(source); err != nil {
-						e.message("源包清理失败：" + source + " | " + err.Error())
-						failures++
-					} else {
-						sourceRemoved++
-						e.store.Logger.Print("已清理对应源日志包：" + source)
-					}
-				}
-			}
 			if err := os.RemoveAll(p); err != nil {
 				e.message("清理失败：" + p + " | " + err.Error())
 				failures++
@@ -1009,6 +990,40 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			e.mu.Lock()
 			e.deleting = ""
 			e.mu.Unlock()
+		}
+		if all && cfg.CleanSources && e.store.Config().CleanSources {
+			// 输出和源包分别执行：输出已不存在时，也能清理用户确认的独立源包。
+			// 重新扫描核对当前范围与文件签名；仅删除初始确认过的包，新增文件保留。
+			sources, sourceErr := e.cleanupSources(targets, root)
+			if sourceErr != nil {
+				e.message(sourceErr.Error())
+				failures++
+			}
+			for _, source := range sources {
+				if e.ctx.Err() != nil {
+					return
+				}
+				if !confirmedSources[keyFor(source)] {
+					continue
+				}
+				e.mu.Lock()
+				if e.protectedLocked(source) {
+					e.mu.Unlock()
+					continue
+				}
+				e.deleting = source
+				e.mu.Unlock()
+				if err := os.Remove(source); err != nil {
+					e.message("源包清理失败：" + source + " | " + err.Error())
+					failures++
+				} else {
+					sourceRemoved++
+					e.store.Logger.Print("已清理源日志包：" + source)
+				}
+				e.mu.Lock()
+				e.deleting = ""
+				e.mu.Unlock()
+			}
 		}
 		summary := fmt.Sprintf("清理完成：%d 个解压文件夹", n)
 		if all {

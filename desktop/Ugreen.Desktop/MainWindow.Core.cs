@@ -31,9 +31,7 @@ public sealed partial class MainWindow
 
     private void InitializeRuntime()
     {
-        SessionHint.Visibility = Visibility.Collapsed;
-        FeedbackBar.Visibility = Visibility.Collapsed;
-        Workbench.Margin = new Thickness(16, 0, 16, 12);
+        Feedback("");
         AppWindow.Closing += RuntimeClosing;
         WatchFolders.CollectionChanged += (_, _) => { if (!_syncSettings) _ = SaveSettingsSafelyAsync(); };
         try
@@ -52,7 +50,7 @@ public sealed partial class MainWindow
                 else { AppendLog("还没有可打开的结果。"); ShowRuntimeWindow(); }
             };
         }
-        catch (Exception ex) { App.Diagnostics?.Write("系统集成启动失败", ex); AppendLog($"系统集成启动失败：{ex.Message}"); Feedback(ex.Message); }
+        catch (Exception ex) { App.Diagnostics?.Write("系统集成启动失败", ex); AppendLog($"系统集成启动失败：{ex.Message}"); Feedback(ex.Message, error: true); }
         _ = StartCoreAsync();
     }
     public void ShowRuntimeWindow()
@@ -71,7 +69,7 @@ public sealed partial class MainWindow
         if (_allowClose) return;
         args.Cancel = true;
         if (Settings.CloseMode == 0 && _system != null && !_exiting)
-        { _settingsWindow?.AppWindow.Hide(); AppWindow.Hide(); }
+        { AppWindow.Hide(); }
         else _ = ExitRuntimeAsync();
     }
     private async Task ExitRuntimeAsync()
@@ -99,7 +97,9 @@ public sealed partial class MainWindow
     private async Task StartCoreAsync()
     {
         if (_starting || _exiting) return;
+        var recovering = _serviceInterrupted;
         _starting = true;
+        if (recovering) Feedback("");
         // 初始化可能先推送历史事件；只登记启动服务之前已有的窗口任务。
         var retainedTasks = Tasks.ToArray();
         _monitorStatusReceived = false;
@@ -113,6 +113,7 @@ public sealed partial class MainWindow
             _core.Disconnected += reason => DispatcherQueue.TryEnqueue(() =>
             {
                 _serviceInterrupted = true;
+                _serviceError = reason;
                 App.Diagnostics?.Write($"分析服务中断：{reason}");
                 SetArchiveBusy(false);
                 _settingsWindow?.CompleteCleanup("分析服务已停止，请恢复服务后重新核对清理结果。");
@@ -151,10 +152,12 @@ public sealed partial class MainWindow
             foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
             foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
             _serviceInterrupted = false;
+            _serviceError = "";
+            if (recovering) Feedback("");
             await _core.RequestAsync("monitor", new { enabled = Settings.MonitorEnabled });
             UpdateMonitorStatus(); RefreshEmptyState();
         }
-        catch (Exception ex) { App.Diagnostics?.Write("分析服务启动失败", ex); _serviceInterrupted = true; AppendLog($"启动分析服务失败：{ex.Message}"); Feedback(ex.Message); UpdateMonitorStatus(); }
+        catch (Exception ex) { App.Diagnostics?.Write("分析服务启动失败", ex); _serviceInterrupted = true; _serviceError = ex.Message; AppendLog($"启动分析服务失败：{ex.Message}"); Feedback(ex.Message, error: true); UpdateMonitorStatus(); }
         finally
         {
             // 首次任务事件可能早于 initialize 回复，完成后动作须等真实配置加载完毕，
@@ -235,11 +238,13 @@ public sealed partial class MainWindow
         var active = RuntimeReady && !initializing && !faulted && _monitorEnabled && count > 0;
         var label = _serviceInterrupted ? "服务已停止" : initializing ? "正在初始化" : count == 0 ? "未配置监控" :
             !_monitorEnabled ? "已暂停" : faulted ? (_monitorFolders.All(f => f.State == "unavailable") ? "监控不可用" : "部分可用") : "监控中";
-        MonitorStatusText.Text = count > 0 ? $"{label} · {count} 个文件夹" : label;
+        // 全局服务错误只在底栏出现；监控入口保留位置和读屏状态，不重复报警。
+        var displayLabel = _serviceInterrupted ? "自动监控" : label;
+        MonitorStatusText.Text = count > 0 ? $"{displayLabel} · {count} 个文件夹" : displayLabel;
         MonitorActiveDot.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        MonitorInactiveDot.Visibility = !active && !_serviceInterrupted && !faulted ? Visibility.Visible : Visibility.Collapsed;
-        MonitorErrorIcon.Visibility = _serviceInterrupted || faulted ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(MonitorButton, $"自动监控：{MonitorStatusText.Text}");
+        MonitorInactiveDot.Visibility = !active && (_serviceInterrupted || !faulted) ? Visibility.Visible : Visibility.Collapsed;
+        MonitorErrorIcon.Visibility = !_serviceInterrupted && faulted ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(MonitorButton, $"自动监控：{(count > 0 ? $"{label} · {count} 个文件夹" : label)}");
         ToolTipService.SetToolTip(MonitorButton, count == 0 ? "设置监控文件夹" : string.Join("\n", _monitorFolders.Select(f =>
             $"{f.Path}\n{(f.Error.Length > 0 ? f.Error : f.State == "initializing" ? "正在登记已有日志包" : f.Mode == "polling" ? "兼容轮询，每 10 秒核对" : "原生事件监听")}")));
         ToggleMonitor.Text = _monitorEnabled ? "暂停监控" : "启用监控";
@@ -247,8 +252,7 @@ public sealed partial class MainWindow
         ToggleMonitor.IsEnabled = RuntimeReady && count > 0;
         ScanMonitor.IsEnabled = RuntimeReady && _monitorEnabled && count > 0;
         CompletionOptions.IsEnabled = RuntimeReady;
-        MonitorError.IsOpen = _serviceInterrupted;
-        MonitorError.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;
+        RefreshFeedback();
         _settingsWindow?.RefreshRuntimeState();
         UpdateFloatingBall();
     }
@@ -321,7 +325,7 @@ public sealed partial class MainWindow
     public async Task RuntimeScanAsync()
     {
         try { await CoreRequestAsync("scan"); Feedback("已请求扫描"); }
-        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+        catch (Exception ex) { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
     }
     // 拖入、文件选择、Shell 与任务重做共用明确手动意图；成功历史不拦截，活动去重仍由核心执行。
     private Task<JsonElement> RequestManualAnalysisAsync(string[] paths) =>
@@ -341,7 +345,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            Feedback(ex.Message); AppendLog(ex.Message);
+            Feedback(ex.Message, error: true); AppendLog(ex.Message);
             if (floatingBall) _floatingBall?.ShowNotice(ex.Message);
         }
     }
@@ -355,14 +359,14 @@ public sealed partial class MainWindow
                 ReportState.Missing => "报告不存在，请重新分析。",
                 ReportState.Cleaned => "报告已清理，请重新分析。",
                 _ => "报告归属无法确认，请重新分析。"
-            });
+            }, error: true);
             return;
         }
         try { await _reportOpener.OpenAsync(task.Report, task.ReportInfo!); }
         catch (Exception ex)
         {
             CheckReport(task);
-            Feedback($"打开报告失败：{ex.Message}");
+            Feedback($"打开报告失败：{ex.Message}", error: true);
             AppendLog($"打开报告失败：{task.Report}；{ex.Message}");
         }
     }
@@ -383,8 +387,8 @@ public sealed partial class MainWindow
     {
         if (IsPreview) { Feedback($"示例文件夹：{task.Output}"); return; }
         await RefreshRuntimeHistoryAsync();
-        if (task.OutputState == "unavailable") { Feedback("解压目录暂不可访问，请检查磁盘、网络或访问权限。"); return; }
-        if (!Directory.Exists(task.Output)) { Feedback("解压文件夹不存在，请重新分析。"); return; }
+        if (task.OutputState == "unavailable") { Feedback("解压目录暂不可访问，请检查磁盘、网络或访问权限。", error: true); return; }
+        if (!Directory.Exists(task.Output)) { Feedback("解压文件夹不存在，请重新分析。", error: true); return; }
         OpenRuntimePath(task.Output);
     }
     /// <summary>窗口激活时后台核验历史；并发激活共用一次刷新，不增加轮询计时器。</summary>
@@ -408,7 +412,7 @@ public sealed partial class MainWindow
     private void OpenRuntimePath(string path)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception ex) { Feedback($"打开失败：{ex.Message}"); AppendLog($"打开失败：{path}；{ex.Message}"); }
+        catch (Exception ex) { Feedback($"打开失败：{ex.Message}", error: true); AppendLog($"打开失败：{path}；{ex.Message}"); }
     }
     private async Task RemoveTasksAsync(TaskItem[] selected)
     {
@@ -419,7 +423,7 @@ public sealed partial class MainWindow
             foreach (var task in targets) { _taskPresentation.Remove(task.Id); Tasks.Remove(task); AppendLog($"已移除任务：{task.Name}，文件保留。"); }
             RefreshEmptyState();
         }
-        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+        catch (Exception ex) { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
     }
     private async Task DeleteTasksAsync(TaskItem[] selected, int scope)
     {
@@ -428,7 +432,7 @@ public sealed partial class MainWindow
             await CoreRequestAsync("delete", new { task_ids = selected.Where(t => t.CanDelete).Select(t => t.Id).ToArray(), scope });
             Feedback("删除完成");
         }
-        catch (Exception ex) { Feedback(ex.Message); AppendLog(ex.Message); }
+        catch (Exception ex) { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
     }
 
     private void RuntimeSettingChanged(string? property)
@@ -470,7 +474,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -482,9 +486,16 @@ public sealed partial class MainWindow
             next = CandidateConfig(shortcut);
             if (background != null) next["ui_background"] = background;
             if (theme != null) next["ui_theme"] = theme;
+            if (updateSource != null) next["lan_update_source"] = updateSource;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (updateSource != null)
+            {
+                _syncSettings = true;
+                try { Settings.LANUpdateSource = updateSource; }
+                finally { _syncSettings = false; }
+            }
             if (theme != null)
             {
                 // 当前主题删除前先持久化默认选择，成功后才通知外观，避免重复自动保存。
@@ -503,15 +514,15 @@ public sealed partial class MainWindow
             if (previous["ui_background"]?.GetValue<string>() is { Length: > 0 } oldBackground &&
                 oldBackground != _savedConfig["ui_background"]?.GetValue<string>()) RemoveBackgroundCopy(oldBackground);
             if (shortcut) Settings.AppliedShortcut = ShortcutLabel(_savedConfig);
-            Feedback("设置已保存");
-            _settingsWindow?.ShowRuntimeFeedback("设置已保存");
+            Feedback("");
+            _settingsWindow?.ShowRuntimeFeedback("");
         }
         catch (Exception ex)
         {
             _backgroundSaveTimer.Stop(); _backgroundDirty = false;
             try { if (next != null) ApplySystemConfig(previous, next); } catch (Exception restore) { AppendLog($"恢复系统设置失败：{restore.Message}"); }
             ApplyCoreConfig(JsonSerializer.SerializeToElement(previous));
-            Feedback($"保存设置失败：{ex.Message}");
+            Feedback($"保存设置失败：{ex.Message}", error: true);
             _settingsWindow?.ShowRuntimeFeedback($"保存设置失败：{ex.Message}");
             throw;
         }
@@ -557,7 +568,7 @@ public sealed partial class MainWindow
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
-            // NAS 更新源由配置文件预置（界面无输入项）；为空时不连接更新服务。
+            // 默认地址由核心配置层提供；显式空值表示停用更新服务。
             Settings.LANUpdateSource = c["lan_update_source"]?.GetValue<string>()?.Trim() ?? "";
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";

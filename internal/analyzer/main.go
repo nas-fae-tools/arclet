@@ -2836,6 +2836,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 		totalIssues += c.Total
 		totalRules += len(c.Rules)
 	}
+	in = prepareBlockDeviceReport(in, task)
 	// 应用版本仅并入实际渲染的分类；去重后的空分类仍使用文末的版本兜底章节。
 	appCatIdx := -1
 	for i, c := range in.Cats {
@@ -2849,7 +2850,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 
 	// 整机身份已统一到抬头；无盘时不生成空磁盘章节。
 	if len(in.Disks) > 0 {
-		b.WriteString(`<section class="report-section"><h2 id="disksec">磁盘与 SMART 信息</h2>`)
+		b.WriteString(`<section class="report-section">`)
 		// v2.3.28：HDD（SMART 5/197/198/199 适用）与 NVMe（关键健康指标）拆开成两张表
 		var hddRows, nvRows []DiskRow
 		for _, d := range in.Disks {
@@ -2863,6 +2864,11 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				hddRows = append(hddRows, d)
 			}
 		}
+		b.WriteString(`<div class="metric-heading metric-heading-section"><h2 id="disksec">磁盘与 SMART 信息</h2>`)
+		if len(hddRows) > 0 {
+			b.WriteString(`<p class="metric-note" data-search-ignore>红色为 SMART 指标提醒；累计值不能直接代表本次故障。点击盘位可复制原始信息。</p>`)
+		}
+		b.WriteString(`</div>`)
 		if len(hddRows) > 0 {
 			b.WriteString(`<div data-report-search><div class="table-scroll"><table class="disktbl disk-table"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>硬盘名</th><th>用途</th><th>温度</th><th>通电时间</th>
@@ -2888,7 +2894,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				slotCell := `<td style="cursor:pointer;white-space:nowrap" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dkH` + strconv.Itoa(hi) + `')"><b style="border-bottom:1px dashed #0ea5e9;color:#0369a1">` + html.EscapeString(d.Slot) + `</b><span hidden id="dkH` + strconv.Itoa(hi) + `">` + html.EscapeString(d.RawJSON) + `</span></td>`
 				b.WriteString(`<tr id="disk-hdd-` + strconv.Itoa(hi) + `">
 ` + slotCell + `
-<td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
+<td><code>` + html.EscapeString(d.DevName) + `</code></td>
 <td>` + html.EscapeString(d.Model) + `</td>
 <td>` + html.EscapeString(d.Serial) + `</td>
 <td>` + html.EscapeString(d.Size) + `</td>
@@ -2903,12 +2909,11 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 </tr>`)
 			}
 			b.WriteString(`</table></div>
-<p class="metric-note" data-search-ignore>红色为 SMART 指标提醒；累计值不能直接代表本次故障。点击盘位可复制原始信息。</p>
 <details class="metric-help" data-search-ignore><summary>指标说明与复制方法</summary><p class="hint">注：盘位（ata1/nvme1 等）可点击，复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot，TAPD 工单粘贴用）。SMART 5 / 197 / 198 / 199 的 raw 值不为 0 会以红色显示，分别对应扇区重映射、待映射（坏道）、离线无法校正扇区、接口 CRC 错误；其中 5/197/198 偏高指向盘体坏道，199 偏高指向线缆/背板/接触不良，建议结合用途（存储池 / 单盘）评估是否备份数据。NVMe/SSD 无上述属性，见下方 NVMe 健康表。</p></details></div>`)
 		}
 		// v2.3.28：NVMe/SSD 关键指标独立成表（percentage_used / available_spare / unsafe_shutdowns / 累计写入）
 		if len(nvRows) > 0 {
-			b.WriteString(`<div data-report-search><h3>NVMe/SSD 健康信息（关键指标）</h3>
+			b.WriteString(`<div data-report-search><div class="metric-heading"><h3>NVMe/SSD 健康信息（关键指标）</h3><p class="metric-note" data-search-ignore>不安全断电为累计记录，需结合开关机证据核对；其余红色指标请结合用途与原始记录判断。</p></div>
 <div class="table-scroll">
 <table class="disktbl disk-table"><tr>
 <th>盘位 <span style="cursor:help;font-weight:400" title="盘位文字可点击：复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）">📋</span></th><th>设备</th><th title="M.2 物理槽位的 PCI 地址（来自开机日志 nvme 控制器注册记录，跨开机稳定）——内核 nvme 编号每次开机会重排，报错标注里的 PCI 与此列对照即可定位同一根盘">PCI<br><span style="font-weight:400">物理槽位</span></th><th>型号</th><th>序列号</th><th>容量</th><th>硬盘名</th><th>用途</th><th>温度</th><th>通电时间</th>
@@ -2937,7 +2942,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				}
 				b.WriteString(`<tr id="disk-nvme-` + strconv.Itoa(ni) + `">
 ` + slotCell + `
-<td>` + html.EscapeString(d.Name) + `<br><code>` + html.EscapeString(d.DevName) + `</code></td>
+<td><code>` + html.EscapeString(d.DevName) + `</code></td>
 <td>` + pciCell + `</td>
 <td style="white-space:nowrap">` + html.EscapeString(d.Model) + `</td>
 <td style="white-space:nowrap">` + html.EscapeString(d.Serial) + `</td>
@@ -2954,7 +2959,6 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			b.WriteString(`</table>
 </div>
-<p class="metric-note" data-search-ignore>不安全断电为累计记录，需结合开关机证据核对；其余红色指标请结合用途与原始记录判断。</p>
 <details class="metric-help" data-search-ignore><summary>NVMe 指标与物理槽位说明</summary><p class="hint">注：NVMe/SSD 不适用 SMART 5/197/198/199（无重映射/坏道概念），关键指标为：已用寿命（Percentage Used，≥80% 标红）、可用备用空间（Available Spare，低于阈值标红）、不安全断电（Unsafe Shutdowns，&gt;0 标红，说明发生过异常断电，可与开关机记录交叉印证）、累计写入（按 Data Units Written × 512KB 换算，对比盘标称 TBW 评估磨损速度）。PCI 列为 M.2 物理槽位地址：内核 nvme 编号（nvme0/1/2）每次开机会重排，槽位号也可能随插拔变化，PCI 地址恒定不变——报错条目的「盘位 nvme2（PCI 56:00.0）」标注与本列对照即可确认是哪根盘。</p></details></div>`)
 		}
 		b.WriteString(`</section>`)
@@ -2986,7 +2990,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			}
 			return ""
 		}
-		b.WriteString(`<section class="report-section"><h2 id="raidsec">RAID 成员状态</h2><div data-report-search>`)
+		b.WriteString(`<section class="report-section"><div class="metric-heading metric-heading-section"><h2 id="raidsec">RAID 成员状态</h2><p class="metric-note" data-search-ignore>注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p></div><div data-report-search>`)
 		// v2.3.18：与磁盘与 SMART 信息同一套 disktbl 带框外壳
 		b.WriteString(`<div class="table-scroll"><table class="disktbl"><tr>
 <th>阵列</th><th>级别</th><th>成员盘数量（在线/应有）</th><th>成员明细</th><th>降级状态</th></tr>`)
@@ -3087,8 +3091,7 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 <td>` + degradedCell + `</td>
 </tr>`)
 		}
-		b.WriteString(`</table></div>
-<p class="hint">注：来源 mdstat.log（/proc/mdstat 快照）。成员数量 在线/应有 不一致或状态含缺失位（_）即判定降级；降级阵列仍可读写但已无冗余保护，建议尽快补齐成员盘并优先备份数据。</p></div></section>`)
+		b.WriteString(`</table></div></div></section>`)
 	}
 
 	// 硬盘诊断（v1.8.7 引擎；v2.2.1：剔除与 SMART 表重复的"诊断结论"，
@@ -3105,6 +3108,10 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 				continue
 			}
 			content := kw.RichHTML + kw.BasicInfo
+			if kw.Name == "块设备信息" {
+				b.WriteString(`<details class="fold-disk" data-report-search data-t="块设备信息 lsblk"><summary><span>块设备信息</span></summary><div class="fold-body">` + content + `</div></details>`)
+				continue
+			}
 			// v2.3.1：故障时间线也默认收起（列表可能很长，展开看明细）
 			// v2.3.72：内核异常/存储服务异常加入折叠（RichHTML 已补齐，此前渲染空 h3）
 			if kw.Name == "数据库分析" || kw.Name == "完整SMART记录" || kw.Name == "故障时间线" || kw.Name == "诊断事件时间线" ||

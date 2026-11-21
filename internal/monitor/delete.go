@@ -165,12 +165,14 @@ func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool
 				return false
 			}
 		}
+		count := len(paths)
 		if all && e.store.Config().CleanSources {
-			sources, err := e.cleanupSources(paths)
+			sources, err := e.cleanupSources(paths, root)
 			if err != nil {
 				e.event(Event{Kind: "clean_done", Message: err.Error()})
 				return false
 			}
+			count += len(sources)
 			for _, source := range sources {
 				if !allow[keyFor(source)] {
 					e.event(Event{Kind: "clean_done", Message: "源包清理范围已变化，请重新确认清单"})
@@ -178,11 +180,11 @@ func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool
 				}
 			}
 		}
-		return len(paths) > 0
+		return count > 0
 	}), nil
 }
 
-// CleanupPlan 分别列出文件与文件夹。手动全部清理仅删除这些结果对应的源包，不扩大到未分析包。
+// CleanupPlan 分别列出文件与文件夹。已清理解压结果的源包仍可单独确认，不扩大到未分析包。
 type CleanupPlan struct {
 	Outputs []string `json:"outputs"`
 	Sources []string `json:"sources"`
@@ -198,16 +200,57 @@ func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
 	if !e.store.Config().CleanSources {
 		return CleanupPlan{Outputs: outputs, Sources: []string{}}, nil
 	}
-	sources, err := e.cleanupSources(outputs)
+	sources, err := e.cleanupSources(outputs, root)
 	return CleanupPlan{Outputs: outputs, Sources: sources}, err
 }
 
-func (e *Engine) cleanupSources(outputs []string) ([]string, error) {
+func (e *Engine) cleanupSources(outputs []string, root string) ([]string, error) {
 	sources := []string{}
 	seen := map[string]bool{}
 	records := e.store.Records()
+	// 结果目录可能先被自动清理。把仍位于监控范围内的缺失输出加入核对，
+	// 再从真实目录项恢复源包路径（不能把处理记录的大小写归一化键当作文件名）。
+	roots, err := e.cleanupRoots(root)
+	if err != nil {
+		return nil, err
+	}
+	outputs = append([]string{}, outputs...)
+	for source, record := range records {
+		if !IsArchive(source) || record.Modified == 0 {
+			continue
+		}
+		output := record.OutputDir
+		if output == "" {
+			output = analyzer.OutputDirectory(source, "")
+		}
+		if _, err := os.Lstat(output); !os.IsNotExist(err) {
+			continue
+		}
+		for _, scope := range roots {
+			if isWithin(scope, source) && isWithin(scope, output) &&
+				!isWithin(filepath.Join(scope, "Temp"), source) &&
+				!e.protected(output) && !e.sourceDirectoryProtected(output, false) {
+				outputs = append(outputs, output)
+				break
+			}
+		}
+	}
 	for _, output := range outputs {
+		inside := false
+		for _, scope := range roots {
+			if keyFor(scope) != keyFor(output) && isWithin(scope, output) &&
+				!isWithin(filepath.Join(scope, "Temp"), output) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			continue
+		}
 		entries, err := os.ReadDir(filepath.Dir(output))
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("无法核对源日志包：%s：%w", output, err)
 		}
@@ -217,7 +260,8 @@ func (e *Engine) cleanupSources(outputs []string) ([]string, error) {
 				continue
 			}
 			fi, statErr := os.Lstat(source)
-			if statErr != nil || !fi.Mode().IsRegular() || checkPathWithoutLinks(source) != nil {
+			if statErr != nil || !fi.Mode().IsRegular() || checkPathWithoutLinks(source) != nil ||
+				e.protected(source) || e.sourceDirectoryProtected(source, false) {
 				continue
 			}
 			// 只有处理记录能确认这个源包对应当前结果；同名的新包或其它格式包不能借旧目录被删除。

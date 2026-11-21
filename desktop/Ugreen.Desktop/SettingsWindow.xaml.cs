@@ -27,6 +27,7 @@ public sealed partial class SettingsWindow : Window
     private readonly WindowAppearance _appearance;
     private bool _updatingAppearanceFields;
     private bool _closed, _scanning;
+    private bool _updateSourceDraftDirty, _syncUpdateSourceText;
     private ContentDialog? _scanDialog;
 
     public SettingsWindow(MainWindow owner, PreviewSettings settings, ObservableCollection<string> folders)
@@ -36,14 +37,11 @@ public sealed partial class SettingsWindow : Window
         WatchFolders = folders;
         _lastDays = settings.RetentionDays;
         InitializeComponent();
-        if (!_owner.IsPreview)
-        {
-            SettingsFeedback.Text = "设置有效后自动保存";
-        }
+        if (_owner.IsPreview) SettingsTitleBar.Title = "设置 · 界面预览";
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
-        WindowLayout.Initialize(this, 580, 440, SettingsTitleBar, owner);
+        WindowLayout.Initialize(this, 580, 350, SettingsTitleBar, owner);
         _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, owner.Themes, Feedback);
         _appearance.Changed += UpdateAppearanceFields;
         owner.Themes.Changed += RebuildImportedThemes;
@@ -87,6 +85,14 @@ public sealed partial class SettingsWindow : Window
         SettingsScroll.ChangeView(null, 0, null, true);
         RefreshUpdateState();
     }
+    private void ShortcutChord_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Auto 列可能把子网格撑出可见区域，因此以滚动视口判断是否需要换行。
+        var width = SettingsScroll.ViewportWidth - ShortcutFields.Margin.Left - ShortcutFields.Margin.Right;
+        var fits = ShortcutModifiers.DesiredSize.Width + ShortcutKeyActions.DesiredSize.Width + 8 <= width;
+        Grid.SetRow(ShortcutKeyActions, fits ? 0 : 1);
+        Grid.SetColumn(ShortcutKeyActions, fits ? 1 : 0);
+    }
     private void SettingsSections_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     { if (_ready) UpdateSettingsPanel(); }
     private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
@@ -112,6 +118,7 @@ public sealed partial class SettingsWindow : Window
         MonitorPanel.IsEnabled = _owner.FileOperationsReady;
         MonitorEnabled.IsEnabled = runtimeReady;
         ShortcutFields.IsEnabled = Settings.ShortcutEnabled;
+        UpdateChoiceMenus();
         RetentionDays.IsEnabled = Settings.CleanupEnabled;
         MonitorFields.IsEnabled = _owner.FileOperationsReady;
         FolderEmptyHint.Visibility = WatchFolders.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -122,11 +129,40 @@ public sealed partial class SettingsWindow : Window
         ShortcutApplied.Text = $"当前组合：{Settings.AppliedShortcut}";
         RefreshUpdateState();
     }
+    // 点击才写回共享模型；刷新只同步显示，避免单选状态变化触发重复保存。
+    private void UpdateChoiceMenus()
+    {
+        UpdateChoiceMenu(CloseMode, "关闭窗口时", Settings.CloseMode, [SettingsCloseMode0, SettingsCloseMode1]);
+        UpdateChoiceMenu(CompletionMode, "完成后", Settings.CompletionMode, [SettingsCompletionMode0, SettingsCompletionMode1, SettingsCompletionMode2, SettingsCompletionMode3]);
+        UpdateChoiceMenu(SortOrder, "列表顺序", Settings.SortOrder, [SettingsSortOrder0, SettingsSortOrder1]);
+        UpdateChoiceMenu(ShortcutAction, "快捷键触发后", Settings.ShortcutAction, [SettingsShortcutAction0, SettingsShortcutAction1]);
+    }
+    private static void UpdateChoiceMenu(DropDownButton button, string label, int value, RadioMenuFlyoutItem[] items)
+    {
+        var selected = Math.Clamp(value, 0, items.Length - 1);
+        for (var i = 0; i < items.Length; i++) items[i].IsChecked = i == selected;
+        button.Content = items[selected].Text;
+        AutomationProperties.SetName(button, $"{label}：{items[selected].Text}");
+    }
+    private void CloseMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.CloseMode = value;
+    }
+    private void CompletionMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.CompletionMode = value;
+    }
+    private void SortOrder_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.SortOrder = value;
+    }
+    private void ShortcutAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioMenuFlyoutItem { Tag: string index } && int.TryParse(index, out var value)) Settings.ShortcutAction = value;
+    }
     public void RefreshRuntimeState() => UpdateFields();
     private void UpdateAppearanceFields()
     {
-        // 插画随原有外观通知显隐；高对比度保留文字，避免装饰影响系统配色。
-        FolderEmptyIllustration.Visibility = _appearance.HighContrast ? Visibility.Collapsed : Visibility.Visible;
         _updatingAppearanceFields = true;
         ThemeSystem.IsChecked = Settings.ThemeId == "system";
         ThemeObsidian.IsChecked = Settings.ThemeId == "obsidian";
@@ -144,9 +180,8 @@ public sealed partial class SettingsWindow : Window
         BackgroundDefaultHint.Visibility = _appearance.Background == null ? Visibility.Visible : Visibility.Collapsed;
         BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" :
             _owner.Themes.Find(Settings.ThemeId) != null || Settings.ThemeId is "obsidian" or "softlight" or "starry" ? "主题底色" : "系统毛玻璃";
-        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" :
-            _appearance.Warning.Length > 0 ? _appearance.Warning :
-            Settings.Background.Length > 0 ? "自定义背景 · 切换主题保留图片" : "支持 PNG、JPG";
+        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" : _appearance.Warning;
+        BackgroundHint.Visibility = BackgroundHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private async Task LoadThemeThumbnailsAsync()
     {
@@ -163,7 +198,6 @@ public sealed partial class SettingsWindow : Window
         if (!_ready || _updatingAppearanceFields || sender is not Microsoft.UI.Xaml.Controls.Primitives.ToggleButton { Tag: string id }) return;
         Settings.ThemeId = id;
         UpdateAppearanceFields();
-        if (_owner.IsPreview) Feedback("预览主题已更新");
     }
     private void BackgroundTransparency_Changed(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -186,8 +220,7 @@ public sealed partial class SettingsWindow : Window
         try { await _owner.ChangeBackgroundAsync(null); }
         catch (Exception ex) { Feedback($"无法恢复主题背景：{ex.Message}"); }
     }
-    private void PreviewSetting_Changed(object sender, RoutedEventArgs e) { if (_ready && _owner.IsPreview) Feedback("预览设置已更新"); }
-    private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) { UpdateFields(); if (_owner.IsPreview) Feedback("预览设置已更新"); } }
+    private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void CleanupEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void RecentCount_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -200,7 +233,6 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         Settings.RecentCount = (int)sender.Value;
-        if (_owner.IsPreview) Feedback("预览设置已更新");
     }
     private void RetentionDays_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
@@ -212,7 +244,6 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         _lastDays = sender.Value;
-        if (_owner.IsPreview) Feedback("预览设置已更新");
     }
     private async void ApplyShortcut_Click(object sender, RoutedEventArgs e)
     {
@@ -271,14 +302,6 @@ public sealed partial class SettingsWindow : Window
         WatchFolders.Remove(row.Path);
         Feedback(_owner.IsPreview ? "已停止预览监控，未删除文件" : "已移除监控文件夹，文件保留");
     }
-    private void FolderRow_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        var grid = (Grid)sender;
-        var actions = grid.Children.OfType<StackPanel>().Single();
-        var narrow = e.NewSize.Width < 480;
-        Grid.SetRow(actions, narrow ? 2 : 0); Grid.SetColumn(actions, narrow ? 0 : 2);
-        Grid.SetColumnSpan(actions, narrow ? 3 : 1); Grid.SetRowSpan(actions, narrow ? 1 : 2);
-    }
     private async void CleanupFolder_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: WatchFolderItem row } || row.Busy) return;
@@ -291,9 +314,16 @@ public sealed partial class SettingsWindow : Window
                 var result = await _owner.CoreRequestAsync("cleanup_list", new { root = row.Path, mode = "all" });
                 var outputs = result.GetProperty("outputs").EnumerateArray().Select(p => p.GetString()!).ToArray();
                 var sources = result.GetProperty("sources").EnumerateArray().Select(p => p.GetString()!).ToArray();
-                if (outputs.Length == 0) { Feedback("没有可清理的解压结果"); return; }
-                var message = "解压文件夹及报告：\n" + string.Join("\n", outputs) + "\n\n" + (sources.Length == 0 ? "无可删除源包。" : "对应源包：\n" + string.Join("\n", sources)) + "\n\n无源包时，删除后无法恢复。";
-                if (await ShowDialog($"清理 {outputs.Length} 个文件夹？", message, "清理") == ContentDialogResult.Primary)
+                if (outputs.Length + sources.Length == 0)
+                {
+                    Feedback(Settings.CleanSources ? "没有可清理的解压结果或已分析源包；未分析或已变化的源包会保留。" : "没有可清理的解压结果；清理已分析源包需开启“同时删除源日志包”。");
+                    return;
+                }
+                var sections = new List<string>();
+                if (outputs.Length > 0) sections.Add("解压文件夹及报告：\n" + string.Join("\n", outputs));
+                if (sources.Length > 0) sections.Add("源日志包：\n" + string.Join("\n", sources));
+                var message = string.Join("\n\n", sections) + "\n\n删除后无法恢复，请确认保留了所需日志。";
+                if (await ShowDialog($"清理 {outputs.Length} 个文件夹、{sources.Length} 个源包？", message, "清理") == ContentDialogResult.Primary)
                 {
                     Feedback("正在清理…");
                     var accepted = await _owner.CoreRequestAsync("cleanup", new { root = row.Path, mode = "all", paths = outputs.Concat(sources).ToArray() });
@@ -328,7 +358,12 @@ public sealed partial class SettingsWindow : Window
         FlyoutBase.ShowAttachedFlyout((FrameworkElement)sender);
     }
     private void CloseUsageHelp_Click(object sender, RoutedEventArgs e) => UsageHelp.Hide();
-    private void Feedback(string message) => SettingsFeedback.Text = message;
+    private void Feedback(string message)
+    {
+        SettingsFeedback.Text = message;
+        SettingsFeedback.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(SettingsFeedback, message.Length > 0 ? message : null);
+    }
     public void ShowRuntimeFeedback(string message)
     {
         Feedback(message); UpdateFields();
@@ -346,13 +381,57 @@ public sealed partial class SettingsWindow : Window
         UpdateStatusText.Visibility = string.IsNullOrWhiteSpace(UpdateStatusText.Text) || UpdateStatusText.Text == "尚未检查更新" ? Visibility.Collapsed : Visibility.Visible;
         UpdateNotes.Text = _owner.Updates.Available?.Notes ?? "";
         UpdateNotes.Visibility = string.IsNullOrWhiteSpace(UpdateNotes.Text) ? Visibility.Collapsed : Visibility.Visible;
-        CheckUpdate.IsEnabled = !_owner.Updates.Busy && !_owner.UpdateInProgress;
+        CheckUpdate.IsEnabled = !_owner.UpdateSourceBusy && _owner.RuntimeReady;
+        if (!_updateSourceDraftDirty) SetUpdateSourceText(Settings.LANUpdateSource);
+        UpdateSource.IsEnabled = SaveUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
+        EditUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
+        ToolTipService.SetToolTip(EditUpdateSource, string.IsNullOrWhiteSpace(Settings.LANUpdateSource)
+            ? "修改更新地址（当前已停用）" : "修改更新地址：" + Settings.LANUpdateSource);
         InstallUpdate.Visibility = _owner.Updates.Available != null ? Visibility.Visible : Visibility.Collapsed;
         InstallUpdate.IsEnabled = CheckUpdate.IsEnabled;
         CancelUpdate.Visibility = _owner.UpdateInProgress ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgress.Visibility = _owner.UpdateInProgress ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgress.Value = _owner.Updates.Progress;
         UpdateCheckEnabled.IsEnabled = _owner.RuntimeReady;
+    }
+    private void SetUpdateSourceText(string source)
+    {
+        _syncUpdateSourceText = true;
+        try { UpdateSource.Text = source; }
+        finally { _syncUpdateSourceText = false; }
+    }
+    private void EditUpdateSource_Click(object sender, RoutedEventArgs e)
+    {
+        _updateSourceDraftDirty = false;
+        SetUpdateSourceText(Settings.LANUpdateSource);
+        UpdateSourceError.Visibility = Visibility.Collapsed;
+        UpdateSourceEditor.Visibility = UpdateSourceEditor.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        if (UpdateSourceEditor.Visibility == Visibility.Visible) UpdateSource.Focus(FocusState.Programmatic);
+    }
+    private void UpdateSource_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready || _syncUpdateSourceText) return;
+        _updateSourceDraftDirty = true;
+        UpdateSourceError.Visibility = Visibility.Collapsed;
+    }
+    private async void SaveUpdateSource_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            UpdateSourceError.Visibility = Visibility.Collapsed;
+            await _owner.SaveUpdateSourceAsync(UpdateSource.Text);
+            _updateSourceDraftDirty = false;
+            SetUpdateSourceText(Settings.LANUpdateSource);
+            // 保存即收起；后续检查失败通过原有状态区反馈，不重新占用编辑空间。
+            UpdateSourceEditor.Visibility = Visibility.Collapsed;
+            EditUpdateSource.Focus(FocusState.Programmatic);
+            await _owner.CheckUpdatesAsync(true);
+        }
+        catch (Exception ex)
+        {
+            UpdateSourceError.Text = ex.Message;
+            UpdateSourceError.Visibility = Visibility.Visible;
+        }
     }
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e) => await _owner.CheckUpdatesAsync(true);
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e) => await _owner.InstallUpdateAsync();

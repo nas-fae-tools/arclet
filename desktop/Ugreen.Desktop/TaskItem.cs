@@ -70,6 +70,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     {
         TaskState.Failed when Historical => "上次失败，未保存原因",
         TaskState.Failed => string.IsNullOrWhiteSpace(Error) ? "未获取到失败原因" : Error,
+        TaskState.Interrupted => string.IsNullOrWhiteSpace(Error) ? "任务已中断，可手动重试。" : Error,
         _ => StatusText
     };
     public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
@@ -80,8 +81,8 @@ public sealed class TaskItem : INotifyPropertyChanged
         ReportState.Uncertain => "报告归属无法确认，请重新分析。",
         _ => ""
     };
-    // 失败原因由状态区域的原生悬停提示展示，不另占一行；报告归属等说明保留原布局。
-    public Visibility NoticeVisibility => State == TaskState.Failed || Notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    // 失败和中断原因由状态悬停提示展示，不在各任务中重复全局服务错误；报告归属说明保留。
+    public Visibility NoticeVisibility => State is TaskState.Failed or TaskState.Interrupted || Notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     public string Description => $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
     public string StatusText => OutputState == "unavailable" ? "暂不可访问" : State switch
     {

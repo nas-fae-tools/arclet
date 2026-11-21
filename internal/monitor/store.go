@@ -29,14 +29,12 @@ type Config struct {
 	HotkeyKey      string   `json:"hotkey_key"`
 	CleanEnabled   bool     `json:"clean_enabled"`
 	CleanDays      int      `json:"clean_days"`
-	// 清理是否连源日志包一起删。缺省保留：源包是原始证据，删掉只能重新采集，
-	// 所以设置界面一直写着「保留源包」，默认值也必须与之一致。
-	CleanSources bool   `json:"clean_sources"`
-	UpdateCheck  bool   `json:"update_check"`
-	// 局域网更新源（可选）：形如 http://192.168.1.10:8788/nasdiag/ 的公开只读目录。
-	// 只在配置文件中预置，界面不提供输入项；局域网走明文传输，清单必须带签名（见 UpdateClient）。
-	// 客户端仅使用此来源；为空时不连接更新服务，无效配置不影响分析和监控启动。
-	LANUpdateSource string `json:"lan_update_source,omitempty"`
+	// 清理是否连源日志包一起删。源包是原始证据，删掉只能重新采集，因此默认保留。
+	CleanSources bool `json:"clean_sources"`
+	UpdateCheck  bool `json:"update_check"`
+	// 缺少字段时使用默认 NAS 源；显式空值表示停用，必须写回空值以免重启恢复默认源。
+	// HTTP 清单仍须验签；客户端仅访问此来源，不隐式添加备用地址。
+	LANUpdateSource string `json:"lan_update_source"`
 	HotkeyAction    string `json:"hotkey_action"`
 	RecentCount     int    `json:"recent_count"`
 	RecentSort      string `json:"recent_sort"`
@@ -58,7 +56,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, LANUpdateSource: "http://192.168.101.41:8788/nasdiag/", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
 }
 
 type Record struct {
