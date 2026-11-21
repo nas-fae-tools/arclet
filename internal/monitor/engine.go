@@ -86,7 +86,6 @@ type Engine struct {
 	scanResults               chan watchScan
 	notifyWake                chan struct{}
 	watchAsync, watchStopping bool
-	lastCandidateCheck        time.Time
 	lastMonitor               MonitorStatus
 	monitorPublished          bool
 	listen                    func(string, func(watchNotice) bool) (*directoryListener, error)
@@ -178,6 +177,7 @@ func (e *Engine) SetMonitoring(enabled bool) {
 	}
 	e.publishMonitor()
 	e.scanMu.Unlock()
+	e.signal(e.notifyWake)
 	if enabled {
 		e.ScanNow()
 	}
@@ -319,8 +319,9 @@ func (e *Engine) enqueueLocked(j job) bool {
 	j.stableWait = false
 	e.queued[j.key] = j
 	if waitStable {
-		e.pending[j.key] = pendingFile{job: j, since: e.now()}
+		e.pending[j.key] = pendingFile{job: j, checkAt: stabilityDeadline(j.path, e.now())}
 		e.event(j.taskEvent("deferred", "等待文件写入"))
+		e.signal(e.notifyWake)
 		return true
 	}
 	e.jobs = append(e.jobs, j)
@@ -383,6 +384,10 @@ func (e *Engine) poll() {
 	defer e.wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	// 一个可重置定时器同时服务全部文件；空闲时停止，不产生候选检查唤醒。
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
 	force := false
 	for e.ctx.Err() == nil {
 		e.watchTick(force)
@@ -398,10 +403,17 @@ func (e *Engine) poll() {
 				e.lastClean = time.Now()
 			}
 		}
+		timer.Stop()
+		var deadline <-chan time.Time
+		if next := e.nextFileCheck(); !next.IsZero() {
+			timer.Reset(next.Sub(e.now()))
+			deadline = timer.C
+		}
 		select {
 		case <-e.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-deadline:
 		case <-e.notifyWake:
 		case <-e.scanWake:
 			force = true

@@ -34,10 +34,10 @@ func TestFolderScanDeduplicatesAndWaitsForStability(t *testing.T) {
 	if err != nil || repeat.Queued != 0 || repeat.Skipped != 2 {
 		t.Fatal(repeat, err)
 	}
-	clock = clock.Add(5 * time.Second)
+	clock = clock.Add(time.Second)
 	e.checkPending()
 	if len(e.jobs) != 0 {
-		t.Fatal("未稳定六秒就开始处理")
+		t.Fatal("最终包未稳定2秒就开始处理")
 	}
 	clock = clock.Add(time.Second)
 	e.checkPending()
