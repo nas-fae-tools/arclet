@@ -94,3 +94,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_the
 真实核心回归通过，包括设置持久化、模拟保存失败后恢复按钮与菜单选中状态、原生按键 ComboBox 选择及快捷键冲突；列表顺序与快捷键触发动作的配置映射另行使用相同核心和 UIA 工具实测通过。完整显示回归通过 100%、150%、存活窗口 DPI 切换及高对比度检查，系统设置已恢复；本机不支持 200%，跨显示器及 Windows 10 未实测。统一构建包含 Go 测试、go vet 和 .NET 检查，WinUI 构建 0 警告、0 错误。
 
 本轮未运行完整 `verify_ui_preview.ps1`，历史完整预览中的归档 tooltip 和批量栏断言仍未复核；显示脚本内的失败任务 tooltip 断言本次通过。浮球、历史、计时和独立窗口脚本仅同步选择控件的操作方式并检查语法，未重跑其全部专项。截图、JSON 结果和构建日志位于忽略目录 `dev-data/settings-choice-{verification,display,core,mapping}` 及 `dev-data/settings-choice-build.log`。本次未提交、推送、合并或发布。
+
+2026-11-21，v1.0.21 发布前复核：独立工作树完整构建通过，WinUI 0 警告、0 错误，包含全部 Go 测试、go vet 与 .NET 检查；CLI 烟测 6 项通过。完整预览回归通过 797 项、99 张截图，覆盖本轮设置菜单及主窗口、目录、选择、日志、长名称和快捷键场景；此前归档 tooltip 断言本次通过。批量栏高度断言改为先核对并关闭删除结果反馈，再与空闲列表比较，符合反馈出现时重新分配空间的设计。记录位于忽略目录 dev-data/release-v1.0.21-verification/；实际 100%／150% 与高对比度的显示结果沿用上述同日完整显示回归，200%、跨显示器和 Windows 10 仍未实测。

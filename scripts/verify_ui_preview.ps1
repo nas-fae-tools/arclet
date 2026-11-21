@@ -1133,6 +1133,9 @@ try {
     Assert-Preview ((Task-Count) -eq 2) '默认删除焦点支持 Enter 确认，仅移除可删除的示例任务'
     Assert-Preview (!(Find-Id 'CleanupSelection').Current.IsEnabled -and !(Find-Id 'RemoveSelection').Current.IsEnabled) '剩余活动任务无法清理或移除'
     Toggle-Element (Find-Id 'SelectionMode')
+    # 删除结果会显示单行反馈；关闭后再与空闲列表高度比较。
+    Assert-Preview ([bool](Find-Id 'DismissFeedback')) '删除结果保留可关闭的操作反馈'
+    Invoke-Element (Find-Id 'DismissFeedback')
     Assert-Preview (!(Find-Id 'SelectAllTasks') -and !(Find-Id 'CleanupSelection') -and (Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '退出选择后收起整条批量栏并恢复列表空间'
     Set-LogExpanded $true
     $log = (Find-Name '统一运行日志').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
