@@ -177,12 +177,22 @@ func TestWatchSessionRecursionFormatsAndDeduplication(t *testing.T) {
 	}
 	putArchive(t, filepath.Join(root, "Temp", "diag_skip.tgz"), "x")
 	e.scan()
-	advance(now, 5*time.Second)
+	advance(now, 2*time.Second-time.Nanosecond)
 	e.scan()
 	if len(e.jobs) != 0 {
-		t.Fatal("稳定不足6秒提前入队")
+		t.Fatal("最终文件稳定不足2秒提前入队")
 	}
-	advance(now, time.Second)
+	advance(now, time.Nanosecond)
+	e.scan()
+	if len(e.jobs) != 2 {
+		t.Fatal("最终文件未在稳定2秒后入队，或临时文件提前入队", e.jobs)
+	}
+	advance(now, 4*time.Second-time.Nanosecond)
+	e.scan()
+	if len(e.jobs) != 2 {
+		t.Fatal("临时文件稳定不足6秒提前入队")
+	}
+	advance(now, time.Nanosecond)
 	e.scan()
 	if len(e.jobs) != len(paths) {
 		t.Fatalf("格式/递归/旧包过滤错误: %+v", e.jobs)
@@ -207,10 +217,10 @@ func TestWatchWritesReadabilityAndSameSizeChange(t *testing.T) {
 	p := filepath.Join(root, "diag_writing.tgz")
 	putArchive(t, p, "a")
 	e.scan()
-	advance(now, 5*time.Second)
+	advance(now, time.Second)
 	putArchive(t, p, "ab")
 	e.scan()
-	advance(now, 5*time.Second)
+	advance(now, time.Second)
 	e.scan()
 	if len(e.jobs) != 0 {
 		t.Fatal("写入变化未重新计时")
@@ -222,6 +232,7 @@ func TestWatchWritesReadabilityAndSameSizeChange(t *testing.T) {
 		t.Fatal("不可读输入入队")
 	}
 	e.readable = fileReadable
+	advance(now, time.Second)
 	e.scan()
 	j := takeJob(t, e)
 	e.analyze = func(context.Context, analyzer.Options) (analyzer.Result, error) {
@@ -357,6 +368,7 @@ func TestAnalysisInputChangesAndPendingDisappears(t *testing.T) {
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
+	advance(now, 2*time.Second)
 	e.checkPending()
 	if failure.TaskID != j.id || len(e.pending) != 0 || e.protected(j.output) {
 		t.Fatal("消失的输入未失败并释放保护")

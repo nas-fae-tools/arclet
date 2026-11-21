@@ -3,7 +3,6 @@ package monitor
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,9 +13,16 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 )
 
-const stableDuration = 6 * time.Second
+const stableDuration = 6 * time.Second // 临时包保留较长的稳定窗口。
 const reconcileInterval = 60 * time.Second
 const fallbackInterval = 10 * time.Second
+
+func stabilityDeadline(path string, now time.Time) time.Time {
+	if strings.HasSuffix(strings.ToLower(path), ".temp") {
+		return now.Add(stableDuration)
+	}
+	return now.Add(2 * time.Second)
+}
 
 // 去重只使用路径、大小和修改时间，不读取整个包，也不使用创建时间。
 type fileSignature struct{ Size, Modified int64 }
@@ -27,12 +33,12 @@ func signatureOf(fi os.FileInfo) fileSignature {
 
 type observation struct {
 	signature        fileSignature
-	since            time.Time
+	checkAt          time.Time
 	handled, present bool
 }
 type pendingFile struct {
-	job   job
-	since time.Time
+	job     job
+	checkAt time.Time
 }
 
 // watchRoot 的状态只在 scanMu 下修改。原生读取线程只向 notices 发送消息，
@@ -77,17 +83,6 @@ type watchScan struct {
 	files          map[string]os.FileInfo
 	blocked        map[string]string
 	err            error
-}
-
-func fileReadable(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	var buffer [1]byte
-	_, err = f.Read(buffer[:])
-	return err == nil || err == io.EOF
 }
 
 // MonitorStatus 的复制不依赖桥接任务锁；调用者应在获取任务锁之前读取，避免反向锁序。
@@ -309,11 +304,25 @@ func (e *Engine) observe(path string, fi os.FileInfo, force bool) {
 		force = !successfulSignature(e.store.Records()[key], sig)
 	}
 	if !exists || seen.signature != sig || !seen.present || force && seen.handled {
-		seen = observation{signature: sig, since: e.now()}
+		seen = observation{signature: sig, checkAt: stabilityDeadline(path, e.now())}
 	}
 	seen.present = true
+	// 已入队的等待任务也利用通知更新截止时间，避免到旧截止时间才发现变化并再等一轮。
+	e.mu.Lock()
+	if item, ok := e.pending[key]; ok {
+		if item.job.signature != sig {
+			item.job.signature = sig
+			item.checkAt = stabilityDeadline(path, e.now())
+			e.pending[key] = item
+			e.queued[key] = item.job
+		}
+		seen.handled = true // 等待任务已负责此签名，不再建立一份自动发现候选。
+	}
+	e.mu.Unlock()
 	e.observed[key] = seen
-	if !seen.handled {
+	if seen.handled {
+		delete(e.candidates, key)
+	} else {
 		e.candidates[key] = path
 	}
 }
@@ -363,7 +372,7 @@ func (e *Engine) applyScan(result watchScan) {
 		seen[key] = true
 		_, exists := e.observed[key]
 		if !exists && (result.initial || underAny(key, previousBlocked)) && !result.force {
-			e.observed[key] = observation{signature: signatureOf(fi), since: e.now(), handled: true, present: true}
+			e.observed[key] = observation{signature: signatureOf(fi), handled: true, present: true}
 		} else {
 			e.observe(path, fi, result.force)
 		}
@@ -371,7 +380,6 @@ func (e *Engine) applyScan(result watchScan) {
 	for key, item := range e.observed {
 		if isWithin(result.scope, key) && !seen[key] && !underAny(key, result.blocked) {
 			item.present = false
-			item.since = e.now()
 			e.observed[key] = item
 			delete(e.candidates, key)
 		}
@@ -551,26 +559,53 @@ func (e *Engine) applyNotice(notice watchNotice, initial bool) {
 		e.observe(notice.path, fi, initial || notice.duringInit)
 	}
 }
+
+// 根目录尚未核对完或暂不可访问时，由维护/扫描结果唤醒，不反复调度过期截止时间。
+func (e *Engine) candidateBlocked(key, path string) bool {
+	for _, root := range e.roots {
+		if isWithin(root.path, path) && (!root.ready || root.resumePending || root.state == "unavailable" || underAny(key, root.blocked)) {
+			return true
+		}
+	}
+	return false
+}
+
+// 候选和已入队等待共用 poll 的一个定时器；这里只查最近截止时间，不读取文件。
+func (e *Engine) nextFileCheck() time.Time {
+	e.scanMu.Lock()
+	defer e.scanMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var next time.Time
+	include := func(at time.Time) {
+		if next.IsZero() || at.Before(next) {
+			next = at
+		}
+	}
+	if !e.paused && !e.updatePreparing {
+		for key, path := range e.candidates {
+			if !e.candidateBlocked(key, path) {
+				include(e.observed[key].checkAt)
+			}
+		}
+	}
+	for _, item := range e.pending {
+		include(item.checkAt)
+	}
+	return next
+}
+
 func (e *Engine) checkCandidates() {
 	e.mu.Lock()
-	paused := e.paused
-	e.mu.Unlock()
-	e.mu.Lock()
-	preparing := e.updatePreparing
+	paused, preparing := e.paused, e.updatePreparing
 	e.mu.Unlock()
 	if paused || preparing || len(e.candidates) == 0 {
 		return
 	}
-	records := e.store.Records()
+	var records map[string]Record
 	for key, path := range e.candidates {
-		blocked := false
-		for _, root := range e.roots {
-			if isWithin(root.path, path) && (!root.ready || root.resumePending || root.state == "unavailable" || underAny(key, root.blocked)) {
-				blocked = true
-				break
-			}
-		}
-		if blocked {
+		item := e.observed[key]
+		if e.now().Before(item.checkAt) || e.candidateBlocked(key, path) {
 			continue
 		}
 		fi, err := os.Lstat(path)
@@ -582,24 +617,31 @@ func (e *Engine) checkCandidates() {
 			continue
 		}
 		if err != nil {
+			item.checkAt = e.now().Add(time.Second)
+			e.observed[key] = item
 			continue
 		}
 		if !fi.Mode().IsRegular() {
 			delete(e.candidates, key)
 			continue
 		}
-		item := e.observed[key]
 		sig := signatureOf(fi)
 		if item.signature != sig {
-			item = observation{signature: sig, since: e.now(), present: true}
+			item = observation{signature: sig, checkAt: stabilityDeadline(path, e.now()), present: true}
+		}
+		if records == nil {
+			records = e.store.Records()
 		}
 		if rec, ok := records[key]; ok && rec.Size == sig.Size && rec.Modified == sig.Modified {
 			item.handled = true
 		}
-		if !item.handled && e.now().Sub(item.since) >= stableDuration && e.readable(path) {
-			if e.enqueue(job{path: path, key: key, output: analyzer.OutputDirectory(path, ""), signature: sig}) {
+		if !item.handled && !e.now().Before(item.checkAt) {
+			if e.readable(path) && e.enqueue(job{path: path, key: key, output: analyzer.OutputDirectory(path, ""), signature: sig}) {
 				item.handled = true
 				e.store.Logger.Print("日志包稳定，已入队：" + path)
+			} else {
+				// 共享写入冲突或暂时不能入队时延后重试，避免过期定时器忙循环。
+				item.checkAt = e.now().Add(time.Second)
 			}
 		}
 		e.observed[key] = item
@@ -688,21 +730,19 @@ DrainScans:
 		}
 		e.scheduleScan(root)
 	}
-	if e.lastCandidateCheck.IsZero() || e.now().Sub(e.lastCandidateCheck) >= 2*time.Second {
-		e.lastCandidateCheck = e.now()
-		e.checkCandidates()
-	}
+	e.checkCandidates()
 	e.publishMonitor()
 }
 
 // 已入队文件再次变化后仍属于同一任务。暂停或移除监控文件夹不取消它，
-// pending 与 queued 共用保护；连续 6 秒不变并可读取后才重新交给 worker。
+// pending 与 queued 共用保护；最终包稳定 2 秒、临时包稳定 6 秒且无写入占用才交给 worker。
 func (e *Engine) deferFile(j job, signature fileSignature) {
 	j.signature, j.attempt = signature, 0
 	e.mu.Lock()
-	e.pending[j.key] = pendingFile{job: j, since: e.now()}
+	e.pending[j.key] = pendingFile{job: j, checkAt: stabilityDeadline(j.path, e.now())}
 	e.queued[j.key] = j
 	e.mu.Unlock()
+	e.signal(e.notifyWake)
 	e.event(j.taskEvent("deferred", "等待文件写入"))
 	e.taskMessage(j, filepath.Base(j.path)+"：等待文件写入完成。")
 }
@@ -710,7 +750,9 @@ func (e *Engine) checkPending() {
 	e.mu.Lock()
 	var pending []pendingFile
 	for _, item := range e.pending {
-		pending = append(pending, item)
+		if !e.now().Before(item.checkAt) {
+			pending = append(pending, item)
+		}
 	}
 	e.mu.Unlock()
 	for _, item := range pending {
@@ -718,6 +760,10 @@ func (e *Engine) checkPending() {
 		fi, err := os.Stat(j.path)
 		if err != nil && !os.IsNotExist(err) {
 			// 临时权限/共享锁问题继续等待，不把仍在写入的任务误判为消失。
+			e.mu.Lock()
+			item.checkAt = e.now().Add(time.Second)
+			e.pending[j.key] = item
+			e.mu.Unlock()
 			continue
 		}
 		if err != nil || fi.IsDir() {
@@ -731,12 +777,16 @@ func (e *Engine) checkPending() {
 		if signatureOf(fi) != j.signature {
 			j.signature = signatureOf(fi)
 			e.mu.Lock()
-			e.pending[j.key] = pendingFile{job: j, since: e.now()}
+			e.pending[j.key] = pendingFile{job: j, checkAt: stabilityDeadline(j.path, e.now())}
 			e.queued[j.key] = j
 			e.mu.Unlock()
 			continue
 		}
-		if e.now().Sub(item.since) < stableDuration || !e.readable(j.path) {
+		if !e.readable(j.path) {
+			e.mu.Lock()
+			item.checkAt = e.now().Add(time.Second)
+			e.pending[j.key] = item
+			e.mu.Unlock()
 			continue
 		}
 		e.mu.Lock()

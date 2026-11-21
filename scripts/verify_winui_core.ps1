@@ -356,21 +356,31 @@ try {
 
     # 第三阶段：连续写入、变化包、同输出报告、等待时中断和恢复。只使用隔离源文件。
     $writing = Join-Path $watch 'diag_session.tar.gz'
-    for ($i=0; $i -lt 4; $i++) {
-        [IO.File]::WriteAllBytes($writing,(New-Object byte[] (32 + $i)))
-        Start-Sleep -Seconds 2
-        Assert-Preview ((Task-Count) -eq 1) ('连续写入不提前分析：第 ' + ($i+1) + ' 次')
-    }
-    Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $writing -Force
-    Start-Sleep -Seconds 3
-    Assert-Preview ((Task-Count) -eq 1) '最后写入后不足六秒不入队'
+    # 下载器可允许共享读取；整个写入阶段保持句柄，覆盖元数据暂时不变但仍占用的情况。
+    $writer = [IO.File]::Open($writing,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+    try {
+        for ($i=0; $i -lt 4; $i++) {
+            $chunk = New-Object byte[] (32 + $i)
+            $writer.Write($chunk,0,$chunk.Length)
+            $writer.Flush($true)
+            Start-Sleep -Seconds 3
+            Assert-Preview ((Task-Count) -eq 1) ('写入占用不提前分析：第 ' + ($i+1) + ' 次')
+        }
+        $complete = [IO.File]::ReadAllBytes((Join-Path $testRoot 'fixture.tgz'))
+        $writer.Position = 0
+        $writer.SetLength($complete.Length)
+        $writer.Write($complete,0,$complete.Length)
+        $writer.Flush($true)
+    } finally { $writer.Dispose() }
+    Start-Sleep -Milliseconds 800
+    Assert-Preview ((Task-Count) -eq 1) '最后写入后不足2秒不入队'
     Wait-Core { try { (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } catch { $false } } '稳定后自动处理 TAR.GZ 日志包'
     $sessionReport = Join-Path $watch 'diag_session/report/report.html'
     Assert-Preview (Test-Path $sessionReport) 'TAR.GZ 保留旁边同名解压和报告路径'
     Assert-Preview ((Task-Count) -eq 2) '同一签名只自动入队一次，历史结果继续保留'
     $previousProcessedTime = (Read-Processed $writing).time
     [IO.File]::SetLastWriteTimeUtc($writing,[IO.File]::GetLastWriteTimeUtc($writing).AddSeconds(10))
-    Start-Sleep -Seconds 3
+    Start-Sleep -Milliseconds 800
     Assert-Preview ((Task-Count) -eq 2) '同大小修改时间变化也重新稳定等待'
     Wait-Core { $rec = Read-Processed $writing; $rec.time -gt $previousProcessedTime -and $rec.status -eq 'ok' -and (Task-Count) -eq 2 -and (Find-TaskPart (Find-Task 'diag_session.tar.gz') 'TaskStatus').Current.Name -eq '未命中规则' } '变化包成功后同目录仅保留最新结果'
     Save-Preview '10-session-report-updated'

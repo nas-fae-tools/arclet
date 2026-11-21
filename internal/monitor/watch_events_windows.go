@@ -3,6 +3,7 @@ package monitor
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,6 +12,24 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// 只读且不共享写权限：即使下载器允许共享读取、元数据暂时不变，也不能提前分析。
+// 检查后立即关句柄；分析前后仍须复核签名，不能把短暂可读当作下载完成的保证。
+func fileReadable(path string) bool {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(handle), path)
+	defer f.Close()
+	var buffer [1]byte
+	_, err = f.Read(buffer[:])
+	return err == nil || err == io.EOF
+}
 
 type listenerFailure struct{ err error }
 

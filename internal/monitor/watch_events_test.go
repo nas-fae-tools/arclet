@@ -58,6 +58,109 @@ func rootReady(e *Engine) bool {
 	return true
 }
 
+func TestFileDeadlinesAndWriteHandle(t *testing.T) {
+	root := t.TempDir()
+	e, clock := watchEngine(t, root)
+	locked := filepath.Join(root, "diag_locked.tgz")
+	temporary := filepath.Join(root, "diag_download.tgz（1）.TEMP")
+	for _, path := range []string{locked, temporary} {
+		putArchive(t, path, "ready")
+		fi, _ := os.Stat(path)
+		e.observe(path, fi, false)
+	}
+	// 写入者允许共享读取；普通 os.Open 能成功，但稳定检查必须拒绝这个活跃写句柄。
+	name, _ := windows.UTF16PtrFromString(locked)
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if handle != windows.InvalidHandle {
+			windows.CloseHandle(handle)
+		}
+	}()
+	if fileReadable(locked) {
+		t.Fatal("活跃写句柄未被识别")
+	}
+	probes := 0
+	e.readable = func(path string) bool { probes++; return fileReadable(path) }
+	advance(clock, time.Second)
+	later := filepath.Join(root, "diag_later.tar.gz")
+	putArchive(t, later, "ready")
+	fi, _ := os.Stat(later)
+	e.observe(later, fi, false)
+	e.checkCandidates()
+	if probes != 0 || !e.nextFileCheck().Equal(clock.Add(time.Second)) {
+		t.Fatal("未到期文件被探测或最近截止时间不正确")
+	}
+	advance(clock, time.Second)
+	e.checkCandidates()
+	for i := 0; i < 10; i++ {
+		e.checkCandidates()
+	}
+	if probes != 1 || len(e.jobs) != 0 || !e.nextFileCheck().Equal(clock.Add(time.Second)) {
+		t.Fatal("写入占用未等待1秒重试，或发生忙循环", probes, e.jobs)
+	}
+	windows.CloseHandle(handle)
+	handle = windows.InvalidHandle
+	advance(clock, time.Second)
+	e.checkCandidates()
+	if probes != 3 || len(e.jobs) != 2 || !e.nextFileCheck().Equal(clock.Add(3*time.Second)) {
+		t.Fatal("多文件截止时间或释放写句柄后入队异常", probes, e.jobs)
+	}
+	e.SetMonitoring(false)
+	if !e.nextFileCheck().IsZero() {
+		t.Fatal("暂停后仍调度未入队候选")
+	}
+	j := takeJob(t, e)
+	// 排空旧唤醒，再确认 deferFile 自身会唤醒循环。
+	for len(e.notifyWake) > 0 {
+		<-e.notifyWake
+	}
+	e.deferFile(j, j.signature)
+	select {
+	case <-e.notifyWake:
+	default:
+		t.Fatal("新增等待任务未唤醒监控循环")
+	}
+	if !e.nextFileCheck().Equal(clock.Add(2 * time.Second)) {
+		t.Fatal("暂停阻止了已有等待任务的截止时间")
+	}
+	advance(clock, time.Second)
+	putArchive(t, j.path, "changed while pending")
+	fi, _ = os.Stat(j.path)
+	e.observe(j.path, fi, false)
+	if !e.nextFileCheck().Equal(clock.Add(2*time.Second)) || len(e.candidates) != 1 {
+		t.Fatal("等待任务未按变化通知重新计时，或重复建立候选")
+	}
+	name, _ = windows.UTF16PtrFromString(j.path)
+	handle, err = windows.CreateFile(name, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(clock, 2*time.Second)
+	e.checkPending()
+	if len(e.pending) != 1 || !e.nextFileCheck().Equal(clock.Add(time.Second)) {
+		t.Fatal("等待任务的写入占用未按1秒重试")
+	}
+	windows.CloseHandle(handle)
+	handle = windows.InvalidHandle
+	advance(clock, time.Second)
+	e.checkPending()
+	if len(e.pending) != 0 || len(e.jobs) != 2 || !e.nextFileCheck().IsZero() {
+		t.Fatal("暂停时等待任务未继续或空闲后仍有截止时间")
+	}
+	if err := os.Remove(temporary); err != nil {
+		t.Fatal(err)
+	}
+	e.applyNotice(watchNotice{root: e.roots[keyFor(root)], path: temporary, action: 2}, false)
+	e.SetMonitoring(true)
+	e.scan()
+	if !e.nextFileCheck().IsZero() {
+		t.Fatal("删除最后候选后未取消调度")
+	}
+}
+
 func TestNativeInitializationAndDelayedNotifications(t *testing.T) {
 	root := t.TempDir()
 	old := filepath.Join(root, "diag_before-start.tgz")
@@ -109,11 +212,11 @@ func TestNativeInitializationAndDelayedNotifications(t *testing.T) {
 	}
 	// 模拟已提交的初始化通知在清单完成后才到达；同一候选不应重置稳定时间。
 	r := e.roots[keyFor(root)]
-	since := e.observed[keyFor(path)].since
+	checkAt := e.observed[keyFor(path)].checkAt
 	clock.Add(int64(2 * time.Second))
 	e.notices <- watchNotice{root: r, path: path, action: 3, duringInit: true}
 	e.watchTick(false)
-	if !e.observed[keyFor(path)].since.Equal(since) {
+	if !e.observed[keyFor(path)].checkAt.Equal(checkAt) {
 		t.Fatal("重复通知重置稳定时间")
 	}
 	clock.Add(int64(4 * time.Second))
@@ -206,15 +309,15 @@ func TestNativeRenameSubtreeWritesAndIdleEfficiency(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWatch(t, e, func() bool { return len(e.candidates) == 1 })
-	clock.Add(int64(4 * time.Second))
+	clock.Add(int64(time.Second))
 	putArchive(t, path, "still writing")
 	waitWatch(t, e, func() bool { return e.observed[keyFor(path)].signature.Size == int64(len("still writing")) })
-	clock.Add(int64(4 * time.Second))
+	clock.Add(int64(time.Second))
 	e.watchTick(false)
 	if len(e.jobs) != 0 {
 		t.Fatal("持续写入提前入队")
 	}
-	clock.Add(int64(2 * time.Second))
+	clock.Add(int64(time.Second))
 	e.watchTick(false)
 	if len(e.jobs) != 1 {
 		t.Fatal("重命名包未稳定入队")
