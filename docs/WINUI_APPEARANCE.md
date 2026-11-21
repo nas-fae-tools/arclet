@@ -96,3 +96,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify_winui_the
 本轮未运行完整 `verify_ui_preview.ps1`，历史完整预览中的归档 tooltip 和批量栏断言仍未复核；显示脚本内的失败任务 tooltip 断言本次通过。浮球、历史、计时和独立窗口脚本仅同步选择控件的操作方式并检查语法，未重跑其全部专项。截图、JSON 结果和构建日志位于忽略目录 `dev-data/settings-choice-{verification,display,core,mapping}` 及 `dev-data/settings-choice-build.log`。本次未提交、推送、合并或发布。
 
 2026-11-21，v1.0.21 发布前复核：独立工作树完整构建通过，WinUI 0 警告、0 错误，包含全部 Go 测试、go vet 与 .NET 检查；CLI 烟测 6 项通过。完整预览回归通过 797 项、99 张截图，覆盖本轮设置菜单及主窗口、目录、选择、日志、长名称和快捷键场景；此前归档 tooltip 断言本次通过。批量栏高度断言改为先核对并关闭删除结果反馈，再与空闲列表比较，符合反馈出现时重新分配空间的设计。记录位于忽略目录 dev-data/release-v1.0.21-verification/；实际 100%／150% 与高对比度的显示结果沿用上述同日完整显示回归，200%、跨显示器和 Windows 10 仍未实测。
+
+同次发布 CI 复核发现协议集成测试在成功事件后立即删除时偶发遇到仍未释放的操作锁。测试仅对明确的忙碌拒绝作有界重试，其他删除错误立即失败；生产行为与保护不变。修正后该协议用例连续 200 次、bridge 包测试及 go vet 通过。

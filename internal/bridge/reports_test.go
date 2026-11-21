@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/monitor"
@@ -154,8 +155,17 @@ func TestRealProtocolRepeatedReportOwnership(t *testing.T) {
 	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != next.ID || snapshot.Tasks[0].ReportState != "available" {
 		t.Fatal("同目录没有保留最新成功结果", string(m.Data))
 	}
-	if m := c.request(t, "delete", map[string]any{"task_ids": []string{next.ID}, "scope": 1}); m.Error != "" {
-		t.Fatal(m)
+	// 成功事件先于 execute 的操作锁释放；只重试明确的忙碌拒绝，不掩盖删除失败。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m := c.request(t, "delete", map[string]any{"task_ids": []string{next.ID}, "scope": 1})
+		if m.Error == "" {
+			break
+		}
+		if m.Error != "正在分析或清理，请任务结束后再删除" || !time.Now().Before(deadline) {
+			t.Fatal(m)
+		}
+		time.Sleep(time.Millisecond)
 	}
 	m = c.request(t, "snapshot", nil)
 	json.Unmarshal(m.Data, &snapshot)
