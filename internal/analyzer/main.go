@@ -2807,6 +2807,7 @@ details.fold-disk.fault>summary>span:first-child{color:#b91c1c;font-weight:700}
 details.fold-disk.fault>summary .fic{color:#dc2626;font-weight:700}
 details.fold-disk.fault>summary .cnt{background:#fee2e2;color:#b91c1c;border-color:#fca5a5;font-weight:700}
 details.fold-disk.fault>summary .dsub{color:#9f1d1d}
+details.fold-disk.mcu-version.fault .hint{color:#b91c1c}
 .toc a.fault{background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;font-weight:700}
 h2.fault{color:#b91c1c}
 details.fold-disk .fold-body{padding:4px 14px 12px;border-top:1px solid #f3f4f6}
@@ -3301,6 +3302,9 @@ details.fold-mid .fold-body{padding:2px 8px 8px;border-top:1px dashed #eceef1}
 			if r.Major && r.Total > 0 {
 				fdcls = ` fault`
 				warn = `<span class="fic">⚠</span> `
+			}
+			if strings.Contains(strings.ToLower(r.Term), "mcu_ver") {
+				fdcls += ` mcu-version`
 			}
 			b.WriteString(`<details class="fold-disk` + fdcls + `" id="rule-` + fmt.Sprint(i) + `-` + fmt.Sprint(ri) + `" data-report-search data-t="` + html.EscapeString(strings.ToLower(r.Term+" "+r.Result)) + `">`)
 			// v2.3.19：左侧 标题+英文关键词，右侧浅色日志条数（.cnt）
