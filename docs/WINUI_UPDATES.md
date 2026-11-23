@@ -36,7 +36,7 @@ Release 提供安装器与原始签名 `latest.json`。商店逐字节保存原�
 
 ### 发布顺序与强制检查清单
 
-1. 确认本次相关改动、Go/WinUI 统一版本、说明和同一 main 提交的 Windows CI；按授权执行现有 `release.yml`，复用候选与签名身份，不覆盖既有正式附件。
+1. 确认本次相关改动、Go/WinUI 统一版本和说明。普通推送不运行 CI；在 main 手动运行 `windows-ci.yml`，确认同一 main 提交的 Windows CI 成功后，按授权执行现有 `release.yml`，复用候选与签名身份，不覆盖既有正式附件。
 2. 独立核验正式 Release、标签提交、原始签名清单、安装器长度、SHA256 和 PE。
 3. 在商店对 `nasdiag` 检查并同步，核对上架、更新启用、匿名访问以及完整归档状态。缺附件、验签失败或保存失败时不得切换版本。
 4. 匿名请求商店 latest 与固定版本，核对 Release 版本、清单原始字节、安装器和客户端看到的版本一致；GET/HEAD/Range 按实际请求验收。
@@ -44,6 +44,8 @@ Release 提供安装器与原始签名 `latest.json`。商店逐字节保存原�
 
 ```powershell
 python build_release.py --installer --no-deploy --release-notes @docs/releases/vX.Y.Z.md
+gh workflow run windows-ci.yml --ref main
+# 确认同一 main 提交的 Windows CI 成功后再发布。
 gh workflow run release.yml --ref main
 ```
 

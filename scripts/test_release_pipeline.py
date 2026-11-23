@@ -109,6 +109,9 @@ class ReleasePipelineTests(unittest.TestCase):
         runs = [dict(good, databaseId=2, event='pull_request'), dict(good, databaseId=3, conclusion='failure'),
                 dict(good, databaseId=4, headSha='b' * 40), good]
         self.assertEqual(create_release.choose_ci(runs, good['headSha']), 1)
+        self.assertEqual(create_release.choose_ci([dict(good, event='workflow_dispatch')], good['headSha']), 1)
+        with self.assertRaises(ValueError):
+            create_release.choose_ci([dict(good, event='workflow_dispatch', conclusion='failure')], good['headSha'])
         with self.assertRaises(ValueError):
             create_release.choose_ci(runs[:-1], good['headSha'])
 
