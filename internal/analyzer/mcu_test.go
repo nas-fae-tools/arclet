@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +50,7 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{sample, "syslog.1 : 1", "MCU版本：13；当前最新版本：15。需要升级至15。", "系统日志（1）", `<span class="cnt">1 条</span>`} {
+	for _, want := range []string{sample, "syslog.1 : 1", "MCU 版本过低（当前 13，建议升级至 15）", "旧版 MCU 可能触发内核空指针，导致系统卡死、需断电恢复，并存在硬盘损坏风险。升级系统至 1.17 前，正常关机并取出硬盘后再升级。", "系统日志（1）", `<span class="cnt">1 条</span>`, `class="fold-disk fault mcu-version"`, `class="fic">⚠`, `<span>重大规则命中</span> <strong>1</strong>`} {
 		if !strings.Contains(string(html), want) {
 			t.Fatal("报告缺少原始证据或升级提示", want)
 		}
@@ -63,7 +64,7 @@ func TestMCUVersionEvidenceAndUpgradeAdvice(t *testing.T) {
 			t.Fatal(err)
 		}
 		html, _ := os.ReadFile(report)
-		if !strings.Contains(string(html), "MCU版本") || strings.Contains(string(html), "需要升级至15") || strings.Contains(string(html), "当前最新版本：15") {
+		if !strings.Contains(string(html), "MCU版本") || strings.Contains(string(html), "建议升级至 15") || strings.Contains(string(html), "当前最新版本：15") || strings.Contains(string(html), "内核空指针") || strings.Contains(string(html), `class="fold-disk fault`) || strings.Contains(string(html), "重大规则命中") {
 			t.Fatal("其它或未知型号错误使用 DH4300 Plus 升级提示", model)
 		}
 	}
@@ -164,36 +165,87 @@ func TestMCUVersionLatestByTime(t *testing.T) {
 }
 
 func TestMCUVersionAdvice(t *testing.T) {
-	rule := builtinRulesForTest(t).diagnostics.MCU
+	config := builtinRulesForTest(t).diagnostics.MCU
+	group := &MatchGroup{}
+	result := &RuleResult{Term: mcuVersionTerm, Result: "MCU版本", Total: 1, Groups: map[string]*MatchGroup{mcuVersionTerm: group}}
+	cats := []*CategoryResult{{Category: "系统日志", Rules: []*RuleResult{result}, Total: 1}}
 	for _, tc := range []struct {
-		line string
-		want string
+		model string
+		line  string
+		major bool
+		want  string
 	}{
-		{"mcu_ver:13", "需要升级至15。"},
-		{"mcu_ver : 14", "需要升级至15。"},
-		{"mcu_ver:15", "已是最新版本。"},
-		{"MCU_VER:16", "日志版本高于当前已知最新版本"},
+		{"DH4300 Plus", "mcu_ver:13", true, "内核空指针"},
+		{"dh4300plus", "mcu_ver : 14", true, "正常关机并取出硬盘后再升级。"},
+		{"UGREEN DH4300PLUS", "mcu_ver:15", false, "已是最新版本。"},
+		{"DH4300+", "MCU_VER:16", false, "日志版本高于当前已知最新版本"},
+		{"DH4300 Plus", "mcu_ver:14", true, "硬盘损坏风险"},
+		{"DXP4800", "mcu_ver:13", false, ""},
+		{"DH2300", "mcu_ver:13", false, ""},
+		{"DH4300", "mcu_ver:13", false, ""},
+		{"", "mcu_ver:13", false, ""},
+		{"DH4300 Plus", "mcu_ver:", false, ""},
+		{"DH4300 Plus", "mcu_ver:-1", false, ""},
+		{"DH4300 Plus", "mcu_ver:999999999999999999999999999999", false, ""},
 	} {
-		if advice := mcuVersionAdvice("DH4300 Plus", tc.line, rule); !strings.Contains(advice, tc.want) {
-			t.Fatalf("%s 的升级提示错误：%s", tc.line, advice)
-		}
+		t.Run(tc.model+"/"+tc.line, func(t *testing.T) {
+			group.First.Line = tc.line
+			applyMCUVersionAdvice(cats, tc.model, config)
+			if result.Major != tc.major || catHasMajor(cats[0]) != tc.major {
+				t.Fatalf("重大异常状态错误：%+v", result)
+			}
+			if tc.want == "" && group.Advice != "" || !strings.Contains(group.Advice, tc.want) {
+				t.Fatalf("升级提示错误：%s", group.Advice)
+			}
+			if tc.major {
+				if !strings.HasPrefix(result.Result, "MCU 版本过低（当前 ") || !strings.HasSuffix(result.Result, "，建议升级至 15）") {
+					t.Fatalf("低版本标题错误：%s", result.Result)
+				}
+			} else if result.Result != "MCU版本" {
+				t.Fatalf("旧告警标题未清除：%s", result.Result)
+			}
+		})
+	}
+	group.First.Line = "mcu_ver:13"
+	applyMCUVersionAdvice(cats, "DH4300 Plus", config)
+	applyMCUVersionAdvice(cats, "DH4300 Plus", nil)
+	if result.Major || result.Result != "MCU版本" || group.Advice != "" {
+		t.Fatalf("规则缺失时旧告警未清除：%+v，%s", result, group.Advice)
 	}
 }
 
 func TestMCUVersionAnalysisGeneratesReport(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "discovery_serv.log"), []byte(`{"type":"DH4300 Plus"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	latest := "2026-10-03T18:25:13.446701+08:00 kernel: mcu_ver:13"
-	writeGzip(t, filepath.Join(root, "syslog.gz"), []byte(latest+"\n2026-10-02T18:25:13.446701+08:00 kernel: mcu_ver:15\n"))
-	result, err := Analyze(context.Background(), Options{Target: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(result.ReportPath)
-	if err != nil || !strings.Contains(string(data), "需要升级至15") || strings.Count(string(data), latest) != 1 || strings.Contains(string(data), "mcu_ver:15") {
-		t.Fatal("真实分析未生成版本提示", err)
+	for _, tc := range []struct {
+		latest int
+		older  int
+		major  bool
+	}{
+		{13, 15, true},
+		{14, 16, true},
+		{15, 13, false},
+		{16, 14, false},
+	} {
+		t.Run(fmt.Sprintf("latest-%d", tc.latest), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "discovery_serv.log"), []byte(`{"type":"DH4300 Plus"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			latest := fmt.Sprintf("2026-10-03T18:25:13.446701+08:00 kernel: mcu_ver:%d", tc.latest)
+			older := fmt.Sprintf("2026-10-02T18:25:13.446701+08:00 kernel: mcu_ver:%d", tc.older)
+			writeGzip(t, filepath.Join(root, "syslog.gz"), []byte(latest+"\n"+older+"\n"))
+			result, err := Analyze(context.Background(), Options{Target: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(result.ReportPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := string(data)
+			if strings.Count(report, latest) != 1 || strings.Contains(report, older) || strings.Contains(report, "重大规则命中") != tc.major || strings.Contains(report, "内核空指针") != tc.major || strings.Contains(report, `class="fold-disk fault mcu-version"`) != tc.major {
+				t.Fatal("压缩日志分析未按最新版本展示证据及告警")
+			}
+		})
 	}
 }

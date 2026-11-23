@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,41 +46,48 @@ func mcuVersionTime(ts string) time.Time {
 	return parseDiagTSLocal(ts)
 }
 
-// 按保留的最新记录给出版本提示，避免历史版本误导当前升级判断。
-func mcuVersionAdvice(model, line string, rule *MCURule) string {
+// 按保留的最新记录统一生成标题、建议和告警；低版本只表示升级风险，不代表故障已发生。
+func mcuVersionAdvice(model, line string, rule *MCURule) (string, string, bool) {
+	title := "MCU版本"
 	if rule == nil {
-		return ""
+		return title, "", false
 	}
 	latest, known := rule.LatestVersions[modelKey(model)]
 	if !known {
-		return ""
+		return title, "", false
 	}
 	match := mcuVersionPattern.FindStringSubmatch(line)
 	if match == nil {
-		return ""
+		return title, "", false
 	}
 	version, err := strconv.Atoi(match[1])
 	if err != nil {
-		return ""
+		return title, "", false
 	}
 	template := rule.AboveTemplate
 	switch {
 	case version < latest:
 		template = rule.BelowTemplate
+		title = fmt.Sprintf("MCU 版本过低（当前 %d，建议升级至 %d）", version, latest)
 	case version == latest:
 		template = rule.EqualTemplate
 	}
-	return strings.NewReplacer("{version}", strconv.Itoa(version), "{latest}", strconv.Itoa(latest)).Replace(template)
+	return title, strings.NewReplacer("{version}", strconv.Itoa(version), "{latest}", strconv.Itoa(latest)).Replace(template), version < latest
 }
 
 // applyMCUVersionAdvice 在证据归并和型号确认完成后生成建议，渲染时不再读取规则。
-// 参数无效或型号未知时只保留版本原文；已有用户规则的标签及建议保持原样。
+// 每次重算标题和严重程度，避免正常新版本或未知型号沿用旧告警。
 func applyMCUVersionAdvice(cats []*CategoryResult, model string, rule *MCURule) {
 	for _, cat := range cats {
 		for _, result := range cat.Rules {
 			if strings.Contains(strings.ToLower(result.Term), "mcu_ver") {
+				result.Result = "MCU版本"
+				result.Major = false
 				for _, group := range result.Groups {
-					group.Advice = mcuVersionAdvice(model, group.First.Line, rule)
+					title, advice, major := mcuVersionAdvice(model, group.First.Line, rule)
+					result.Result = title
+					group.Advice = advice
+					result.Major = result.Major || major
 				}
 			}
 		}

@@ -32,12 +32,12 @@ type Config struct {
 	// 清理是否连源日志包一起删。源包是原始证据，删掉只能重新采集，因此默认保留。
 	CleanSources bool `json:"clean_sources"`
 	UpdateCheck  bool `json:"update_check"`
-	// 缺少字段时使用默认 NAS 源；显式空值表示停用，必须写回空值以免重启恢复默认源。
+	// 缺少字段时使用默认工具商店；显式空值表示停用，必须写回空值以免重启恢复默认地址。
 	// HTTP 清单仍须验签；客户端仅访问此来源，不隐式添加备用地址。
-	LANUpdateSource string `json:"lan_update_source"`
-	HotkeyAction    string `json:"hotkey_action"`
-	RecentCount     int    `json:"recent_count"`
-	RecentSort      string `json:"recent_sort"`
+	ToolStoreURL string `json:"tool_store_url"`
+	HotkeyAction string `json:"hotkey_action"`
+	RecentCount  int    `json:"recent_count"`
+	RecentSort   string `json:"recent_sort"`
 	// WinUI 外观独立于分析配置；背景只保存用户数据目录内的图片相对路径。
 	UITheme      string `json:"ui_theme,omitempty"`
 	UIBackground string `json:"ui_background,omitempty"`
@@ -56,7 +56,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, LANUpdateSource: "http://192.168.101.41:8788/nasdiag/", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
 }
 
 type Record struct {

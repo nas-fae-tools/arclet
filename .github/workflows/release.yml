@@ -3,6 +3,11 @@ run-name: 发布 main 正式版
 
 on:
   workflow_dispatch:
+    inputs:
+      legacy_nas_bridge:
+        description: 首次迁移专用：同时同步旧 NAS 更新源，让旧客户端升级至支持工具商店的版本（迁移后关闭）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -98,24 +103,34 @@ jobs:
           python scripts/create_release.py --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
           if ($LASTEXITCODE -ne 0) { throw 'GitHub 正式发布未完成，请按中文错误修正后重试' }
 
-  nas:
+  sync-tool-store:
     needs: release
-    if: vars.NAS_SYNC_ENABLED == 'true'
+    uses: ./.github/workflows/sync-tool-store.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      TOOL_STORE_API_KEY: ${{ secrets.TOOL_STORE_API_KEY }}
+
+  legacy-nas-bridge:
+    needs: release
+    if: inputs.legacy_nas_bridge
     uses: ./.github/workflows/publish-nas.yml
     with:
       tag: ${{ needs.release.outputs.tag }}
 
   summary:
-    needs: [release, nas]
+    needs: [release, legacy-nas-bridge, sync-tool-store]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: 分端结果
         env:
           RELEASE_RESULT: ${{ needs.release.result }}
-          NAS_RESULT: ${{ needs.nas.result }}
+          LEGACY_REQUESTED: ${{ inputs.legacy_nas_bridge }}
+          LEGACY_RESULT: ${{ needs.legacy-nas-bridge.result }}
+          STORE_RESULT: ${{ needs.sync-tool-store.result }}
         run: |
-          printf 'GitHub: %s\n\nNAS: %s\n\n' "$RELEASE_RESULT" "$NAS_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$NAS_RESULT" != success ]; then
-            printf 'NAS 待完成同步与独立验收，不能宣称发布全部完成。一次性配置见 docs/RELEASING.md。\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'GitHub: %s\n\n工具商店: %s（独立同步与验收；失败可单独重试，不重新发布）。见 docs/RELEASING.md。\n' "$RELEASE_RESULT" "$STORE_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$LEGACY_REQUESTED" = true ]; then
+            printf '\n首次迁移旧 NAS 更新源: %s（需独立验收旧客户端可升级，后续版本关闭此选项）\n' "$LEGACY_RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi

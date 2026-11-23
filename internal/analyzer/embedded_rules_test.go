@@ -31,7 +31,7 @@ func TestEmbeddedRulesIgnoreExternalFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"MCU版本", "mcu_ver:13", "需要升级至15", "cmd/dmidecode.log", "Size: 16 GB"} {
+		for _, want := range []string{"MCU 版本过低（当前 13，建议升级至 15）", "mcu_ver:13", "内核空指针", "cmd/dmidecode.log", "Size: 16 GB"} {
 			if !strings.Contains(string(report), want) {
 				t.Errorf("报告缺少内置诊断 %q", want)
 			}

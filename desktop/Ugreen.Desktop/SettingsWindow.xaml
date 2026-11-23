@@ -528,7 +528,7 @@
                             <StackPanel Spacing="6">
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="UpdateSource" TextChanged="UpdateSource_TextChanged" PlaceholderText="更新地址" ToolTipService.ToolTip="填写 HTTP/HTTPS 更新目录，以 / 结尾；清空可停用更新服务。" MinWidth="0" AutomationProperties.Name="更新地址" AutomationProperties.AutomationId="UpdateSource"/>
+                                    <TextBox x:Name="UpdateSource" TextChanged="UpdateSource_TextChanged" PlaceholderText="http://192.168.101.104:9863" ToolTipService.ToolTip="填写工具商店 HTTP/HTTPS 根地址；清空后停用更新，不回退旧 LAN。" MinWidth="0" AutomationProperties.Name="工具商店地址" AutomationProperties.AutomationId="UpdateSource"/>
                                     <Button x:Name="SaveUpdateSource" Grid.Column="1" Content="保存并检查" Click="SaveUpdateSource_Click" AutomationProperties.AutomationId="SaveUpdateSource"/>
                                 </Grid>
                                 <TextBlock x:Name="UpdateSourceError" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.AutomationId="UpdateSourceError"/>

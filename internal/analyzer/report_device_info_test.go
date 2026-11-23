@@ -98,7 +98,7 @@ func TestReportDeviceOverviewMissingUGlinkAndRetainsMCU(t *testing.T) {
 	if got := reportDeviceField(t, overview, "UGlink ID"); got != "未采集" {
 		t.Fatalf("未采集的 UGlink 显示错误：%q", got)
 	}
-	if strings.Contains(strings.ToLower(overview), "mcu") || !strings.Contains(report, "需要升级至15") || !strings.Contains(report, "MCU版本") || !strings.Contains(report, "系统日志（1）") {
+	if strings.Contains(strings.ToLower(overview), "mcu") || !strings.Contains(report, "MCU 版本过低（当前 13，建议升级至 15）") || !strings.Contains(report, "内核空指针") || !strings.Contains(report, "系统日志（1）") {
 		t.Fatal("顶部加入 MCU，或原有 MCU 证据、建议和统计被修改")
 	}
 }

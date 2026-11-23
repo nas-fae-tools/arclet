@@ -2,7 +2,7 @@
 """确认 main 的 CI 成功后构建正式 Release；重试复用草稿中的已签名候选，不覆盖附件。
 
 签名只使用仓库 Secret 中与客户端新签名公钥匹配的集中私钥。普通发布者不接触密钥，
-也不需要输入服务器地址。NAS 同步由调用工作流串联，分端结果分别记录。
+也不需要输入服务器地址。工具商店通过定时检查或管理员同步获取正式附件，另行验收更新源。
 """
 import argparse
 import hashlib
@@ -55,10 +55,10 @@ def check_package(directory, manifest, verifier):
 
 
 def choose_ci(runs, commit):
-    candidates = [run for run in runs if run['headSha'] == commit and run['event'] == 'push'
+    candidates = [run for run in runs if run['headSha'] == commit and run['event'] in ('push', 'workflow_dispatch')
                   and run['status'] == 'completed' and run['conclusion'] == 'success']
     if not candidates:
-        raise ValueError('当前 main 提交尚无成功的 Windows CI，请等待检查通过后重试')
+        raise ValueError('当前 main 提交尚无成功的 Windows CI，请在 main 手动运行 windows-ci.yml，检查通过后重试')
     return candidates[0]['databaseId']
 
 
@@ -128,7 +128,7 @@ def publish(verifier):
     if not matches:
         raise ValueError('签名 Secret 与客户端公钥不匹配，停止发布')
     runs = json.loads(command(['gh', 'run', 'list', '--workflow', 'windows-ci.yml', '--branch', 'main',
-                              '--event', 'push', '--commit', commit, '--limit', '20',
+                              '--commit', commit, '--limit', '20',
                               '--json', 'databaseId,headSha,event,status,conclusion']))
     run_id = choose_ci(runs, commit)
     print(f'main 提交的 Windows CI 已通过：{run_id}。')
@@ -231,7 +231,7 @@ def publish(verifier):
             command(['gh', 'release', 'delete-asset', tag, candidate_name, '--yes'])
         if not release or release['draft']:
             command(['gh', 'release', 'edit', tag, '--draft=false', '--latest'])
-    print(f'{tag} GitHub 正式 Release 已发布并完成附件回读；后续分端同步由工作流继续执行。')
+    print(f'{tag} GitHub 正式 Release 已发布并完成附件回读；请核验工具商店同步结果与客户端更新源。')
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             output.write(f'tag={tag}\n')

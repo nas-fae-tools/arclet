@@ -25,7 +25,7 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private string _themeId = "system", _background = "";
     private int _backgroundTransparency = 80;
     private string _archiveDirectory = "";
-    private string _lanUpdateSource = "";
+    private string _toolStoreUrl = "http://192.168.101.104:9863";
 
     public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
@@ -55,7 +55,7 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public int BackgroundTransparency { get => _backgroundTransparency; set => Set(ref _backgroundTransparency, value); }
     public string ArchiveDirectory { get => _archiveDirectory; set => Set(ref _archiveDirectory, value); }
     // 仅保存已提交的地址；设置窗口中的输入草稿不参与其他设置的自动保存。
-    public string LANUpdateSource { get => _lanUpdateSource; set => Set(ref _lanUpdateSource, value); }
+    public string ToolStoreURL { get => _toolStoreUrl; set => Set(ref _toolStoreUrl, value); }
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)

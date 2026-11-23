@@ -40,15 +40,16 @@ internal static class ReleaseVerification
         await client.DownloadAsync(directory, CancellationToken.None);
     }
 
-    internal static async Task RunAsync(string source, string manifestPath, bool candidate)
+    internal static async Task RunAsync(string source, string manifestPath, bool candidate, bool store = false)
     {
         var expected = ReadManifest(manifestPath);
         var manifestBytes = File.ReadAllBytes(manifestPath);
-        using var client = new UpdateClient(source, "0.0.0", candidate ? new CandidateManifestHandler(source, manifestBytes) : null);
+        using var client = store ? UpdateClient.FromStore(source, "0.0.0") : new UpdateClient(source, "0.0.0", candidate ? new CandidateManifestHandler(source, manifestBytes) : null);
+        if (store) source = new Uri(new Uri(source.TrimEnd('/') + "/"), "api/updates/v1/nasdiag/").AbsoluteUri;
         var package = client.PackageUri(expected, new UpdateSource(source, "发布验收"));
         client.VerifyManifestSignature(expected, new UpdateSource(source, "发布验收"));
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
-        foreach (var uri in candidate ? new[] { package } : new[] { new Uri(new Uri(source), "latest.json"), package })
+        foreach (var uri in candidate ? new[] { package } : new[] { new Uri(new Uri(source), store ? expected.Version + "/latest.json" : "latest.json"), package })
         {
             using var request = new HttpRequestMessage(HttpMethod.Head, uri);
             using var response = await http.SendAsync(request);

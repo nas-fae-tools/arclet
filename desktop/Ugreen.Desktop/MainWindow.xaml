@@ -286,7 +286,8 @@
                         <TextBlock Text="运行日志" VerticalAlignment="Center"/>
                         <StackPanel x:Name="LogAutoScrollBar" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Visibility="Collapsed">
                             <TextBlock Text="自动滚动" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <ToggleSwitch x:Name="LogAutoScroll" IsOn="True" OnContent="" OffContent="" Width="40" MinWidth="0" Toggled="LogAutoScroll_Toggled" ToolTipService.ToolTip="自动跟随最新日志；选中文字时暂停跟随，方便滚动复制。" AutomationProperties.Name="自动滚动" AutomationProperties.AutomationId="LogAutoScroll"/>
+                            <!-- 原生开关默认高 40；与 32 高标题保持一致，避免显示/隐藏时额外触发一次缩窗。 -->
+                            <ToggleSwitch x:Name="LogAutoScroll" IsOn="True" OnContent="" OffContent="" Width="40" MinWidth="0" Height="32" MinHeight="0" Toggled="LogAutoScroll_Toggled" ToolTipService.ToolTip="自动跟随最新日志；选中文字时暂停跟随，方便滚动复制。" AutomationProperties.Name="自动滚动" AutomationProperties.AutomationId="LogAutoScroll"/>
                         </StackPanel>
                     </Grid>
                 </Expander.Header>

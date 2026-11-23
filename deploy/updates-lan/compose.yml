@@ -1,7 +1,7 @@
 name: nasdiag-updates-lan
 
-# 局域网更新源：跑在 NAS 上的只读静态下载服务。
-# 客户端仅访问 lan_update_source 配置的来源，未配置时不联网。
+# 历史 LAN 更新源：首次迁移桥接使用，后续版本由工具商店提供更新。
+# 仅旧客户端读取 lan_update_source，新客户端使用 tool_store_url。
 # 目录结构与 GitHub Release 清单的 package 路径一致：
 #   data/nasdiag/latest.json
 #   data/nasdiag/1.0.10/UGREEN-NasDiag-1.0.10-Setup.exe

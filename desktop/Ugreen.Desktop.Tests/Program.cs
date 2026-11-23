@@ -21,14 +21,14 @@ if (args is ["--restart-manager"])
 }
 
 if (args is [var verificationMode, var verificationInput, var verificationManifest] &&
-    verificationMode is "--verify-release-installer" or "--verify-update-source" or "--verify-update-candidate")
+    verificationMode is "--verify-release-installer" or "--verify-update-source" or "--verify-update-candidate" or "--verify-tool-store")
 {
     try
     {
         if (verificationMode == "--verify-release-installer")
             ReleaseVerification.VerifyInstaller(verificationInput, verificationManifest);
         else
-            await ReleaseVerification.RunAsync(verificationInput, verificationManifest, verificationMode == "--verify-update-candidate");
+            await ReleaseVerification.RunAsync(verificationInput, verificationManifest, verificationMode == "--verify-update-candidate", verificationMode == "--verify-tool-store");
     }
     catch (Exception error)
     {

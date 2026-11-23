@@ -486,14 +486,14 @@ public sealed partial class MainWindow
             next = CandidateConfig(shortcut);
             if (background != null) next["ui_background"] = background;
             if (theme != null) next["ui_theme"] = theme;
-            if (updateSource != null) next["lan_update_source"] = updateSource;
+            if (updateSource != null) next["tool_store_url"] = updateSource;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
             if (updateSource != null)
             {
                 _syncSettings = true;
-                try { Settings.LANUpdateSource = updateSource; }
+                try { Settings.ToolStoreURL = updateSource; }
                 finally { _syncSettings = false; }
             }
             if (theme != null)
@@ -569,7 +569,7 @@ public sealed partial class MainWindow
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
             // 默认地址由核心配置层提供；显式空值表示停用更新服务。
-            Settings.LANUpdateSource = c["lan_update_source"]?.GetValue<string>()?.Trim() ?? "";
+            Settings.ToolStoreURL = c["tool_store_url"]?.GetValue<string>()?.Trim() ?? "";
             Settings.ShortcutEnabled = Flag("hotkey_enabled"); Settings.ShortcutAction = c["hotkey_action"]?.GetValue<string>() == "list" ? 1 : 0;
             Settings.Ctrl = Flag("hotkey_ctrl"); Settings.Alt = Flag("hotkey_alt"); Settings.Shift = Flag("hotkey_shift"); Settings.Win = Flag("hotkey_win"); Settings.Key = c["hotkey_key"]?.GetValue<string>() ?? "O";
             Settings.AppliedShortcut = ShortcutLabel(c);

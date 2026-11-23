@@ -69,7 +69,7 @@ func TestStoreReadsLegacyConfigAndRecords(t *testing.T) {
 	}
 	defer s.Close()
 	c := s.Config()
-	if c.Extractor != `D:\old\analyzer.exe` || !c.HotkeyEnabled || c.HotkeyKey != "F9" || !c.CloseToTray || c.CleanEnabled || c.Autostart || c.CleanDays != 7 || c.RecentCount != 7 || c.MonitorEnabled || c.LANUpdateSource != DefaultConfig().LANUpdateSource {
+	if c.Extractor != `D:\old\analyzer.exe` || !c.HotkeyEnabled || c.HotkeyKey != "F9" || !c.CloseToTray || c.CleanEnabled || c.Autostart || c.CleanDays != 7 || c.RecentCount != 7 || c.MonitorEnabled || c.ToolStoreURL != DefaultConfig().ToolStoreURL {
 		t.Fatalf("旧配置未保留: %+v", c)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err != nil || string(data) != config {

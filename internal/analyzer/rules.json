@@ -4816,7 +4816,7 @@
     },
     "mcu": {
       "latest_versions": {"DH4300 Plus": 15},
-      "below_template": "MCU版本：{version}；当前最新版本：{latest}。需要升级至{latest}。",
+      "below_template": "旧版 MCU 可能触发内核空指针，导致系统卡死、需断电恢复，并存在硬盘损坏风险。升级系统至 1.17 前，正常关机并取出硬盘后再升级。",
       "equal_template": "MCU版本：{version}；当前最新版本：{latest}。已是最新版本。",
       "above_template": "MCU版本：{version}；当前最新版本：{latest}。日志版本高于当前已知最新版本，请核对最新发布信息。"
     },

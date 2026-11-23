@@ -382,11 +382,11 @@ public sealed partial class SettingsWindow : Window
         UpdateNotes.Text = _owner.Updates.Available?.Notes ?? "";
         UpdateNotes.Visibility = string.IsNullOrWhiteSpace(UpdateNotes.Text) ? Visibility.Collapsed : Visibility.Visible;
         CheckUpdate.IsEnabled = !_owner.UpdateSourceBusy && _owner.RuntimeReady;
-        if (!_updateSourceDraftDirty) SetUpdateSourceText(Settings.LANUpdateSource);
+        if (!_updateSourceDraftDirty) SetUpdateSourceText(Settings.ToolStoreURL);
         UpdateSource.IsEnabled = SaveUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
         EditUpdateSource.IsEnabled = CheckUpdate.IsEnabled;
-        ToolTipService.SetToolTip(EditUpdateSource, string.IsNullOrWhiteSpace(Settings.LANUpdateSource)
-            ? "修改更新地址（当前已停用）" : "修改更新地址：" + Settings.LANUpdateSource);
+        ToolTipService.SetToolTip(EditUpdateSource, string.IsNullOrWhiteSpace(Settings.ToolStoreURL)
+            ? "修改工具商店（当前已停用）" : "修改工具商店：" + Settings.ToolStoreURL);
         InstallUpdate.Visibility = _owner.Updates.Available != null ? Visibility.Visible : Visibility.Collapsed;
         InstallUpdate.IsEnabled = CheckUpdate.IsEnabled;
         CancelUpdate.Visibility = _owner.UpdateInProgress ? Visibility.Visible : Visibility.Collapsed;
@@ -403,7 +403,7 @@ public sealed partial class SettingsWindow : Window
     private void EditUpdateSource_Click(object sender, RoutedEventArgs e)
     {
         _updateSourceDraftDirty = false;
-        SetUpdateSourceText(Settings.LANUpdateSource);
+        SetUpdateSourceText(Settings.ToolStoreURL);
         UpdateSourceError.Visibility = Visibility.Collapsed;
         UpdateSourceEditor.Visibility = UpdateSourceEditor.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         if (UpdateSourceEditor.Visibility == Visibility.Visible) UpdateSource.Focus(FocusState.Programmatic);
@@ -421,7 +421,7 @@ public sealed partial class SettingsWindow : Window
             UpdateSourceError.Visibility = Visibility.Collapsed;
             await _owner.SaveUpdateSourceAsync(UpdateSource.Text);
             _updateSourceDraftDirty = false;
-            SetUpdateSourceText(Settings.LANUpdateSource);
+            SetUpdateSourceText(Settings.ToolStoreURL);
             // 保存即收起；后续检查失败通过原有状态区反馈，不重新占用编辑空间。
             UpdateSourceEditor.Visibility = Visibility.Collapsed;
             EditUpdateSource.Focus(FocusState.Programmatic);
