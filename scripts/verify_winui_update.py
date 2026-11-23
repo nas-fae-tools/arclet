@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -83,7 +84,8 @@ def installed_window():
 try:
     with socket.socket() as gate:
         gate.bind(('127.0.0.1',53217))
-    version = json.loads((root / 'release/latest.json').read_text(encoding='utf-8'))['version']
+    version = re.search(r'var Version = "(\d+\.\d+\.\d+)"',
+                        (root / 'internal/buildinfo/version.go').read_text(encoding='utf-8')).group(1)
     run([iscc,'/Q',f'/DAppVersion={version}',f'/DAppSource={payload}',f'/DOutputPath={packages}',
          f'/DVerificationId={identity}',f'/DVerificationRoot={test}',root / 'installer/ugreen.iss'])
     installer = packages / 'ugreen-installer-verification.exe'
@@ -144,10 +146,11 @@ try:
     deadline=time.monotonic()+30
     records={}
     while time.monotonic()<deadline:
-        processed=data / 'processed.json'
-        if processed.exists():
-            records=json.loads(processed.read_text(encoding='utf-8'))
-            if records.get(str(new_archive).lower(),{}).get('status')=='ok': break
+        # Windows 普通读句柄阻止原子替换；先等完成日志，再读索引，避免验收轮询干扰核心保存。
+        log=data / 'monitor.log'
+        if log.exists() and 'diag_after-update.tgz：已完成' in log.read_text(encoding='utf-8'):
+            records=json.loads((data / 'processed.json').read_text(encoding='utf-8'))
+            break
         time.sleep(0.2)
     check(records.get(str(new_archive).lower(),{}).get('status')=='ok' and (watch / 'diag_after-update/report/report.html').exists(),'更新后新增包正常分析，生成真实报告和处理记录')
     check(str(archive).lower() not in records and not (watch / 'diag_before-update').exists(),'更新不补扫此前已有包，不创建旧包处理记录或解压结果')

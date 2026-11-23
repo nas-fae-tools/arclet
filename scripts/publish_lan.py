@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把已签名的最新版本同步到局域网更新源（NAS 共享目录 / 本地目录 / UNC 路径）。
+"""首次迁移桥接：把已签名新版同步到旧局域网源（NAS 共享目录 / 本地目录 / UNC 路径）。
+
+新客户端仅访问工具商店；本脚本保留供旧客户端升级及授权历史维护。
 
 先传安装包并回读校验，最后原子替换 latest.json，
 避免客户端看到尚未传完的新版本。
@@ -91,7 +93,8 @@ def main() -> None:
     feed_temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     feed_temporary.replace(target / 'latest.json')
     print(f'清单已原子替换：{target / "latest.json"}（版本 {version}，签名已验证）')
-    print('客户端配置示例：' + json.dumps({'lan_update_source': 'http://<NAS 地址>:8788/nasdiag/'}, ensure_ascii=False))
+    print('仅旧客户端配置示例：' + json.dumps({'lan_update_source': 'http://<NAS 地址>:8788/nasdiag/'}, ensure_ascii=False))
+    print('新版使用 tool_store_url=http://192.168.101.104:9863；不要把旧目录地址填写为工具商店。')
 
 
 if __name__ == '__main__':

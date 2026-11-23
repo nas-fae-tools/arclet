@@ -60,6 +60,29 @@ internal static class UpdateTests
         using (var client=new UpdateClient([new UpdateSource("http://nas.lan.test/nasdiag/","局域网")],"1.0.0",new Handler(_=>Json(newer)),testKey))
         { try {await client.CheckAsync();throw new Exception("接受无签名明文来源");}catch(IOException){Check(true,"局域网明文来源缺少签名时拒绝");} }
         var signedLan=newer with { Sig=sign(newer) };
+        using (var client = UpdateClient.FromStore("", "1.0.0", new Handler(_ => throw new Exception("停用商店不得联网"))))
+        { await client.CheckAsync(); Check(client.Status == "尚未配置工具商店", "清空商店后不发起请求"); }
+        var storeRequests = new List<string>();
+        HttpResponseMessage StoreResponse(HttpRequestMessage request, bool mismatch = false)
+        {
+            var path = request.RequestUri!.PathAndQuery;
+            storeRequests.Add(path);
+            if (path == "/prefix/api/updates/v1/nasdiag/latest?platform=windows&arch=x64")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new {
+                    app_id = "nasdiag", version = newer.Version, platform = "windows", arch = "x64",
+                    installer = new { name = Path.GetFileName(newer.Package), url = "./" + newer.Package, size = newer.Size, sha256 = mismatch ? new string('0', 64) : newer.Sha256 },
+                    verification = new { type = "ecdsa-p256-sha256", files = new[] { new { name = "latest.json", url = "./" + newer.Version + "/latest.json" } } }
+                }), Encoding.UTF8, "application/json") };
+            Check(path == "/prefix/api/updates/v1/nasdiag/1.0.10/latest.json", "商店原始签名清单固定到同一版本和反代子路径");
+            return Json(signedLan);
+        }
+        using (var client = UpdateClient.FromStore("http://store.test/prefix", "1.0.0", new Handler(request => StoreResponse(request)), testKey))
+        { await client.CheckAsync(); Check(client.Available?.Version == newer.Version && client.AvailableSourceLabel == "工具商店" && storeRequests.Count == 2, "商店发现与原始签名验证成功，无旧 LAN 请求"); }
+        using (var client = UpdateClient.FromStore("https://store.test/prefix", "1.0.0", new Handler(request => StoreResponse(request, true)), testKey))
+        { try { await client.CheckAsync(); throw new Exception("接受元数据摘要不符"); } catch (IOException) { Check(true, "商店响应不能覆盖签名清单中的安装包摘要"); } }
+        var failureRequests = 0;
+        using (var client = UpdateClient.FromStore("http://store.test", "1.0.0", new Handler(_ => { failureRequests++; return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable); })))
+        { try { await client.CheckAsync(); throw new Exception("商店失败应提示"); } catch (IOException) { Check(failureRequests == 1, "商店不可达时只访问配置的商店，不回退其它来源"); } }
         using (var client=new UpdateClient("  http://nas.lan.test/nasdiag/\r\n","1.0.0",new Handler(request=>
         {
             Check(request.RequestUri!.AbsoluteUri=="http://nas.lan.test/nasdiag/latest.json","仅请求配置中的 NAS 清单地址");

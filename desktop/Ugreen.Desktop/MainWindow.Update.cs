@@ -13,17 +13,17 @@ public sealed partial class MainWindow
     internal UpdateClient Updates => _updates ??= CreateUpdates();
 
     /// <summary>
-    /// 仅使用已保存的 lan_update_source；默认地址由核心配置层提供。
+    /// 仅使用已保存的 tool_store_url；旧 LAN 字段不转换、不回退。
     /// 未配置或地址无效时停用更新来源，不能因更新配置影响分析服务启动。
     /// </summary>
     private UpdateClient CreateUpdates()
     {
-        var lan = Settings.LANUpdateSource?.Trim() ?? "";
-        try { return new UpdateClient(lan); }
+        var store = Settings.ToolStoreURL?.Trim() ?? "";
+        try { return UpdateClient.FromStore(store); }
         catch (Exception ex)
         {
-            AppendLog($"NAS 更新源配置无效，已停用该来源；请在设置 → 关于与更新中修改更新地址：{ex.Message}");
-            return new UpdateClient();
+            AppendLog($"工具商店地址无效，已停用更新；请在设置 → 关于与更新中修改商店地址：{ex.Message}");
+            return UpdateClient.FromStore("");
         }
     }
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(24) };
@@ -57,12 +57,12 @@ public sealed partial class MainWindow
         if (UpdateSourceBusy) throw new IOException("正在检查或安装更新，请稍后修改更新地址。");
         // 构造候选客户端复用生产地址校验；配置持久化成功前不替换正在使用的来源。
         var source = draft.Trim();
-        UpdateClient? candidate = new(source);
+        UpdateClient? candidate = UpdateClient.FromStore(source);
         _savingUpdateSource = true;
         _settingsWindow?.RefreshUpdateState();
         try
         {
-            if (IsPreview) Settings.LANUpdateSource = source;
+            if (IsPreview) Settings.ToolStoreURL = source;
             else await SaveSettingsAsync(updateSource: source);
             ReplaceUpdates(candidate);
             candidate = null;

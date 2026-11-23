@@ -28,7 +28,7 @@ internal sealed record UpdateSource(string BaseUrl, string Label)
 }
 
 /// <summary>
-/// 更新客户端：只访问显式配置的来源；多个来源按顺序检查，取版本最高者。
+/// 桌面通过 FromStore 只访问配置的工具商店；原始目录构造器保留供历史发布材料验收。
 /// 不跟随目录之外的重定向，不信任服务器提供的文件名；校验完整下载与签名后才交给安装助手。
 /// </summary>
 internal sealed class UpdateClient : IDisposable
@@ -46,6 +46,7 @@ internal sealed class UpdateClient : IDisposable
     private readonly string _publicKeyV2;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _availableSource = -1;
+    private bool _storeMode;
     // 每个显式来源单独限时，避免失联时一直占用更新操作；测试可缩短以验证超时处理。
     internal TimeSpan SourceCheckTimeout { get; init; } = TimeSpan.FromSeconds(5);
     internal TimeSpan SourceDownloadTimeout { get; init; } = TimeSpan.FromMinutes(5);
@@ -59,6 +60,17 @@ internal sealed class UpdateClient : IDisposable
 
     public UpdateClient(string source = "", string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
         : this(string.IsNullOrWhiteSpace(source) ? [] : [new UpdateSource(source.Trim(), "局域网")], current, handler, publicKey, publicKeyV2) { }
+
+    /// <summary>运行中的桌面更新只使用商店；保留原始目录构造器供历史发布材料验收。</summary>
+    internal static UpdateClient FromStore(string storeRoot, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
+    {
+        var source = storeRoot.Trim();
+        var root = ValidateSource(source.Length == 0 ? "" : source.TrimEnd('/') + "/");
+        var client = new UpdateClient(root == null ? [] : new[] { new UpdateSource(new Uri(root, "api/updates/v1/nasdiag/").AbsoluteUri, "工具商店") }, current, handler, publicKey, publicKeyV2);
+        client._storeMode = true;
+        if (root == null) client.Status = "尚未配置工具商店";
+        return client;
+    }
 
     public UpdateClient(IReadOnlyList<UpdateSource> sources, string? current = null, HttpMessageHandler? handler = null, string? publicKey = null, string? publicKeyV2 = null)
     {
@@ -106,10 +118,11 @@ internal sealed class UpdateClient : IDisposable
         RequireSource(uri, source);
         return uri;
     }
-    private static void RequireSource(Uri uri, UpdateSource source)
+    private void RequireSource(Uri uri, UpdateSource source)
     {
         var root = new Uri(source.BaseUrl);
-        if (uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0 || !root.IsBaseOf(uri))
+        var discovery = _storeMode && uri.AbsolutePath == new Uri(root, "latest").AbsolutePath && uri.Query == "?platform=windows&arch=x64";
+        if (uri.Scheme is not ("https" or "http") || uri.UserInfo.Length > 0 || (uri.Query.Length > 0 && !discovery) || uri.Fragment.Length > 0 || !root.IsBaseOf(uri))
             throw new IOException("更新服务尝试访问更新目录之外的地址，已停止下载。");
     }
     private async Task<HttpResponseMessage> ReadAsync(Uri uri, UpdateSource source, CancellationToken cancellation)
@@ -149,7 +162,7 @@ internal sealed class UpdateClient : IDisposable
         var hasV2 = !string.IsNullOrWhiteSpace(manifest.SigV2);
         if (!hasLegacy && !hasV2)
         {
-            if (source.RequireSignature) throw new IOException($"{source.Label}更新源使用明文传输，清单必须带签名。");
+            if (_storeMode || source.RequireSignature) throw new IOException($"{source.Label}更新清单必须带发布者签名。");
             return;
         }
         // 每个出现的签名都要通过，不能用一个有效签名掩盖另一个被篡改的身份字段。
@@ -176,7 +189,43 @@ internal sealed class UpdateClient : IDisposable
 
     private async Task<UpdateManifest> ReadManifestAsync(UpdateSource source, CancellationToken cancellation)
     {
-        using var response = await ReadAsync(new Uri(new Uri(source.BaseUrl), "latest.json"), source, cancellation);
+        if (_storeMode) return await ReadStoreManifestAsync(source, cancellation);
+        return await ReadOriginalManifestAsync(source, "latest.json", cancellation);
+    }
+
+    private async Task<UpdateManifest> ReadStoreManifestAsync(UpdateSource source, CancellationToken cancellation)
+    {
+        var root = new Uri(source.BaseUrl);
+        // 普通 JSON 只提供发现线索；固定版本的原始清单通过内置公钥验证后才可安装。
+        using var response = await ReadAsync(new Uri(root, "latest?platform=windows&arch=x64"), source, cancellation);
+        var data = await BoundedContentAsync(response, cancellation);
+        using var document = JsonDocument.Parse(data);
+        var metadata = document.RootElement;
+        if (metadata.GetProperty("app_id").GetString() != "nasdiag" || metadata.GetProperty("platform").GetString() != "windows" || metadata.GetProperty("arch").GetString() != "x64" || metadata.GetProperty("verification").GetProperty("type").GetString() != "ecdsa-p256-sha256")
+            throw new IOException("工具商店返回的软件、平台或签名协议不匹配。");
+        var version = metadata.GetProperty("version").GetString() ?? "";
+        _ = ParseVersion(version);
+        var files = metadata.GetProperty("verification").GetProperty("files").EnumerateArray().Where(file => file.GetProperty("name").GetString() == "latest.json").ToArray();
+        if (files.Length != 1 || new Uri(root, files[0].GetProperty("url").GetString()!) != new Uri(root, $"{version}/latest.json"))
+            throw new IOException("工具商店未提供固定版本的原始签名清单。");
+        var manifest = await ReadOriginalManifestAsync(source, $"{version}/latest.json", cancellation);
+        var installer = metadata.GetProperty("installer");
+        if (manifest.Version != version || installer.GetProperty("name").GetString() != Path.GetFileName(manifest.Package) || installer.GetProperty("size").GetInt64() != manifest.Size || !string.Equals(installer.GetProperty("sha256").GetString(), manifest.Sha256, StringComparison.OrdinalIgnoreCase) || new Uri(root, installer.GetProperty("url").GetString()!) != PackageUri(manifest, source))
+            throw new IOException("工具商店安装包与原始签名清单不一致。");
+        return manifest;
+    }
+
+    private async Task<UpdateManifest> ReadOriginalManifestAsync(UpdateSource source, string relative, CancellationToken cancellation)
+    {
+        using var response = await ReadAsync(new Uri(new Uri(source.BaseUrl), relative), source, cancellation);
+        var manifest = JsonSerializer.Deserialize<UpdateManifest>(await BoundedContentAsync(response, cancellation)) ?? throw new IOException("更新清单为空。");
+        VerifyManifestSignature(manifest, source);
+        _ = PackageUri(manifest, source);
+        return manifest;
+    }
+
+    private static async Task<byte[]> BoundedContentAsync(HttpResponseMessage response, CancellationToken cancellation)
+    {
         if (response.Content.Headers.ContentLength > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
         await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
         using var buffer = new MemoryStream();
@@ -187,10 +236,7 @@ internal sealed class UpdateClient : IDisposable
             if (buffer.Length + read > 256 * 1024) throw new IOException("更新清单过大，请检查服务地址。");
             buffer.Write(bytes, 0, read);
         }
-        var manifest = JsonSerializer.Deserialize<UpdateManifest>(buffer.ToArray()) ?? throw new IOException("更新清单为空。");
-        VerifyManifestSignature(manifest, source);
-        _ = PackageUri(manifest, source);
-        return manifest;
+        return buffer.ToArray();
     }
 
     public async Task CheckAsync(CancellationToken cancellation = default)
@@ -200,7 +246,7 @@ internal sealed class UpdateClient : IDisposable
         try
         {
             Available = null; AvailableSourceLabel = ""; _availableSource = -1;
-            if (_sources.Count == 0) { Notify("尚未配置更新服务"); return; }
+            if (_sources.Count == 0) { Notify(_storeMode ? "尚未配置工具商店" : "尚未配置更新服务"); return; }
             Notify("正在检查更新…");
             var failures = new List<string>();
             Version? best = null;
@@ -221,7 +267,7 @@ internal sealed class UpdateClient : IDisposable
                     }
                 }
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-                { failures.Add($"{_sources[index].Label}：请求超时，尝试其它来源"); }
+                { failures.Add($"{_sources[index].Label}：请求超时，请重试或修改地址"); }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { failures.Add($"{_sources[index].Label}：{ex.Message}"); }
             }
