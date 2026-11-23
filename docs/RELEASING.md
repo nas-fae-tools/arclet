@@ -6,8 +6,12 @@
 
 1. 将统一 Go/WinUI 版本、相关代码及 `docs/releases/vX.Y.Z.md` 经既有 PR 流程合入 main，确认该 main 提交的 Windows CI 成功。
 2. 使用“发布正式版”工作流或 `gh workflow run release.yml --ref main`。工作流沿用集中签名 Secret `NASDIAG_MANIFEST_PRIVATE_KEY`，重用有效候选，不覆盖同版本资产，独立下载核验后完成正式 Release。
-3. 工具商店通过现有定时检查或管理员手动同步获取该正式 Release。商店软件标识 `nasdiag`，匹配安装器 `UGREEN-NasDiag-*-Setup.exe` 与原始 `latest.json`，使用客户端内置的两把对应公钥配置 ECDSA 验证。上游私有仓库沿用商店已配置的 GitHub Token，客户端不接收凭据。
+3. 正式发布成功后，独立的“同步工具商店”任务通过公网 HTTPS 通知商店按该 Release ID 获取附件并验收结果。商店软件标识 `nasdiag`，匹配安装器 `UGREEN-NasDiag-*-Setup.exe` 与原始 `latest.json`，使用客户端内置的两把对应公钥配置 ECDSA 验证。上游私有仓库沿用商店已配置的 GitHub Token，客户端不接收凭据。定时检查和管理员同步保留为补偿。
 4. 核验 `http://192.168.101.104:9863/api/updates/v1/nasdiag/latest?platform=windows&arch=x64` 及其固定版本原始清单、安装器，与 Release 的版本和字节内容一致，再进行真实客户端隔离数据下载、验签与安装交接验收。
+
+一次性配置：在商店本工具“软件更新 → 发布自动同步”生成密钥，在本仓库添加 Secret `TOOL_STORE_API_KEY`；添加 Variable `TOOL_STORE_URL` 为最终公网 HTTPS 商店根地址，可带反代子路径。发布密钥不能用于下载或后台管理，重置后立即更新 Secret。商店公网访客需登录，软件继续使用内网地址免登录更新；不要把发布密钥写入客户端。
+
+同步每 10 秒查询、最多等待 30 分钟；失败使独立任务失败，不回滚 GitHub Release，也不重建或覆盖资产。修复原因后只重跑失败任务，或 `gh workflow run sync-tool-store.yml --ref main -f tag=vX.Y.Z` 补同步已有正式版。服务重启丢失排队记录时脚本会重新通知。首次旧源桥接与商店同步相互独立，汇总分别报告。
 
 首次迁移发布必须再使用一次旧源：运行正式发布工作流时勾选 `legacy_nas_bridge`，或执行 `gh workflow run release.yml --ref main -f legacy_nas_bridge=true`。它在 GitHub Release 成功后复用 `publish-nas.yml`，将同一已签名新版同步到旧目录，让旧客户端先升级到支持商店的版本。原 LAN runner 必须可用；无法使用 runner 时按[旧流程](RELEASING_LEGACY.md)授权补同步并独立验收，不能把跳过记为成功。验证旧客户端能够发现、下载、验签并完成升级，以及新版默认使用 `http://192.168.101.104:9863`。
 

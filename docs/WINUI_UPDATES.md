@@ -4,7 +4,7 @@
 
 ## 更新源与发布
 
-正式发布入口见 [RELEASING.md](RELEASING.md)。GitHub 正式 Release 继续使用既有集中签名；工具商店通过现有定时检查或管理员手动同步获取附件。常规发布不调用旧 NAS 目录同步；首次迁移需启用 `legacy_nas_bridge` 再同步一次旧源，让旧客户端升级至支持商店的新版。旧远程服务和历史文件保留，停用和删除另行授权。
+正式发布入口见 [RELEASING.md](RELEASING.md)。GitHub 正式 Release 继续使用既有集中签名；正式发布成功后使用独立发布密钥通知工具商店按 Release ID 同步，并等待下载、验签与版本切换完成。定时检查和管理员同步保留为补偿。商店更新仅支持内网匿名访问，外网需登录；客户端不保存发布密钥。常规发布不调用旧 NAS 目录同步；首次迁移需启用 `legacy_nas_bridge` 再同步一次旧源，让旧客户端升级至支持商店的新版。旧远程服务和历史文件保留，停用和删除另行授权。
 
 工具商店统一规范以 `ug-download/docs/software-update-integration.md` 为单一权威，并通过商店 `/api/updates/v1/integration.md` 原样提供。NAS 软件标识固定为 `nasdiag`，签名协议为 `ecdsa-p256-sha256`。
 
