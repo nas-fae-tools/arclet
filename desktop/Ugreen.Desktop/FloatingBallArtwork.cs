@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting }
+internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting, Reception, Information, Offline }
 
 /// <summary>
 /// 原创机械形态共用正面机位和透明画布；每条序列的首帧都是机器人，后续帧是真实 3D 素材。
@@ -21,12 +21,14 @@ internal static class FloatingBallArtwork
     private static readonly Lazy<Bitmap[]>[] Sequences =
     [
         new(() => [Idle.Value]), new(() => Sequence("working", 7)), new(() => Sequence("sleeping", 4)),
-        new(() => Sequence("warning", 5)), new(() => Sequence("receiving", 3))
+        new(() => Sequence("warning", 5)), new(() => Sequence("receiving", 3)),
+        new(() => Sequence("reception", 4)), new(() => Sequence("information", 4)), new(() => Sequence("offline", 4))
     ];
 
     public static void EnsureAssets() { foreach (var sequence in Sequences) _ = sequence.Value; _ = Blink.Value; _ = Wink.Value; }
     private static Bitmap[] Sequence(string prefix, int count) => [Idle.Value, .. Enumerable.Range(1, count).Select(i => Load($"{prefix}-{i:00}"))];
     internal static int FrameCount(FloatingBallForm form) => Sequences[(int)form].Value.Length;
+    internal static Bitmap[] DefaultSequence(FloatingBallForm form) => Sequences[(int)form].Value;
     internal static Bitmap Frame(FloatingBallForm form, float cursor, ThemeBallArtwork? theme = null)
     {
         var frames = theme?.Sequence(form) ?? Sequences[(int)form].Value;
@@ -94,6 +96,20 @@ internal static class FloatingBallArtwork
             if (form == FloatingBallForm.Working) DrawOrbit(g, phase, accent);
         }
         g.Restore(transform);
+        if (state == FloatingBallState.Information)
+        {
+            using var info = new Pen(highContrast ? SystemColors.Window : Color.FromArgb(78, 46, 6), 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(info, 32, 28, 32, 28.2f);
+            g.DrawLine(info, 32, 34, 32, 41);
+        }
+        if (state == FloatingBallState.Offline)
+        {
+            // 断开的链节加斜杠，保持 64px 可辨识度，不仅以灰蓝灯光表达离线。
+            using var link = new Pen(highContrast ? SystemColors.Window : Color.FromArgb(177, 198, 222), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(link, 23, 37, 10, 7, 80, 230);
+            g.DrawArc(link, 31, 37, 10, 7, 260, 230);
+            g.DrawLine(link, 28, 45, 36, 36);
+        }
         if (state is FloatingBallState.Paused or FloatingBallState.Warning or FloatingBallState.Drop)
         {
             // 状态符号位于形态中心，不仅依赖灯光颜色区分；接收口的实色中心保持命中稳定。
@@ -170,6 +186,20 @@ internal static class FloatingBallArtwork
             }
             else if (form == FloatingBallForm.Receiving)
             { g.FillRectangle(body, 10, 23, 44, 29); g.DrawRectangle(outline, 10, 23, 44, 29); g.DrawLines(outline, [new(10, 21), new(15, 9), new(49, 9), new(54, 21)]); }
+            else if (form == FloatingBallForm.Information)
+            { g.FillRectangle(body, 6, 14, 52, 38); g.DrawRectangle(outline, 6, 14, 52, 38); }
+            else if (form == FloatingBallForm.Reception)
+            {
+                g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48);
+                g.FillRectangle(body, 3, 23, 7, 20); g.DrawRectangle(outline, 3, 23, 7, 20);
+                g.FillRectangle(body, 54, 23, 7, 20); g.DrawRectangle(outline, 54, 23, 7, 20);
+                g.DrawLines(outline, [new(57, 41), new(45, 48), new(39, 48)]);
+            }
+            else if (form == FloatingBallForm.Offline)
+            {
+                g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48);
+                g.DrawLine(outline, 5, 27, 5, 37); g.DrawLine(outline, 59, 27, 59, 37);
+            }
             else { g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48); }
             g.FillEllipse(dark, 20, 20, 24, 24);
             return;

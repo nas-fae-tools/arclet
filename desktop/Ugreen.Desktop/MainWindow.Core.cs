@@ -81,6 +81,7 @@ public sealed partial class MainWindow
         App.Diagnostics?.Write("开始退出程序");
         _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
+        if (_tickets != null) await _tickets.DisposeAsync();
         await backgroundSave;
         if (_appearanceWork != null)
         {
@@ -462,6 +463,8 @@ public sealed partial class MainWindow
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["recent_count"] = Settings.RecentCount;
+        next["ticket_reminder_gap"] = Settings.TicketReminderGap;
+        next["ticket_resume_reminder_enabled"] = Settings.TicketResumeReminderEnabled;
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
         next["clean_sources"] = Settings.CleanSources;
         next["update_check"] = Settings.UpdateCheck;
@@ -474,7 +477,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null, int? ticketGap = null, bool? ticketResume = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -487,9 +490,22 @@ public sealed partial class MainWindow
             if (background != null) next["ui_background"] = background;
             if (theme != null) next["ui_theme"] = theme;
             if (updateSource != null) next["tool_store_url"] = updateSource;
+            if (ticketGap != null) next["ticket_reminder_gap"] = ticketGap.Value;
+            if (ticketResume != null) next["ticket_resume_reminder_enabled"] = ticketResume.Value;
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            if (ticketGap != null || ticketResume != null)
+            {
+                _syncSettings = true;
+                try
+                {
+                    if (ticketGap != null) Settings.TicketReminderGap = ticketGap.Value;
+                    if (ticketResume != null) Settings.TicketResumeReminderEnabled = ticketResume.Value;
+                }
+                finally { _syncSettings = false; }
+                UpdateTickets();
+            }
             if (updateSource != null)
             {
                 _syncSettings = true;
@@ -565,6 +581,8 @@ public sealed partial class MainWindow
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
             var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
+            Settings.TicketReminderGap = Math.Max(1, c["ticket_reminder_gap"]?.GetValue<int>() ?? 2);
+            Settings.TicketResumeReminderEnabled = Flag("ticket_resume_reminder_enabled");
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;

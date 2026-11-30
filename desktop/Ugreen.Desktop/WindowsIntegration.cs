@@ -61,7 +61,7 @@ internal sealed class WindowsIntegration : IDisposable
         if (message == 0x312 && (int)wParam == _hotkeyId) { Shortcut?.Invoke(); return 0; }
         if (message == 0x8001)
         {
-            if ((int)lParam == 0x402) Log?.Invoke("Windows 已显示异常气泡通知"); // NIN_BALLOONSHOW
+            if ((int)lParam == 0x402) Log?.Invoke("Windows 已显示气泡通知"); // NIN_BALLOONSHOW：普通信息与异常共享回调。
             else if ((int)lParam is 0x202 or 0x203) Show?.Invoke();
             else if ((int)lParam == 0x205)
             {
@@ -108,7 +108,7 @@ internal sealed class WindowsIntegration : IDisposable
         FlashWindowEx(ref flash);
         if (SetTimer(_window, AlertTimerId, 120000, 0) == 0) Log?.Invoke("设置异常提醒解除计时失败，打开主窗口可清除提醒。");
     }
-    /// <summary>入口失败使用普通信息气泡，不改变坏包告警状态、不闪任务栏、不激活窗口。</summary>
+    /// <summary>入口失败及工单事实使用普通信息气泡，不改变坏包告警状态、不闪任务栏、不激活窗口。</summary>
     public void NotifyInfo(string title, string message)
     {
         var data = IconData();
@@ -117,7 +117,7 @@ internal sealed class WindowsIntegration : IDisposable
         var length = Math.Min(message.Length, 255);
         if (length > 0 && char.IsHighSurrogate(message[length - 1])) length--;
         data.Info = message[..length]; data.InfoFlags = 1;
-        if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("发送右键分析提示失败，请从托盘打开主窗口查看日志。");
+        if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("发送系统提示失败，请检查 Windows 资源管理器及通知设置：" + title);
         else Log?.Invoke("已请求系统提示：" + title);
     }
     /// <summary>主动唤起或计时到期只解除系统提醒，任务内的失败原因和日志继续保留。</summary>

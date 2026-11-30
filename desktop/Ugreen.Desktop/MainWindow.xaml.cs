@@ -97,6 +97,8 @@ public sealed partial class MainWindow : Window
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
         Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _feedbackTimer.Stop(); _backgroundSaveTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
+        _ = InitializeTicketsAsync();
+        Closed += (_, _) => { _ticketClock.Stop(); _ticketNoticeClock.Stop(); if (_tickets != null) { _tickets.Changed -= UpdateTickets; _ = _tickets.DisposeAsync(); } };
     }
 
     private static ElementTheme Theme(string? theme) => theme switch
@@ -133,6 +135,7 @@ public sealed partial class MainWindow : Window
         if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();
         if (e.PropertyName is nameof(PreviewSettings.SortOrder) or nameof(PreviewSettings.RecentCount)) SortTasks();
         if (e.PropertyName is nameof(PreviewSettings.FloatingBallEnabled) or nameof(PreviewSettings.FloatingBallPosition)) UpdateFloatingBall();
+        if (IsPreview && e.PropertyName == nameof(PreviewSettings.TicketResumeReminderEnabled)) UpdateTickets();
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
     }
     /// <summary>

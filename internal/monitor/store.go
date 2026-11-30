@@ -46,6 +46,9 @@ type Config struct {
 	// 悬浮球属于 WinUI 入口；缺省启用，位置按显示器工作区比例保存以兼容缩放变化。
 	FloatingBallEnabled  bool                  `json:"floating_ball_enabled"`
 	FloatingBallPosition *FloatingBallPosition `json:"floating_ball_position,omitempty"`
+	// 工单仅由 WinUI 读取，核心只保存用户选择的接待差值阈值，不接收账号或令牌。
+	TicketReminderGap           int  `json:"ticket_reminder_gap"`
+	TicketResumeReminderEnabled bool `json:"ticket_resume_reminder_enabled"`
 }
 
 // FloatingBallPosition 的坐标表示球体左上角在可移动范围中的比例，不保存绝对屏幕像素。
@@ -56,7 +59,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80, TicketReminderGap: 2}
 }
 
 type Record struct {
@@ -126,6 +129,9 @@ func NewStore(dir string) (*Store, error) {
 	}
 	if s.cfg.RecentCount < 1 || s.cfg.RecentCount > 20 {
 		s.cfg.RecentCount = 5
+	}
+	if s.cfg.TicketReminderGap < 1 || s.cfg.TicketReminderGap > 2147483647 {
+		s.cfg.TicketReminderGap = 2
 	}
 	if s.cfg.UIBackgroundTransparency < 0 || s.cfg.UIBackgroundTransparency > 100 {
 		s.cfg.UIBackgroundTransparency = 80

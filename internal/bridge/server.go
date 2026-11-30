@@ -304,6 +304,9 @@ func validate(c, previous monitor.Config) error {
 	if c.RecentCount < 1 || c.RecentCount > 20 {
 		return fmt.Errorf("最近记录数量需为 1–20 的整数")
 	}
+	if c.TicketReminderGap < 1 || c.TicketReminderGap > 2147483647 {
+		return fmt.Errorf("工单接待差值阈值需为 1–2147483647 的整数")
+	}
 	for _, p := range c.WatchDirs {
 		// 已有目录可能暂时离线，不应阻止用户修改其它设置；新增目录必须有效。
 		if contains(previous.WatchDirs, p) {

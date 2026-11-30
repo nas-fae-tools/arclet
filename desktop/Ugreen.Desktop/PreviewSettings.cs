@@ -19,6 +19,8 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private int _closeMode, _sortOrder, _shortcutAction;
     private int _completionMode = 1;
     private int _recentCount = 5;
+    private int _ticketReminderGap = 2;
+    private bool _ticketResumeReminderEnabled;
     private double _days = 3;
     private string _key = "O", _appliedShortcut = "Ctrl + Alt + O";
     private ElementTheme _theme = ElementTheme.Default;
@@ -44,6 +46,8 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public int CompletionMode { get => _completionMode; set => Set(ref _completionMode, value); }
     public int SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
     public int RecentCount { get => _recentCount; set => Set(ref _recentCount, value); }
+    public int TicketReminderGap { get => _ticketReminderGap; set => Set(ref _ticketReminderGap, value); }
+    public bool TicketResumeReminderEnabled { get => _ticketResumeReminderEnabled; set => Set(ref _ticketResumeReminderEnabled, value); }
     public int ShortcutAction { get => _shortcutAction; set => Set(ref _shortcutAction, value); }
     public double RetentionDays { get => _days; set => Set(ref _days, value); }
     public string Key { get => _key; set => Set(ref _key, value); }

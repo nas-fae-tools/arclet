@@ -1,0 +1,36 @@
+{
+  "tool": "built-in imagegen",
+  "reference": "desktop/Ugreen.Desktop/Assets/FloatingBall/idle.png",
+  "shared_constraints": "Exact existing pearl-white ceramic robot identity, straight-on FRONT camera, centered square canvas, matching scale, dark glass, chrome seams, cyan light, soft studio reflections. One physical 3D mechanical pose, opaque solid center, genuinely transparent alpha outer background. No floor, cast background shadow, words, symbols, numbers, badges or sprite sheet. Runtime draws text and symbols. Generated images normalized to 256x256 with System.Drawing.",
+  "sequences": [
+    {
+      "prefix": "reception",
+      "final_prompt": "Transform the exact robot into HEADSET RECEPTION FORM. Side pods extend into dimensional ceramic headphone cups, a short curved boom microphone extends from the right cup towards the lower right visor, top sensor lowers slightly. Preserve original cheerful cyan eyes and smile, scale and framing. Same articulated robot, not an overlay icon.",
+      "intermediate_prompts": [
+        "Frame 1/4, 25 percent deployed: side headphone cups just slide out; boom microphone begins unfolding from right cup and stays near the side. Preserve reference face and materials.",
+        "Frame 2/4, 50 percent deployed: cups extend halfway; microphone pivots halfway towards lower right visor, not at final position. One physically coherent pose, no crossfade.",
+        "Frame 3/4, 75 percent deployed: cups almost fully out, microphone nearly reaches lower right visor, slightly short of final position. Match start/end reference camera, center and scale."
+      ]
+    },
+    {
+      "prefix": "information",
+      "final_prompt": "FACTUAL INFORMATION FORM. Front armor opens into wide softly rounded rectangular amber glass information console between tucked-in side pods. Opaque amber front fully covers original eyes and mouth, no glyph. Upper/lower pearl panels fold outward, top sensor folds down. Friendly control console, different from shield, closed sleeping capsule or empty receiving mouth.",
+      "intermediate_prompts": [
+        "Frame 1/4, 25 percent deployed: upper/lower armor begin separating, mostly dark visor, eyes just beginning to be covered by a rising opaque amber panel. Actual articulated parts, not a blend.",
+        "Frame 2/4, 50 percent deployed: top raised halfway, bottom lowered halfway; amber panel covers most of face, no mouth, narrow upper dark-glass slit. Side pods tuck slightly inward.",
+        "Frame 3/4, 75 percent deployed: wide opaque amber glass fully covers original face; panels almost fully separated, less open than final. Runtime draws information symbol."
+      ]
+    },
+    {
+      "prefix": "offline",
+      "references": ["desktop/Ugreen.Desktop/Assets/FloatingBall/idle.png", "desktop/Ugreen.Desktop/Assets/FloatingBall/reception-04.png"],
+      "final_prompt": "Use case precise-object-edit. Exact pearl-white spherical ceramic robot, front-facing camera. OFFLINE form: boom microphone fully folded against right ear cup, ear cups tucked, top sensor lowered, two short horizontal muted slate-blue eyes and neutral mouth. Opaque dark visor with lower center free for runtime disconnected-link symbol; do not draw glyph. Distinct from sleeping capsule, warning shield and amber console. Single physical pose, square centered canvas, genuinely transparent alpha background, no text, floor or background shadow.",
+      "intermediate_prompts": [
+        "Frame 1/4 at 25 percent transition: ear pods begin retracting, microphone joint folded near right pod, top sensor just lowered; cyan curved eyes slightly flattened and dimmed. Preserve identity, front camera and transparent background.",
+        "Frame 2/4 at 50 percent transition: pods and sensor halfway retracted, folded microphone joint closer to ear; eyes shallow blue-cyan arcs, short almost neutral mouth. One articulated pose without crossfade.",
+        "Frame 3/4 at 75 percent transition: pods nearly tucked, microphone folded against right pod, sensor almost lowered; eyes nearly horizontal muted blue-gray lines and small neutral mouth. Match final reference framing."
+      ],
+      "normalization": "System.Drawing preserves alpha, crops transparent margins and scales the silhouette into a centered 246px maximum extent on a 256x256 canvas. Four separate built-in imagegen calls; no CLI fallback."
+    }
+  ]
+}

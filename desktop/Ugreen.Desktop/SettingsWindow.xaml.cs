@@ -58,7 +58,7 @@ public sealed partial class SettingsWindow : Window
         };
         Settings.PropertyChanged += Settings_Changed;
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { _closed = true; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
+        Closed += (_, _) => { _closed = true; _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
         AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;
@@ -71,7 +71,7 @@ public sealed partial class SettingsWindow : Window
         SettingsSections.SelectedItem = section switch
         {
             "monitor" or "cleanup" => MonitorSection, "shortcut" => ShortcutSection,
-            "appearance" => AppearanceSection, "update" => UpdateSection, _ => GeneralSection
+            "appearance" => AppearanceSection, "update" => UpdateSection, "tickets" => TicketSection, _ => GeneralSection
         };
         UpdateSettingsPanel();
     }
@@ -82,6 +82,7 @@ public sealed partial class SettingsWindow : Window
         MonitorPanel.Visibility = SettingsSections.SelectedItem == MonitorSection ? Visibility.Visible : Visibility.Collapsed;
         ShortcutPanel.Visibility = SettingsSections.SelectedItem == ShortcutSection ? Visibility.Visible : Visibility.Collapsed;
         UpdatePanel.Visibility = SettingsSections.SelectedItem == UpdateSection ? Visibility.Visible : Visibility.Collapsed;
+        TicketPanel.Visibility = SettingsSections.SelectedItem == TicketSection ? Visibility.Visible : Visibility.Collapsed;
         SettingsScroll.ChangeView(null, 0, null, true);
         RefreshUpdateState();
     }
@@ -103,6 +104,7 @@ public sealed partial class SettingsWindow : Window
     private void UpdateFields()
     {
         var runtimeReady = _owner.RuntimeReady;
+        UpdateTicketAccount();
         ArchiveDirectoryText.Text = Settings.ArchiveDirectory;
         ToolTipService.SetToolTip(ArchiveDirectoryText, Settings.ArchiveDirectory);
         ArchiveFolderList.Visibility = Settings.ArchiveDirectory.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

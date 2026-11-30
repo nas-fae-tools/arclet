@@ -17,6 +17,24 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class PreviewWindowNative {
+    private delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder text, int size);
+    public static IntPtr FindTopWindow(uint process, string prefix) {
+        IntPtr found=IntPtr.Zero;
+        EnumWindows((window,data)=>{
+            uint owner; GetWindowThreadProcessId(window,out owner);
+            if(owner!=process)return true;
+            var windowClass=new System.Text.StringBuilder(256); GetClassNameW(window,windowClass,256);
+            if(windowClass.ToString()!="WinUIDesktopWin32WindowClass")return true;
+            var title=new System.Text.StringBuilder(512); GetWindowTextW(window,title,512);
+            if(!title.ToString().StartsWith(prefix,StringComparison.Ordinal))return true;
+            found=window;return false;
+        },IntPtr.Zero);
+        return found;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct MouseInput { public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra; }
     [StructLayout(LayoutKind.Sequential)] public struct Input { public uint Type; public MouseInput Mouse; }
@@ -26,6 +44,7 @@ public static class PreviewWindowNative {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint message, UIntPtr command, IntPtr data);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -62,8 +81,8 @@ function Assert-Preview([bool]$Condition, [string]$Message) {
 
 function Stop-Preview {
     if ($script:PreviewProcess -and !$script:PreviewProcess.HasExited) {
-        Switch-Root $script:MainHandle
-        $script:Root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        # 隐藏到球体后 UIA 可能不再暴露 WindowPattern；向本测试的主窗口正常投递关闭，避免清理异常掩盖原始失败。
+        [void][PreviewWindowNative]::PostMessageW($script:MainHandle,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)
         if (!$script:PreviewProcess.WaitForExit(5000)) { $script:PreviewProcess.Kill() }
     }
 }
@@ -162,19 +181,8 @@ function Save-Preview([string]$Name, $PopupBounds = $null) {
 }
 
 function Find-Window([string]$Prefix) {
-    $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ProcessIdProperty),$script:PreviewProcess.Id
-    $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
-    foreach ($window in $windows) {
-        if ($window.Current.Name.StartsWith($Prefix)) { return [IntPtr]$window.Current.NativeWindowHandle }
-        # 已建立 UIA 根节点后创建的 owned window 可能挂在主窗口下。
-        $owned = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-        foreach ($child in $owned) {
-            if ($child.Current.NativeWindowHandle -ne 0 -and $child.Current.Name.StartsWith($Prefix)) {
-                return [IntPtr]$child.Current.NativeWindowHandle
-            }
-        }
-    }
-    return [IntPtr]::Zero
+    # 只选择 WinUI 顶层 HWND；球体和人数标记也使用相同标题前缀，不能误隐藏或关闭它们。
+    return [PreviewWindowNative]::FindTopWindow([uint32]$script:PreviewProcess.Id,$Prefix)
 }
 function Switch-Root([IntPtr]$Handle) {
     $script:PreviewHandle = $Handle
