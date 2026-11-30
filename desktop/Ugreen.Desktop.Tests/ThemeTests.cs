@@ -18,7 +18,11 @@ internal static class ThemeTests
         using (var ball = new ThemeBallArtwork(installed))
         using (var body = FloatingBallArtwork.Frame(FloatingBallForm.Receiving, .5f, ball))
         using (var rendered = FloatingBallArtwork.Render(64, FloatingBallState.Drop, body: body, theme: ball))
+        {
             check(rendered.GetPixel(32, 32).A >= 250 && ball.Sequence(FloatingBallForm.Working).Length == 8, "主题22帧加载并沿用变形与拖放实色中心");
+            check(ball.Sequence(FloatingBallForm.Reception).Length == 5 && ball.Sequence(FloatingBallForm.Information).Length == 5 && ball.Sequence(FloatingBallForm.Offline).Length == 5,
+                "旧主题缺少工单形态时复用内置序列，不增加必需素材");
+        }
         var original = File.ReadAllText(installed.Asset("theme.json"));
         using (var cancelled = await catalog.PrepareAsync(full))
             check(catalog.FindPackage(cancelled.Manifest.Id)?.Id == installed.Id && catalog.Imported.Count == 1, "重复作者ID识别，取消不改写旧主题");

@@ -112,15 +112,18 @@
             </Grid.RowDefinitions>
             <Grid Margin="0,0,0,8" ColumnSpacing="8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <ScrollViewer HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
                 <SelectorBar x:Name="SettingsSections" Padding="0" SelectionChanged="SettingsSections_SelectionChanged" AutomationProperties.AutomationId="SettingsSections">
                     <SelectorBar.Items>
                         <SelectorBarItem x:Name="GeneralSection" Text="常规" IsSelected="True"/>
                         <SelectorBarItem x:Name="AppearanceSection" Text="外观"/>
                         <SelectorBarItem x:Name="MonitorSection" Text="目录管理"/>
                         <SelectorBarItem x:Name="ShortcutSection" Text="快捷键"/>
+                        <SelectorBarItem x:Name="TicketSection" Text="工单系统" AutomationProperties.AutomationId="TicketSection"/>
                         <SelectorBarItem x:Name="UpdateSection" Text="关于与更新"/>
                     </SelectorBar.Items>
                 </SelectorBar>
+                </ScrollViewer>
                 <Button x:Name="OpenHelpButton" Grid.Column="1" Style="{StaticResource FolderActionButton}" VerticalAlignment="Center" Click="Help_Click" ToolTipService.ToolTip="使用说明" AutomationProperties.Name="使用说明" AutomationProperties.AutomationId="OpenHelp">
                     <local:ThemeSlot Key="info" Width="16" Height="16"><FontIcon Glyph="&#xE946;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/></local:ThemeSlot>
                     <FlyoutBase.AttachedFlyout>
@@ -319,6 +322,36 @@
                             <NumberBox x:Name="RecentCount" Grid.Column="1" Width="72" VerticalAlignment="Center" Value="{x:Bind Settings.RecentCount, Mode=OneWay}" ValueChanged="RecentCount_Changed" SmallChange="1" SpinButtonPlacementMode="Compact" ToolTipService.ToolTip="1–20 条，可在主窗口查看全部记录" AutomationProperties.Name="最近记录数量" AutomationProperties.AutomationId="RecentCount"/>
                         </Grid>
                     </StackPanel>
+                    </ContentControl>
+                    <ContentControl x:Name="TicketPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="12" Margin="12,4,12,0">
+                            <TextBlock x:Name="TicketStatus" Text="未登录" TextWrapping="Wrap" AutomationProperties.AutomationId="TicketStatus"/>
+                            <StackPanel x:Name="TicketLoginFields" Spacing="8">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <TextBox x:Name="TicketUsername" Header="账号" PlaceholderText="请输入工单账号" MaxLength="200" AutomationProperties.AutomationId="TicketUsername"/>
+                                    <PasswordBox x:Name="TicketPassword" Grid.Column="1" Header="密码" AutomationProperties.AutomationId="TicketPassword"/>
+                                </Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="TicketRemember" Content="记住登录" IsChecked="False" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.AutomationId="TicketRemember"/>
+                                    <Button x:Name="TicketLogin" Grid.Column="1" Content="登录" Click="TicketLogin_Click" AutomationProperties.AutomationId="TicketLogin"/>
+                                </Grid>
+                            </StackPanel>
+                            <Button x:Name="TicketLogout" Content="退出登录" Click="TicketLogout_Click" Visibility="Collapsed" AutomationProperties.AutomationId="TicketLogout"/>
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="接待差值提醒阈值" VerticalAlignment="Center" TextWrapping="Wrap" ToolTipService.ToolTip="与其他在线工程师最低接待量比较，差值达到此数值时显示事实提示"/>
+                                <NumberBox x:Name="TicketGap" Grid.Column="1" Width="96" Value="2" Minimum="1" Maximum="2147483647" SmallChange="1" SpinButtonPlacementMode="Compact" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap"/>
+                                <Button x:Name="TicketSave" Grid.Column="2" Content="保存" Click="TicketSave_Click" AutomationProperties.AutomationId="TicketSave"/>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="接待持平时提醒上线" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                <ToggleSwitch x:Name="TicketResumeReminder" Grid.Column="1" Toggled="TicketResumeReminder_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" ToolTipService.ToolTip="离线时，今日接待量不高于其他在线工程师最低值时提醒；每次连续离线最多提醒一次" AutomationProperties.Name="接待持平时提醒上线" AutomationProperties.AutomationId="TicketResumeReminder"/>
+                            </Grid>
+                            <TextBlock x:Name="TicketFeedback" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TicketFeedback"/>
+                        </StackPanel>
                     </ContentControl>
                     <ContentControl x:Name="MonitorPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
                     <StackPanel Spacing="0">

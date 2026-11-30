@@ -45,9 +45,32 @@ internal static class FloatingBallTests
         for (var now = 183033L; now <= 187000; now += 33) motion.Step(now, FloatingBallState.Warning, true, false, false, false, 0, 0);
         check(motion.FrameDelay == 0, "警戒核心呼吸两次后停止动画，保持告警");
         VerifyTransformation(check);
+        VerifyOffline(check);
         VerifyReceivingFlow(check);
         FloatingBallStatusTests.Run(check);
         FloatingBallDropTests.Run(check);
+    }
+
+    private static void VerifyOffline(Action<bool, string> check)
+    {
+        check(FloatingBallTransformation.FormFor(FloatingBallState.Offline) == FloatingBallForm.Offline &&
+            FloatingBallTransformation.FormFor(FloatingBallState.Offline, true) == FloatingBallForm.Receiving,
+            "工单离线使用独立形态，有效拖入仍优先接收舱");
+        using var transition = new FloatingBallTransformation();
+        transition.Snap(FloatingBallForm.Robot);
+        transition.Step(FloatingBallForm.Offline, 1000, true, false);
+        transition.Step(FloatingBallForm.Offline, 1200, true, false);
+        using var halfway = (Bitmap)transition.Image.Clone();
+        transition.Step(FloatingBallForm.Robot, 1200, true, false);
+        check(SamePixels(halfway, transition.Image), "离线序列反向收拢从当前画面继续");
+        transition.Step(FloatingBallForm.Warning, 1210, true, false);
+        check(SamePixels(halfway, transition.Image), "离线变形中告警打断不闪回机器人");
+        transition.Step(FloatingBallForm.Offline, 1500, false, false);
+        check(!transition.Animating && transition.Target == FloatingBallForm.Offline, "减少动画直接使用完整离线形态");
+        using var offline = FloatingBallArtwork.Render(64, FloatingBallState.Offline, true);
+        using var paused = FloatingBallArtwork.Render(64, FloatingBallState.Paused, true);
+        check(!SamePixels(offline, paused) && offline.GetPixel(32, 32).A >= 250 && offline.GetPixel(0, 0).A == 0,
+            "离线高对比度轮廓及断连符号区别于监控暂停，保留透明命中");
     }
 
     private static void VerifyReceivingFlow(Action<bool, string> check)
@@ -108,7 +131,7 @@ internal static class FloatingBallTests
         check(FloatingBallTransformation.ResolveState(false, true, true, true, false) == FloatingBallState.Initializing &&
             FloatingBallTransformation.ResolveState(false, false, true, true, true) == FloatingBallState.Initializing,
             "核心初始化尚未结束时，提前上报任务仍保留机器人和初始化提示");
-        var expected = new[] { 1, 8, 5, 6, 4 };
+        var expected = new[] { 1, 8, 5, 6, 4, 5, 5, 5 };
         foreach (var form in Enum.GetValues<FloatingBallForm>())
         {
             var count = FloatingBallArtwork.FrameCount(form);
@@ -163,7 +186,7 @@ internal static class FloatingBallTests
         check(frozen.Cycle == running.Cycle && released.Cycle == frozen.Cycle, "拖动冻结工作光轨，松开后不累计冻结时间");
         loop.Step(9000, FloatingBallState.Paused, true, false, false, false, 0, 0);
         check(loop.FrameDelay == 0, "休眠舱没有循环动画计时");
-        var contrastStates = new[] { FloatingBallState.Idle, FloatingBallState.Busy, FloatingBallState.Paused, FloatingBallState.Warning, FloatingBallState.Drop };
+        var contrastStates = new[] { FloatingBallState.Idle, FloatingBallState.Busy, FloatingBallState.Paused, FloatingBallState.Warning, FloatingBallState.Drop, FloatingBallState.Reception, FloatingBallState.Information };
         var contrastImages = new List<Bitmap>();
         try
         {
@@ -196,8 +219,9 @@ internal static class FloatingBallTests
     public static void GenerateArtwork(string directory)
     {
         Directory.CreateDirectory(directory);
-        var labels = new[] { "就绪", "处理中", "监控暂停", "异常提醒", "拖入日志包" };
-        using var sheet = new Bitmap(1120, 810);
+        var labels = new[] { "就绪", "处理中", "监控暂停", "异常提醒", "拖入日志包", "耳麦接待", "事实提醒" };
+        var states = new[] { FloatingBallState.Idle, FloatingBallState.Busy, FloatingBallState.Paused, FloatingBallState.Warning, FloatingBallState.Drop, FloatingBallState.Reception, FloatingBallState.Information };
+        using var sheet = new Bitmap(1540, 810);
         using var g = Graphics.FromImage(sheet);
         g.Clear(Color.FromArgb(245, 248, 253));
         using var heading = new Font("Microsoft YaHei UI", 26, FontStyle.Bold);
@@ -220,7 +244,7 @@ internal static class FloatingBallTests
         }
         for (var i = 0; i < labels.Length; i++)
         {
-            var state = (FloatingBallState)i;
+            var state = states[i];
             using var image = FloatingBallArtwork.Render(128, state);
             g.DrawImageUnscaled(image, 54 + 214 * i, 402);
             g.DrawString(labels[i], caption, ink, 76 + 214 * i, 546);
@@ -247,6 +271,7 @@ internal static class FloatingBallTests
     private static void GenerateSequences(string directory)
     {
         var previews = new List<object>();
+        object? receivingPreview = null;
         foreach (var form in Enum.GetValues<FloatingBallForm>().Where(f => f != FloatingBallForm.Robot))
         {
             var (state, label) = form switch
@@ -254,6 +279,8 @@ internal static class FloatingBallTests
                 FloatingBallForm.Working => (FloatingBallState.Busy, "工作 · 能量球"),
                 FloatingBallForm.Sleeping => (FloatingBallState.Paused, "暂停 · 休眠舱"),
                 FloatingBallForm.Warning => (FloatingBallState.Warning, "异常 · 警戒核心"),
+                FloatingBallForm.Reception => (FloatingBallState.Reception, "工单 · 耳麦接待"),
+                FloatingBallForm.Information => (FloatingBallState.Information, "工单 · 事实提醒"),
                 _ => (FloatingBallState.Drop, "拖入 · 接收舱")
             };
             var count = FloatingBallArtwork.FrameCount(form);
@@ -291,7 +318,9 @@ internal static class FloatingBallTests
                     flow.Add(new { large = DataImage(large), small = DataImage(small) });
                 }
             }
-            previews.Add(new { label, duration = FloatingBallTransformation.Duration(form), frames = samples, flow });
+            var preview = new { label, duration = FloatingBallTransformation.Duration(form), frames = samples, flow };
+            previews.Add(preview);
+            if (form == FloatingBallForm.Receiving) receivingPreview = preview;
         }
         const string page = """
             <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -305,7 +334,7 @@ internal static class FloatingBallTests
             function draw(now){const f=forms[select.value],keep=f.flow.length?2400:800,cycle=f.duration*2+keep+800;const t=paused?hold:(now-start)%cycle;hold=t;let p=t<f.duration?t/f.duration:t<f.duration+keep?1:t<f.duration*2+keep?1-(t-f.duration-keep)/f.duration:0;p=Math.max(0,Math.min(1,p));const image=p===1&&f.flow.length?f.flow[Math.floor(((t-f.duration)%1200)/1200*f.flow.length)]:f.frames[Math.round(p*(f.frames.length-1))];document.querySelectorAll('.large').forEach(e=>e.src=image.large);document.querySelectorAll('.small').forEach(e=>e.src=image.small);status.textContent=f.label+' · '+f.duration+'ms · '+(t<f.duration?'展开':t<f.duration+keep?(f.flow.length?'箭头向内流动':'保持'):t<f.duration*2+keep?'收拢':'机器人');requestAnimationFrame(draw)}requestAnimationFrame(draw);</script></html>
             """;
         File.WriteAllText(Path.Combine(directory, "mechanical-preview.html"), page.Replace("__FRAMES__", System.Text.Json.JsonSerializer.Serialize(previews)));
-        File.WriteAllText(Path.Combine(directory, "receiving-arrow-preview.html"), page.Replace("__FRAMES__", System.Text.Json.JsonSerializer.Serialize(new[] { previews[^1] })));
+        File.WriteAllText(Path.Combine(directory, "receiving-arrow-preview.html"), page.Replace("__FRAMES__", System.Text.Json.JsonSerializer.Serialize(new[] { receivingPreview! })));
     }
     private static string DataImage(Bitmap bitmap)
     {

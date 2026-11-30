@@ -2,6 +2,16 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is ["--ticket-notifications", var notificationOutput])
+{
+    TicketNotificationDesktopTests.Run(Path.GetFullPath(notificationOutput));
+    return;
+}
+if (args is ["--tickets"])
+{
+    await TicketTests.RunAsync();
+    return;
+}
 if (args is ["--process-job"])
 {
     ProcessJobTests.Run((condition, message) => {
@@ -89,6 +99,7 @@ var link = Path.Combine(directory, "startup.lnk");
 var executable = Path.Combine(directory, "诊断 助手.exe");
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
 FloatingBallTests.Run(Check);
+await TicketTests.RunAsync();
 RestartManagerTests.Run(Check);
 ProcessJobTests.Run(Check);
 TaskPresentationTests.Run(Check);

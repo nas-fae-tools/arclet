@@ -13,6 +13,9 @@
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallPosition.cs" Link="FloatingBallPosition.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallStatus.cs" Link="FloatingBallStatus.cs"/>
+    <Compile Include="../Ugreen.Desktop/TicketStatus.cs" Link="TicketStatus.cs"/>
+    <Compile Include="../Ugreen.Desktop/TicketClient.cs" Link="TicketClient.cs"/>
+    <Compile Include="../Ugreen.Desktop/TicketSessionStore.cs" Link="TicketSessionStore.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallArtwork.cs" Link="FloatingBallArtwork.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallMotion.cs" Link="FloatingBallMotion.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallTransformation.cs" Link="FloatingBallTransformation.cs"/>

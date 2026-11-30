@@ -119,6 +119,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             KillTimer(_window, 2); HideTooltip(); HideStatus(); ShowWindow(_window, 0);
         }
         UpdateAnimation();
+        PaintTicketBadge();
     }
     public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme)
     {
@@ -126,6 +127,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         var workChanged = hasWork != _hasWork;
         _hasWork = hasWork;
         _state = state; _description = description;
+        CancelTicketNoticeForWork();
         UpdateCaption();
         if (_visible && changed) Render();
         if (changed) _statusDirty = true;
@@ -133,11 +135,13 @@ internal sealed partial class FloatingBallWindow : IDisposable
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
         if (changed) UpdateAnimation();
         if (workChanged) ResumeStatus();
+        PaintTicketBadge();
     }
     /// <summary>可见的悬浮球接收六秒通知；交互期间暂存，返回值用于决定是否回退系统通知。</summary>
     public bool ShowNotice(string text)
     {
         if (_window == 0 || !_visible) return false;
+        _ticketNotice = false;
         _noticeText = text;
         _notice = true;
         _statusDirty = true;
@@ -162,7 +166,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         try
         {
-            if (window == _statusWindow)
+            if (window == _statusWindow || window == _ticketWindow)
                 return message == 0x84 ? -1 : message == 0x21 ? 3 : DefWindowProcW(window, message, wParam, lParam);
             switch (message)
             {
@@ -314,6 +318,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             _accessibility.HighContrast, pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
         GetWindowRect(_window, out var rect);
         DrawLayeredBitmap(_window, bitmap, new Point(rect.Left, rect.Top), 255);
+        PaintTicketBadge();
     }
     private static void DrawLayeredBitmap(nint window, Bitmap bitmap, Point destination, byte opacity)
     {
@@ -412,6 +417,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private static Win32Exception Error(string text) => new(Marshal.GetLastWin32Error(), text);
     public void Dispose()
     {
+        DisposeTicketBadge();
         DisposeStatus();
         if (_window != 0)
         {
