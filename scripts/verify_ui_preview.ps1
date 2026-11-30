@@ -21,11 +21,14 @@ public static class PreviewWindowNative {
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder text, int size);
     public static IntPtr FindTopWindow(uint process, string prefix) {
         IntPtr found=IntPtr.Zero;
         EnumWindows((window,data)=>{
             uint owner; GetWindowThreadProcessId(window,out owner);
             if(owner!=process)return true;
+            var windowClass=new System.Text.StringBuilder(256); GetClassNameW(window,windowClass,256);
+            if(windowClass.ToString()!="WinUIDesktopWin32WindowClass")return true;
             var title=new System.Text.StringBuilder(512); GetWindowTextW(window,title,512);
             if(!title.ToString().StartsWith(prefix,StringComparison.Ordinal))return true;
             found=window;return false;
@@ -178,7 +181,7 @@ function Save-Preview([string]$Name, $PopupBounds = $null) {
 }
 
 function Find-Window([string]$Prefix) {
-    # 隐藏/关闭必须操作本测试的顶层 HWND，避免 UIA 同名内容节点被误当作主窗口。
+    # 只选择 WinUI 顶层 HWND；球体和人数标记也使用相同标题前缀，不能误隐藏或关闭它们。
     return [PreviewWindowNative]::FindTopWindow([uint32]$script:PreviewProcess.Id,$Prefix)
 }
 function Switch-Root([IntPtr]$Handle) {

@@ -27,6 +27,8 @@ public static class TicketWindowNative {
     [DllImport("user32.dll")] private static extern bool SystemParametersInfoW(uint action,uint parameter,out int value,uint flags);
     public static bool AnimationsEnabled(){int value;return SystemParametersInfoW(0x1042,0,out value,0)&&value!=0;}
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    public static bool PointerHits(IntPtr window) {Point point;return GetCursorPos(out point)&&WindowFromPoint(point)==window;}
     [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;public Point(int x,int y){X=x;Y=y;}}
     public static IntPtr Find(uint process,string prefix) {
         IntPtr result=IntPtr.Zero;
@@ -200,6 +202,7 @@ try {
         }
         [void][TicketWindowNative]::ShowWindow($script:MainHandle,0)
         Wait-Ticket {$script:TicketBall=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagFloatingBall_');$script:TicketBall-ne [IntPtr]::Zero -and [TicketWindowNative]::IsWindowVisible($script:TicketBall)} "$case：隐藏工作台后显示球体"
+        Assert-Preview ((Find-Window 'NAS诊断助手')-eq $script:MainHandle) "$case：同名球体和统计标记不影响主窗口定位"
         $badge=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagTicketBadge_')
         if ($case-eq 'off-duty') {
             Assert-Preview ($badge-eq [IntPtr]::Zero -or ![TicketWindowNative]::IsWindowVisible($badge)) '非值班不展示工单附加信息'
@@ -219,7 +222,14 @@ try {
         Start-Sleep -Milliseconds 900
         $bubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
         if($case-ne 'off-duty') {
-            Wait-Ticket {[TicketWindowNative]::IsWindowVisible($bubble) -and [TicketWindowNative]::Title($bubble).Contains('距下班')} "$case：悬停显示值班倒计时"
+            Wait-Ticket {
+                # 外部鼠标输入会打断悬停；先恢复真实命中，再判断气泡，不能把移开后的正常收起视为产品失败。
+                if (![TicketWindowNative]::PointerHits($script:TicketBall)) {
+                    if (![PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))) {throw '无法移动鼠标，悬停验收未执行。'}
+                    return $false
+                }
+                [TicketWindowNative]::IsWindowVisible($bubble) -and [TicketWindowNative]::Title($bubble).Contains('距下班')
+            } "$case：悬停显示值班倒计时"
             if($case-eq 'information') {Assert-Preview ([TicketWindowNative]::Title($bubble).Contains('多 3 个')) '事实提醒不输出挂起建议'}
             if($case-eq 'reception') {Assert-Preview ([TicketWindowNative]::Title($bubble).Contains('辛苦了')) '当班鼓励正常显示'}
             if($case-in @('offline','resume','resume-lower')) {
