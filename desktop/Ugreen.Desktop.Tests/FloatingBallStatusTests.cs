@@ -34,14 +34,13 @@ internal static class FloatingBallStatusTests
             check(work.Contains(layout.Bounds) && !ball.IntersectsWith(layout.Bounds) && layout.Bounds.Width <= 288 * dpi / 96,
                 $"{dpi / 96d:P0} 缩放负坐标边缘气泡完整可见且避开球体");
             check(layout.TailOnRight == (point.X > -960), "气泡朝工作区内侧展开，尾巴指向球体");
-            using var light = FloatingBallStatus.Render(combined, layout, dpi, false, false, true);
-            using var dark = FloatingBallStatus.Render(combined, layout, dpi, true, false, true);
-            using var contrast = FloatingBallStatus.Render(combined, layout, dpi, true, true, true);
+            using var light = FloatingBallStatus.Render(combined, layout, dpi, false, true);
+            using var dark = FloatingBallStatus.Render(combined, layout, dpi, true, true);
             var sample = new Point(light.Width / 2, light.Height - (int)(9 * dpi / 96));
             check(light.GetPixel(0, 0).A == 0 && light.GetPixel(sample.X, sample.Y).A == 255 && dark.GetPixel(sample.X, sample.Y).A == 255,
                 "浅深主题气泡保持实色内部和透明外缘");
-            check(light.GetPixel(sample.X, sample.Y).GetBrightness() > dark.GetPixel(sample.X, sample.Y).GetBrightness() && contrast.GetPixel(sample.X, sample.Y).ToArgb() == SystemColors.Info.ToArgb(),
-                "气泡跟随浅深主题，高对比度使用系统背景色");
+            check(light.GetPixel(sample.X, sample.Y).GetBrightness() > dark.GetPixel(sample.X, sample.Y).GetBrightness(),
+                "气泡跟随浅深主题");
         }
     }
 }

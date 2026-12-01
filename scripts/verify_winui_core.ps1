@@ -473,7 +473,7 @@ try {
     $core = Core-Process
     Stop-Preview
     Wait-Core { !(Get-Process -Id $core.ProcessId -ErrorAction SilentlyContinue) } '正常退出等待核心停止且没有孤儿进程'
-    $record = @{status='passed';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;dpi=$testedDpi;high_contrast='not tested';startup='not modified'}
+    $record = @{status='passed';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;dpi=$testedDpi;startup='not modified'}
     $record | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'core-results.json') -Encoding UTF8
     Write-Output "真实核心验收完成：$($script:Checks.Count) 项；$($script:Screenshots.Count) 张截图。"
 } catch {

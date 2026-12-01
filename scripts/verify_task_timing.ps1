@@ -154,7 +154,7 @@ try {
     $core = Timing-Core
     Stop-Preview
     Wait-Timing { !(Get-Process -Id $core.ProcessId -ErrorAction SilentlyContinue) } '正常退出无遗留核心进程'
-    $record = @{status='passed';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;package=$Package;dpi=$testedDpi;high_contrast='not tested';completed_hint=$completed;interrupted_hint=$interrupted}
+    $record = @{status='passed';checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();test_directory=$testRoot;package=$Package;dpi=$testedDpi;completed_hint=$completed;interrupted_hint=$interrupted}
     $record | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $OutputDirectory 'timing-results.json') -Encoding UTF8
     Write-Output "计时验收通过：$($script:Checks.Count) 项；$($script:Screenshots.Count) 张真实截图。"
 } catch {

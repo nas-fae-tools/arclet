@@ -2,13 +2,12 @@ using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.UI.ViewManagement;
 
 namespace Ugreen.Desktop;
 
 /// <summary>
 /// 两个窗口共用一套主题位图。切换时清空缓存，异步加载用代次丢弃旧结果；
-/// 单个素材失效只恢复该槽位，高对比度禁用装饰。控件模板、命中和状态图标仍归原控件。
+/// 单个素材失效只恢复该槽位。控件模板、命中和状态图标仍归原控件。
 /// </summary>
 internal sealed class ThemeVisuals : IDisposable
 {
@@ -19,8 +18,7 @@ internal sealed class ThemeVisuals : IDisposable
     private readonly Dictionary<string, ImageSource> _images = [];
     private int _generation;
     private bool _disposed;
-    public bool HighContrast { get; private set; } = new AccessibilitySettings().HighContrast;
-    public ThemeDefinition? Theme => HighContrast ? null : _catalog.Find(_settings.ThemeId);
+    public ThemeDefinition? Theme => _catalog.Find(_settings.ThemeId);
     public event Action? Changed;
     public ImageSource? Image(string key) => _images.GetValueOrDefault(key);
 
@@ -34,8 +32,6 @@ internal sealed class ThemeVisuals : IDisposable
     }
     private void SettingsChanged(object? sender, PropertyChangedEventArgs e)
     { if (e.PropertyName == nameof(PreviewSettings.ThemeId)) Refresh(); }
-    public void SetHighContrast(bool enabled)
-    { if (HighContrast != enabled) { HighContrast = enabled; Refresh(); } }
     private async void Refresh()
     {
         var generation = ++_generation;

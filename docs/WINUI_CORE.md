@@ -1,6 +1,6 @@
 # WinUI 3 第二阶段：核心接入
 
-可选 [工单状态与值班提示](WINUI_TICKETS.md) 由独立 C# 服务读取，核心仅保存 `ticket_reminder_gap`（默认 2）和 `ticket_resume_reminder_enabled`（默认 false）的配置字段，不接收账号或令牌，不改变分析队列与处理记录；字段补丁沿用落盘失败回滚。
+可选 [工单状态与值班提示](WINUI_TICKETS.md) 由独立 C# 服务读取，核心仅保存 `ticket_reminder_gap`（默认 2）、`ticket_resume_reminder_enabled`（默认 false）、`ticket_comparison_mode`（默认 `same_shift`）和 `ticket_excluded_shifts`（默认空数组）的配置字段，不接收账号或令牌，不改变分析队列与处理记录；字段补丁沿用落盘失败回滚。
 
 第二阶段沿用已确认的紧凑主窗口、独立设置窗口、原生 Desktop Acrylic、选择模式和删除确认，接入真实分析及系统功能。HTML 报告和诊断规则保持原实现。第一阶段示例预览仍可独立构建。
 

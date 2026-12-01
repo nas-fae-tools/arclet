@@ -29,6 +29,8 @@ public sealed partial class SettingsWindow : Window
     private bool _closed, _scanning;
     private bool _updateSourceDraftDirty, _syncUpdateSourceText;
     private ContentDialog? _scanDialog;
+    internal bool HasBusinessPopup => _scanning || SettingsRoot.XamlRoot == null ||
+        Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(SettingsRoot.XamlRoot).Count > 0;
 
     public SettingsWindow(MainWindow owner, PreviewSettings settings, ObservableCollection<string> folders)
     {
@@ -175,14 +177,12 @@ public sealed partial class SettingsWindow : Window
         BackgroundTransparencyValue.Text = $"{Settings.BackgroundTransparency}%";
         _updatingAppearanceFields = false;
         BackgroundTransparencyPanel.Visibility = Settings.Background.Length > 0 || _owner.Themes.Find(Settings.ThemeId)?.Manifest.Background != null ? Visibility.Visible : Visibility.Collapsed;
-        BackgroundTransparency.IsEnabled = !_appearance.HighContrast;
         ResetBackground.IsEnabled = Settings.Background.Length > 0;
         BackgroundPreview.Source = _appearance.Background;
         BackgroundPreview.Opacity = _appearance.BackgroundOpacity;
         BackgroundDefaultHint.Visibility = _appearance.Background == null ? Visibility.Visible : Visibility.Collapsed;
-        BackgroundDefaultHint.Text = _appearance.HighContrast ? "高对比度 · 系统背景" :
-            _owner.Themes.Find(Settings.ThemeId) != null || Settings.ThemeId is "obsidian" or "softlight" or "starry" ? "主题底色" : "系统毛玻璃";
-        BackgroundHint.Text = _appearance.HighContrast ? "高对比度 · 使用系统外观" : _appearance.Warning;
+        BackgroundDefaultHint.Text = _owner.Themes.Find(Settings.ThemeId) != null || Settings.ThemeId is "obsidian" or "softlight" or "starry" ? "主题底色" : "系统毛玻璃";
+        BackgroundHint.Text = _appearance.Warning;
         BackgroundHint.Visibility = BackgroundHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     private async Task LoadThemeThumbnailsAsync()

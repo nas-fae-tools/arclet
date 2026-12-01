@@ -73,7 +73,6 @@ public sealed partial class MainWindow : Window
         Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
         Settings.Background = Argument("preview-background") ?? "";
         _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, Themes, ReportAppearanceIssue);
-        _appearance.Changed += UpdateEmptyIllustration;
         ShellRoot.Loaded += ShellRoot_Loaded;
         ShellRoot.ActualThemeChanged += (_, _) =>
         {
@@ -95,7 +94,7 @@ public sealed partial class MainWindow : Window
             if (_floatingBall?.StatusVisible == true) UpdateFloatingBall();
         };
         WatchFolders.CollectionChanged += (_, _) => UpdateMonitorStatus();
-        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _feedbackTimer.Stop(); _backgroundSaveTimer.Stop(); _updateTimer.Stop(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; _appearance.Changed -= UpdateEmptyIllustration; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
+        Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _feedbackTimer.Stop(); _backgroundSaveTimer.Stop(); _updatePromptTimer.Stop(); _updateWindow?.CloseForExit(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
         _ = InitializeTicketsAsync();
         Closed += (_, _) => { _ticketClock.Stop(); _ticketNoticeClock.Stop(); if (_tickets != null) { _tickets.Changed -= UpdateTickets; _ = _tickets.DisposeAsync(); } };
@@ -405,19 +404,12 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshEmptyState()
     {
-        UpdateEmptyIllustration();
         EmptyState.Visibility = VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         TaskList.Visibility = VisibleTasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         SelectionModeButton.IsEnabled = VisibleTasks.Count > 0;
         TaskToolbar.Visibility = _selectionMode && VisibleTasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (VisibleTasks.Count == 0) SetSelectionMode(false);
         UpdateSelection();
-    }
-    // 复用外观的 UI 线程通知；高对比度以系统字形代替装饰，不改变空状态的操作入口。
-    private void UpdateEmptyIllustration()
-    {
-        EmptyIllustration.Visibility = _appearance.HighContrast ? Visibility.Collapsed : Visibility.Visible;
-        EmptyStateIcon.Visibility = _appearance.HighContrast ? Visibility.Visible : Visibility.Collapsed;
     }
     private void UpdateMonitorStatus()
     {

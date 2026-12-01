@@ -64,7 +64,7 @@ internal static class FloatingBallStatus
     }
 
     /// <summary>预乘透明位图只在外缘透明；背景保持实色，灰度抗锯齿避免透明桌面上的彩色字边。</summary>
-    public static Bitmap Render(string text, FloatingBallStatusLayout layout, uint dpi, bool dark, bool highContrast, bool warning)
+    public static Bitmap Render(string text, FloatingBallStatusLayout layout, uint dpi, bool dark, bool warning)
     {
         var bitmap = new Bitmap(layout.Bounds.Width, layout.Bounds.Height, PixelFormat.Format32bppPArgb);
         using var graphics = Graphics.FromImage(bitmap);
@@ -75,17 +75,16 @@ internal static class FloatingBallStatus
         var width = bitmap.Width / scale; var height = bitmap.Height / scale;
         var body = new RectangleF(layout.TailOnRight ? 4 : 10, 4, width - 14, height - 8);
         using var shape = Shape(body, layout.TailOnRight, layout.TailY);
-        if (!highContrast)
         {
             using var shadow = new Pen(Color.FromArgb(dark ? 36 : 20, 0, 0, 0), 6);
             graphics.TranslateTransform(0, 1); graphics.DrawPath(shadow, shape); graphics.TranslateTransform(0, -1);
         }
-        var background = highContrast ? SystemColors.Info : dark ? Color.FromArgb(26, 39, 51) : Color.FromArgb(249, 252, 255);
+        var background = dark ? Color.FromArgb(26, 39, 51) : Color.FromArgb(249, 252, 255);
         using var fill = new SolidBrush(background); graphics.FillPath(fill, shape);
-        var borderColor = highContrast ? SystemColors.WindowText : warning ? Color.FromArgb(190, 205, 128, 62) : dark ? Color.FromArgb(130, 82, 162, 178) : Color.FromArgb(170, 159, 193, 205);
+        var borderColor = warning ? Color.FromArgb(190, 205, 128, 62) : dark ? Color.FromArgb(130, 82, 162, 178) : Color.FromArgb(170, 159, 193, 205);
         using var border = new Pen(borderColor, 1); graphics.DrawPath(border, shape);
         using var font = TextFont(); using var format = TextFormat();
-        var foreground = highContrast ? SystemColors.InfoText : dark ? Color.FromArgb(231, 240, 246) : Color.FromArgb(31, 50, 65);
+        var foreground = dark ? Color.FromArgb(231, 240, 246) : Color.FromArgb(31, 50, 65);
         using var ink = new SolidBrush(foreground);
         var contentWidth = body.Width - 24;
         var lines = Lines(text);

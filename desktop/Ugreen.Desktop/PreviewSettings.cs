@@ -46,6 +46,10 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public int CompletionMode { get => _completionMode; set => Set(ref _completionMode, value); }
     public int SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
     public int RecentCount { get => _recentCount; set => Set(ref _recentCount, value); }
+    private string _ticketComparisonMode = "same_shift";
+    private string[] _ticketExcludedShifts = [];
+    public string TicketComparisonMode { get => _ticketComparisonMode; set => Set(ref _ticketComparisonMode, value); }
+    public string[] TicketExcludedShifts { get => _ticketExcludedShifts; set => Set(ref _ticketExcludedShifts, value); }
     public int TicketReminderGap { get => _ticketReminderGap; set => Set(ref _ticketReminderGap, value); }
     public bool TicketResumeReminderEnabled { get => _ticketResumeReminderEnabled; set => Set(ref _ticketResumeReminderEnabled, value); }
     public int ShortcutAction { get => _shortcutAction; set => Set(ref _shortcutAction, value); }

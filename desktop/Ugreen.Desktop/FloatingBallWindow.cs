@@ -16,7 +16,6 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private readonly string _className = "NasDiagFloatingBall_" + Environment.ProcessId;
     private readonly Action<string> _report;
     private readonly FloatingBallDropTarget _dropTarget;
-    private readonly AccessibilitySettings _accessibility = new();
     private readonly UISettings _ui = new();
     private readonly FloatingBallMotion _motion = new();
     private readonly FloatingBallTransformation _transformation = new();
@@ -42,7 +41,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             if (!value) SetDropHover(false);
         }
     }
-    public event Action? Open, Disable, StatusOpening;
+    public event Action? Open, Disable, StatusOpening, UpdateRequested;
     public event Action<FloatingBallPosition>? PositionChanged;
     public event Action<string[]>? Dropped;
 
@@ -213,6 +212,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                         Render(); UpdateAnimation();
                         ResumeStatus();
                     }
+                    else if (_state == FloatingBallState.UpdateReady) UpdateRequested?.Invoke();
                     else Open?.Invoke();
                     return 0;
                 case 0x215: // WM_CAPTURECHANGED: 外部取消拖动时恢复已保存位置。
@@ -242,7 +242,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                     RefreshStatusAppearance();
                     return 0;
                 case 0x7E: // WM_DISPLAYCHANGE
-                case 0x1A: // WM_SETTINGCHANGE: 工作区、高对比度和系统动画设置。
+                case 0x1A: // WM_SETTINGCHANGE: 工作区和系统动画设置。
                     if (!_placing && !_pressed) { RestorePosition(); if (_visible) Render(); UpdateAnimation(); }
                     RefreshStatusAppearance();
                     return 0;
@@ -310,12 +310,12 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private void Render()
     {
         var now = Environment.TickCount64;
-        var animate = _ui.AnimationsEnabled && !_accessibility.HighContrast;
+        var animate = _ui.AnimationsEnabled;
         _transformation.Step(FloatingBallTransformation.FormFor(_state, _dropHover), now, animate, _pressed);
         var pose = _motion.Step(now, _state, animate,
             _hovering, _pressed, _dropHover, _pointerX, _pointerY);
         using var bitmap = FloatingBallArtwork.Render(PixelSize, _dropHover ? FloatingBallState.Drop : _state,
-            _accessibility.HighContrast, pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
+            pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
         GetWindowRect(_window, out var rect);
         DrawLayeredBitmap(_window, bitmap, new Point(rect.Left, rect.Top), 255);
         PaintTicketBadge();

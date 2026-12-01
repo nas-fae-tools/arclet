@@ -22,7 +22,7 @@ internal static class WindowLayout
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "normal.ico"));
         window.SystemBackdrop = new DesktopAcrylicBackdrop();
         // 清空根背景以透出系统毛玻璃，保留原生控件自己的背景和文字对比度。
-        // 高对比度、关闭透明效果或系统不支持时，原生背景控制器自动使用实色。
+        // 关闭透明效果或系统不支持时，原生背景控制器自动使用实色。
         if (window.Content is Panel root) root.Background = null;
 
         // 当前 SDK 的 TitleBar 把系统按钮的物理像素边距直接用于 XAML 逻辑像素，
@@ -115,8 +115,6 @@ internal static class WindowLayout
     public static void UpdateCaption(Window window, FrameworkElement root)
     {
         var foreground = root.ActualTheme == ElementTheme.Dark ? Colors.White : Colors.Black;
-        if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
-            foreground = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground);
         window.AppWindow.TitleBar.ButtonForegroundColor = foreground;
         window.AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
         window.AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;

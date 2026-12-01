@@ -208,7 +208,7 @@ try {
     Assert-Preview (@(Scan-ExplorerWindows)[0].Document.Folder.Self.Path -ieq (Join-Path $policyWatch 'diag_policy_0')) '单包只打开对应的解压目录'
     foreach ($window in (Scan-ExplorerWindows)) { $window.Quit() }
 
-    # 只缩小隔离应用的窗口，不改变系统缩放或高对比度设置。
+    # 只缩小隔离应用的窗口，不改变系统缩放设置。
     Stop-Preview
     Start-Preview '--preview-state=success --preview-theme=dark'
     $settingsHandle = Open-Settings

@@ -4,7 +4,7 @@
     [switch]$ReadOnly
 )
 
-# 实际修改主显示器缩放和会话高对比度，结束及异常时恢复原值。
+# 实际修改主显示器缩放，结束及异常时恢复原值。
 # 使用示例数据验证布局，不执行分析或修改正式配置。只有此验收脚本调用显示设置接口。
 $helpers = [IO.File]::ReadAllText("$PSScriptRoot/verify_ui_preview.ps1")
 $boundary = $helpers.IndexOf("`ntry {")
@@ -20,13 +20,11 @@ public static class DisplayAcceptance {
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] private struct SourceName { public Header Header; [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Name; }
     [StructLayout(LayoutKind.Sequential)] public struct DpiInfo { public Header Header; public int Min, Current, Max; }
     [StructLayout(LayoutKind.Sequential)] private struct DpiSet { public Header Header; public int Value; }
-    [StructLayout(LayoutKind.Sequential)] private struct ContrastInfo { public uint Size, Flags; public IntPtr Scheme; }
     [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags,out uint paths,out uint modes);
     [DllImport("user32.dll")] private static extern int QueryDisplayConfig(uint flags,ref uint paths,IntPtr path,ref uint modes,IntPtr mode,IntPtr topology);
     [DllImport("user32.dll",EntryPoint="DisplayConfigGetDeviceInfo")] private static extern int GetName(ref SourceName value);
     [DllImport("user32.dll",EntryPoint="DisplayConfigGetDeviceInfo")] private static extern int GetDpi(ref DpiInfo value);
     [DllImport("user32.dll",EntryPoint="DisplayConfigSetDeviceInfo")] private static extern int SetDpi(ref DpiSet value);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool SystemParametersInfo(uint action,uint parameter,ref ContrastInfo value,uint flags);
     private static Header Source() {
         uint paths,modes; var code=GetDisplayConfigBufferSizes(2,out paths,out modes); if(code!=0)throw new Win32Exception(code);
         var path=Marshal.AllocHGlobal((int)paths*72);var mode=Marshal.AllocHGlobal((int)modes*64);
@@ -56,20 +54,12 @@ public static class DisplayAcceptance {
         if(index<0 || relative<info.Min || relative>info.Max)throw new NotSupportedException("显示器不支持目标缩放。");
         info.Current=relative;RestoreDpi(info);
     }
-    public static uint ContrastFlags() { var value=new ContrastInfo {Size=(uint)Marshal.SizeOf(typeof(ContrastInfo))};if(!SystemParametersInfo(0x42,value.Size,ref value,0))throw new Win32Exception();return value.Flags; }
-    public static string ContrastScheme() { var value=new ContrastInfo {Size=(uint)Marshal.SizeOf(typeof(ContrastInfo))};if(!SystemParametersInfo(0x42,value.Size,ref value,0))throw new Win32Exception();return Marshal.PtrToStringUni(value.Scheme); }
-    public static void Contrast(uint flags,string scheme) {
-        var pointer=scheme==null?IntPtr.Zero:Marshal.StringToHGlobalUni(scheme);
-        try {var value=new ContrastInfo {Size=(uint)Marshal.SizeOf(typeof(ContrastInfo)),Flags=flags,Scheme=pointer};if(!SystemParametersInfo(0x43,value.Size,ref value,2))throw new Win32Exception();}
-        finally {if(pointer!=IntPtr.Zero)Marshal.FreeHGlobal(pointer);}
-    }
+
 }
 '@
 $originalDpi = [DisplayAcceptance]::ReadDpi()
-$originalContrast = [DisplayAcceptance]::ContrastFlags()
-$originalScheme = [DisplayAcceptance]::ContrastScheme()
 if ($ReadOnly) {
-    [pscustomobject]@{Percent=[DisplayAcceptance]::Percent($originalDpi);Relative=$originalDpi.Current;Min=$originalDpi.Min;Max=$originalDpi.Max;ContrastFlags=$originalContrast;Scheme=$originalScheme}
+    [pscustomobject]@{Percent=[DisplayAcceptance]::Percent($originalDpi);Relative=$originalDpi.Current;Min=$originalDpi.Min;Max=$originalDpi.Max}
     return
 }
 $completed = $false
@@ -175,35 +165,15 @@ try {
     Save-Preview 'main-live-150-collapsed'
     Stop-Preview
     [DisplayAcceptance]::Scale(100)
-    [DisplayAcceptance]::Contrast(($originalContrast -bor 1),$originalScheme)
-    Start-Sleep -Seconds 1
-    Assert-Preview (([DisplayAcceptance]::ContrastFlags() -band 1) -ne 0) '系统高对比度已实际启用'
-    Start-Preview '--preview-theme=default'
-    Assert-CaptionAlignment '高对比度'
-    Assert-DurationFit '高对比度'
-    Verify-FailureTooltip '日志包不完整或已损坏，请重新下载。' 'failure-tooltip-high-contrast'
-    Save-Preview 'main-high-contrast'
-    Click-CaptionSettings '高对比度'
-    [void](Open-Settings)
-    foreach ($section in @('常规','目录管理','快捷键','关于与更新')) { Select-Section $section; Assert-SettingsFit $section }
-    Verify-SettingsChoices 'choices-high-contrast'
-    Save-Preview 'settings-high-contrast'
-    Invoke-Element (Find-Id 'OpenHelp')
-    Assert-Preview ([bool](Find-Id 'CloseUsageHelp') -and !(Find-Id 'CloseUsageHelp').Current.IsOffscreen) '高对比度使用说明及关闭按钮可访问'
-    Save-Preview 'usage-help-high-contrast'
-    Invoke-Element (Find-Id 'CloseUsageHelp')
-    Assert-Preview ((Find-Id 'OpenHelp').Current.HasKeyboardFocus) '高对比度关闭说明后焦点返回入口'
-    Close-Settings
     $completed = $true
 } catch {
     try { Save-Preview 'display-failure' } catch { Write-Output '无法截取显示验收失败的界面' }
     throw
 } finally {
     Stop-Preview
-    [DisplayAcceptance]::Contrast($originalContrast,$originalScheme)
     [DisplayAcceptance]::RestoreDpi($originalDpi)
-    $restored = ([DisplayAcceptance]::ContrastFlags() -eq $originalContrast) -and ([DisplayAcceptance]::ReadDpi().Current -eq $originalDpi.Current)
-    if (!$restored) { throw '显示设置未恢复，请检查缩放和高对比度设置。' }
+    $restored = ([DisplayAcceptance]::ReadDpi().Current -eq $originalDpi.Current)
+    if (!$restored) { throw '显示设置未恢复，请检查缩放设置。' }
     $untested.Add('跨显示器未实测；单屏动态缩放不计为跨屏通过')
     @{checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();completed=$completed;restored=$restored;original_percent=[DisplayAcceptance]::Percent($originalDpi);untested=$untested.ToArray()} |
         ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutputDirectory 'display-results.json') -Encoding UTF8
