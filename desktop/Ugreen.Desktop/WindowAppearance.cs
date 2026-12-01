@@ -14,7 +14,7 @@ namespace Ugreen.Desktop;
 
 /// <summary>
 /// 为主窗口和独立设置窗口应用同一外观，保留原生控件模板与状态语义色。
-/// 装饰图、遮罩和内容底色分层；高对比度时恢复系统资源并隐藏装饰，用户选择不变。
+/// 装饰图、遮罩和内容底色分层，跟随用户所选主题。
 /// 图片按显示尺寸缩小解码，异步加载只接受最后一次请求，避免快速切换时旧图覆盖新图。
 /// </summary>
 internal sealed class WindowAppearance : IDisposable
@@ -32,9 +32,8 @@ internal sealed class WindowAppearance : IDisposable
     private string _loadedPath = "", _reportedPath = "";
     private int _loadVersion, _decodedSize;
     private bool _applying, _disposed, _adjustableBackground;
-    public ImageSource? Background => HighContrast ? null : _image.ImageSource;
+    public ImageSource? Background => _image.ImageSource;
     public double BackgroundOpacity => _wallpaper.Opacity;
-    public bool HighContrast => _systemTheme.HighContrast;
     public string Warning { get; private set; } = "";
     public event Action? Changed;
 
@@ -78,20 +77,19 @@ internal sealed class WindowAppearance : IDisposable
         {
             var package = _themes.Find(_settings.ThemeId);
             var id = EffectiveTheme(package);
-            ThemeVisuals.Current?.SetHighContrast(HighContrast);
             if (refreshTheme)
             {
-                var theme = HighContrast ? ElementTheme.Default : package != null ? (package.Manifest.Mode == "dark" ? ElementTheme.Dark : ElementTheme.Light) : id switch {
+                var theme = package != null ? (package.Manifest.Mode == "dark" ? ElementTheme.Dark : ElementTheme.Light) : id switch {
                     "softlight" => ElementTheme.Light, "obsidian" or "starry" => ElementTheme.Dark, _ => _settings.Theme
                 };
                 _root.RequestedTheme = theme;
             }
             var hasBackground = id != "system" || _settings.Background.Length > 0;
             var dark = _root.ActualTheme == ElementTheme.Dark;
-            ApplyAccent(HighContrast ? "system" : id, dark, HighContrast, hasBackground, package?.Manifest.Colors);
+            ApplyAccent(id, dark, hasBackground, package?.Manifest.Colors);
             var baseColor = package != null ? ParseColor(package.Manifest.Colors.Background) : dark ? (id == "starry" ? Color(0x15, 0x16, 0x2C) : Color(0x18, 0x1C, 0x24)) : Color(0xFC, 0xF7, 0xF8);
-            if (_root is Panel panel) panel.Background = HighContrast || !hasBackground ? null : new SolidColorBrush(baseColor);
-            _tint.Visibility = hasBackground && !HighContrast ? Visibility.Visible : Visibility.Collapsed;
+            if (_root is Panel panel) panel.Background = !hasBackground ? null : new SolidColorBrush(baseColor);
+            _tint.Visibility = hasBackground ? Visibility.Visible : Visibility.Collapsed;
             // 背景整体轻度压暗或提亮，列表不增加外层实色卡片，按钮底色单独保持可读。
             _tintBrush.Color = WithAlpha(baseColor, 90);
             ApplyImageOpacity();
@@ -122,7 +120,6 @@ internal sealed class WindowAppearance : IDisposable
     private async Task LoadBackgroundAsync()
     {
         if (_disposed) return;
-        if (HighContrast) { _loadVersion++; _wallpaper.Visibility = Visibility.Collapsed; Changed?.Invoke(); return; }
         var package = _themes.Find(_settings.ThemeId);
         var id = EffectiveTheme(package);
         var fallback = "";
@@ -207,7 +204,7 @@ internal sealed class WindowAppearance : IDisposable
         foreach (var prefix in new[] { "AccentButtonBackground", "SliderThumbBackground", "SliderTrackValueFill" })
             AddAliases(prefix, "AccentFillColor");
         AddAliases("HyperlinkButtonForeground", "AccentTextFillColor");
-        ApplyAccent("system", Application.Current.RequestedTheme == ApplicationTheme.Dark, new AccessibilitySettings().HighContrast);
+        ApplyAccent("system", Application.Current.RequestedTheme == ApplicationTheme.Dark);
     }
     private static void AddAliases(string prefix, string palette)
     {
@@ -215,11 +212,11 @@ internal sealed class WindowAppearance : IDisposable
         BrushAliases[prefix + "PointerOver"] = palette + "SecondaryBrush";
         BrushAliases[prefix + "Pressed"] = palette + "TertiaryBrush";
     }
-    private static void ApplyAccent(string id, bool dark, bool highContrast, bool hasBackground = false, ThemeColors? colors = null)
+    private static void ApplyAccent(string id, bool dark, bool hasBackground = false, ThemeColors? colors = null)
     {
         var resources = Application.Current.Resources;
         var system = new UISettings();
-        var accent = colors != null && !highContrast ? ParseColor(colors.Accent) : id switch {
+        var accent = colors != null ? ParseColor(colors.Accent) : id switch {
             "softlight" => Color(0xC8, 0x44, 0x76), "starry" => Color(0x98, 0x70, 0xDD), "obsidian" => Color(0x23, 0x8A, 0xFF), _ => system.GetColorValue(UIColorType.Accent)
         };
         if (id == "system") foreach (var key in AccentKeys) resources.Remove(key);
@@ -231,13 +228,6 @@ internal sealed class WindowAppearance : IDisposable
                 resources[AccentKeys[i]] = Mix(accent, Colors.White, i * 0.16);
                 resources[AccentKeys[i + 3]] = Mix(accent, Colors.Black, i * 0.12);
             }
-        }
-        if (highContrast)
-        {
-            // 高对比度移除全部覆盖，原生控件重新使用系统画刷。
-            foreach (var key in Palette.Keys) resources.Remove(key);
-            foreach (var key in BrushAliases.Keys) resources.Remove(key);
-            return;
         }
         var fill = id == "system" ? system.GetColorValue(dark ? UIColorType.AccentLight2 : UIColorType.AccentDark1) : Mix(accent, dark ? Colors.White : Colors.Black, dark ? 0.32 : 0.12);
         var text = id == "system" ? system.GetColorValue(dark ? UIColorType.AccentLight3 : UIColorType.AccentDark2) : Mix(accent, dark ? Colors.White : Colors.Black, dark ? 0.48 : 0.24);

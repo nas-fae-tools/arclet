@@ -69,22 +69,7 @@ public static class BallTestNative {
 }
 // 可选验收临时切换系统设置，完整保留原值；不写入用户配置文件。
 public static class BallAccessibilityNative {
-    [StructLayout(LayoutKind.Sequential)] private struct Contrast { public uint Size, Flags; public IntPtr Scheme; }
-    public sealed class Settings { public uint Flags; public string Scheme; }
-    [DllImport("user32.dll", SetLastError=true)] private static extern bool SystemParametersInfoW(uint action,uint parameter,ref Contrast value,uint flags);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool SystemParametersInfoW(uint action,uint parameter,IntPtr value,uint flags);
-    [DllImport("user32.dll")] public static extern uint GetSysColor(int index);
-    public static Settings ReadContrast() {
-        var value=new Contrast { Size=(uint)Marshal.SizeOf(typeof(Contrast)) };
-        if(!SystemParametersInfoW(0x42,value.Size,ref value,0))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"无法读取高对比度设置");
-        // 连续查询在当前 Windows 返回同一系统缓存指针；立即复制名称，不释放系统持有的缓冲区。
-        return new Settings {Flags=value.Flags,Scheme=Marshal.PtrToStringUni(value.Scheme)};
-    }
-    public static void SetContrast(Settings saved,bool enabled) {
-        var value=new Contrast {Size=(uint)Marshal.SizeOf(typeof(Contrast)),Flags=(saved.Flags & ~0x1001u) | (enabled?1u:0u),Scheme=Marshal.StringToHGlobalUni(saved.Scheme ?? "")};
-        try {if(!SystemParametersInfoW(0x43,value.Size,ref value,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"无法切换高对比度设置");}
-        finally {Marshal.FreeHGlobal(value.Scheme);}
-    }
     public static void SetAnimations(bool enabled) {
         if(!SystemParametersInfoW(0x1043,0,new IntPtr(enabled?1:0),2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"无法切换系统动画设置");
     }
@@ -273,20 +258,14 @@ function Verify-StatusHover {
     Send-PreviewKey 0x1B; Start-Sleep -Milliseconds 200
     Set-BallTheme 'obsidian'; Hover-Status '就绪 · 监控中'; Save-Status '13-status-idle-dark'
     if ($Accessibility) {
-        $animations=[BallTestNative]::AnimationsEnabled(); $contrast=[BallAccessibilityNative]::ReadContrast()
+        $animations=[BallTestNative]::AnimationsEnabled()
         try {
             [BallAccessibilityNative]::SetAnimations($false); Wait-BallSurface
             Hover-Status '就绪 · 监控中'; Save-Status '13-status-reduced'
             $current=Ball-Rect
             [void][PreviewWindowNative]::MovePointer($current.Right+60,$current.Bottom+60); Start-Sleep -Milliseconds 40
             Assert-Preview (!(Status-Visible)) '关闭系统动画后状态气泡直接隐藏'
-            [BallAccessibilityNative]::SetContrast($contrast,$true); Wait-BallSurface; Start-Sleep -Milliseconds 1500
-            Hover-Status '就绪 · 监控中'; Save-Status '13-status-contrast'
-            Assert-Preview ([Windows.Automation.AutomationElement]::FromHandle((Status-Handle)).Current.Name.Contains('就绪 · 监控中')) '高对比度保留可读状态与完整辅助功能文本'
-        } finally {
-            try {[BallAccessibilityNative]::SetContrast($contrast,($contrast.Flags -band 1) -ne 0)}
-            finally {[BallAccessibilityNative]::SetAnimations($animations)}
-        }
+        } finally { [BallAccessibilityNative]::SetAnimations($animations) }
         Wait-BallSurface; Start-Sleep -Milliseconds 650
     }
     Set-BallTheme 'system'
@@ -413,8 +392,7 @@ function Verify-BallAccessibility([string]$Form,[switch]$KeepPointer) {
     $before = Ball-Rect
     if (!$KeepPointer) { [void][PreviewWindowNative]::MovePointer($before.Right+60,$before.Bottom+60) }
     $animations = [BallTestNative]::AnimationsEnabled()
-    $contrast = [BallAccessibilityNative]::ReadContrast()
-    $reduced = $null; $high = $null
+    $reduced = $null
     try {
         [BallAccessibilityNative]::SetAnimations($false)
         Wait-Ball { ![BallTestNative]::AnimationsEnabled() } "$Form：实际关闭 Windows 系统动画"
@@ -426,43 +404,11 @@ function Verify-BallAccessibility([string]$Form,[switch]$KeepPointer) {
         try { Assert-Preview (!(Ball-Differs $reduced $after)) "$Form：减少动画后真实窗口保持静态" }
         finally { $after.Dispose() }
         Save-Ball ("11-$Form-reduced")
-        [BallAccessibilityNative]::SetContrast($contrast,$true)
-        Wait-Ball { ([BallAccessibilityNative]::ReadContrast().Flags -band 1) -ne 0 } "$Form：实际开启 Windows 高对比度"
-        Wait-BallSurface -KeepPointer:$KeepPointer
-        Start-Sleep -Milliseconds 1600 # 系统配色与桌面主题通知分阶段完成，再检查球体静态画面。
-        $high = Ball-Snapshot -Receiving:$KeepPointer
-        if (($contrast.Flags -band 1) -eq 0) { Assert-Preview (Ball-Differs $reduced $high) "$Form：高对比度切换为系统色轮廓" }
-        $colors = @(5,13,14,8) | ForEach-Object {
-            $rgb = [BallAccessibilityNative]::GetSysColor($_)
-            [Drawing.Color]::FromArgb(255,($rgb -band 255),(($rgb -shr 8) -band 255),(($rgb -shr 16) -band 255)).ToArgb()
-        }
-        $matches = 0
-        for ($y=0;$y -lt $high.Height;$y++) { for ($x=0;$x -lt $high.Width;$x++) {
-            if ($colors -contains $high.GetPixel($x,$y).ToArgb()) { $matches++ }
-        } }
-        Assert-Preview ($matches -ge 20) "$Form：实际像素使用当前 Windows 系统颜色"
-        Start-Sleep -Milliseconds 500
-        $after = Ball-Snapshot -Receiving:$KeepPointer
-        try {
-            $different = Ball-Differs $high $after
-            if ($different) {
-                $high.Save((Join-Path $OutputDirectory "12-$Form-before.png"),[Drawing.Imaging.ImageFormat]::Png)
-                $after.Save((Join-Path $OutputDirectory "12-$Form-after.png"),[Drawing.Imaging.ImageFormat]::Png)
-            }
-            Assert-Preview (!$different) "$Form：高对比度真实窗口保持静态"
-        }
-        finally { $after.Dispose() }
-        Save-Ball ("12-$Form-contrast")
     } finally {
-        # 即使中途断言失败，也先恢复系统设置，再关闭本次实例。
-        try { [BallAccessibilityNative]::SetContrast($contrast,($contrast.Flags -band 1) -ne 0) }
-        finally {
-            [BallAccessibilityNative]::SetAnimations($animations)
-            if ($reduced) { $reduced.Dispose() }
-            if ($high) { $high.Dispose() }
-        }
+        [BallAccessibilityNative]::SetAnimations($animations)
+        if ($reduced) { $reduced.Dispose() }
     }
-    Wait-Ball { [BallTestNative]::AnimationsEnabled() -eq $animations -and ([BallAccessibilityNative]::ReadContrast().Flags -band 1) -eq ($contrast.Flags -band 1) } "$Form：恢复原系统动画与高对比度设置"
+    Wait-Ball { [BallTestNative]::AnimationsEnabled() -eq $animations } "$Form：恢复原系统动画设置"
     Wait-BallSurface -KeepPointer:$KeepPointer
     Start-Sleep -Milliseconds 650 # 等待各窗口处理系统配色与主题恢复通知。
     if ($KeepPointer) { Wait-BallSurface -KeepPointer }
@@ -584,7 +530,7 @@ function Drop-ExplorerItems([string[]]$Names,[string]$Screenshot,[switch]$Cancel
             $background.BackColor = [Drawing.Color]::FromArgb(28,38,53)
             [Windows.Forms.Application]::DoEvents(); Save-Ball ($Screenshot + '-dark')
             if ($Screenshot -eq '04-drag-hover') {
-                if ([BallTestNative]::AnimationsEnabled() -and ![Windows.Forms.SystemInformation]::HighContrast) {
+                if ([BallTestNative]::AnimationsEnabled()) {
                     $flowStart = Ball-Snapshot -Receiving
                     try {
                         Start-Sleep -Milliseconds 250
@@ -848,7 +794,7 @@ try {
     } finally { $idle.Dispose() }
     [void][PreviewWindowNative]::MovePointer($savedRect.Right+60,$savedRect.Bottom+60)
     Start-Sleep -Milliseconds 900
-    if ([BallTestNative]::AnimationsEnabled() -and ![Windows.Forms.SystemInformation]::HighContrast) {
+    if ([BallTestNative]::AnimationsEnabled()) {
         $resting = Ball-Snapshot
         try {
             Wait-Ball {
@@ -1015,14 +961,12 @@ try {
     $accessRows = foreach($entry in @('就绪|idle','工作|working','监控暂停|sleeping','异常提醒|warning','接收舱|receiving')) {
         $label,$name = $entry.Split('|')
         $reducedPath = Join-Path $OutputDirectory "11-$name-reduced.png"
-        $contrastPath = Join-Path $OutputDirectory "12-$name-contrast.png"
-        if(!$script:Screenshots.Contains($reducedPath) -or !$script:Screenshots.Contains($contrastPath)) {continue}
+        if(!$script:Screenshots.Contains($reducedPath)) {continue}
         $reducedImage = [Convert]::ToBase64String([IO.File]::ReadAllBytes($reducedPath))
-        $contrastImage = [Convert]::ToBase64String([IO.File]::ReadAllBytes($contrastPath))
-        "<tr><th>$label</th><td><img src='data:image/png;base64,$reducedImage'></td><td><img src='data:image/png;base64,$contrastImage'></td></tr>"
+        "<tr><th>$label</th><td><img src='data:image/png;base64,$reducedImage'></td></tr>"
     }
-    $accessTable = if($accessRows) {"<h2>系统辅助功能实拍</h2><table><thead><tr><th>形态</th><th>减少动画</th><th>高对比度</th></tr></thead><tbody>$($accessRows -join '')</tbody></table>"} else {''}
-    $statusPhotos = foreach($entry in @('浅色主题|13-status-idle-light','深色主题|13-status-idle-dark','正在分析 · 浅色主题|15-status-running-light','正在分析 · 深色主题|15-status-running-dark','拖入后自动工作汇报|16-status-drop-working','右键入口通知|16-notification-info','工作期间通知|16-notification-working','坏包错误通知|16-notification-error','监控暂停|14-status-paused','手动任务排队|14-status-queued','异常与排队|14-status-warning','减少动画|13-status-reduced','高对比度|13-status-contrast')) {
+    $accessTable = if($accessRows) {"<h2>系统辅助功能实拍</h2><table><thead><tr><th>形态</th><th>减少动画</th></tr></thead><tbody>$($accessRows -join '')</tbody></table>"} else {''}
+    $statusPhotos = foreach($entry in @('浅色主题|13-status-idle-light','深色主题|13-status-idle-dark','正在分析 · 浅色主题|15-status-running-light','正在分析 · 深色主题|15-status-running-dark','拖入后自动工作汇报|16-status-drop-working','右键入口通知|16-notification-info','工作期间通知|16-notification-working','坏包错误通知|16-notification-error','监控暂停|14-status-paused','手动任务排队|14-status-queued','异常与排队|14-status-warning','减少动画|13-status-reduced')) {
         $label,$name=$entry.Split('|'); $path=Join-Path $OutputDirectory "$name.png"
         if (!$script:Screenshots.Contains($path)) {continue}
         $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))

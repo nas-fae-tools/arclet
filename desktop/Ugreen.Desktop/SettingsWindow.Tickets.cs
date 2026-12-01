@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Ugreen.Desktop;
 
@@ -6,6 +8,7 @@ public sealed partial class SettingsWindow
 {
     private bool _ticketBusy;
     private bool _syncTicketResume;
+    private bool _syncTicketComparison;
     private int _ticketGapSource = 2;
 
     internal void UpdateTicketAccount()
@@ -16,7 +19,8 @@ public sealed partial class SettingsWindow
         TicketStatus.Text = _owner.IsPreview ? "界面预览，不连接工单系统或保存登录信息。" : client?.AccountStatus ?? "工单系统为可选功能，正在准备登录。";
         if (signedIn && client != null)
         {
-            var display = client.Display(Settings.TicketReminderGap, resumeReminderEnabled: Settings.TicketResumeReminderEnabled);
+            var display = client.Display(Settings.TicketReminderGap, resumeReminderEnabled: Settings.TicketResumeReminderEnabled,
+                comparisonMode: Settings.TicketComparisonMode, excluded: Settings.TicketExcludedShifts);
             TicketStatus.Text += "\n" + display.Shift.Title + "\n" + display.Reception.Text;
             if (display.Reception.SelfOffline) TicketStatus.Text += "\n当前离线，暂停接待";
             if (client.ScheduleError.Length > 0) TicketStatus.Text += "\n" + client.ScheduleError;
@@ -28,6 +32,7 @@ public sealed partial class SettingsWindow
         TicketLogout.IsEnabled = !_ticketBusy;
         TicketGap.IsEnabled = TicketSave.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
         TicketResumeReminder.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
+        SyncTicketComparison();
         if (!_ticketBusy)
         {
             _syncTicketResume = true;
@@ -40,6 +45,54 @@ public sealed partial class SettingsWindow
             _ticketGapSource = Settings.TicketReminderGap;
             TicketGap.Value = _ticketGapSource;
         }
+    }
+
+    private IEnumerable<ToggleButton> ExcludedButtons => TicketExcludedButtons.Children.OfType<ToggleButton>();
+    private void SyncTicketComparison()
+    {
+        _syncTicketComparison = true;
+        try
+        {
+            RadioMenuFlyoutItem[] modes = [TicketSameShift, TicketAllOnline, TicketExcludeShifts];
+            var selected = Array.FindIndex(modes, x => (string)x.Tag == Settings.TicketComparisonMode);
+            UpdateChoiceMenu(TicketComparisonMode, "接待比较范围", selected, modes);
+            TicketComparisonMode.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
+            TicketExcludedPanel.Visibility = Settings.TicketComparisonMode == "exclude_shifts" ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var button in ExcludedButtons)
+            {
+                button.IsChecked = Settings.TicketExcludedShifts.Contains((string)button.Tag);
+                button.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
+            }
+            TicketComparisonStatus.Text = _owner.Tickets is { SignedIn: true } client
+                ? client.Comparison(Settings.TicketComparisonMode, Settings.TicketExcludedShifts).Status
+                : "";
+            TicketComparisonStatus.Visibility = TicketComparisonStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        finally { _syncTicketComparison = false; }
+    }
+    private async void TicketComparisonMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _syncTicketComparison || _ticketBusy || sender is not RadioMenuFlyoutItem item) return;
+        await SaveTicketComparison((string)item.Tag, Settings.TicketExcludedShifts);
+    }
+    private async void TicketExcluded_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _syncTicketComparison || _ticketBusy) return;
+        await SaveTicketComparison(Settings.TicketComparisonMode, ExcludedButtons.Where(x => x.IsChecked == true).Select(x => (string)x.Tag).ToArray());
+    }
+    private async Task SaveTicketComparison(string mode, string[] excluded)
+    {
+        _ticketBusy = true; TicketFeedbackText("");
+        TicketComparisonMode.IsEnabled = false;
+        foreach (var button in ExcludedButtons) button.IsEnabled = false;
+        try
+        {
+            // 控件先显示待保存选择，模型只接受核心成功响应；失败恢复原值。
+            if (_owner.IsPreview) { Settings.TicketComparisonMode = mode; Settings.TicketExcludedShifts = excluded; }
+            else await _owner.SaveSettingsAsync(ticketMode: mode, ticketExcluded: excluded);
+        }
+        catch (Exception ex) { TicketFeedbackText(ex.Message); }
+        finally { _ticketBusy = false; UpdateTicketAccount(); }
     }
 
     private void TicketFeedbackText(string text)

@@ -4,6 +4,11 @@ using System.Text.Json.Serialization;
 namespace Ugreen.Desktop;
 
 internal sealed record TicketIdentity(string Id, string Username);
+internal sealed record TicketUser(string Id, string Username, string Role);
+internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "")
+{
+    public string Status => !Available ? Error : Names.Length == 0 ? "暂无可比较的在线同事" : $"当前参与比较：{Names.Length} 人";
+}
 internal sealed record TicketSession(string Token, TicketIdentity User);
 internal sealed record TicketEngineer(string Name, int? Recep, bool? Online);
 internal sealed record TicketTeam(TicketEngineer[]? Rows);
@@ -23,14 +28,14 @@ internal sealed record TicketShiftDefinition(
 internal enum TicketReminder { None, Alone, Gap, Resume }
 internal sealed record TicketReception(bool Available, int OnlineCount = 0, int? Count = null,
     bool SelfOnline = false, TicketReminder Reminder = TicketReminder.None, string Fact = "",
-    bool SelfOffline = false, int? OtherOnlineMinimum = null)
+    bool SelfOffline = false, int? OtherOnlineMinimum = null, bool ComparisonAvailable = true, string ComparisonLabel = "全部在线")
 {
     public string Badge => Available ? $"在线 {OnlineCount} · 接待 {Count?.ToString() ?? "—"}" : "在线 — · 接待 —";
     public string Text => Available ? $"在线 {OnlineCount} 人" + (Count is { } count ? $" · 今日接待 {count} 个" : " · 未匹配本人") : "工单数据暂不可用";
     // 气泡上一行已有本人接待量；系统通知单独出现，才补足接待量上下文。
     public string NotificationText => Reminder == TicketReminder.Resume
-        ? $"今日接待 {Count} 个，其他在线最低 {OtherOnlineMinimum} 个，可上线接待。"
-        : Reminder == TicketReminder.Gap && Count is { } count ? $"今日接待 {count} 个，{Fact}" : Fact;
+        ? $"今日接待 {Count} 个，{ComparisonLabel}范围最低 {OtherOnlineMinimum} 个，可上线接待。"
+        : Reminder == TicketReminder.Gap && Count is { } count ? $"今日接待 {count} 个，{ComparisonLabel}范围最低 {OtherOnlineMinimum} 个，多 {count - OtherOnlineMinimum} 个。" : Fact;
 }
 internal sealed record TicketShiftView(string Title, string Countdown = "", string Encouragement = "", DateTimeOffset? ActiveEnd = null);
 internal sealed record TicketDisplay(TicketReception Reception, TicketShiftView Shift)
@@ -57,7 +62,7 @@ internal static class TicketStatus
     public static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     public static DateOnly Date(DateTimeOffset time) => DateOnly.FromDateTime(time.ToOffset(BeijingOffset).DateTime);
 
-    public static TicketReception Reception(TicketRealtime? data, string username, int gap, DateTimeOffset now, bool resumeReminderEnabled = false)
+    public static TicketReception Reception(TicketRealtime? data, string username, int gap, DateTimeOffset now, bool resumeReminderEnabled = false, TicketComparison? comparison = null)
     {
         var rows = data?.Engineers?.Rows;
         if (data?.Success != true || data.UpdatedAt is not { } updated || now - updated > TimeSpan.FromMinutes(3) ||
@@ -69,20 +74,60 @@ internal static class TicketStatus
         var self = rows.SingleOrDefault(x => x.Name == username);
         // 未匹配不是离线；只依据有效统计明确返回的本人 online=false 展示离线形态。
         if (self == null) return new(true, online.Length);
-        var otherMinimum = online.Where(x => x.Name != username).Select(x => x.Recep).Min();
+        var otherMinimum = online.Where(x => x.Name != username && (comparison == null || comparison.Available && comparison.Names.Contains(x.Name))).Select(x => x.Recep).Min();
+        var available = comparison?.Available ?? true;
+        var label = comparison?.Label ?? "全部在线";
         if (self.Online == false)
         {
             var ready = resumeReminderEnabled && otherMinimum is { } lowest && self.Recep <= lowest;
             return new(true, online.Length, self.Recep, Reminder: ready ? TicketReminder.Resume : TicketReminder.None,
-                Fact: ready ? self.Recep == otherMinimum ? "接待已持平，可上线" : "接待低于在线最低，可上线" : "当前离线，暂停接待",
-                SelfOffline: true, OtherOnlineMinimum: otherMinimum);
+                Fact: ready ? self.Recep == otherMinimum ? "接待已持平，可上线" : "接待低于比较范围最低，可上线" : "当前离线，暂停接待",
+                SelfOffline: true, OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label);
         }
         if (online.Length == 1) return new(true, 1, self.Recep, true, TicketReminder.Alone, "当前仅你在线");
-        var minimum = online.Where(x => x.Name != username).Min(x => x.Recep!.Value);
-        var difference = self.Recep!.Value - minimum;
+        var difference = self.Recep!.Value - otherMinimum;
         return difference >= gap
-            ? new(true, online.Length, self.Recep, true, TicketReminder.Gap, $"比其他在线最低多 {difference} 个")
-            : new(true, online.Length, self.Recep, true);
+            ? new(true, online.Length, self.Recep, true, TicketReminder.Gap, $"比比较范围最低多 {difference} 个", OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label)
+            : new(true, online.Length, self.Recep, true, ComparisonAvailable: available, ComparisonLabel: label);
+    }
+
+    // 统计使用用户名、排班使用 ID，必须通过唯一映射关联，不能由账号前缀猜测班次。
+    public static TicketComparison Compare(TicketRealtime? data, TicketUser[]? users, TicketSchedule[]? schedules,
+        TicketShiftDefinition[]? definitions, string userId, string username, string mode, string[] excluded, DateTimeOffset now)
+    {
+        var label = mode switch { "same_shift" => "同班次", "all_online" => "全部在线", _ => "自定义" };
+        if (users == null) return new(false, [], label, "人员信息暂不可用，接待比较已暂停");
+        if (schedules == null || definitions == null) return new(false, [], label, "班次信息暂不可用，接待比较已暂停");
+        var own = ActiveSchedule(schedules, definitions, userId, now);
+        if (own == null) return new(false, [], label, "本人当前排班不明确或未当班，接待比较已暂停");
+        if (!Reception(data, username, 2, now).Available) return new(false, [], label, "工单数据暂不可用，接待比较已暂停");
+        var names = new List<string>();
+        foreach (var engineer in data!.Engineers!.Rows!.Where(x => x.Name != username && x.Online == true))
+        {
+            var matches = users.Where(x => x.Username == engineer.Name).ToArray();
+            if (matches.Length != 1 || users.Count(x => x.Id == matches[0].Id) != 1 ||
+                matches[0].Role == "assistant_engineer" || matches[0].Id == userId) continue;
+            var row = ActiveSchedule(schedules, definitions, matches[0].Id, now);
+            if (row == null) continue;
+            var include = mode switch
+            {
+                "same_shift" => row.ShiftCode == own.ShiftCode && Date(row.ScheduleDate) == Date(own.ScheduleDate),
+                "all_online" => true,
+                "exclude_shifts" => !excluded.Contains(row.ShiftCode),
+                _ => false
+            };
+            if (include) names.Add(engineer.Name);
+        }
+        return new(true, names.ToArray(), label);
+    }
+
+    private static TicketSchedule? ActiveSchedule(TicketSchedule[] schedules, TicketShiftDefinition[] definitions, string id, DateTimeOffset now)
+    {
+        var today = Date(now);
+        var rows = schedules.Where(x => x.EngineerId == id && (Date(x.ScheduleDate) == today || Date(x.ScheduleDate) == today.AddDays(-1))).ToArray();
+        if (rows.GroupBy(x => Date(x.ScheduleDate)).Any(x => x.Count() != 1)) return null;
+        var active = rows.Where(x => x.ShiftCode is not ("休" or "假") && Interval(x, definitions) is { } span && now >= span.Start && now < span.End).ToArray();
+        return active.Length == 1 ? active[0] : null;
     }
 
     public static TicketShiftView Shift(TicketSchedule[]? schedules, TicketShiftDefinition[]? definitions,
@@ -173,7 +218,8 @@ internal sealed class TicketNoticeTracker
             }
             else if (reason is TicketReminder.Alone or TicketReminder.Gap && reason != _lastReason)
                 notice = new(reason == TicketReminder.Alone ? TicketNoticeKind.Alone : TicketNoticeKind.Gap, display.Reception.Fact);
-            _lastReason = reason;
+            // 人员/排班短暂失败不能重新武装已有接待提醒；全体仅本人在线不依赖比较对象。
+            if (display.Reception.ComparisonAvailable || reason == TicketReminder.Alone) _lastReason = reason;
         }
         if (_lastEnd is { } end && now >= end && display.Shift.Title != "班次信息暂不可用")
             notice = new(TicketNoticeKind.ShiftEnded, "今日班次已结束，记得下班打卡。辛苦了。");

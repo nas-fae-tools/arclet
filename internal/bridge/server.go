@@ -307,6 +307,16 @@ func validate(c, previous monitor.Config) error {
 	if c.TicketReminderGap < 1 || c.TicketReminderGap > 2147483647 {
 		return fmt.Errorf("工单接待差值阈值需为 1–2147483647 的整数")
 	}
+	if c.TicketComparisonMode != "same_shift" && c.TicketComparisonMode != "all_online" && c.TicketComparisonMode != "exclude_shifts" {
+		return fmt.Errorf("工单接待比较范围无效，请重新选择")
+	}
+	seenShifts := map[string]bool{}
+	for _, shift := range c.TicketExcludedShifts {
+		if !contains([]string{"A1", "A", "C", "B1", "B"}, shift) || seenShifts[shift] {
+			return fmt.Errorf("排除班次只能选择不重复的 A1、A、C、B1、B")
+		}
+		seenShifts[shift] = true
+	}
 	for _, p := range c.WatchDirs {
 		// 已有目录可能暂时离线，不应阻止用户修改其它设置；新增目录必须有效。
 		if contains(previous.WatchDirs, p) {

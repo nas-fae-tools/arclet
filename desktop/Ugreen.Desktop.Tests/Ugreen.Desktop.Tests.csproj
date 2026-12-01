@@ -35,6 +35,7 @@
     <Compile Include="../Ugreen.Desktop/ProcessJob.cs" Link="ProcessJob.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskPresentation.cs" Link="TaskPresentation.cs"/>
+    <Compile Include="../Ugreen.Desktop/UpdatePromptState.cs" Link="UpdatePromptState.cs"/>
     <Compile Include="../Ugreen.Desktop/UpdateClient.cs" Link="UpdateClient.cs"/>
     <Compile Include="../Ugreen.Desktop/BackgroundFile.cs" Link="BackgroundFile.cs"/>
     <Compile Include="../Ugreen.Desktop/ThemeCatalog.cs" Link="ThemeCatalog.cs"/>

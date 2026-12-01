@@ -46,6 +46,7 @@ internal static class FloatingBallTests
         check(motion.FrameDelay == 0, "警戒核心呼吸两次后停止动画，保持告警");
         VerifyTransformation(check);
         VerifyOffline(check);
+        VerifyUpdateReady(check);
         VerifyReceivingFlow(check);
         FloatingBallStatusTests.Run(check);
         FloatingBallDropTests.Run(check);
@@ -67,10 +68,27 @@ internal static class FloatingBallTests
         check(SamePixels(halfway, transition.Image), "离线变形中告警打断不闪回机器人");
         transition.Step(FloatingBallForm.Offline, 1500, false, false);
         check(!transition.Animating && transition.Target == FloatingBallForm.Offline, "减少动画直接使用完整离线形态");
-        using var offline = FloatingBallArtwork.Render(64, FloatingBallState.Offline, true);
-        using var paused = FloatingBallArtwork.Render(64, FloatingBallState.Paused, true);
-        check(!SamePixels(offline, paused) && offline.GetPixel(32, 32).A >= 250 && offline.GetPixel(0, 0).A == 0,
-            "离线高对比度轮廓及断连符号区别于监控暂停，保留透明命中");
+
+    }
+
+    private static void VerifyUpdateReady(Action<bool, string> check)
+    {
+        check(FloatingBallTransformation.FormFor(FloatingBallState.UpdateReady) == FloatingBallForm.UpdateReady &&
+            FloatingBallTransformation.FormFor(FloatingBallState.UpdateReady, true) == FloatingBallForm.Receiving,
+            "新版使用独立更新形态，有效拖入仍优先接收舱");
+        using var image = FloatingBallArtwork.Render(64, FloatingBallState.UpdateReady);
+        check(image.GetPixel(32, 32).A >= 250 && image.GetPixel(0, 0).A == 0, "更新形态在64px保留实色中心与透明外缘");
+        using var transition = new FloatingBallTransformation();
+        transition.Snap(FloatingBallForm.Robot);
+        transition.Step(FloatingBallForm.UpdateReady, 1000, true, false);
+        transition.Step(FloatingBallForm.UpdateReady, 1200, true, false);
+        using var halfway = (Bitmap)transition.Image.Clone();
+        transition.Step(FloatingBallForm.Robot, 1200, true, false);
+        check(SamePixels(halfway, transition.Image), "更新提示消失时沿当前画面反向收拢");
+        transition.Step(FloatingBallForm.Working, 1201, true, false);
+        check(SamePixels(halfway, transition.Image), "任务到来可以打断更新形态，画面连续");
+        transition.Step(FloatingBallForm.UpdateReady, 1400, false, false);
+        check(!transition.Animating, "减少动画时直接显示更新形态");
     }
 
     private static void VerifyReceivingFlow(Action<bool, string> check)
@@ -112,9 +130,7 @@ internal static class FloatingBallTests
             graphics.FillRectangle(Brushes.Transparent, 23, 20, 18, 25);
         }
         check(SamePixels(first, second), "只有接收箭头改变，舱体轮廓、透明边缘及告警标记保持稳定");
-        using var contrastFirst = FloatingBallArtwork.Render(64, FloatingBallState.Drop, true, flowing.Cycle, flowing);
-        using var contrastSecond = FloatingBallArtwork.Render(64, FloatingBallState.Drop, true, wrapped.Cycle, wrapped);
-        check(SamePixels(contrastFirst, contrastSecond), "高对比度保持系统色的静态接收箭头");
+
     }
 
     private static void VerifyTransformation(Action<bool, string> check)
@@ -131,7 +147,7 @@ internal static class FloatingBallTests
         check(FloatingBallTransformation.ResolveState(false, true, true, true, false) == FloatingBallState.Initializing &&
             FloatingBallTransformation.ResolveState(false, false, true, true, true) == FloatingBallState.Initializing,
             "核心初始化尚未结束时，提前上报任务仍保留机器人和初始化提示");
-        var expected = new[] { 1, 8, 5, 6, 4, 5, 5, 5 };
+        var expected = new[] { 1, 8, 5, 6, 4, 5, 5, 5, 2 };
         foreach (var form in Enum.GetValues<FloatingBallForm>())
         {
             var count = FloatingBallArtwork.FrameCount(form);
@@ -186,19 +202,7 @@ internal static class FloatingBallTests
         check(frozen.Cycle == running.Cycle && released.Cycle == frozen.Cycle, "拖动冻结工作光轨，松开后不累计冻结时间");
         loop.Step(9000, FloatingBallState.Paused, true, false, false, false, 0, 0);
         check(loop.FrameDelay == 0, "休眠舱没有循环动画计时");
-        var contrastStates = new[] { FloatingBallState.Idle, FloatingBallState.Busy, FloatingBallState.Paused, FloatingBallState.Warning, FloatingBallState.Drop, FloatingBallState.Reception, FloatingBallState.Information };
-        var contrastImages = new List<Bitmap>();
-        try
-        {
-            foreach (var state in contrastStates)
-            {
-                var contrast = FloatingBallArtwork.Render(64, state, true);
-                check(contrast.GetPixel(0, 0).A == 0 && contrast.GetPixel(32, 32).A == 255 &&
-                    contrastImages.All(previous => !SamePixels(previous, contrast)), $"{state} 高对比度有独立轮廓或符号，并保留实色中心");
-                contrastImages.Add(contrast);
-            }
-        }
-        finally { foreach (var contrast in contrastImages) contrast.Dispose(); }
+
     }
 
     private static bool SamePixels(Bitmap first, Bitmap second)
@@ -249,8 +253,6 @@ internal static class FloatingBallTests
             g.DrawImageUnscaled(image, 54 + 214 * i, 402);
             g.DrawString(labels[i], caption, ink, 76 + 214 * i, 546);
             image.Save(Path.Combine(directory, "floating-ball-" + state.ToString().ToLowerInvariant() + ".png"), ImageFormat.Png);
-            using var contrast = FloatingBallArtwork.Render(128, state, true);
-            contrast.Save(Path.Combine(directory, "floating-ball-" + state.ToString().ToLowerInvariant() + "-contrast.png"), ImageFormat.Png);
         }
         var expressions = new[] { new FloatingBallPose(FloatingBallExpression.Blink), new FloatingBallPose(FloatingBallExpression.Wink),
             new FloatingBallPose(Tilt: 4, OffsetY: -1.5f, Scale: 1.025f, Highlight: true), new FloatingBallPose(Tilt: -4.5f) };

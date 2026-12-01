@@ -21,7 +21,7 @@ internal sealed partial class FloatingBallWindow
     private long _statusFadeStart;
     public bool StatusVisible => _statusTarget > 0 && _statusWindow != 0;
     private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen;
-    private bool AnimateStatus => _ui.AnimationsEnabled && !_accessibility.HighContrast;
+    private bool AnimateStatus => _ui.AnimationsEnabled;
 
     private void CreateStatusWindow(nint instance)
     {
@@ -119,7 +119,7 @@ internal sealed partial class FloatingBallWindow
             var text = _notice ? _noticeText : _statusText;
             var layout = FloatingBallStatus.Layout(text, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi);
             if (layout.Bounds.IsEmpty) { HideStatus(); return; }
-            var image = FloatingBallStatus.Render(text, layout, _dpi, _darkTheme, _accessibility.HighContrast, _state == FloatingBallState.Warning);
+            var image = FloatingBallStatus.Render(text, layout, _dpi, _darkTheme, _state == FloatingBallState.Warning);
             _statusImage?.Dispose(); _statusImage = image; _statusLayout = layout; _statusDirty = false;
             // 保留完整文件名与状态供系统辅助功能读取，视觉省略只影响位图。
             SetWindowTextW(_statusWindow, (_notice ? "NAS诊断助手 · 通知 — " : "NAS诊断助手 · 状态汇报 — ") + text);

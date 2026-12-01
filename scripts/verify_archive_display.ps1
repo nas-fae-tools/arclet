@@ -4,7 +4,7 @@
 )
 
 # 复用真实显示接口，验收长名称、最小窗口和两个行内按钮；无分析或正式配置写入。
-# 缩放和高对比度在异常及正常结束时均恢复，单屏缩放不计为跨显示器验收。
+# 缩放在异常及正常结束时均恢复，单屏缩放不计为跨显示器验收。
 $displaySource = [IO.File]::ReadAllText("$PSScriptRoot/verify_winui_display.ps1")
 $boundary = $displaySource.IndexOf("`ntry {")
 $prefix = $displaySource.Substring(0,$boundary).Replace('$PSScriptRoot', $PSScriptRoot)
@@ -20,7 +20,7 @@ function Assert-ArchiveButtons([string]$Context) {
     foreach ($name in @('diag_EC661JJ36230BF38_2609141322.tgz','客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz')) {
         $task = Find-Task $name
         $task.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
-        # 高对比度切换后，虚拟化容器的 UIA 可见性可能晚于画面更新；重新取行并等布局稳定。
+        # 缩放切换后，虚拟化容器的 UIA 可见性可能晚于画面更新；重新取行并等布局稳定。
         $deadline = (Get-Date).AddSeconds(3)
         do {
             Start-Sleep -Milliseconds 100
@@ -72,7 +72,6 @@ function Assert-ArchiveButtons([string]$Context) {
 }
 
 try {
-    [DisplayAcceptance]::Contrast(($originalContrast -band (-bnot 1)),$originalScheme)
     foreach ($percent in @(100,150,200)) {
         try { [DisplayAcceptance]::Scale($percent) } catch [NotSupportedException] { $untested.Add("$percent% 显示器不支持，未实测"); continue }
         Start-Sleep -Milliseconds 800
@@ -84,23 +83,15 @@ try {
         Assert-ArchiveButtons "archive-$percent"
         Stop-Preview
     }
-    [DisplayAcceptance]::Scale(150)
-    $scale = 1.5
-    Start-Preview '--preview-state names --preview-width 560'
-    [DisplayAcceptance]::Contrast(($originalContrast -bor 1),$originalScheme)
-    Start-Sleep -Milliseconds 700
-    Assert-Preview (([DisplayAcceptance]::ContrastFlags() -band 1) -ne 0) '实际开启高对比度'
-    Assert-ArchiveButtons 'archive-high-contrast'
     $completed = $true
 } catch {
     try { Save-Preview 'archive-display-failure' } catch { }
     throw
 } finally {
     Stop-Preview
-    [DisplayAcceptance]::Contrast($originalContrast,$originalScheme)
     [DisplayAcceptance]::RestoreDpi($originalDpi)
-    $restored = [DisplayAcceptance]::ContrastFlags() -eq $originalContrast -and [DisplayAcceptance]::ReadDpi().Current -eq $originalDpi.Current
-    if (!$restored) { throw '显示设置未恢复，请核对缩放和高对比度。' }
+    $restored = [DisplayAcceptance]::ReadDpi().Current -eq $originalDpi.Current
+    if (!$restored) { throw '显示设置未恢复，请核对缩放。' }
     $untested.Add('跨显示器及 Windows 10 未实测')
     @{checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray();completed=$completed;restored=$restored;untested=$untested.ToArray()} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'archive-display-results.json') -Encoding UTF8

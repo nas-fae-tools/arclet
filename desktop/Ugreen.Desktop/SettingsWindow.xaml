@@ -81,14 +81,6 @@
                             <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/>
                             <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/>
                         </ResourceDictionary>
-                        <ResourceDictionary x:Key="HighContrast">
-                            <StaticResource x:Key="SettingsChoiceBackground" ResourceKey="SystemControlBackgroundAltMediumLowBrush"/>
-                            <StaticResource x:Key="SettingsChoiceBorderBrush" ResourceKey="SystemControlForegroundBaseMediumBrush"/>
-                            <StaticResource x:Key="ComboBoxBackground" ResourceKey="SystemControlBackgroundAltMediumLowBrush"/>
-                            <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="SystemControlForegroundBaseMediumBrush"/>
-                            <StaticResource x:Key="TextControlBackground" ResourceKey="SystemControlBackgroundAltMediumLowBrush"/>
-                            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="SystemControlForegroundBaseMediumBrush"/>
-                        </ResourceDictionary>
                     </ResourceDictionary.ThemeDictionaries>
                     <!-- 内嵌菜单使用系统实色底板，避免 Acrylic 弹层透出设置值和开关。 -->
                     <Style x:Key="SettingsChoiceMenu" TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
@@ -171,16 +163,6 @@
                                                 <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource TextFillColorPrimary}"/>
                                                 <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="AccentFillColorDefaultBrush"/>
                                                 <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="AccentFillColorDefaultBrush"/>
-                                            </ResourceDictionary>
-                                            <ResourceDictionary x:Key="HighContrast">
-                                                <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="SystemColorWindowColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="SystemColorWindowColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="SystemColorWindowColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="SystemColorWindowTextColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="SystemColorWindowTextColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="SystemColorWindowTextColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="SystemColorHighlightColorBrush"/>
-                                                <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="SystemColorHighlightColorBrush"/>
                                             </ResourceDictionary>
                                         </ResourceDictionary.ThemeDictionaries>
                                     </ResourceDictionary>
@@ -341,15 +323,47 @@
                             <Button x:Name="TicketLogout" Content="退出登录" Click="TicketLogout_Click" Visibility="Collapsed" AutomationProperties.AutomationId="TicketLogout"/>
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="接待差值提醒阈值" VerticalAlignment="Center" TextWrapping="Wrap" ToolTipService.ToolTip="与其他在线工程师最低接待量比较，差值达到此数值时显示事实提示"/>
+                                <TextBlock Text="接待差值提醒阈值" VerticalAlignment="Center" TextWrapping="Wrap" ToolTipService.ToolTip="与所选范围内在线工程师最低接待量比较，差值达到此数值时显示事实提示"/>
                                 <NumberBox x:Name="TicketGap" Grid.Column="1" Width="96" Value="2" Minimum="1" Maximum="2147483647" SmallChange="1" SpinButtonPlacementMode="Compact" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap"/>
                                 <Button x:Name="TicketSave" Grid.Column="2" Content="保存" Click="TicketSave_Click" AutomationProperties.AutomationId="TicketSave"/>
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <TextBlock Text="接待持平时提醒上线" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                <ToggleSwitch x:Name="TicketResumeReminder" Grid.Column="1" Toggled="TicketResumeReminder_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" ToolTipService.ToolTip="离线时，今日接待量不高于其他在线工程师最低值时提醒；每次连续离线最多提醒一次" AutomationProperties.Name="接待持平时提醒上线" AutomationProperties.AutomationId="TicketResumeReminder"/>
+                                <ToggleSwitch x:Name="TicketResumeReminder" Grid.Column="1" Toggled="TicketResumeReminder_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" ToolTipService.ToolTip="离线时，今日接待量不高于所选范围内在线工程师最低值时提醒；每次连续离线最多提醒一次" AutomationProperties.Name="接待持平时提醒上线" AutomationProperties.AutomationId="TicketResumeReminder"/>
                             </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="接待比较范围" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.AutomationId="TicketComparisonLabel"/>
+                                <DropDownButton x:Name="TicketComparisonMode" Grid.Column="1" Background="{ThemeResource SettingsChoiceBackground}" BorderBrush="{ThemeResource SettingsChoiceBorderBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="TicketComparisonMode">
+                                    <DropDownButton.Flyout>
+                                        <MenuFlyout Placement="BottomEdgeAlignedRight" ShouldConstrainToRootBounds="True" MenuFlyoutPresenterStyle="{StaticResource SettingsChoiceMenu}">
+                                            <RadioMenuFlyoutItem x:Name="TicketSameShift" Text="仅同班次" GroupName="TicketComparison" Tag="same_shift" Click="TicketComparisonMode_Click" AutomationProperties.AutomationId="TicketSameShift"/>
+                                            <RadioMenuFlyoutItem x:Name="TicketAllOnline" Text="全部在线" GroupName="TicketComparison" Tag="all_online" Click="TicketComparisonMode_Click" AutomationProperties.AutomationId="TicketAllOnline"/>
+                                            <RadioMenuFlyoutItem x:Name="TicketExcludeShifts" Text="自定义排除" GroupName="TicketComparison" Tag="exclude_shifts" Click="TicketComparisonMode_Click" AutomationProperties.AutomationId="TicketExcludeShifts"/>
+                                        </MenuFlyout>
+                                    </DropDownButton.Flyout>
+                                </DropDownButton>
+                            </Grid>
+                            <Grid x:Name="TicketExcludedPanel" ColumnSpacing="12" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="排除班次" VerticalAlignment="Center"/>
+                                <StackPanel x:Name="TicketExcludedButtons" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <StackPanel.Resources>
+                                        <Style TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                                            <Setter Property="Width" Value="40"/>
+                                            <Setter Property="MinWidth" Value="0"/>
+                                            <Setter Property="Padding" Value="0,6"/>
+                                        </Style>
+                                    </StackPanel.Resources>
+                                    <ToggleButton Content="A1" Tag="A1" Click="TicketExcluded_Click" AutomationProperties.Name="排除 A1 班" AutomationProperties.AutomationId="ExcludeA1"/>
+                                    <ToggleButton Content="A" Tag="A" Click="TicketExcluded_Click" AutomationProperties.Name="排除 A 班" AutomationProperties.AutomationId="ExcludeA"/>
+                                    <ToggleButton Content="C" Tag="C" Click="TicketExcluded_Click" AutomationProperties.Name="排除 C 班" AutomationProperties.AutomationId="ExcludeC"/>
+                                    <ToggleButton Content="B1" Tag="B1" Click="TicketExcluded_Click" AutomationProperties.Name="排除 B1 班" AutomationProperties.AutomationId="ExcludeB1"/>
+                                    <ToggleButton Content="B" Tag="B" Click="TicketExcluded_Click" AutomationProperties.Name="排除 B 班" AutomationProperties.AutomationId="ExcludeB"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="TicketComparisonStatus" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TicketComparisonStatus"/>
                             <TextBlock x:Name="TicketFeedback" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TicketFeedback"/>
                         </StackPanel>
                     </ContentControl>
@@ -572,8 +586,8 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="自动检查更新" Style="{StaticResource SettingLabel}"/>
-                            <ToggleSwitch x:Name="UpdateCheckEnabled" Grid.Column="1" IsOn="{x:Bind Settings.UpdateCheck, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动检查更新"/>
+                            <TextBlock Text="启动时检查更新" Style="{StaticResource SettingLabel}"/>
+                            <ToggleSwitch x:Name="UpdateCheckEnabled" Grid.Column="1" IsOn="{x:Bind Settings.UpdateCheck, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="启动时检查更新"/>
                         </Grid>
                         <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Style="{StaticResource Description}" Margin="0,4,0,0" AutomationProperties.AutomationId="UpdateStatus"/>
                         <ProgressBar x:Name="UpdateProgress" Minimum="0" Maximum="100" Visibility="Collapsed" AutomationProperties.AutomationId="UpdateProgress"/>

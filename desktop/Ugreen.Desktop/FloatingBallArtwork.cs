@@ -5,12 +5,12 @@ using System.Runtime.InteropServices;
 
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting, Reception, Information, Offline }
+internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting, Reception, Information, Offline, UpdateReady }
 
 /// <summary>
 /// 原创机械形态共用正面机位和透明画布；每条序列的首帧都是机器人，后续帧是真实 3D 素材。
 /// 首次加载缩为 256 像素并关闭文件句柄。插值直接混合预乘透明像素，避免普通半透明叠画
-/// 造成中心变淡或出现暗边；高对比度用系统颜色和不同轮廓表达同样的业务状态。
+/// 造成中心变淡或出现暗边。
 /// </summary>
 internal static class FloatingBallArtwork
 {
@@ -22,7 +22,8 @@ internal static class FloatingBallArtwork
     [
         new(() => [Idle.Value]), new(() => Sequence("working", 7)), new(() => Sequence("sleeping", 4)),
         new(() => Sequence("warning", 5)), new(() => Sequence("receiving", 3)),
-        new(() => Sequence("reception", 4)), new(() => Sequence("information", 4)), new(() => Sequence("offline", 4))
+        new(() => Sequence("reception", 4)), new(() => Sequence("information", 4)), new(() => Sequence("offline", 4)),
+        new(() => [Idle.Value, Load("update-ready")])
     ];
 
     public static void EnsureAssets() { foreach (var sequence in Sequences) _ = sequence.Value; _ = Blink.Value; _ = Wink.Value; }
@@ -63,7 +64,7 @@ internal static class FloatingBallArtwork
         return result;
     }
 
-    public static Bitmap Render(int size, FloatingBallState state, bool highContrast = false, float phase = 0,
+    public static Bitmap Render(int size, FloatingBallState state, float phase = 0,
         FloatingBallPose? pose = null, Image? body = null, bool transforming = false, bool warning = false, ThemeBallArtwork? theme = null)
     {
         var bitmap = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
@@ -72,11 +73,11 @@ internal static class FloatingBallArtwork
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.ScaleTransform(size / 64f, size / 64f);
-        var accent = highContrast ? SystemColors.Highlight : state == FloatingBallState.Warning ? Color.FromArgb(246, 158, 48) : Color.FromArgb(33, 211, 195);
+        var accent = state == FloatingBallState.Warning ? Color.FromArgb(246, 158, 48) : Color.FromArgb(33, 211, 195);
         var visual = pose ?? new FloatingBallPose(Scale: 1);
         if (visual.Highlight)
         {
-            using var halo = new Pen(highContrast ? SystemColors.Highlight : Color.FromArgb(160, accent), 1.4f);
+            using var halo = new Pen(Color.FromArgb(160, accent), 1.4f);
             g.DrawEllipse(halo, 4, 5, 56, 54);
         }
         var transform = g.Save();
@@ -85,8 +86,6 @@ internal static class FloatingBallArtwork
         g.ScaleTransform(visual.Scale, visual.Scale);
         g.TranslateTransform(-32, -32);
         var form = FloatingBallTransformation.FormFor(state, state == FloatingBallState.Drop);
-        if (highContrast) DrawContrast(g, form);
-        else
         {
             if (form == FloatingBallForm.Working) DrawOrbit(g, phase + .5f, Color.FromArgb(75, accent));
             var expression = state == FloatingBallState.Idle && !transforming ? visual.Expression : FloatingBallExpression.Normal;
@@ -98,14 +97,14 @@ internal static class FloatingBallArtwork
         g.Restore(transform);
         if (state == FloatingBallState.Information)
         {
-            using var info = new Pen(highContrast ? SystemColors.Window : Color.FromArgb(78, 46, 6), 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var info = new Pen(Color.FromArgb(78, 46, 6), 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(info, 32, 28, 32, 28.2f);
             g.DrawLine(info, 32, 34, 32, 41);
         }
         if (state == FloatingBallState.Offline)
         {
             // 断开的链节加斜杠，保持 64px 可辨识度，不仅以灰蓝灯光表达离线。
-            using var link = new Pen(highContrast ? SystemColors.Window : Color.FromArgb(177, 198, 222), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var link = new Pen(Color.FromArgb(177, 198, 222), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawArc(link, 23, 37, 10, 7, 80, 230);
             g.DrawArc(link, 31, 37, 10, 7, 260, 230);
             g.DrawLine(link, 28, 45, 36, 36);
@@ -113,7 +112,7 @@ internal static class FloatingBallArtwork
         if (state is FloatingBallState.Paused or FloatingBallState.Warning or FloatingBallState.Drop)
         {
             // 状态符号位于形态中心，不仅依赖灯光颜色区分；接收口的实色中心保持命中稳定。
-            var symbol = highContrast ? SystemColors.Window : state == FloatingBallState.Paused ? Color.FromArgb(65, 86, 104) :
+            var symbol = state == FloatingBallState.Paused ? Color.FromArgb(65, 86, 104) :
                 state == FloatingBallState.Warning ? Color.FromArgb(87, 49, 4) : Color.White;
             using var mark = new Pen(symbol, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             if (state == FloatingBallState.Warning)
@@ -123,7 +122,7 @@ internal static class FloatingBallArtwork
             else
             {
                 var offset = 0f;
-                if (visual.ReceivingFlow && !highContrast)
+                if (visual.ReceivingFlow)
                 {
                     // 只在实色舱口上移动箭头，缓入下行并淡出复位；不改变球体的透明命中区域。
                     var progress = phase % 1;
@@ -137,11 +136,11 @@ internal static class FloatingBallArtwork
         }
         if (warning && state != FloatingBallState.Warning)
         {
-            using var badge = new SolidBrush(highContrast ? SystemColors.Highlight : Color.FromArgb(246, 158, 48));
+            using var badge = new SolidBrush(Color.FromArgb(246, 158, 48));
             g.FillEllipse(badge, 45, 43, 15, 15);
-            using var border = new Pen(highContrast ? SystemColors.Window : Color.White, 1.3f);
+            using var border = new Pen(Color.White, 1.3f);
             g.DrawEllipse(border, 45, 43, 15, 15);
-            using var mark = new Pen(highContrast ? SystemColors.HighlightText : Color.FromArgb(87, 49, 4), 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var mark = new Pen(Color.FromArgb(87, 49, 4), 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(mark, 52.5f, 46.5f, 52.5f, 51); g.DrawLine(mark, 52.5f, 54, 52.5f, 54.2f);
         }
         return bitmap;
@@ -170,44 +169,4 @@ internal static class FloatingBallArtwork
         g.Restore(saved);
     }
 
-    private static void DrawContrast(Graphics g, FloatingBallForm form)
-    {
-        using var body = new SolidBrush(SystemColors.Window);
-        using var dark = new SolidBrush(SystemColors.WindowText);
-        using var outline = new Pen(SystemColors.WindowText, 1.6f);
-        if (form != FloatingBallForm.Robot)
-        {
-            if (form == FloatingBallForm.Sleeping)
-            { g.FillEllipse(body, 6, 16, 52, 35); g.DrawEllipse(outline, 6, 16, 52, 35); }
-            else if (form == FloatingBallForm.Warning)
-            {
-                PointF[] shield = [new(8, 13), new(32, 7), new(56, 13), new(52, 43), new(32, 57), new(12, 43)];
-                g.FillPolygon(body, shield); g.DrawPolygon(outline, shield);
-            }
-            else if (form == FloatingBallForm.Receiving)
-            { g.FillRectangle(body, 10, 23, 44, 29); g.DrawRectangle(outline, 10, 23, 44, 29); g.DrawLines(outline, [new(10, 21), new(15, 9), new(49, 9), new(54, 21)]); }
-            else if (form == FloatingBallForm.Information)
-            { g.FillRectangle(body, 6, 14, 52, 38); g.DrawRectangle(outline, 6, 14, 52, 38); }
-            else if (form == FloatingBallForm.Reception)
-            {
-                g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48);
-                g.FillRectangle(body, 3, 23, 7, 20); g.DrawRectangle(outline, 3, 23, 7, 20);
-                g.FillRectangle(body, 54, 23, 7, 20); g.DrawRectangle(outline, 54, 23, 7, 20);
-                g.DrawLines(outline, [new(57, 41), new(45, 48), new(39, 48)]);
-            }
-            else if (form == FloatingBallForm.Offline)
-            {
-                g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48);
-                g.DrawLine(outline, 5, 27, 5, 37); g.DrawLine(outline, 59, 27, 59, 37);
-            }
-            else { g.FillEllipse(body, 8, 8, 48, 48); g.DrawEllipse(outline, 8, 8, 48, 48); }
-            g.FillEllipse(dark, 20, 20, 24, 24);
-            return;
-        }
-        g.FillEllipse(body, 6, 7, 52, 50); g.DrawEllipse(outline, 6, 7, 52, 50);
-        g.FillEllipse(dark, 11, 18, 42, 27);
-        using var eye = new Pen(SystemColors.Window, 3) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawArc(eye, 20, 27, 8, 7, 190, 160); g.DrawArc(eye, 36, 27, 8, 7, 190, 160);
-        g.FillRectangle(dark, 24, 49, 16, 3);
-    }
 }

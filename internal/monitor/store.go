@@ -47,8 +47,10 @@ type Config struct {
 	FloatingBallEnabled  bool                  `json:"floating_ball_enabled"`
 	FloatingBallPosition *FloatingBallPosition `json:"floating_ball_position,omitempty"`
 	// 工单仅由 WinUI 读取，核心只保存用户选择的接待差值阈值，不接收账号或令牌。
-	TicketReminderGap           int  `json:"ticket_reminder_gap"`
-	TicketResumeReminderEnabled bool `json:"ticket_resume_reminder_enabled"`
+	TicketReminderGap           int      `json:"ticket_reminder_gap"`
+	TicketResumeReminderEnabled bool     `json:"ticket_resume_reminder_enabled"`
+	TicketComparisonMode        string   `json:"ticket_comparison_mode"`
+	TicketExcludedShifts        []string `json:"ticket_excluded_shifts"`
 }
 
 // FloatingBallPosition 的坐标表示球体左上角在可移动范围中的比例，不保存绝对屏幕像素。
@@ -59,7 +61,7 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80, TicketReminderGap: 2}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80, TicketReminderGap: 2, TicketComparisonMode: "same_shift", TicketExcludedShifts: []string{}}
 }
 
 type Record struct {
@@ -144,6 +146,7 @@ func (s *Store) Config() Config {
 	defer s.mu.Unlock()
 	c := s.cfg
 	c.WatchDirs = append([]string{}, c.WatchDirs...)
+	c.TicketExcludedShifts = append([]string{}, c.TicketExcludedShifts...)
 	if c.FloatingBallPosition != nil {
 		position := *c.FloatingBallPosition
 		c.FloatingBallPosition = &position
@@ -155,6 +158,7 @@ func (s *Store) Update(update func(*Config)) error {
 	defer s.mu.Unlock()
 	next := s.cfg
 	next.WatchDirs = append([]string{}, s.cfg.WatchDirs...)
+	next.TicketExcludedShifts = append([]string{}, s.cfg.TicketExcludedShifts...)
 	if next.FloatingBallPosition != nil {
 		position := *next.FloatingBallPosition
 		next.FloatingBallPosition = &position

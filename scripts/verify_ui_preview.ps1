@@ -1339,7 +1339,7 @@ try {
         time=(Get-Date).ToString('o'); os=[Environment]::OSVersion.Version.ToString()
         dpi=$script:PreviewDpi
         checks=$script:Checks.ToArray(); screenshots=$script:Screenshots.ToArray()
-        limits=@('本脚本使用示例数据，不执行真实分析、文件删除或安装；安装后核心另行验证', '本脚本验证 100% DPI；其它缩放及高对比度见 verify_winui_display.ps1，Windows 10 和跨屏仍需实测')
+        limits=@('本脚本使用示例数据，不执行真实分析、文件删除或安装；安装后核心另行验证', '本脚本验证 100% DPI；其它缩放见 verify_winui_display.ps1，Windows 10 和跨屏仍需实测')
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory $resultName) -Encoding UTF8
     Write-Output "预览验收通过：$($script:Checks.Count) 项；真实截图：$($script:Screenshots.Count) 张。"
 } catch {

@@ -59,9 +59,8 @@ function Ticket-Pixels($Image) {
 }
 function Verify-TicketAccessibility([string]$Name,[IntPtr]$Badge) {
     if (!$Accessibility) {return}
-    $saved=[BallAccessibilityNative]::ReadContrast()
     $animations=[TicketWindowNative]::AnimationsEnabled()
-    $reduced=$null;$high=$null;$after=$null
+    $reduced=$null;$after=$null
     try {
         [BallAccessibilityNative]::SetAnimations($false)
         Start-Sleep -Milliseconds 900
@@ -70,25 +69,12 @@ function Verify-TicketAccessibility([string]$Name,[IntPtr]$Badge) {
         $after=Ticket-BallSnapshot
         Assert-Preview ((Ticket-Pixels $reduced)-eq (Ticket-Pixels $after)) "$Name：关闭系统动画后真实窗口保持静态"
         $after.Dispose();$after=$null
-        [BallAccessibilityNative]::SetContrast($saved,$true)
-        Start-Sleep -Seconds 2
-        $r=New-Object PreviewWindowNative+Rect
-        [void][PreviewWindowNative]::GetWindowRect($script:TicketBall,[ref]$r)
-        $center=New-Object TicketWindowNative+Point ([int](($r.Left+$r.Right)/2)),([int](($r.Top+$r.Bottom)/2))
-        Wait-Ticket {[TicketWindowNative]::WindowFromPoint($center)-eq $script:TicketBall} "$Name：高对比度切换后球体仍可命中"
-        $high=Ticket-BallSnapshot
-        if (($saved.Flags-band 1)-eq 0){Assert-Preview ((Ticket-Pixels $high)-ne (Ticket-Pixels $reduced)) "$Name：系统高对比度切换为独立轮廓"}
-        $rgb=[BallAccessibilityNative]::GetSysColor(8)
-        $foreground=[Drawing.Color]::FromArgb(255,($rgb-band 255),(($rgb-shr 8)-band 255),(($rgb-shr 16)-band 255)).ToArgb()
-        $matches=0
-        for($y=0;$y-lt $high.Height;$y++){for($x=0;$x-lt $high.Width;$x++){if($high.GetPixel($x,$y).ToArgb()-eq $foreground){$matches++}}}
-        Assert-Preview ($matches-ge 20) "$Name：实际轮廓使用 Windows 系统文字色"
         Capture-Ticket "$Name-accessibility" @($script:TicketBall,$Badge)
     }finally{
-        try{[BallAccessibilityNative]::SetContrast($saved,($saved.Flags-band 1)-ne 0)}finally{[BallAccessibilityNative]::SetAnimations($animations)}
-        foreach($image in @($reduced,$high,$after)){if($image){$image.Dispose()}}
+        [BallAccessibilityNative]::SetAnimations($animations)
+        foreach($image in @($reduced,$after)){if($image){$image.Dispose()}}
     }
-    Wait-Ticket {([BallAccessibilityNative]::ReadContrast().Flags-band 1)-eq ($saved.Flags-band 1) -and [TicketWindowNative]::AnimationsEnabled()-eq $animations} "$Name：原系统高对比度和动画设置已恢复"
+    Wait-Ticket {[TicketWindowNative]::AnimationsEnabled()-eq $animations} "$Name：原系统动画设置已恢复"
 }
 function Verify-TicketSettingsAlignment([string]$Layout) {
     # 比较真实控件坐标，避免额外内边距在默认窗口和窄窗口中再次造成错位。
@@ -233,7 +219,7 @@ try {
             if($case-eq 'information') {Assert-Preview ([TicketWindowNative]::Title($bubble).Contains('多 3 个')) '事实提醒不输出挂起建议'}
             if($case-eq 'reception') {Assert-Preview ([TicketWindowNative]::Title($bubble).Contains('辛苦了')) '当班鼓励正常显示'}
             if($case-in @('offline','resume','resume-lower')) {
-                $fact=switch($case){'offline'{'当前离线，暂停接待'} 'resume'{'接待已持平，可上线'} default{'接待低于在线最低，可上线'}}
+                $fact=switch($case){'offline'{'当前离线，暂停接待'} 'resume'{'接待已持平，可上线'} default{'接待低于比较范围最低，可上线'}}
                 Assert-Preview ([TicketWindowNative]::Title($bubble).Contains($fact)) "$case：离线或上线事实替换鼓励"
                 Assert-Preview ([TicketWindowNative]::Title($script:TicketBall).Contains('工单账号离线')) "$case：持平后仍保持实际离线形态"
                 Assert-Preview (([TicketWindowNative]::Title($bubble).Split("`n")).Count-eq 4) "$case：离线详情保持四行"

@@ -78,6 +78,8 @@ public sealed partial class MainWindow
         // 先发起最后一次保存，再关闭编辑入口；保存队列等待期间核心仍然存活。
         var backgroundSave = FlushBackgroundSaveAsync();
         _exiting = true;
+        _updatePrompts.Clear(); _updatePromptTimer.Stop();
+        _updateWindow?.CloseForExit(); _updateWindow = null;
         App.Diagnostics?.Write("开始退出程序");
         _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
@@ -465,6 +467,8 @@ public sealed partial class MainWindow
         next["recent_count"] = Settings.RecentCount;
         next["ticket_reminder_gap"] = Settings.TicketReminderGap;
         next["ticket_resume_reminder_enabled"] = Settings.TicketResumeReminderEnabled;
+        next["ticket_comparison_mode"] = Settings.TicketComparisonMode;
+        next["ticket_excluded_shifts"] = JsonSerializer.SerializeToNode(Settings.TicketExcludedShifts);
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
         next["clean_sources"] = Settings.CleanSources;
         next["update_check"] = Settings.UpdateCheck;
@@ -477,7 +481,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null, int? ticketGap = null, bool? ticketResume = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null, int? ticketGap = null, bool? ticketResume = null, string? ticketMode = null, string[]? ticketExcluded = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -492,14 +496,18 @@ public sealed partial class MainWindow
             if (updateSource != null) next["tool_store_url"] = updateSource;
             if (ticketGap != null) next["ticket_reminder_gap"] = ticketGap.Value;
             if (ticketResume != null) next["ticket_resume_reminder_enabled"] = ticketResume.Value;
+            if (ticketMode != null) next["ticket_comparison_mode"] = ticketMode;
+            if (ticketExcluded != null) next["ticket_excluded_shifts"] = JsonSerializer.SerializeToNode(ticketExcluded);
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
-            if (ticketGap != null || ticketResume != null)
+            if (ticketGap != null || ticketResume != null || ticketMode != null || ticketExcluded != null)
             {
                 _syncSettings = true;
                 try
                 {
+                    if (ticketMode != null) Settings.TicketComparisonMode = ticketMode;
+                    if (ticketExcluded != null) Settings.TicketExcludedShifts = ticketExcluded;
                     if (ticketGap != null) Settings.TicketReminderGap = ticketGap.Value;
                     if (ticketResume != null) Settings.TicketResumeReminderEnabled = ticketResume.Value;
                 }
@@ -583,6 +591,8 @@ public sealed partial class MainWindow
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
             Settings.TicketReminderGap = Math.Max(1, c["ticket_reminder_gap"]?.GetValue<int>() ?? 2);
             Settings.TicketResumeReminderEnabled = Flag("ticket_resume_reminder_enabled");
+            Settings.TicketComparisonMode = c["ticket_comparison_mode"]?.GetValue<string>() ?? "same_shift";
+            Settings.TicketExcludedShifts = c["ticket_excluded_shifts"]?.Deserialize<string[]>() ?? [];
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
             Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;

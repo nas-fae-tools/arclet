@@ -57,7 +57,7 @@ internal sealed partial class FloatingBallWindow
         GetWindowRect(_window, out var ball);
         var scale = _dpi / 96f;
         var work = MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle;
-        var key = $"{_ticketBadge}|{_dpi}|{_darkTheme}|{_accessibility.HighContrast}";
+        var key = $"{_ticketBadge}|{_dpi}|{_darkTheme}";
         if (_ticketImage == null || key != _ticketPaintKey)
         {
             using var font = new Font("Segoe UI", 12 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -73,9 +73,9 @@ internal sealed partial class FloatingBallWindow
             var r = 10 * scale;
             path.AddArc(1, 1, r, r, 180, 90); path.AddArc(width - r - 1, 1, r, r, 270, 90);
             path.AddArc(width - r - 1, height - r - 1, r, r, 0, 90); path.AddArc(1, height - r - 1, r, r, 90, 90); path.CloseFigure();
-            using var background = new SolidBrush(_accessibility.HighContrast ? SystemColors.Info : _darkTheme ? Color.FromArgb(26, 39, 51) : Color.FromArgb(249, 252, 255));
-            using var foreground = new SolidBrush(_accessibility.HighContrast ? SystemColors.InfoText : _darkTheme ? Color.FromArgb(231, 240, 246) : Color.FromArgb(31, 50, 65));
-            using var border = new Pen(_accessibility.HighContrast ? SystemColors.WindowText : Color.FromArgb(140, 110, 160, 170));
+            using var background = new SolidBrush(_darkTheme ? Color.FromArgb(26, 39, 51) : Color.FromArgb(249, 252, 255));
+            using var foreground = new SolidBrush(_darkTheme ? Color.FromArgb(231, 240, 246) : Color.FromArgb(31, 50, 65));
+            using var border = new Pen(Color.FromArgb(140, 110, 160, 170));
             graphics.FillPath(background, path); graphics.DrawPath(border, path);
             graphics.DrawString(_ticketBadge, font, foreground, new PointF(8 * scale, 3 * scale));
             _ticketImage?.Dispose(); _ticketImage = image; _ticketPaintKey = key;

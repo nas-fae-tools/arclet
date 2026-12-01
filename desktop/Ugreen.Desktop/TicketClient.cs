@@ -21,6 +21,9 @@ internal sealed class TicketClient : IAsyncDisposable
     private TicketSession? _session;
     private TicketRealtime? _realtime;
     private TicketSchedule[]? _schedules;
+    private TicketUser[]? _users;
+    private DateOnly? _usersDate;
+    private DateTimeOffset _nextUsers;
     private TicketShiftDefinition[]? _definitions;
     private DateOnly? _definitionDate;
     private DateOnly? _scheduleDate;
@@ -33,6 +36,7 @@ internal sealed class TicketClient : IAsyncDisposable
     public string AccountStatus { get; private set; } = "未登录";
     public string StatisticsError { get; private set; } = "";
     public string ScheduleError { get; private set; } = "";
+    public string UsersError { get; private set; } = "";
     public bool Remembered { get; private set; }
 
     public TicketClient(string dataDirectory, HttpMessageHandler? handler = null, Func<DateTimeOffset>? now = null)
@@ -119,7 +123,8 @@ internal sealed class TicketClient : IAsyncDisposable
         _sessionLifetime.Cancel();
         _sessionLifetime.Dispose();
         _sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _session = null; _realtime = null; _schedules = null; _definitions = null;
+        _session = null; _realtime = null; _schedules = null; _definitions = null; _users = null;
+        _usersDate = null; _nextUsers = default; UsersError = "";
         _definitionDate = _scheduleDate = null; _nextSchedule = default;
         Remembered = false; AccountStatus = "未登录"; StatisticsError = ScheduleError = "";
     }
@@ -128,10 +133,13 @@ internal sealed class TicketClient : IAsyncDisposable
         if (!ReferenceEquals(scope, _sessionLifetime)) throw new OperationCanceledException();
         scope.Token.ThrowIfCancellationRequested();
     }
-    public TicketDisplay Display(int gap, DateTimeOffset? now = null, bool resumeReminderEnabled = false)
+    public TicketComparison Comparison(string mode = "same_shift", string[]? excluded = null, DateTimeOffset? now = null) =>
+        TicketStatus.Compare(_realtime, _users, _schedules, _definitions, _session?.User.Id ?? "", Username, mode, excluded ?? [], now ?? _now());
+
+    public TicketDisplay Display(int gap, DateTimeOffset? now = null, bool resumeReminderEnabled = false, string comparisonMode = "same_shift", string[]? excluded = null)
     {
         var time = now ?? _now();
-        return new(TicketStatus.Reception(_realtime, Username, gap, time, resumeReminderEnabled),
+        return new(TicketStatus.Reception(_realtime, Username, gap, time, resumeReminderEnabled, Comparison(comparisonMode, excluded, time)),
             TicketStatus.Shift(_schedules, _definitions, _session?.User.Id ?? "", time));
     }
 
@@ -143,8 +151,8 @@ internal sealed class TicketClient : IAsyncDisposable
         try
         {
             var now = _now();
-            // 两个来源各自发布成功/失败，排班异常不能抹掉仍有效的在线人数。
-            await Task.WhenAll(RefreshStatisticsAsync(session, scope), RefreshScheduleAsync(session, scope, now));
+            // 各来源独立发布成功/失败，人员或排班异常不能抹掉仍有效的在线人数。
+            await Task.WhenAll(RefreshStatisticsAsync(session, scope), RefreshScheduleAsync(session, scope, now), RefreshUsersAsync(session, scope, now));
             EnsureCurrent(scope);
             Changed?.Invoke();
         }
@@ -160,7 +168,7 @@ internal sealed class TicketClient : IAsyncDisposable
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
             // 只清理本次令牌，不能让旧账号的迟到 401 退出新账号。
-            _session = null; _realtime = null; _schedules = null; _definitions = null;
+            _session = null; _realtime = null; _schedules = null; _definitions = null; _users = null;
             AccountStatus = "工单登录已失效，请重新登录。"; Remembered = false;
             try { _store.Clear(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AccountStatus += " 本地会话清除失败，请退出登录后重试。"; }
             scope.Cancel(); Changed?.Invoke();
@@ -205,8 +213,8 @@ internal sealed class TicketClient : IAsyncDisposable
             if (definitions.Any(x => x == null || string.IsNullOrWhiteSpace(x.Code)) || rows.Any(x => x == null || string.IsNullOrWhiteSpace(x.EngineerId)))
                 throw new JsonException();
             _definitions = definitions; _definitionDate = today;
-            // 仅留本人及跨午夜所需的日期，不持久化团队排班与其他人的身份信息。
-            _schedules = rows.Where(x => x.EngineerId == session.User.Id && (TicketStatus.Date(x.ScheduleDate) == today || TicketStatus.Date(x.ScheduleDate) == today.AddDays(-1))).ToArray();
+            // 只在会话内保留比较所需的两天排班，不保存团队身份或排班到磁盘。
+            _schedules = rows.Where(x => TicketStatus.Date(x.ScheduleDate) == today || TicketStatus.Date(x.ScheduleDate) == today.AddDays(-1)).ToArray();
             ScheduleError = "";
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
@@ -214,6 +222,24 @@ internal sealed class TicketClient : IAsyncDisposable
             if (scope.IsCancellationRequested || !ReferenceEquals(scope, _sessionLifetime)) return;
             _nextSchedule = now.AddMinutes(30);
             _schedules = null; ScheduleError = ReadError(ex, "班次信息");
+        }
+    }
+    private async Task RefreshUsersAsync(TicketSession session, CancellationTokenSource scope, DateTimeOffset now)
+    {
+        var today = TicketStatus.Date(now);
+        if (_usersDate == today && now < _nextUsers) return;
+        _usersDate = today; _nextUsers = now.AddDays(1);
+        try
+        {
+            var users = await GetAsync<TicketUser[]>("api/users", session, scope);
+            EnsureCurrent(scope);
+            if (users.Any(x => x == null || string.IsNullOrWhiteSpace(x.Id) || string.IsNullOrWhiteSpace(x.Username) || string.IsNullOrWhiteSpace(x.Role))) throw new JsonException();
+            _users = users; UsersError = "";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (scope.IsCancellationRequested || !ReferenceEquals(scope, _sessionLifetime)) return;
+            _users = null; _nextUsers = now.AddMinutes(30); UsersError = ReadError(ex, "人员信息");
         }
     }
     private static string ReadError(Exception error, string subject) => error is HttpRequestException { StatusCode: { } status }

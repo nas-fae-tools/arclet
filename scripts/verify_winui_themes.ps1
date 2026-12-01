@@ -185,24 +185,12 @@ try {
     finally { [PreviewWindowNative]::keybd_event(0x11,0,2,[UIntPtr]::Zero) }
     Switch-Root $settingsHandle
     Send-PreviewKey 0x1B
-    $contrast = [BallAccessibilityNative]::ReadContrast()
-    try {
-        [BallAccessibilityNative]::SetContrast($contrast,$true)
-        Wait-Appearance { (Find-Id 'BackgroundStatus').Current.Name -like '*高对比度*' } '导入主题高对比度使用系统外观'
-        Assert-Preview (!(Find-Id 'BackgroundTransparency').Current.IsEnabled -and (Read-ThemeConfig).ui_theme -eq $packageId) '高对比度保留选择并暂停图片透明度编辑'
-        Save-Preview 'package-high-contrast-settings'
-        [void][ThemeCaptureNative]::ShowWindow($settingsHandle,0)
-        Switch-Root $script:MainHandle; Save-Preview 'package-high-contrast-main'
-        [void][ThemeCaptureNative]::ShowWindow($settingsHandle,4); Switch-Root $settingsHandle
-        Invoke-Element (Theme-Delete $aiId)
-        Wait-Appearance { [bool](Find-Name '删除主题？') } '高对比度下主题删除确认可访问'
-        Save-Preview 'theme-delete-high-contrast-confirm'
-        Invoke-Element (Find-Name '删除')
-        Wait-Appearance { !(Find-Id ('Theme_' + $aiId.Substring(8))) -and !(Test-Path -LiteralPath $aiDirectory.FullName) } '删除非当前主题移除目录和卡片'
-        Assert-Preview ((Read-ThemeConfig).ui_theme -eq $packageId) '删除非当前主题保留当前主题'
-        Wait-Appearance { (Find-Id ('Theme_' + $packageId.Substring(8))).Current.HasKeyboardFocus } '删除后焦点转到相邻主题'
-    } finally { [BallAccessibilityNative]::SetContrast($contrast,($contrast.Flags -band 1) -ne 0) }
-    Wait-Appearance { (Find-Id 'BackgroundStatus').Current.Name -notlike '*高对比度*' } '退出高对比度恢复导入主题'
+    Invoke-Element (Theme-Delete $aiId)
+    Wait-Appearance { [bool](Find-Name '删除主题？') } '主题删除确认可访问'
+    Invoke-Element (Find-Name '删除')
+    Wait-Appearance { !(Find-Id ('Theme_' + $aiId.Substring(8))) -and !(Test-Path -LiteralPath $aiDirectory.FullName) } '删除非当前主题移除目录和卡片'
+    Assert-Preview ((Read-ThemeConfig).ui_theme -eq $packageId) '删除非当前主题保留当前主题'
+    Wait-Appearance { (Find-Id ('Theme_' + $packageId.Substring(8))).Current.HasKeyboardFocus } '删除后焦点转到相邻主题'
 
     # 当前主题删除先保存默认选择，失败不能删除；目录锁失败后保持已经保存的默认选择。
     Select-BackgroundFile $background

@@ -48,7 +48,7 @@ public sealed partial class MainWindow
             _ticketSystemNotice = new(); _ticketNoticeClock.Stop();
         }
         var now = DateTimeOffset.UtcNow;
-        var display = IsPreview ? PreviewTicketDisplay() : _tickets?.SignedIn == true ? _tickets.Display(Settings.TicketReminderGap, now, Settings.TicketResumeReminderEnabled) : null;
+        var display = IsPreview ? PreviewTicketDisplay() : _tickets?.SignedIn == true ? _tickets.Display(Settings.TicketReminderGap, now, Settings.TicketResumeReminderEnabled, Settings.TicketComparisonMode, Settings.TicketExcludedShifts) : null;
         // 只在实际当班（含班内休息）展示工单附加信息；班前、休假和班后使用原悬浮球。
         _ticketDisplay = display?.Shift.ActiveEnd != null ? display : null;
         if (display != null)
@@ -73,7 +73,7 @@ public sealed partial class MainWindow
         if (_exiting || IsPreview) { _ticketNoticeClock.Stop(); return; }
         // 不依赖悬浮球是否创建、主窗口是否显示或分析队列；仅坏包告警暂缓系统信息通知。
         var now = DateTimeOffset.UtcNow;
-        var display = _tickets?.SignedIn == true ? _tickets.Display(Settings.TicketReminderGap, now, Settings.TicketResumeReminderEnabled) : null;
+        var display = _tickets?.SignedIn == true ? _tickets.Display(Settings.TicketReminderGap, now, Settings.TicketResumeReminderEnabled, Settings.TicketComparisonMode, Settings.TicketExcludedShifts) : null;
         var text = _ticketSystemNotice.Take(display, now, _system == null || _system.AlertActive);
         if (text.Length > 0) _system?.NotifyInfo("工单状态提醒", text);
         if (_ticketSystemNotice.HasPending) _ticketNoticeClock.Start();
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
     private TicketDisplay? PreviewTicketDisplay() => Argument("preview-ticket") switch
     {
         "reception" => new(new(true, 6, 2, true), new("示例班 · 当班", "距下班 2 小时 18 分钟", "辛苦了，按自己的节奏来。", _previewTicketEnd)),
-        "information" => new(new(true, 6, 8, true, TicketReminder.Gap, "比其他在线最低多 3 个"), new("示例班 · 当班", "距下班 2 小时 18 分钟", ActiveEnd: _previewTicketEnd)),
+        "information" => new(new(true, 6, 8, true, TicketReminder.Gap, "比比较范围最低多 3 个", OtherOnlineMinimum: 5, ComparisonLabel: "同班次"), new("示例班 · 当班", "距下班 2 小时 18 分钟", ActiveEnd: _previewTicketEnd)),
         "unavailable" => new(new(false), new("示例班 · 当班", "距下班 2 小时 18 分钟", "辛苦了，按自己的节奏来。", _previewTicketEnd)),
         "off-duty" => new(new(true, 6, 2, true), new("今日休息")),
         "offline" or "resume" or "resume-lower" => new(TicketStatus.Reception(new(true, DateTimeOffset.UtcNow,

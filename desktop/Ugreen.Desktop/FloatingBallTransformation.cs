@@ -2,7 +2,7 @@ using System.Drawing;
 
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallForm { Robot, Working, Sleeping, Warning, Receiving, Reception, Information, Offline }
+internal enum FloatingBallForm { Robot, Working, Sleeping, Warning, Receiving, Reception, Information, Offline, UpdateReady }
 
 /// <summary>
 /// 机械变形只持有当前画面和一次打断快照，不保留动画历史。机器人与目标形态沿同一序列
@@ -38,12 +38,13 @@ internal sealed class FloatingBallTransformation : IDisposable
         FloatingBallState.Reception => FloatingBallForm.Reception,
         FloatingBallState.Information => FloatingBallForm.Information,
         FloatingBallState.Offline => FloatingBallForm.Offline,
+        FloatingBallState.UpdateReady => FloatingBallForm.UpdateReady,
         _ => FloatingBallForm.Robot
     };
     internal static int Duration(FloatingBallForm form) => form switch
     {
         FloatingBallForm.Working => 560, FloatingBallForm.Sleeping => 320,
-        FloatingBallForm.Warning or FloatingBallForm.Reception or FloatingBallForm.Information or FloatingBallForm.Offline => 400, FloatingBallForm.Receiving => 240, _ => 0
+        FloatingBallForm.Warning or FloatingBallForm.Reception or FloatingBallForm.Information or FloatingBallForm.Offline or FloatingBallForm.UpdateReady => 400, FloatingBallForm.Receiving => 240, _ => 0
     };
 
     public void Snap(FloatingBallForm target)

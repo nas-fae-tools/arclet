@@ -226,7 +226,6 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <local:ThemeSlot x:Name="EmptyIllustration" Key="empty-analysis" MaxWidth="80" MaxHeight="80"><Image Source="ms-appx:///Assets/Illustrations/empty-analysis.png" MaxWidth="80" MaxHeight="80" Stretch="Uniform"/></local:ThemeSlot>
-                    <FontIcon x:Name="EmptyStateIcon" Glyph="" FontSize="32" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                     <TextBlock Grid.Row="1" Text="选择或拖入日志包" FontSize="16" HorizontalAlignment="Center"/>
                     <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                         <Button x:Name="EmptyAnalyzeButton" Content="分析…" Click="EmptyAnalyze_Click" Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="多选日志包或存放日志包的文件夹" AutomationProperties.AutomationId="EmptyAnalyze"/>
@@ -275,7 +274,7 @@
                     </SplitButton>
                 </StackPanel>
             </Grid>
-            <!-- 收起时只保留轻量文字入口；展开内容仍使用原生面板与文本选择，高对比度保留系统边界。 -->
+            <!-- 收起时只保留轻量文字入口；展开内容仍使用原生面板与文本选择。 -->
             <Expander x:Name="RunLogPanel" Grid.Row="3" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
                 <Expander.Header>
                     <Grid ColumnSpacing="12">
@@ -297,10 +296,6 @@
                             <ResourceDictionary x:Key="Default">
                                 <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent"/>
                                 <Thickness x:Key="ExpanderHeaderBorderThickness">0</Thickness>
-                            </ResourceDictionary>
-                            <ResourceDictionary x:Key="HighContrast">
-                                <StaticResource x:Key="ExpanderHeaderBackground" ResourceKey="SystemColorButtonFaceColorBrush"/>
-                                <Thickness x:Key="ExpanderHeaderBorderThickness">1</Thickness>
                             </ResourceDictionary>
                         </ResourceDictionary.ThemeDictionaries>
                     </ResourceDictionary>

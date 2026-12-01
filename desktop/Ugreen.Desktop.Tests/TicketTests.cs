@@ -12,6 +12,8 @@ internal static class TicketTests
         void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
         var now = DateTimeOffset.Parse("2026-11-30T18:00:00+08:00");
         TicketRealtime Data(params TicketEngineer[] rows) => new(true, now, new(rows));
+        TicketComparisonTests.Run(Check);
+        UpdatePromptTests.Run(Check);
         var normal = Data(new("本人", 4, true), new("同事", 3, true), new("离线", 0, false));
         Check(TicketStatus.Reception(normal, "本人", 2, now) is { OnlineCount: 2, Reminder: TicketReminder.None }, "在线人数排除离线账号，差值不足阈值不提醒");
         var gap = TicketStatus.Reception(Data(new("本人", 5, true), new("同事", 3, true)), "本人", 2, now);
@@ -116,7 +118,7 @@ internal static class TicketTests
         check(offline is { SelfOffline: true, SelfOnline: false, Reminder: TicketReminder.None, OtherOnlineMinimum: 5 } &&
             offline.Badge == "在线 1 · 接待 7" && offline.Fact == "当前离线，暂停接待", "关闭上线提醒仍保留明确离线状态与本人接待量");
         check(equal.Reminder == TicketReminder.Resume && equal.Fact == "接待已持平，可上线" && lower.Reminder == TicketReminder.Resume &&
-            lower.Fact == "接待低于在线最低，可上线", "离线本人接待量等于或低于其他在线最低即提醒上线");
+            lower.Fact == "接待低于比较范围最低，可上线", "离线本人接待量等于或低于其他在线最低即提醒上线");
         check(Reception(6).Reminder == TicketReminder.None && Reception(0, other: null).Reminder == TicketReminder.None &&
             !Reception(5, online: true).SelfOffline, "高于最低值、无人在线或本人已在线均不触发上线提醒");
         var missing = TicketStatus.Reception(new(true, now, new([new("同事", 5, true)])), "本人", 2, now, true);
@@ -141,7 +143,7 @@ internal static class TicketTests
         var system = new TicketSystemNotice();
         system.Offer(notice!, now);
         check(system.Take(display, now, true) == "" && system.HasPending && system.Take(display, now.AddSeconds(14), false) == equal.NotificationText &&
-            equal.NotificationText.Contains("今日接待 5 个，其他在线最低 5 个，可上线接待"), "上线系统通知沿用异常暂缓并补齐本人及其他在线最低量");
+            equal.NotificationText.Contains("今日接待 5 个，全部在线范围最低 5 个，可上线接待"), "上线系统通知沿用异常暂缓并补齐本人及其他在线最低量");
         system.Offer(notice!, now);
         check(system.Take(display, now.AddSeconds(15), false) == "" && !system.HasPending, "上线通知十五秒到期不补发");
         foreach (var invalid in new TicketDisplay?[] { null, offDuty, shiftFailed, display with { Reception = new(false) },
@@ -191,9 +193,10 @@ internal static class TicketTests
                 if (mode == "timeout") throw new TaskCanceledException();
                 return Response(new { success = true, updatedAt = now, engineers = new { rows = new[] { new { name = "本人", recep = 2, online = true } } }, assistants = new { rows = new[] { new { name = "助理", recep = 0, online = true } } } });
             }
+            if (path == "/api/users") return mode == "users-failed" ? new(HttpStatusCode.ServiceUnavailable) : Response(new[] { new { id = "id", username = "本人", role = "engineer" } });
             if (mode == "schedule-failed") return new(HttpStatusCode.ServiceUnavailable);
             if (path.Contains("definitions")) return Response(new[] { new { shift_code = "B", shift_name = "B班", start_time = "16:00", end_time = "24:00" } });
-            return Response(new[] { new { engineer_id = "id", schedule_date = "2026-11-29T16:00:00Z", shift_code = "B" } });
+            return Response(new[] { new { engineer_id = "id", schedule_date = TicketStatus.Date(now).ToString("yyyy-MM-dd") + "T00:00:00+08:00", shift_code = "B" } });
         }
         var handler = new Handler(Respond);
         await using var client = new TicketClient(directory, handler, () => now);
@@ -211,6 +214,7 @@ internal static class TicketTests
             check(restored.SignedIn && restored.Remembered && restored.Username == "本人", "重启服务从加密文件恢复身份，无需密码");
         }
         var scheduleCalls = calls.Count(x => x.Contains("/shifts/"));
+        var userCalls = calls.Count(x => x == "/api/users");
         mode = "offline"; await client.RefreshAsync();
         check(!client.Display(2).Reception.Available && client.Display(2).Shift.ActiveEnd != null && calls.Count(x => x.Contains("/shifts/")) == scheduleCalls, "统计断网不清除有效班次，也不增加排班轮询");
         mode = "timeout"; await client.RefreshAsync();
@@ -218,7 +222,7 @@ internal static class TicketTests
         mode = "normal"; await client.RefreshAsync();
         check(client.Display(2).Reception.Available, "网络恢复后重新展示有效数据");
         now = now.AddHours(5); await client.RefreshAsync();
-        check(calls.Count(x => x.Contains("/shifts/")) == scheduleCalls, "同日运行数小时仅更新统计，不重复读取月排班");
+        check(calls.Count(x => x.Contains("/shifts/")) == scheduleCalls && calls.Count(x => x == "/api/users") == userCalls, "同日运行数小时仅更新统计，不重复读取月排班与人员映射");
         now = now.AddDays(1); mode = "schedule-failed";
         await client.RefreshAsync();
         check(client.Display(2).Reception.Available && client.Display(2).Shift.Title == "班次信息暂不可用", "日期变化时刷新班次，班次失败不影响有效统计");
@@ -227,6 +231,14 @@ internal static class TicketTests
         check(calls.Count(x => x.Contains("/shifts/")) == scheduleCalls, "班次失败后半小时内不重复请求");
         now = now.AddMinutes(1); mode = "normal"; await client.RefreshAsync();
         check(calls.Count(x => x.Contains("/shifts/")) > scheduleCalls && client.ScheduleError == "", "半小时后重新读取班次并清除失败状态");
+        now = now.AddDays(1); mode = "users-failed"; await client.RefreshAsync();
+        check(client.Display(2).Reception.Available && client.Display(2).Shift.ActiveEnd != null && !client.Comparison().Available && client.UsersError.Length > 0,
+            "人员请求失败不清除本人班次与有效统计，比较暂停且报告原因");
+        userCalls = calls.Count(x => x == "/api/users");
+        now = now.AddMinutes(10); await client.RefreshAsync();
+        check(calls.Count(x => x == "/api/users") == userCalls, "人员失败半小时内不重复请求");
+        now = now.AddMinutes(20); mode = "normal"; await client.RefreshAsync();
+        check(calls.Count(x => x == "/api/users") == userCalls + 1 && client.UsersError == "", "人员失败半小时后重试恢复映射");
         mode = "expired"; await client.RefreshAsync();
         check(!client.SignedIn && !File.Exists(sessionFile), "401 清除会话并停止使用旧数据");
         mode = "normal"; await client.LoginAsync("本人", "test-only", false);
