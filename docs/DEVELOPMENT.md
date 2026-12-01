@@ -224,8 +224,12 @@ try {
 ## 共同维护与自动检查
 
 任务分支、PR 审查、代码约定及发布分工见 [共同维护指南](../CONTRIBUTING.md)。
-`Windows CI` 对仅修改 `.md` 文档的 `main` PR 和推送跳过运行；文档与其它文件混合修改仍执行完整检查。
+`Windows CI` 在面向 `main` 的 PR 或手动运行时执行；仅修改 `.md` 文档的 PR 跳过运行，普通推送不自动运行。
 
-完整检查仅在 Windows x64 执行环境回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。CI 还从官方签名安装器准备 Inno Setup 7.1 x64，经统一入口构建版本安装包并执行隔离安装生命周期验收；为避免 Actions Artifact 容量影响 CI，不上传大型安装包，不自动创建 Release 或更新生产源。正式发布另行验证同一提交的成功 CI 并重新构建验收；详见[正式发布操作入口](RELEASING.md)。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
+常规检查在 Windows x64 执行环境与 CI 范围回归、全部 Go 测试和静态检查、旧版兼容/WinUI 构建、隔离 .NET 检查及 CLI 烟测。普通界面、业务逻辑和配置改动不准备 Inno Setup、不构建安装包或执行安装生命周期验收。
+
+安装器、更新安装交接、系统集成、版本及依赖声明、打包与构建环境脚本或对应 CI 工作流变更时，额外从官方签名安装器准备 Inno Setup 7.1 x64，经统一入口构建安装包并执行隔离安装生命周期验收。具体路径由 `scripts/ci_scope.py` 维护；依据 PR 合并提交相对主分支的差异判断，包括重命名和删除，读取差异失败会终止检查。手动运行 `Windows CI` 的“完整检查”默认勾选，可取消以仅运行常规检查；命令行可使用 `gh workflow run windows-ci.yml --ref <分支> -f full_check=true`。
+
+CI 不上传大型安装包，不自动创建 Release 或更新生产源。正式发布流程不受 PR 范围判断影响，仍验证同一提交的成功 CI，并完整构建、隔离安装验收与签名；详见[正式发布操作入口](RELEASING.md)。Go 读取 `go.mod`，.NET 读取 `global.json`，Python 使用本指南规定的稳定系列；实际步骤见 `.github/workflows/windows-ci.yml`。Windows 人工交互与跨显示器 DPI 验收另行记录。
 
 Windows CI 另运行发布脚本隔离回归，验签依赖按 `scripts/requirements-publish.txt` 安装。正式 Release 的 NAS 同步任务、维护者配置与恢复入口集中见[在线更新发布规范](WINUI_UPDATES.md#github-正式-release-同步-nas)；它按指定标签授权下载已签名 Release 附件，不改变本地构建和普通 CI 的不部署约定。

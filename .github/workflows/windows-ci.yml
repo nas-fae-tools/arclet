@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - '**/*.md'
   workflow_dispatch:
+    inputs:
+      full_check:
+        description: 完整检查（包含安装包构建和隔离安装验收）
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -24,6 +29,9 @@ jobs:
     steps:
       - name: 检出源码
         uses: actions/checkout@v7
+        with:
+          # PR 默认检出合并提交；保留父提交即可比较本次实际合入的变更。
+          fetch-depth: 2
 
       - name: 准备 Go
         uses: actions/setup-go@v7
@@ -54,7 +62,17 @@ jobs:
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: 环境脚本回归
-        run: python -m unittest discover -s scripts -p test_dev.py
+        run: |
+          python -m unittest discover -s scripts -p test_dev.py
+          if ($LASTEXITCODE -ne 0) { throw '环境脚本回归失败。' }
+          python -m unittest discover -s scripts -p test_ci_scope.py
+          if ($LASTEXITCODE -ne 0) { throw 'CI 安装检查范围回归失败。' }
+
+      - name: 判断安装检查范围
+        id: scope
+        env:
+          FULL_CHECK: ${{ inputs.full_check }}
+        run: python scripts/ci_scope.py
 
       - name: 发布工具隔离回归（不部署）
         run: |
@@ -86,19 +104,21 @@ jobs:
         run: python scripts/verify_winui_cli.py
 
       - name: 准备官方 Inno Setup 7.1 x64
+        if: steps.scope.outputs.installer == 'true'
         run: |
           $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
           $innoDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-inno'
           Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $innoInstaller
           $signature = Get-AuthenticodeSignature $innoInstaller
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys') { throw 'Inno 官方安装器签名无效。' }
-          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -Wait -PassThru
+          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw 'Inno 编译器安装失败。' }
           "ISCC=$innoDirectory\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & (Join-Path $innoDirectory 'ISCC.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
 
       - name: 正式安装包构建与隔离验收
+        if: steps.scope.outputs.installer == 'true'
         run: |
           $version = [regex]::Match((Get-Content internal/buildinfo/version.go -Raw), 'var Version = "([0-9.]+)"').Groups[1].Value
           python build_release.py --installer --no-deploy --release-notes "@docs/releases/v$version.md"
