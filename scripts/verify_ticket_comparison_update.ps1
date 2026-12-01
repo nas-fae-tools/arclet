@@ -103,7 +103,9 @@ try {
         Invoke-Element (Find-Id 'CheckUpdate')
         Wait-Check { (Find-Window '软件更新') -ne [IntPtr]::Zero } "$theme 独立更新窗口打开"
         $script:PreviewHandle=Find-Window '软件更新'; Switch-Root $script:PreviewHandle
-        Assert-Preview ((Find-Id 'UpdateVersion').Current.Name.Contains('1.0.24')) '更新窗口包含新版版本'
+        $candidate = [version]((Find-Id 'UpdateVersion').Current.Name.Replace('发现新版本 ', ''))
+        $current = [version]([Diagnostics.FileVersionInfo]::GetVersionInfo($Executable).ProductVersion)
+        Assert-Preview ($candidate -gt $current) '更新窗口包含高于当前版本的新版'
         Assert-Preview ((Find-Id 'UpdateNotes').Current.Name.Contains('班次')) '更新窗口完整展示说明'
         Assert-Preview ($null -ne (Find-Id 'StartUpdate') -and $null -ne (Find-Id 'UpdateLater')) '提供立即更新与稍后'
         Save-Preview "update-$theme"
