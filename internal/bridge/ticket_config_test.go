@@ -28,8 +28,10 @@ func TestTicketReminderConfig(t *testing.T) {
 	if cfg := read(); cfg.TicketReminderGap != 2 || cfg.TicketResumeReminderEnabled || cfg.OpenMode != "none" || cfg.TicketComparisonMode != "same_shift" || len(cfg.TicketExcludedShifts) != 0 {
 		t.Fatal("旧配置缺省值错误", cfg)
 	}
-	if m := c.request(t, "config", map[string]any{"config": map[string]any{"ticket_reminder_gap": 3}}); m.Error != "" {
-		t.Fatal(m)
+	for _, value := range []int{0, 1, 100, 3} {
+		if m := c.request(t, "config", map[string]any{"config": map[string]any{"ticket_reminder_gap": value}}); m.Error != "" || read().TicketReminderGap != value {
+			t.Fatal("合法阈值未保存", value, m)
+		}
 	}
 	if m := c.request(t, "config", map[string]any{"config": map[string]any{"ticket_resume_reminder_enabled": true}}); m.Error != "" || !read().TicketResumeReminderEnabled {
 		t.Fatal("上线提醒开关保存失败", m)
@@ -37,7 +39,7 @@ func TestTicketReminderConfig(t *testing.T) {
 	if m := c.request(t, "config", map[string]any{"config": map[string]any{"ticket_resume_reminder_enabled": "false"}}); m.Error == "" || !read().TicketResumeReminderEnabled {
 		t.Fatal("非布尔开关更新未拒绝或污染原配置", m)
 	}
-	for _, value := range []any{0, -1, 1.5, 2147483648} {
+	for _, value := range []any{-1, 101, 1.5, 2147483648} {
 		if m := c.request(t, "config", map[string]any{"config": map[string]any{"ticket_reminder_gap": value}}); m.Error == "" {
 			t.Fatal("非法阈值被接受", value)
 		}
@@ -71,5 +73,34 @@ func TestTicketReminderConfig(t *testing.T) {
 	}
 	if cfg := read(); cfg.TicketReminderGap != 3 || !cfg.TicketResumeReminderEnabled || cfg.TicketComparisonMode != "exclude_shifts" || len(cfg.TicketExcludedShifts) != 2 {
 		t.Fatal("保存失败未保留原阈值和开关")
+	}
+}
+
+func TestTicketReminderStoredRange(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json string
+		want int
+	}{
+		{"missing", `{}`, 2},
+		{"disabled", `{"ticket_reminder_gap":0}`, 0},
+		{"maximum", `{"ticket_reminder_gap":100}`, 100},
+		{"legacy", `{"ticket_reminder_gap":2147483647}`, 100},
+		{"negative", `{"ticket_reminder_gap":-1}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(tc.json), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := monitor.NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if got := store.Config().TicketReminderGap; got != tc.want {
+				t.Fatalf("阈值恢复为 %d，期望 %d", got, tc.want)
+			}
+		})
 	}
 }

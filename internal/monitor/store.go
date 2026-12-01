@@ -46,7 +46,7 @@ type Config struct {
 	// 悬浮球属于 WinUI 入口；缺省启用，位置按显示器工作区比例保存以兼容缩放变化。
 	FloatingBallEnabled  bool                  `json:"floating_ball_enabled"`
 	FloatingBallPosition *FloatingBallPosition `json:"floating_ball_position,omitempty"`
-	// 工单仅由 WinUI 读取，核心只保存用户选择的接待差值阈值，不接收账号或令牌。
+	// 工单仅由 WinUI 读取，核心只保存 0–100 的接待差值阈值（0 关闭），不接收账号或令牌。
 	TicketReminderGap           int      `json:"ticket_reminder_gap"`
 	TicketResumeReminderEnabled bool     `json:"ticket_resume_reminder_enabled"`
 	TicketComparisonMode        string   `json:"ticket_comparison_mode"`
@@ -132,8 +132,11 @@ func NewStore(dir string) (*Store, error) {
 	if s.cfg.RecentCount < 1 || s.cfg.RecentCount > 20 {
 		s.cfg.RecentCount = 5
 	}
-	if s.cfg.TicketReminderGap < 1 || s.cfg.TicketReminderGap > 2147483647 {
+	if s.cfg.TicketReminderGap < 0 {
 		s.cfg.TicketReminderGap = 2
+	} else if s.cfg.TicketReminderGap > 100 {
+		// 兼容旧版允许的大阈值，保留启用意图并收敛到新上限。
+		s.cfg.TicketReminderGap = 100
 	}
 	if s.cfg.UIBackgroundTransparency < 0 || s.cfg.UIBackgroundTransparency > 100 {
 		s.cfg.UIBackgroundTransparency = 80

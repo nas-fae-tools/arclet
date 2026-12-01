@@ -1,18 +1,21 @@
 ﻿param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/ticket-verification/live",
-    [switch]$TaskTransitions
+    [switch]$TaskTransitions,
+    [switch]$SettingsOnly
 )
 
 # 真实登录验收仅使用环境变量，凭据不进入参数、文件或输出；仅读取远端统计和排班。
 if (!$env:UGREEN_TICKET_USERNAME -or !$env:UGREEN_TICKET_PASSWORD) {throw '请通过当前进程环境变量提供工单账号和密码。'}
 $ErrorActionPreference='Stop'
+$accountSettingsOnly=$SettingsOnly
 $helpers=[IO.File]::ReadAllText("$PSScriptRoot/verify_winui_tickets.ps1")
 $helpers=$helpers.Replace('$PSScriptRoot/verify_floating_ball.ps1',"$PSScriptRoot/verify_floating_ball.ps1")
 $helpers=$helpers.Replace('$PSScriptRoot/verify_ui_preview.ps1',"$PSScriptRoot/verify_ui_preview.ps1")
 $boundary=$helpers.IndexOf("`ntry {")
 . ([scriptblock]::Create($helpers.Substring(0,$boundary))) $Executable $Output
-$data=Join-Path $OutputDirectory ('data-'+[guid]::NewGuid().ToString('N'))
+$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('ugreen-installer-'+[guid]::NewGuid().ToString('N'))
+$data=Join-Path $testRoot 'data'
 [void][IO.Directory]::CreateDirectory($data)
 $config=@{watch_dirs=@();open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false;tool_store_url=''}
 [IO.File]::WriteAllText((Join-Path $data 'config.json'),($config|ConvertTo-Json),(New-Object Text.UTF8Encoding $false))
@@ -90,15 +93,17 @@ for name in ['diag_task_away.tgz','diag_task_hover.tgz']:
     }
 }
 try {
-    Start-Preview "--data-dir `"$data`""
+    Start-Preview "--data-dir `"$data`" --installer-test-root `"$testRoot`""
     Open-TicketPage
-    Wait-Live {(Find-Id 'TicketSave').Current.IsEnabled} '未登录时分析核心正常启动'
-    Assert-Preview ((Find-Id 'TicketStatus').Current.Name-eq '未登录') '工单未登录不阻塞设置'
+    Wait-Live {(Find-Id 'TicketGap').Current.IsEnabled} '未登录时分析核心正常启动'
+    Assert-Preview ($null -eq (Find-Id 'TicketStatus') -and $null -ne (Find-Id 'TicketUsername')) '工单未登录直接展示表单，不占状态行'
     (Find-Id 'TicketUsername').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($env:UGREEN_TICKET_USERNAME)
     (Find-Id 'TicketPassword').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($env:UGREEN_TICKET_PASSWORD)
     (Find-Id 'TicketRemember').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Invoke-Element (Find-Id 'TicketLogin')
-    Wait-Live {(Find-Id 'TicketStatus').Current.Name.Contains('已登录') -and (Find-Id 'TicketStatus').Current.Name.Contains('在线 ')} '真实账号登录并读取统计'
+    Wait-Live {$statusElement=Find-Id 'TicketStatus';$null -ne $statusElement -and $statusElement.Current.Name.Contains('已登录')} '真实账号登录并读取统计'
+    # 会话建立早于首次统计/排班返回；等待登录请求收尾，不能提前向禁用的控件发送焦点。
+    Wait-Live {(Find-Id 'TicketComparisonMode').Current.IsEnabled} '登录读取结束，设置操作恢复可用'
     Assert-Preview (Test-Path -LiteralPath $sessionFile) '记住登录生成加密会话'
     Add-Type -AssemblyName System.Security
     $bytes=[IO.File]::ReadAllBytes($sessionFile)
@@ -110,32 +115,56 @@ try {
     $online=@($realtime.engineers.rows|Where-Object {$_.online-eq $true}).Count
     $self=$realtime.engineers.rows|Where-Object {$_.name-eq $session.User.Username}
     $status=(Find-Id 'TicketStatus').Current.Name
-    Assert-Preview ($status.Contains("在线 $online 人") -and $status.Contains("今日接待 $($self.recep) 个")) '实际页面人数和接待量与实时接口一致'
-    Assert-Preview ($status.Contains('班') -and !$status.Contains('班次信息暂不可用')) '实际排班接口读取成功'
+    Assert-Preview ($status.Contains($session.User.Username) -and $status -notmatch '在线|接待|距下班') '已登录账号区不重复展示实时统计'
+    Assert-Preview ($null -eq (Find-Id 'TicketUsername') -and $null -ne (Find-Id 'TicketLogout')) '登录后仅保留账号与退出入口'
+    (Find-Id 'TicketComparisonMode').SetFocus()
+    Verify-TicketActionEdges '已登录默认窗口'
     Save-Preview 'signed-in'
+    [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr]::Zero,0,0,420,350,0x0006)
+    Start-Sleep -Milliseconds 300
+    Verify-TicketActionEdges '已登录窄窗口'
+    Save-Preview 'signed-in-narrow'
     # 测试实例完全退出再启动，验证服务恢复；不会操作真实用户配置或其他进程。
     Stop-Preview
-    Start-Preview "--data-dir `"$data`""
+    Start-Preview "--data-dir `"$data`" --installer-test-root `"$testRoot`""
     Open-TicketPage
-    Wait-Live {(Find-Id 'TicketStatus').Current.Name.Contains('已登录') -and (Find-Id 'TicketStatus').Current.Name.Contains('在线 ')} '重启实际应用从加密会话恢复登录和统计'
-    $script:Root.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
-    [void][TicketWindowNative]::ShowWindow($script:MainHandle,0)
-    Wait-Ticket {$script:LiveBall=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagFloatingBall_');[TicketWindowNative]::IsWindowVisible($script:LiveBall)} '实际运行隐藏工作台后显示悬浮球'
-    $badge=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagTicketBadge_')
-    Assert-Preview ([TicketWindowNative]::IsWindowVisible($badge) -and [TicketWindowNative]::Title($badge).Contains("在线 $online · 接待 $($self.recep)")) '实际值班在线人数常显'
-    $rect=New-Object PreviewWindowNative+Rect
-    [void][PreviewWindowNative]::GetWindowRect($script:LiveBall,[ref]$rect)
-    [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
-    Start-Sleep -Milliseconds 900
-    $bubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
-    $text=[TicketWindowNative]::Title($bubble)
-    Assert-Preview ($text.Contains('距下班') -and $text.Contains('24:00')) '实际 B 班展示至24:00的下班倒计时'
-    Capture-Ticket 'live-ball' @($script:LiveBall,$badge,$bubble)
-    if($TaskTransitions){Verify-LiveTaskTransitions}
-    [void][TicketWindowNative]::ShowWindow($script:MainHandle,5)
-    Open-TicketPage
+    Wait-Live {$statusElement=Find-Id 'TicketStatus';$null -ne $statusElement -and $statusElement.Current.Name.Contains('已登录')} '重启实际应用从加密会话恢复登录和统计'
+    if (!$accountSettingsOnly) {
+        $script:Root.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        [void][TicketWindowNative]::ShowWindow($script:MainHandle,0)
+        Wait-Ticket {$script:LiveBall=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagFloatingBall_');[TicketWindowNative]::IsWindowVisible($script:LiveBall)} '实际运行隐藏工作台后显示悬浮球'
+        $badge=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagTicketBadge_')
+        Assert-Preview ([TicketWindowNative]::IsWindowVisible($badge) -and [TicketWindowNative]::Title($badge).Contains("在线 $online · 接待 $($self.recep)")) '实际值班在线人数常显'
+        $rect=New-Object PreviewWindowNative+Rect
+        [void][PreviewWindowNative]::GetWindowRect($script:LiveBall,[ref]$rect)
+        [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+        Start-Sleep -Milliseconds 900
+        $bubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
+        $text=[TicketWindowNative]::Title($bubble)
+        Assert-Preview ($text.Contains('距下班') -and $text.Contains('24:00')) '实际 B 班展示至24:00的下班倒计时'
+        Capture-Ticket 'live-ball' @($script:LiveBall,$badge,$bubble)
+        if($TaskTransitions){Verify-LiveTaskTransitions}
+        [void][TicketWindowNative]::ShowWindow($script:MainHandle,5)
+        Open-TicketPage
+    }
+    (Find-Id 'TicketComparisonMode').SetFocus()
+    if ($null -ne (Find-Id 'TicketComparisonWarning')) {
+        $label=(Find-Id 'TicketComparisonLabel').Current.BoundingRectangle
+        $warning=(Find-Id 'TicketComparisonWarning').Current.BoundingRectangle
+        $scale=[PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle)/96
+        Assert-Preview ([Math]::Abs($warning.Left-$label.Right-4*$scale)-lt 2 -and [Math]::Abs(($warning.Top+$warning.Height/2)-($label.Top+$label.Height/2))-lt 2) '比较提示图标紧邻标签并垂直居中'
+        (Find-Id 'TicketComparisonWarning').SetFocus()
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Wait-Live { $null -ne (Find-Id 'TicketComparisonError') } '比较提示支持键盘展开完整原因'
+        Assert-Preview ((Find-Id 'TicketComparisonError').Current.Name.Length -gt 0) '比较提示正文完整可读'
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+        (Find-Id 'TicketComparisonMode').SetFocus()
+    } else {
+        Assert-Preview ((Find-Id 'TicketComparisonMode').Current.Name -match ' · [0-9]+ 人') '有效比较人数合并到范围按钮'
+    }
+    Save-Preview 'signed-in-restored'
     Invoke-Element (Find-Id 'TicketLogout')
-    Wait-Live {!(Test-Path -LiteralPath $sessionFile) -and (Find-Id 'TicketStatus').Current.Name-eq '未登录'} '退出登录清除实际加密会话'
+    Wait-Live {!(Test-Path -LiteralPath $sessionFile) -and $null -eq (Find-Id 'TicketStatus') -and $null -ne (Find-Id 'TicketUsername')} '退出登录清除实际加密会话并折叠状态行'
     [pscustomobject]@{kind='live read-only API and isolated desktop';at=(Get-Date).ToString('o');online=$online;receptions=$self.recep;checks=$script:Checks;screenshots=$script:Screenshots;dataDirectory=$data}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
     Write-Output ("真实工单验收通过：{0} 项；在线 {1} 人，今日接待 {2} 个" -f $script:Checks.Count,$online,$self.recep)
 } finally {

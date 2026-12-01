@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private WindowsIntegration? _system;
     private JsonObject _savedConfig = new();
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    internal Task ClosedTicketSettingsSave { get; set; } = Task.CompletedTask;
     private readonly ReportOpener _reportOpener = new();
     private bool _syncSettings, _exiting, _allowClose, _starting;
     private Task? _historyRefresh;
@@ -77,6 +78,7 @@ public sealed partial class MainWindow
         if (_exiting) return;
         // 先发起最后一次保存，再关闭编辑入口；保存队列等待期间核心仍然存活。
         var backgroundSave = FlushBackgroundSaveAsync();
+        var ticketSave = _settingsWindow?.FlushTicketGapAsync() ?? Task.CompletedTask;
         _exiting = true;
         _updatePrompts.Clear(); _updatePromptTimer.Stop();
         _updateWindow?.CloseForExit(); _updateWindow = null;
@@ -85,6 +87,8 @@ public sealed partial class MainWindow
         _settingsWindow?.Close();
         if (_tickets != null) await _tickets.DisposeAsync();
         await backgroundSave;
+        await ticketSave;
+        await ClosedTicketSettingsSave;
         if (_appearanceWork != null)
         {
             try { await _appearanceWork; }
@@ -589,7 +593,7 @@ public sealed partial class MainWindow
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
             var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
-            Settings.TicketReminderGap = Math.Max(1, c["ticket_reminder_gap"]?.GetValue<int>() ?? 2);
+            Settings.TicketReminderGap = Math.Clamp(c["ticket_reminder_gap"]?.GetValue<int>() ?? 2, 0, 100);
             Settings.TicketResumeReminderEnabled = Flag("ticket_resume_reminder_enabled");
             Settings.TicketComparisonMode = c["ticket_comparison_mode"]?.GetValue<string>() ?? "same_shift";
             Settings.TicketExcludedShifts = c["ticket_excluded_shifts"]?.Deserialize<string[]>() ?? [];

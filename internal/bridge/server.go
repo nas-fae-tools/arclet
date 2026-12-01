@@ -304,8 +304,8 @@ func validate(c, previous monitor.Config) error {
 	if c.RecentCount < 1 || c.RecentCount > 20 {
 		return fmt.Errorf("最近记录数量需为 1–20 的整数")
 	}
-	if c.TicketReminderGap < 1 || c.TicketReminderGap > 2147483647 {
-		return fmt.Errorf("工单接待差值阈值需为 1–2147483647 的整数")
+	if c.TicketReminderGap < 0 || c.TicketReminderGap > 100 {
+		return fmt.Errorf("工单接待差值阈值需为 0–100 的整数，0 表示关闭")
 	}
 	if c.TicketComparisonMode != "same_shift" && c.TicketComparisonMode != "all_online" && c.TicketComparisonMode != "exclude_shifts" {
 		return fmt.Errorf("工单接待比较范围无效，请重新选择")
