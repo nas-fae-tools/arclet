@@ -88,9 +88,31 @@ function Verify-TicketSettingsAlignment([string]$Layout) {
     }
     Assert-Preview ([Math]::Abs($labels[0].Left-$labels[1].Left)-le 1) "$Layout：工单设置标签左侧对齐"
     $toggle=(Find-Id 'TicketResumeReminder').Current.BoundingRectangle
-    $save=(Find-Id 'TicketSave').Current.BoundingRectangle
+    $decrease=(Find-Id 'TicketGapDecrease').Current.BoundingRectangle
+    $increase=(Find-Id 'TicketGapIncrease').Current.BoundingRectangle
     $login=(Find-Id 'TicketLogin').Current.BoundingRectangle
-    Assert-Preview ([Math]::Abs($toggle.Right-$save.Right)-le 1 -and [Math]::Abs($toggle.Right-$login.Right)-le 1) "$Layout：开关与登录、保存按钮右侧对齐"
+    Assert-Preview ([Math]::Abs($toggle.Right-$login.Right)-le 1) "$Layout：开关和登录按钮右侧对齐"
+    $username=(Find-Id 'TicketUsername').Current.BoundingRectangle
+    $secretInput=(Find-Id 'TicketPassword').Current.BoundingRectangle
+    Assert-Preview ([Math]::Abs($secretInput.Right-$login.Right)-le 1) "$Layout：密码框与登录按钮右侧对齐"
+    Assert-Preview ([Math]::Abs($username.Width-$secretInput.Width)-le 1) "$Layout：账号与密码输入框等宽"
+    Verify-TicketActionEdges $Layout
+    Assert-Preview ([Math]::Abs($increase.Right-$decrease.Left-96)-le 2) "$Layout：步进器紧凑且按钮同组"
+    Assert-Preview ($null -eq (Find-Id 'TicketStatus')) "$Layout：未登录不占标题行"
+}
+function Verify-TicketActionEdges([string]$Layout) {
+    # 透明外框不代表视觉边缘；核对加号字形、范围按钮内容留白及退出文字。
+    $scale=[PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle)/96
+    $edge=(Find-Id 'TicketResumeReminder').Current.BoundingRectangle.Right
+    $plus=(Find-Id 'TicketGapIncreaseGlyph').Current.BoundingRectangle.Right
+    $inset=(Find-Id 'TicketGapIncrease').Current.BoundingRectangle.Right-$plus
+    $choice=(Find-Id 'TicketComparisonMode').Current.BoundingRectangle.Right
+    Assert-Preview ([Math]::Abs($edge-$plus)-le $scale) "$Layout：加号可见边缘与开关对齐"
+    Assert-Preview ([Math]::Abs($edge-($choice-$inset))-le $scale) "$Layout：范围按钮内容使用相同右侧留白"
+    $logout=Find-Id 'TicketLogoutLabel'
+    if ($null -ne $logout) {
+        Assert-Preview ([Math]::Abs($edge-$logout.Current.BoundingRectangle.Right)-le $scale) "$Layout：退出文字与开关对齐"
+    }
 }
 function Wait-Ticket([scriptblock]$Condition,[string]$Message) {
     $deadline=(Get-Date).AddSeconds(12)
@@ -122,12 +144,12 @@ try {
     Wait-Ticket {$null-ne (Find-Id 'TicketUsername')} '独立工单设置页提供账号输入'
     Assert-Preview ($null-ne (Find-Id 'TicketPassword')) '使用原生密码输入'
     Assert-Preview ((Find-Id 'TicketRemember').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) '记住登录默认关闭'
-    Assert-Preview ((Find-Id 'TicketGap').GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current.Value -eq 2) '接待阈值默认 2'
+    Assert-Preview ((Find-Id 'TicketGap').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq '2') '接待阈值默认 2'
     Assert-Preview ((Find-Id 'TicketResumeReminder').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::Off) '接待持平上线提醒默认关闭'
     (Find-Id 'TicketResumeReminder').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    Assert-Preview ((Find-Id 'TicketResumeReminder').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '上线提醒开关独立于阈值保存按钮'
-    Assert-Preview ((Find-Id 'TicketStatus').Current.Name.Contains('预览')) '预览明确说明不联网'
-    Assert-Preview ($null-ne (Find-Id 'TicketLogin') -and $null-ne (Find-Id 'TicketSave')) '登录和阈值保存可独立操作'
+    Assert-Preview ((Find-Id 'TicketResumeReminder').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '上线提醒开关即时生效'
+    Assert-Preview ($script:Root.Current.Name.Contains('预览')) '预览由窗口标题明确标识'
+    Assert-Preview ($null-ne (Find-Id 'TicketLogin') -and $null-eq (Find-Id 'TicketSave')) '保留登录按钮，阈值无需手动保存'
     Verify-TicketSettingsAlignment '默认窗口'
     Save-Preview 'ticket-settings'
     [void][PreviewWindowNative]::SetWindowPos($settings,[IntPtr]::Zero,0,0,420,420,0x0006)
@@ -141,6 +163,10 @@ try {
     Assert-Preview ($null-ne (Find-Id 'TicketUsername')) '深色主题可直接打开独立工单页'
     Verify-TicketSettingsAlignment '深色窗口'
     Save-Preview 'ticket-settings-dark'
+    [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr]::Zero,0,0,420,420,0x0006)
+    Start-Sleep -Milliseconds 300
+    Verify-TicketSettingsAlignment '深色420px窄窗口'
+    Save-Preview 'ticket-settings-dark-narrow'
     Stop-Preview
 
     if ($SettingsOnly) {

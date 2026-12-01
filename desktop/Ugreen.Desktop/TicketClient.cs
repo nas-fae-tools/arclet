@@ -38,6 +38,9 @@ internal sealed class TicketClient : IAsyncDisposable
     public string ScheduleError { get; private set; } = "";
     public string UsersError { get; private set; } = "";
     public bool Remembered { get; private set; }
+    // 初次读取尚未完成时不把空数据当作故障；明确失败仍需展示原因。
+    public bool ComparisonLoading => SignedIn && (_users == null || _schedules == null || _definitions == null || _realtime == null)
+        && UsersError.Length == 0 && ScheduleError.Length == 0 && StatisticsError.Length == 0;
 
     public TicketClient(string dataDirectory, HttpMessageHandler? handler = null, Func<DateTimeOffset>? now = null)
     {

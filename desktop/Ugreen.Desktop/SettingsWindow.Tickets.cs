@@ -1,6 +1,9 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
+using System.Globalization;
 
 namespace Ugreen.Desktop;
 
@@ -9,28 +12,35 @@ public sealed partial class SettingsWindow
     private bool _ticketBusy;
     private bool _syncTicketResume;
     private bool _syncTicketComparison;
-    private int _ticketGapSource = 2;
+    private bool _ticketLogging, _syncTicketGap, _ticketGapDirty, _ticketGapSaving;
+    private bool _ticketGapLoaded;
+    private readonly DispatcherTimer _ticketGapTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private int? _ticketGapPending;
+    private long _ticketGapEditVersion;
+    private Task _ticketGapWork = Task.CompletedTask;
+    private string _ticketAccountError = "";
 
     internal void UpdateTicketAccount()
     {
         if (_closed) return;
         var client = _owner.Tickets;
         var signedIn = client?.SignedIn == true;
-        TicketStatus.Text = _owner.IsPreview ? "界面预览，不连接工单系统或保存登录信息。" : client?.AccountStatus ?? "工单系统为可选功能，正在准备登录。";
-        if (signedIn && client != null)
-        {
-            var display = client.Display(Settings.TicketReminderGap, resumeReminderEnabled: Settings.TicketResumeReminderEnabled,
-                comparisonMode: Settings.TicketComparisonMode, excluded: Settings.TicketExcludedShifts);
-            TicketStatus.Text += "\n" + display.Shift.Title + "\n" + display.Reception.Text;
-            if (display.Reception.SelfOffline) TicketStatus.Text += "\n当前离线，暂停接待";
-            if (client.ScheduleError.Length > 0) TicketStatus.Text += "\n" + client.ScheduleError;
-            if (client.StatisticsError.Length > 0) TicketStatus.Text += "\n" + client.StatisticsError;
-        }
+        TicketAccountHeader.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        TicketStatus.Text = signedIn ? $"{client!.Username} · 已登录" : "";
+        ToolTipService.SetToolTip(TicketStatus, signedIn ? TicketStatus.Text : null);
+        var accountError = _ticketAccountError.Length > 0 ? _ticketAccountError
+            : !signedIn && client?.AccountStatus is { } status && status != "未登录" ? status : "";
+        TicketAccountFeedback.Text = accountError;
+        TicketAccountFeedback.Visibility = accountError.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         TicketLoginFields.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
         TicketLogout.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
         TicketUsername.IsEnabled = TicketPassword.IsEnabled = TicketRemember.IsEnabled = TicketLogin.IsEnabled = !_ticketBusy && (client != null || _owner.IsPreview);
         TicketLogout.IsEnabled = !_ticketBusy;
-        TicketGap.IsEnabled = TicketSave.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
+        TicketLoginProgress.IsActive = _ticketLogging;
+        TicketLoginProgress.Visibility = _ticketLogging ? Visibility.Visible : Visibility.Collapsed;
+        TicketLoginLabel.Text = _ticketLogging ? "登录中" : "登录";
+        TicketGap.IsEnabled = _owner.RuntimeReady;
+        UpdateTicketGapButtons();
         TicketResumeReminder.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
         SyncTicketComparison();
         if (!_ticketBusy)
@@ -39,12 +49,8 @@ public sealed partial class SettingsWindow
             try { TicketResumeReminder.IsOn = Settings.TicketResumeReminderEnabled; }
             finally { _syncTicketResume = false; }
         }
-        // 定时刷新账号状态时保留尚未保存的阈值，仅在已保存配置变化后同步。
-        if (_ticketGapSource != Settings.TicketReminderGap)
-        {
-            _ticketGapSource = Settings.TicketReminderGap;
-            TicketGap.Value = _ticketGapSource;
-        }
+        // 核心回包会触发共享模型刷新，不能覆盖较新的输入或尚未完成的提交。
+        if (!_ticketGapDirty && !_ticketGapSaving) SyncTicketGap();
     }
 
     private IEnumerable<ToggleButton> ExcludedButtons => TicketExcludedButtons.Children.OfType<ToggleButton>();
@@ -56,6 +62,20 @@ public sealed partial class SettingsWindow
             RadioMenuFlyoutItem[] modes = [TicketSameShift, TicketAllOnline, TicketExcludeShifts];
             var selected = Array.FindIndex(modes, x => (string)x.Tag == Settings.TicketComparisonMode);
             UpdateChoiceMenu(TicketComparisonMode, "接待比较范围", selected, modes);
+            var comparison = _owner.Tickets is { SignedIn: true } client
+                ? client.Comparison(Settings.TicketComparisonMode, Settings.TicketExcludedShifts) : null;
+            if (comparison?.Available == true)
+            {
+                TicketComparisonMode.Content = $"{modes[Math.Max(0, selected)].Text} · {comparison.Names.Length} 人";
+                AutomationProperties.SetName(TicketComparisonMode, $"接待比较范围：{TicketComparisonMode.Content}");
+            }
+            ToolTipService.SetToolTip(TicketComparisonMode, comparison?.Available == true && comparison.Names.Length == 0 ? "暂无可比较的在线同事" : null);
+            var error = comparison is { Available: false } && _owner.Tickets?.ComparisonLoading == false ? comparison.Error : "";
+            TicketComparisonWarning.Visibility = error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            TicketComparisonError.Text = error;
+            ToolTipService.SetToolTip(TicketComparisonWarning, error);
+            AutomationProperties.SetHelpText(TicketComparisonWarning, error);
+            if (error.Length == 0) TicketComparisonWarning.Flyout.Hide();
             TicketComparisonMode.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
             TicketExcludedPanel.Visibility = Settings.TicketComparisonMode == "exclude_shifts" ? Visibility.Visible : Visibility.Collapsed;
             foreach (var button in ExcludedButtons)
@@ -63,10 +83,6 @@ public sealed partial class SettingsWindow
                 button.IsChecked = Settings.TicketExcludedShifts.Contains((string)button.Tag);
                 button.IsEnabled = !_ticketBusy && _owner.RuntimeReady;
             }
-            TicketComparisonStatus.Text = _owner.Tickets is { SignedIn: true } client
-                ? client.Comparison(Settings.TicketComparisonMode, Settings.TicketExcludedShifts).Status
-                : "";
-            TicketComparisonStatus.Visibility = TicketComparisonStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         finally { _syncTicketComparison = false; }
     }
@@ -105,51 +121,180 @@ public sealed partial class SettingsWindow
     private async void TicketLogin_Click(object sender, RoutedEventArgs e)
     {
         if (_ticketBusy) return;
-        _ticketBusy = true; TicketFeedbackText(""); UpdateTicketAccount();
+        _ticketBusy = _ticketLogging = true; _ticketAccountError = ""; UpdateTicketAccount();
         try
         {
             // 密码只用于本次请求，点击后立即清空控件；不经过核心配置或日志。
             var secret = TicketPassword.Password;
             TicketPassword.Password = "";
-            if (_owner.IsPreview) TicketFeedbackText("预览模式不执行登录。");
+            if (_owner.IsPreview) _ticketAccountError = "预览模式不执行登录。";
             else if (_owner.Tickets is { } client) await client.LoginAsync(TicketUsername.Text, secret, TicketRemember.IsChecked == true);
         }
-        catch (OperationCanceledException) { TicketFeedbackText("登录已取消。"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { TicketFeedbackText(ex.Message); }
-        finally { _ticketBusy = false; UpdateTicketAccount(); }
+        catch (OperationCanceledException) { _ticketAccountError = "登录已取消。"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _ticketAccountError = ex.Message; }
+        finally { _ticketBusy = _ticketLogging = false; UpdateTicketAccount(); }
     }
 
-    private async void TicketSave_Click(object sender, RoutedEventArgs e)
+    private void TicketGap_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_ticketBusy) return;
-        _ticketBusy = true; TicketFeedbackText(""); UpdateTicketAccount();
+        if (_ticketGapLoaded) return;
+        _ticketGapLoaded = true;
+        _ticketGapTimer.Tick += (_, _) => SubmitTicketGap(false);
+        if (!_ticketGapDirty && !_ticketGapSaving) SyncTicketGap();
+    }
+
+    private void TicketGapAlignment_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_ready || TicketGapIncreaseGlyph.ActualWidth <= 0) return;
+        // 以加号字形的原生留白统一右侧内容边缘，保留 32px 命中区和等距步进布局。
+        // 使用正向留白，不把按钮移到父容器之外，避免可见但无法点击的区域。
+        var inset = Math.Max(0, (TicketGapIncrease.ActualWidth - TicketGapIncreaseGlyph.ActualWidth) / 2);
+        TicketResumeReminder.Margin = new Thickness(0, 0, inset, 0);
+        // 登录表单整体使用同一右侧留白，避免只缩进按钮而让密码框突出。
+        TicketLoginFields.Margin = new Thickness(0, 0, inset, 0);
+        TicketLogout.Padding = new Thickness(0, 4, inset, 4);
+        TicketComparisonMode.Padding = new Thickness(0, 0, inset, 0);
+    }
+
+    private void SyncTicketGap()
+    {
+        _syncTicketGap = true;
         try
         {
-            var value = TicketGap.Value;
-            if (!double.IsFinite(value) || value < 1 || value > int.MaxValue || value != Math.Truncate(value))
-                throw new IOException("接待差值阈值需为正整数。");
-            if (_owner.IsPreview) Settings.TicketReminderGap = (int)value;
-            else await _owner.SaveSettingsAsync(ticketGap: (int)value);
+            TicketGap.Text = Settings.TicketReminderGap.ToString(CultureInfo.CurrentCulture);
+            UpdateTicketGapButtons();
         }
-        catch (Exception ex)
+        finally { _syncTicketGap = false; }
+    }
+
+    private void TicketGap_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready || _syncTicketGap || _closed) return;
+        UpdateTicketGapButtons();
+        _ticketGapDirty = true; _ticketGapEditVersion++;
+        _ticketGapTimer.Stop(); _ticketGapTimer.Start();
+    }
+
+    private bool TryTicketGap(out int value) => int.TryParse(TicketGap.Text.Trim(), NumberStyles.None, CultureInfo.CurrentCulture, out value) && value is >= 0 and <= 100;
+
+    private void UpdateTicketGapButtons()
+    {
+        var value = TryTicketGap(out var current) ? current : Settings.TicketReminderGap;
+        TicketGapDecrease.IsEnabled = TicketGap.IsEnabled && value > 0;
+        TicketGapIncrease.IsEnabled = TicketGap.IsEnabled && value < 100;
+        ToolTipService.SetToolTip(TicketGap, value == 0 ? "已关闭接待差值提醒" : "0 关闭接待差值提醒；1–100 设置提醒阈值");
+    }
+
+    private void TicketGap_Step(object sender, RoutedEventArgs e) => StepTicketGap((string)((Button)sender).Tag == "1" ? 1 : -1);
+
+    private void TicketGap_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down)
         {
-            TicketGap.Value = Settings.TicketReminderGap;
-            TicketFeedbackText(ex.Message);
+            StepTicketGap(e.Key == Windows.System.VirtualKey.Up ? 1 : -1);
+            e.Handled = true;
         }
-        finally { _ticketBusy = false; UpdateTicketAccount(); }
+        else if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            SubmitTicketGap(true);
+            e.Handled = true;
+        }
+    }
+
+    private void StepTicketGap(int delta)
+    {
+        if (!_ready || _closed || !TicketGap.IsEnabled) return;
+        var value = TryTicketGap(out var current) ? current : Settings.TicketReminderGap;
+        var next = Math.Clamp(value + delta, 0, 100);
+        _syncTicketGap = true;
+        try { TicketGap.Text = next.ToString(CultureInfo.CurrentCulture); UpdateTicketGapButtons(); }
+        finally { _syncTicketGap = false; }
+        _ticketGapEditVersion++;
+        _ticketGapDirty = false; _ticketGapTimer.Stop();
+        QueueTicketGap(next);
+    }
+
+    private void TicketGap_LostFocus(object sender, RoutedEventArgs e) => SubmitTicketGap(true);
+
+    private void SubmitTicketGap(bool finishEdit)
+    {
+        _ticketGapTimer.Stop();
+        if (!_ticketGapDirty) return;
+        if (TryTicketGap(out var value))
+        {
+            _ticketGapDirty = false;
+            QueueTicketGap(value);
+        }
+        else if (finishEdit)
+        {
+            _ticketGapDirty = false;
+            SyncTicketGap();
+            TicketFeedbackText("接待差值阈值需为 0–100 的整数，0 表示关闭。");
+        }
+    }
+
+    private void QueueTicketGap(int value)
+    {
+        _ticketGapPending = value;
+        if (!_ticketGapSaving) _ticketGapWork = SavePendingTicketGapAsync();
+    }
+
+    private async Task SavePendingTicketGapAsync()
+    {
+        _ticketGapSaving = true;
+        try
+        {
+            // 同时最多一个阈值请求，保存期间的新输入只保留最后一项；失败不丢弃更新的候选值。
+            while (_ticketGapPending is { } value)
+            {
+                _ticketGapPending = null;
+                var version = _ticketGapEditVersion;
+                if (value == Settings.TicketReminderGap) continue;
+                TicketFeedbackText("");
+                try
+                {
+                    if (_owner.IsPreview) Settings.TicketReminderGap = value;
+                    else await _owner.SaveSettingsAsync(ticketGap: value);
+                }
+                catch (Exception ex)
+                {
+                    if (version == _ticketGapEditVersion) TicketFeedbackText($"保存阈值失败：{ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            _ticketGapSaving = false;
+            if (!_closed && !_ticketGapDirty) SyncTicketGap();
+        }
+    }
+
+    internal Task FlushTicketGapAsync()
+    {
+        // UIA/窗口关闭可能先于 TextChanged 回调，关闭前直接读取当前可见输入。
+        if (TicketGap.Text != Settings.TicketReminderGap.ToString(CultureInfo.CurrentCulture)) _ticketGapDirty = true;
+        SubmitTicketGap(true);
+        return _ticketGapWork;
+    }
+
+    private void CloseTicketSettings()
+    {
+        // 设置窗口关闭不取消已确认的配置；应用退出另外等待此任务后才关闭核心。
+        _owner.ClosedTicketSettingsSave = Task.WhenAll(_owner.ClosedTicketSettingsSave, FlushTicketGapAsync());
+        _ticketGapTimer.Stop();
     }
 
     private async void TicketLogout_Click(object sender, RoutedEventArgs e)
     {
         if (_ticketBusy) return;
-        _ticketBusy = true; TicketFeedbackText(""); UpdateTicketAccount();
+        _ticketBusy = true; _ticketAccountError = ""; UpdateTicketAccount();
         try
         {
             if (_owner.Tickets is { } client) await client.LogoutAsync();
             TicketRemember.IsChecked = false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { TicketFeedbackText("本地会话清除失败，请检查数据目录权限后重试：" + ex.Message); }
+        { _ticketAccountError = "本地会话清除失败，请检查数据目录权限后重试：" + ex.Message; }
         finally { _ticketBusy = false; UpdateTicketAccount(); }
     }
 

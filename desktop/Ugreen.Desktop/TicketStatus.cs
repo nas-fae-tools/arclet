@@ -5,10 +5,7 @@ namespace Ugreen.Desktop;
 
 internal sealed record TicketIdentity(string Id, string Username);
 internal sealed record TicketUser(string Id, string Username, string Role);
-internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "")
-{
-    public string Status => !Available ? Error : Names.Length == 0 ? "暂无可比较的在线同事" : $"当前参与比较：{Names.Length} 人";
-}
+internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "");
 internal sealed record TicketSession(string Token, TicketIdentity User);
 internal sealed record TicketEngineer(string Name, int? Recep, bool? Online);
 internal sealed record TicketTeam(TicketEngineer[]? Rows);
@@ -86,7 +83,7 @@ internal static class TicketStatus
         }
         if (online.Length == 1) return new(true, 1, self.Recep, true, TicketReminder.Alone, "当前仅你在线");
         var difference = self.Recep!.Value - otherMinimum;
-        return difference >= gap
+        return gap > 0 && difference >= gap
             ? new(true, online.Length, self.Recep, true, TicketReminder.Gap, $"比比较范围最低多 {difference} 个", OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label)
             : new(true, online.Length, self.Recep, true, ComparisonAvailable: available, ComparisonLabel: label);
     }

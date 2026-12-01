@@ -59,8 +59,9 @@ public sealed partial class SettingsWindow : Window
             UpdateThemedLogo();
         };
         Settings.PropertyChanged += Settings_Changed;
+        AppWindow.Closing += (_, _) => { _ = FlushTicketGapAsync(); };
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { _closed = true; _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
+        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
         AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;

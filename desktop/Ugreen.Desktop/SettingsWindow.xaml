@@ -307,25 +307,71 @@
                     </ContentControl>
                     <ContentControl x:Name="TicketPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="12" Margin="12,4,12,0">
-                            <TextBlock x:Name="TicketStatus" Text="未登录" TextWrapping="Wrap" AutomationProperties.AutomationId="TicketStatus"/>
-                            <StackPanel x:Name="TicketLoginFields" Spacing="8">
-                                <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <TextBox x:Name="TicketUsername" Header="账号" PlaceholderText="请输入工单账号" MaxLength="200" AutomationProperties.AutomationId="TicketUsername"/>
-                                    <PasswordBox x:Name="TicketPassword" Grid.Column="1" Header="密码" AutomationProperties.AutomationId="TicketPassword"/>
-                                </Grid>
-                                <Grid>
+                            <StackPanel Spacing="8">
+                                <Grid x:Name="TicketAccountHeader" ColumnSpacing="8" Visibility="Collapsed">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <CheckBox x:Name="TicketRemember" Content="记住登录" IsChecked="False" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.AutomationId="TicketRemember"/>
-                                    <Button x:Name="TicketLogin" Grid.Column="1" Content="登录" Click="TicketLogin_Click" AutomationProperties.AutomationId="TicketLogin"/>
+                                    <TextBlock x:Name="TicketStatus" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold" AutomationProperties.AutomationId="TicketStatus"/>
+                                    <Button x:Name="TicketLogout" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Padding="0,4" BorderThickness="0" Click="TicketLogout_Click" Visibility="Collapsed" AutomationProperties.Name="退出登录" AutomationProperties.AutomationId="TicketLogout">
+                                        <TextBlock Text="退出登录" AutomationProperties.AutomationId="TicketLogoutLabel"/>
+                                    </Button>
                                 </Grid>
+                                <StackPanel x:Name="TicketLoginFields" Spacing="8">
+                                    <StackPanel.Resources>
+                                        <!-- 账号输入需要清晰边界，仅恢复此区域的原生输入底色，不改变普通设置行。 -->
+                                        <SolidColorBrush x:Key="TextControlBackground" Color="{ThemeResource ControlFillColorDefault}"/>
+                                        <SolidColorBrush x:Key="TextControlBorderBrush" Color="{ThemeResource ControlStrokeColorDefault}"/>
+                                    </StackPanel.Resources>
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <TextBox x:Name="TicketUsername" Header="账号" PlaceholderText="请输入工单账号" MaxLength="200" AutomationProperties.AutomationId="TicketUsername"/>
+                                        <PasswordBox x:Name="TicketPassword" Grid.Column="1" Header="密码" PlaceholderText="请输入密码" AutomationProperties.AutomationId="TicketPassword"/>
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <CheckBox x:Name="TicketRemember" Content="记住登录" IsChecked="False" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.AutomationId="TicketRemember"/>
+                                        <Button x:Name="TicketLogin" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" MinWidth="72" Click="TicketLogin_Click" AutomationProperties.Name="登录" AutomationProperties.AutomationId="TicketLogin">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <ProgressRing x:Name="TicketLoginProgress" Width="16" Height="16" IsActive="False" Visibility="Collapsed"/>
+                                                <TextBlock x:Name="TicketLoginLabel" Text="登录"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                                <TextBlock x:Name="TicketAccountFeedback" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.AutomationId="TicketAccountFeedback"/>
                             </StackPanel>
-                            <Button x:Name="TicketLogout" Content="退出登录" Click="TicketLogout_Click" Visibility="Collapsed" AutomationProperties.AutomationId="TicketLogout"/>
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="接待差值提醒阈值" VerticalAlignment="Center" TextWrapping="Wrap" ToolTipService.ToolTip="与所选范围内在线工程师最低接待量比较，差值达到此数值时显示事实提示"/>
-                                <NumberBox x:Name="TicketGap" Grid.Column="1" Width="96" Value="2" Minimum="1" Maximum="2147483647" SmallChange="1" SpinButtonPlacementMode="Compact" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap"/>
-                                <Button x:Name="TicketSave" Grid.Column="2" Content="保存" Click="TicketSave_Click" AutomationProperties.AutomationId="TicketSave"/>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TicketGapLabel" Text="接待差值提醒阈值" HorizontalAlignment="Left" VerticalAlignment="Center" TextWrapping="Wrap" ToolTipService.ToolTip="0 关闭接待差值提醒；1–100 与所选范围内在线工程师最低接待量比较，差值达到此数值时提醒" AutomationProperties.AutomationId="TicketGapLabel"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Border x:Name="TicketGapStepper" Width="96" Height="32">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <Button x:Name="TicketGapDecrease" Content="−" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="TicketGap_Step" Tag="-1" AutomationProperties.Name="减少接待差值阈值" AutomationProperties.AutomationId="TicketGapDecrease"/>
+                                            <TextBox x:Name="TicketGap" Grid.Column="1" Text="2" Height="30" MinHeight="0" MinWidth="0" Padding="2,5" BorderThickness="0" Background="Transparent" TextAlignment="Center" MaxLength="32" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanged="TicketGap_TextChanged" PreviewKeyDown="TicketGap_KeyDown" LostFocus="TicketGap_LostFocus" Loaded="TicketGap_Loaded" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap">
+                                                <TextBox.Template>
+                                                    <!-- 步进器只需要数字编辑区；省去原生清空按钮，避免挤占数字和两侧按钮。 -->
+                                                    <ControlTemplate TargetType="TextBox">
+                                                        <Grid Background="{TemplateBinding Background}" Control.IsTemplateFocusTarget="True">
+                                                            <VisualStateManager.VisualStateGroups>
+                                                                <VisualStateGroup x:Name="CommonStates">
+                                                                    <VisualState x:Name="Normal"/>
+                                                                    <VisualState x:Name="PointerOver"/>
+                                                                    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentElement.Opacity" Value="0.4"/></VisualState.Setters></VisualState>
+                                                                    <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="FocusLine.Opacity" Value="1"/></VisualState.Setters></VisualState>
+                                                                </VisualStateGroup>
+                                                            </VisualStateManager.VisualStateGroups>
+                                                            <ScrollViewer x:Name="ContentElement" Padding="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" ZoomMode="Disabled"/>
+                                                            <Border x:Name="FocusLine" Height="2" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0" IsHitTestVisible="False"/>
+                                                        </Grid>
+                                                    </ControlTemplate>
+                                                </TextBox.Template>
+                                            </TextBox>
+                                            <Button x:Name="TicketGapIncrease" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" BorderThickness="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="TicketGap_Step" Tag="1" SizeChanged="TicketGapAlignment_SizeChanged" AutomationProperties.Name="增加接待差值阈值" AutomationProperties.AutomationId="TicketGapIncrease">
+                                                <TextBlock x:Name="TicketGapIncreaseGlyph" Text="+" SizeChanged="TicketGapAlignment_SizeChanged" AutomationProperties.AutomationId="TicketGapIncreaseGlyph"/>
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -334,8 +380,14 @@
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0" ColumnSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="接待比较范围" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.AutomationId="TicketComparisonLabel"/>
-                                <DropDownButton x:Name="TicketComparisonMode" Grid.Column="1" Background="{ThemeResource SettingsChoiceBackground}" BorderBrush="{ThemeResource SettingsChoiceBorderBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="TicketComparisonMode">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="接待比较范围" VerticalAlignment="Center" AutomationProperties.AutomationId="TicketComparisonLabel"/>
+                                <Button x:Name="TicketComparisonWarning" Style="{StaticResource FolderHelpButton}" Margin="0" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="接待比较暂不可用" AutomationProperties.AutomationId="TicketComparisonWarning">
+                                    <FontIcon Glyph="&#xE946;" FontSize="14"/>
+                                    <Button.Flyout><Flyout><TextBlock x:Name="TicketComparisonError" MaxWidth="280" TextWrapping="Wrap" AutomationProperties.AutomationId="TicketComparisonError"/></Flyout></Button.Flyout>
+                                </Button>
+                                </StackPanel>
+                                <DropDownButton x:Name="TicketComparisonMode" Grid.Column="1" Padding="0" BorderThickness="0" MinHeight="32" Background="{ThemeResource SettingsChoiceBackground}" BorderBrush="{ThemeResource SettingsChoiceBorderBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="TicketComparisonMode">
                                     <DropDownButton.Flyout>
                                         <MenuFlyout Placement="BottomEdgeAlignedRight" ShouldConstrainToRootBounds="True" MenuFlyoutPresenterStyle="{StaticResource SettingsChoiceMenu}">
                                             <RadioMenuFlyoutItem x:Name="TicketSameShift" Text="仅同班次" GroupName="TicketComparison" Tag="same_shift" Click="TicketComparisonMode_Click" AutomationProperties.AutomationId="TicketSameShift"/>
@@ -363,7 +415,6 @@
                                     <ToggleButton Content="B" Tag="B" Click="TicketExcluded_Click" AutomationProperties.Name="排除 B 班" AutomationProperties.AutomationId="ExcludeB"/>
                                 </StackPanel>
                             </Grid>
-                            <TextBlock x:Name="TicketComparisonStatus" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TicketComparisonStatus"/>
                             <TextBlock x:Name="TicketFeedback" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TicketFeedback"/>
                         </StackPanel>
                     </ContentControl>

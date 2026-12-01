@@ -20,6 +20,12 @@ internal static class TicketTests
         Check(gap.Badge == "在线 2 · 接待 5" && new TicketReception(false).Badge == "在线 — · 接待 —", "常驻标记同时展示在线人数与本人今日接待量，不可用时不保留旧数值");
         Check(gap.Reminder == TicketReminder.Gap && gap.Fact.Contains("多 2 个"), "差值等于阈值时展示事实");
         Check(TicketStatus.Reception(normal, "本人", 1, now).Reminder == TicketReminder.Gap, "调整阈值立即改变事实条件");
+        var gapDisabled = TicketStatus.Reception(normal, "本人", 0, now);
+        Check(gapDisabled is { Available: true, Count: 4, Reminder: TicketReminder.None }, "阈值为零关闭差值提醒但保留有效统计");
+        Check(TicketStatus.Reception(Data(new("本人", 102, true), new("同事", 3, true)), "本人", 100, now).Reminder == TicketReminder.None &&
+            TicketStatus.Reception(Data(new("本人", 103, true), new("同事", 3, true)), "本人", 100, now).Reminder == TicketReminder.Gap, "上限100仍按差值达到阈值判断");
+        Check(TicketStatus.Reception(Data(new TicketEngineer("本人", 0, true)), "本人", 0, now).Reminder == TicketReminder.Alone &&
+            TicketStatus.Reception(Data(new("本人", 3, false), new("同事", 3, true)), "本人", 0, now, true).Reminder == TicketReminder.Resume, "关闭差值提醒不关闭仅本人在线和持平上线提醒");
         Check(TicketStatus.Reception(Data(new TicketEngineer("本人", 0, true)), "本人", 2, now).Reminder == TicketReminder.Alone, "零接待且仅本人在线也展示事实");
         Check(TicketStatus.Reception(normal, "未知", 2, now) is { Available: true, SelfOnline: false, Count: null }, "未匹配本人时保留在线人数但不提醒");
         Check(TicketStatus.Reception(Data(new("本人", 10, false), new("同事", 0, true)), "本人", 2, now).Reminder == TicketReminder.None, "本人离线不触发接待差值提醒");
@@ -65,6 +71,9 @@ internal static class TicketTests
 
         var notification = new TicketSystemNotice();
         var gapNotice = new TicketNotice(TicketNoticeKind.Gap, gap.Fact);
+        notification.Offer(gapNotice, now);
+        Check(notification.Take(display with { Reception = gapDisabled }, now, false) == "" && !notification.HasPending,
+            "设为零后取消等待发送的差值通知");
         notification.Offer(gapNotice, now);
         Check(notification.Take(display, now, false) == gap.NotificationText && notification.Take(display, now, false) == "", "系统通知独立消费一次，不依赖悬浮球、主窗口和分析队列");
         notification.Offer(new(TicketNoticeKind.Alone, alone.Reception.Fact), now);
@@ -205,7 +214,7 @@ internal static class TicketTests
         catch (IOException) { check(!client.SignedIn, "错误密码不建立会话"); }
         mode = "normal";
         await client.LoginAsync("本人", "test-only", true);
-        check(client.Display(2).Reception.OnlineCount == 1 && client.Display(2).Shift.ActiveEnd != null, "真实客户端解析统计和班次，排除助理列表");
+        check(client.Display(2).Reception.OnlineCount == 1 && client.Display(2).Shift.ActiveEnd != null && !client.ComparisonLoading, "真实客户端解析统计和班次，排除助理列表");
         var sessionFile = Path.Combine(directory, "ticket-session.dat");
         check(!Encoding.UTF8.GetString(File.ReadAllBytes(sessionFile)).Contains("isolated-token") && new TicketSessionStore(directory).Read()?.Token == "isolated-token", "DPAPI 文件不含明文令牌且当前用户可恢复");
         await using (var restored = new TicketClient(directory, new Handler(Respond), () => now))
@@ -232,7 +241,7 @@ internal static class TicketTests
         now = now.AddMinutes(1); mode = "normal"; await client.RefreshAsync();
         check(calls.Count(x => x.Contains("/shifts/")) > scheduleCalls && client.ScheduleError == "", "半小时后重新读取班次并清除失败状态");
         now = now.AddDays(1); mode = "users-failed"; await client.RefreshAsync();
-        check(client.Display(2).Reception.Available && client.Display(2).Shift.ActiveEnd != null && !client.Comparison().Available && client.UsersError.Length > 0,
+        check(client.Display(2).Reception.Available && client.Display(2).Shift.ActiveEnd != null && !client.Comparison().Available && client.UsersError.Length > 0 && !client.ComparisonLoading,
             "人员请求失败不清除本人班次与有效统计，比较暂停且报告原因");
         userCalls = calls.Count(x => x == "/api/users");
         now = now.AddMinutes(10); await client.RefreshAsync();
