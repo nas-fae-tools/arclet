@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
@@ -29,7 +30,7 @@ public sealed partial class MainWindow : Window
     private string _feedbackMessage = "", _serviceError = "";
     private bool _feedbackError;
     private readonly DispatcherTimer _feedbackTimer = new() { Interval = TimeSpan.FromSeconds(8) };
-    private double _logHeightAdded;
+    private readonly RunLogLayout _logLayout = new();
     private bool _logScrollPending;
     private bool _selectingLog, _logHasSelection;
     private int _logLength;
@@ -53,6 +54,7 @@ public sealed partial class MainWindow : Window
         _backgroundSaveTimer.Tick += (_, _) => _ = FlushBackgroundSaveAsync();
         RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
+            ResizeForRunLog();
             LogAutoScrollBar.Visibility = RunLogPanel.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
             RequestLogScroll();
         });
@@ -139,11 +141,7 @@ public sealed partial class MainWindow : Window
         if (IsPreview && e.PropertyName == nameof(PreviewSettings.TicketResumeReminderEnabled)) UpdateTickets();
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
     }
-    /// <summary>
-    /// 名称独占主行，使用中间列的实际宽度，完整显示并按需换行。
-    /// 状态与时间保留辅助信息行的测量，右侧操作继续使用独立列。
-    /// 日志包、目录输入与历史记录均显示原名，不丢弃前缀、时间或后缀。
-    /// </summary>
+    // 标题保持一行，时间尾部优先；操作列不参与名称宽度分配。
     private void TaskTitle_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTaskTitle(sender as FrameworkElement);
     private void TaskTitle_Loaded(object sender, RoutedEventArgs e)
     {
@@ -163,11 +161,9 @@ public sealed partial class MainWindow : Window
     private void UpdateTaskTitle(FrameworkElement? element)
     {
         while (element != null && element.Name != "TaskRow") element = element.Parent as FrameworkElement;
-        if (element is not Grid row || row.DataContext is not TaskItem task || row.Children[1] is not StackPanel text || text.Children[0] is not TextBlock name) return;
-        name.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth);
-        name.Text = task.Name;
-        name.TextWrapping = TextWrapping.Wrap;
-        name.TextTrimming = TextTrimming.None;
+        if (element is not Grid row || row.DataContext is not TaskItem task) return;
+        if (row.FindName("TaskNameLine") is Grid name) name.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth);
+        if (row.FindName("TaskNameTail") is TextBlock tail) tail.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth);
         if (row.FindName("TaskStageText") is TextBlock stage && row.FindName("TaskTimeLabel") is TextBlock time &&
             row.FindName("TaskDuration") is StackPanel duration)
         {
@@ -177,8 +173,10 @@ public sealed partial class MainWindow : Window
             if (row.FindName("TaskTypeSegment") is StackPanel type && type.Visibility == Visibility.Visible)
             { type.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity)); typeWidth = type.DesiredSize.Width; }
             // 时间和耗时使用自然宽度；窄窗口只截断阶段，保留图标、分隔符和右侧操作。
-            stage.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width -
+            var width = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width -
                 (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - typeWidth - 40);
+            stage.MaxWidth = width;
+            if (row.FindName("TaskPlainStageText") is TextBlock plain) plain.MaxWidth = width;
         }
     }
     /// <summary>两个入口编辑同一份完成后设置；监控暂停时手动分析仍可使用。</summary>
@@ -340,12 +338,17 @@ public sealed partial class MainWindow : Window
             .Select(entry => entry.Id).ToHashSet();
         var representatives = Tasks.Where(t => ids.Contains(t.Id)).ToArray();
         var allRows = representatives.Concat(cloudViews).ToArray();
+        foreach (var task in allRows.Where(t => t.Cloud == null))
+        {
+            var serials = CloudHistory.SerialsForPath(task.Source);
+            if (!task.DownloadSerials.SequenceEqual(serials, StringComparer.OrdinalIgnoreCase))
+            { task.DownloadSerials = serials; task.Refresh(); }
+        }
         var results = allRows.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
-        var recent = results.Take(Settings.RecentCount).ToHashSet();
-        var ordered = allRows.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
-            .OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
-            .ThenBy(t => Settings.SortOrder == 1 ? t.SortTime.Ticks : -t.SortTime.Ticks)
-            .ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
+        var rows = allRows.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
+        var ordered = TaskPresentation.Visible(allRows.Select(t => new TaskPresentation.Entry(Key(t), t.Output, t.State,
+            t.IsHistoryResult, t.SortTime, t.PresentationOrder, t.AssociationSerial)), _deviceFilterSerial,
+            Settings.RecentCount, IsPreview || _showAllRecords, Settings.SortOrder == 1).Select(e => rows[e.Id]).ToArray();
         _updatingSelection = true;
         var byOutput = ordered.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
         var scroll = FindScroll(TaskList);
@@ -359,7 +362,7 @@ public sealed partial class MainWindow : Window
         }
         else TaskList.SelectedItem = ordered.FirstOrDefault(t => selectedOutputs.Contains(Key(t)));
         _updatingSelection = false;
-        HistoryToggle.Visibility = !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
+        HistoryToggle.Visibility = _deviceFilterSerial.Length == 0 && !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
         HistoryToggle.Content = _showAllRecords ? $"只显示最近 {Settings.RecentCount} 条" : $"查看全部记录（共 {results.Length} 条）";
         if (replaced)
         {
@@ -370,13 +373,6 @@ public sealed partial class MainWindow : Window
         }
         RefreshEmptyState();
 
-        static ScrollViewer? FindScroll(DependencyObject root)
-        {
-            if (root is ScrollViewer found) return found;
-            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-                if (FindScroll(VisualTreeHelper.GetChild(root, i)) is { } child) return child;
-            return null;
-        }
     }
 
     /// <summary>
@@ -401,7 +397,11 @@ public sealed partial class MainWindow : Window
     }
     private void RefreshEmptyState()
     {
-        EmptyState.Visibility = VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var filtered = _deviceFilterSerial.Length > 0;
+        DeviceFilterBar.Visibility = filtered ? Visibility.Visible : Visibility.Collapsed;
+        DeviceFilterText.Text = $"{_deviceFilterSerial} · {VisibleTasks.Count} 份";
+        EmptyState.Visibility = !filtered && VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        DeviceEmptyState.Visibility = filtered && VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         TaskList.Visibility = VisibleTasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         SelectionModeButton.IsEnabled = VisibleTasks.Count > 0;
         TaskToolbar.Visibility = _selectionMode && VisibleTasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -509,12 +509,16 @@ public sealed partial class MainWindow : Window
     private async void TaskAction_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not TaskItem task) return;
+        await PerformTaskActionAsync(task);
+    }
+    private async Task PerformTaskActionAsync(TaskItem task)
+    {
         if (task.Cloud != null) { CloudTaskAction(task); return; }
         if (task.IsClientExtract)
         {
             if (task.ActionText == "打开目录") OpenTaskFolder(task);
             else if (task.ActionText == "重试解压") QueuePreview(task);
-            else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { Feedback(ex.Message, error: true); } }
+            else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { TaskFeedback(task, "取消未完成", ex.Message); } }
             return;
         }
         if (task.ActionText == "打开报告") OpenTaskReport(task);
@@ -523,8 +527,9 @@ public sealed partial class MainWindow : Window
     private void QueuePreview(TaskItem task)
     {
         if (task.Cloud != null) return;
-        if (task.IsClientExtract && !File.Exists(task.Source)) { Feedback("原日志包不存在，请重新下载后解压。", error: true); return; }
-        if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source]); return; }
+        if (task.IsClientExtract && !File.Exists(task.Source)) { TaskFeedback(task, "原包不存在", "原日志包不存在，请重新下载后解压。"); return; }
+        task.Feedback.Clear();
+        if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source], owner: task); return; }
         task.State = TaskState.Waiting;
         task.Error = "";
         task.Summary = "已加入预览队列，未执行分析。";
@@ -556,6 +561,11 @@ public sealed partial class MainWindow : Window
         // 云端查询不操作源文件，失败项也可使用；文件操作资格仍沿用核心计算。
         if (_selectionMode) return;
         var menu = new MenuFlyout();
+        void PresentMenu()
+        {
+            AddTaskInfoMenu(menu, task);
+            if (e.TryGetPosition(container, out var point)) menu.ShowAt(container, point); else menu.ShowAt(container);
+        }
         if (task.Cloud is { } transfer)
         {
             if (transfer.Action.Length > 0)
@@ -571,10 +581,7 @@ public sealed partial class MainWindow : Window
             var queryCloud = new MenuFlyoutItem { Text = "查询云端日志" };
             queryCloud.Click += (_, _) => ShowCloudLogs(task);
             menu.Items.Add(queryCloud);
-            if (menu.Items.Count > 0)
-            {
-                if (e.TryGetPosition(container, out var cloudPoint)) menu.ShowAt(container, cloudPoint); else menu.ShowAt(container);
-            }
+            PresentMenu();
             return;
         }
         var cloud = new MenuFlyoutItem { Text = "查询云端日志" };
@@ -587,11 +594,11 @@ public sealed partial class MainWindow : Window
             action.Click += async (_, _) => {
                 if (task.ActionText == "打开目录") OpenTaskFolder(task);
                 else if (task.ActionText == "重试解压") QueuePreview(task);
-                else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { Feedback(ex.Message, error: true); } }
+                else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { TaskFeedback(task, "取消未完成", ex.Message); } }
             };
             menu.Items.Add(action);
             if (task.CanRemove) { var remove = new MenuFlyoutItem { Text = "移除任务" }; remove.Click += (_, _) => RemovePreview([task]); menu.Items.Add(remove); }
-            if (e.TryGetPosition(container, out var clientPoint)) menu.ShowAt(container, clientPoint); else menu.ShowAt(container);
+            PresentMenu();
             return;
         }
         if (task.State == TaskState.Failed)
@@ -599,8 +606,7 @@ public sealed partial class MainWindow : Window
             var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = task.CanDelete };
             delete.Click += async (_, _) => { if (task.CanDelete) await DeletePreview([task], 2); };
             menu.Items.Add(delete);
-            if (e.TryGetPosition(container, out var position)) menu.ShowAt(container, position);
-            else menu.ShowAt(container);
+            PresentMenu();
             return;
         }
         var archive = new MenuFlyoutItem { Text = task.ArchiveText, IsEnabled = task.CanArchive };
@@ -634,11 +640,14 @@ public sealed partial class MainWindow : Window
                 menu.Items.Add(cleanup);
             }
         }
-        if (e.TryGetPosition(container, out var point)) menu.ShowAt(container, point);
-        else menu.ShowAt(container);
+        PresentMenu();
     }
     private void TaskList_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // 原生原因按钮消费自己的键盘激活，不能同时触发行的打开报告。
+        var origin = e.OriginalSource as DependencyObject;
+        while (origin != null && origin is not ListViewItem)
+        { if (origin is Button) return; origin = VisualTreeHelper.GetParent(origin); }
         if (_selectionMode || e.Key != VirtualKey.Enter || e.Handled || TaskList.SelectedItems.Count != 1) return;
         if (TaskList.SelectedItems[0] is TaskItem { State: TaskState.Succeeded, ReportState: ReportState.Available } task)
         { if (task.IsClientExtract) OpenTaskFolder(task); else OpenTaskReport(task); e.Handled = true; }
@@ -665,7 +674,7 @@ public sealed partial class MainWindow : Window
         {
             try { _cloudTransfers?.Remove(task.Cloud!); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { Feedback("移除记录未能保存，请检查数据目录权限后重试；文件已保留。", error: true); }
+            { TaskFeedback(task, "移除未完成", "移除记录未能保存，请检查数据目录权限后重试；文件已保留。"); }
         }
         selected = selected.Where(t => t.Cloud == null).ToArray();
         if (selected.Length == 0) return;
@@ -765,36 +774,44 @@ public sealed partial class MainWindow : Window
 
     private void SetLogExpanded(bool expanded) => RunLogPanel.IsExpanded = expanded;
 
-    private void RunLogPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void RunLogPanel_Loaded(object sender, RoutedEventArgs e)
     {
-        if (!_ready || e.PreviousSize.Height <= 0) return;
+        // 只校正当前原生模板实例中的正文状态帧，不改全局动画或复制整套控件模板。
+        // 显隐与位移都在同一帧完成，保留原生标题、箭头、焦点和自动化支持。
+        if (VisualTreeHelper.GetChildrenCount(RunLogPanel) == 0 || VisualTreeHelper.GetChild(RunLogPanel, 0) is not FrameworkElement root) return;
+        foreach (var group in VisualStateManager.GetVisualStateGroups(root).Where(g => g.Name == "ExpandStates"))
+        foreach (var state in group.States)
+        {
+            if (state.Storyboard == null) continue;
+            state.Storyboard.Stop();
+            foreach (var timeline in state.Storyboard.Children)
+            {
+                if (timeline is ObjectAnimationUsingKeyFrames visibility)
+                    foreach (var frame in visibility.KeyFrames) frame.KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero);
+                if (timeline is DoubleAnimationUsingKeyFrames movement)
+                    foreach (var frame in movement.KeyFrames) { frame.Value = 0; frame.KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero); }
+            }
+        }
+    }
+
+    private void ResizeForRunLog()
+    {
+        if (!_ready) return;
         if (AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored })
         {
-            _logHeightAdded = 0;
+            _logLayout.Reset();
             return;
         }
-        // 跟随面板实际尺寸变化调整窗口；Collapsed 早于原生动画结束，提前缩窗会挤压列表。
-        // 固定当前左上角，只伸缩底边。工作区余量不足时，列表与日志各自滚动。
-        var change = e.NewSize.Height - e.PreviousSize.Height;
+        // 正文不播放位移动画。状态变化时先算完整内容再一次调整外框，
+        // 不从 SizeChanged 反推增量，避免先挤压列表再扩大窗口的中间画面。
+        RunLog.Measure(new Windows.Foundation.Size(Math.Max(1, RunLogPanel.ActualWidth - 24), double.PositiveInfinity));
+        var contentHeight = RunLog.DesiredSize.Height + RunLogPanel.Padding.Top + RunLogPanel.Padding.Bottom + 1;
         var size = AppWindow.Size;
         var position = AppWindow.Position;
         var scale = ShellRoot.XamlRoot.RasterizationScale;
-        var height = size.Height;
-        if (RunLogPanel.IsExpanded && change > 0)
-        {
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            var added = Math.Max(0, Math.Min((int)Math.Ceiling(change * scale),
-                area.Y + area.Height - 16 - position.Y - size.Height));
-            // 记录逻辑高度，跨屏后的收起按新 DPI 换算，不残留旧屏幕的物理像素。
-            _logHeightAdded += added / scale;
-            height += added;
-        }
-        else if (!RunLogPanel.IsExpanded && change < 0 && _logHeightAdded > 0)
-        {
-            var removed = Math.Min(_logHeightAdded, -change);
-            _logHeightAdded -= removed;
-            height = Math.Max((int)(MinimumWindowHeight * scale), size.Height - (int)Math.Round(removed * scale));
-        }
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var height = _logLayout.Toggle(RunLogPanel.IsExpanded, contentHeight, size.Height, scale,
+            area.Y + area.Height - 16 - position.Y - size.Height, MinimumWindowHeight);
         if (height != size.Height)
             AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(position.X, position.Y, size.Width, height));
     }
@@ -879,6 +896,7 @@ public sealed partial class MainWindow : Window
     private void MonitorSettings_Click(object sender, RoutedEventArgs e) => ShowSettings("monitor");
     private void Feedback(string message, bool error = false)
     {
+        if (_feedbackMessage == message && _feedbackError == error) return;
         _feedbackTimer.Stop();
         _feedbackMessage = message;
         _feedbackError = error;
@@ -894,8 +912,10 @@ public sealed partial class MainWindow : Window
             dragging ? "松开以加入本次任务" : _feedbackMessage;
         var detail = _serviceInterrupted ? (_serviceError.Length > 0 ? _serviceError + "\n" : "") +
             "恢复服务后可继续监控，中断任务可手动重试。" : message;
-        PreviewFeedback.Text = message;
+        PreviewFeedback.Text = message.Replace('\r', ' ').Replace('\n', ' ');
         ToolTipService.SetToolTip(PreviewFeedback, message.Length > 0 ? detail : null);
+        ToolTipService.SetToolTip(FeedbackSummary, message.Length > 0 ? detail : null);
+        AutomationProperties.SetHelpText(FeedbackSummary, detail);
         AutomationProperties.SetHelpText(PreviewFeedback, detail);
         FeedbackIcon.Glyph = _serviceInterrupted || _feedbackError && !dragging ? "\uE7BA" : "\uE946";
         RecoverService.Visibility = _serviceInterrupted ? Visibility.Visible : Visibility.Collapsed;

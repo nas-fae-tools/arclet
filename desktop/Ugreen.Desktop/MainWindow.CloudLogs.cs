@@ -8,7 +8,6 @@ public sealed partial class MainWindow
     private CloudTransferQueue? _cloudTransfers;
     private readonly Dictionary<CloudTransfer, TaskItem> _cloudViews = [];
     private bool _lastCloudBusy;
-    private string _lastCloudWarning = "";
     internal CloudPickerState CloudPicker { get; } = new();
     internal ProAdminDownloadHistory CloudHistory => _cloudHistory ??= new(Backgrounds.DataDirectory);
     private ProAdminDownloadHistory? _cloudHistory;
@@ -51,7 +50,7 @@ public sealed partial class MainWindow
         {
             if (_cloudTransfers != null) return _cloudTransfers;
             _cloudTransfers = new(CloudClient, new(), CloudHistory,
-                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync, activity: SetClientActivityAsync, register: RegisterClientArtifactsAsync);
+                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync, activity: SetClientActivityAsync, register: RegisterClientArtifactsAsync, prepare: PrepareClientArtifactsAsync);
             _cloudTransfers.Changed += CloudTransfersChanged;
             return _cloudTransfers;
         }
@@ -60,7 +59,12 @@ public sealed partial class MainWindow
         _ = await CoreRequestAsync("client_activity", new { root, enabled });
     private async Task RegisterClientArtifactsAsync(CloudTransfer job) =>
         _ = await CoreRequestAsync("client_artifacts", new { source = job.LocalPath, result_archive = job.DecodedArchive,
-            output = job.DecodedDirectory, platform = job.Log?.TypeLabel, pending = job.Stage != CloudTransferStage.Done });
+            output = job.DecodedDirectory, platform = job.Log?.TypeLabel, pending = !job.RegistrationPending && job.Stage != CloudTransferStage.Done });
+    private async Task<ClientArtifactBegin> PrepareClientArtifactsAsync(CloudTransfer job)
+    {
+        var result = await CoreRequestAsync("client_artifacts", new { mode = "begin", source = job.LocalPath, platform = job.Log?.TypeLabel });
+        return new(result.GetProperty("reset_decode").GetBoolean(), result.GetProperty("result_archive").GetString() ?? "", result.GetProperty("output").GetString() ?? "");
+    }
     private async Task RestoreClientArtifactsAsync()
     {
         // 旧记录仅核验和登记；启动不上传、不解压，隐藏记录仍参与安全清理。
@@ -68,8 +72,15 @@ public sealed partial class MainWindow
         {
             if (entry.Log?.DecodeType == null && entry.Log?.CanExtract != true || entry.LocalPath.Length == 0) continue;
             try { await CoreRequestAsync("client_artifacts", new { source = entry.LocalPath, result_archive = entry.DecodedArchive,
-                output = entry.DecodedDirectory, platform = entry.Log.TypeLabel, pending = entry.Stage is not (CloudTransferStage.Done or CloudTransferStage.Submitted) }); }
-            catch (Exception ex) { AppendLog($"客户端产物未登记，文件已保留：{ex.Message}"); }
+                output = entry.DecodedDirectory, platform = entry.Log.TypeLabel, pending = entry.RegistrationPending || entry.Stage is not (CloudTransferStage.Done or CloudTransferStage.Submitted) }); }
+            catch (Exception ex)
+            {
+                var job = CloudTransfers.Jobs.FirstOrDefault(j => j.Log?.Id == entry.Id && j.Serial == entry.Serial);
+                CloudTransfersChanged();
+                if (job != null && _cloudViews.TryGetValue(job, out var view))
+                    TaskFeedback(view, job.RegistrationPending ? "已解密 · 待登记" : job.Status + " · 待核验", ex.Message);
+                else AppendLog($"客户端产物未登记，文件已保留：{ex.Message}");
+            }
         }
     }
     private void CloudTransfersChanged()
@@ -89,8 +100,9 @@ public sealed partial class MainWindow
             if (view.State != state || view.Source != job.LocalPath) reproject = true;
             view.State = state; view.Source = job.LocalPath; view.Time = job.Time.LocalDateTime; view.Refresh();
             if (job.Stage == CloudTransferStage.Submitted && job.CoreTaskId.Length == 0) reproject = true;
-            if (job.Warning.Length > 0 && job.Warning != _lastCloudWarning)
-            { _lastCloudWarning = job.Warning; Feedback(job.Warning, error: true); AppendLog(job.Warning); }
+            var reason = Ugreen.Desktop.TaskFeedback.Join(job.Error, job.Warning);
+            foreach (var line in reason.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                if (view.Feedback.Observe(job.Attempt, line)) AppendLog($"{job.Name}：{job.Status}；{line}");
         }
         if (reproject) RequestTaskRefresh();
         if (!CloudClient.SignedIn && _cloudTransfers.Jobs.Any(j => j.Stage == CloudTransferStage.Failed)) ExpireCloudAccount();
@@ -134,19 +146,20 @@ public sealed partial class MainWindow
         if (job.Active) { _cloudTransfers.Cancel(job); return; }
         if (job.Action == "打开目录")
         {
-            if (!Directory.Exists(job.OpenDirectory)) { Feedback("结果目录不存在，请重新获取或解压结果。", error: true); return; }
-            OpenRuntimePath(job.OpenDirectory); return;
+            if (!Directory.Exists(job.OpenDirectory)) { TaskFeedback(task, "目录不存在", "结果目录不存在，请重新获取或解压结果。"); return; }
+            OpenRuntimePath(job.OpenDirectory, task); return;
         }
         if (!job.CanRetry) return;
         try
         {
             if (!CloudOperationsReady) throw new IOException("正在准备更新或退出，请稍后重试。");
             if (!File.Exists(job.LocalPath) && !File.Exists(job.DecodedArchive) && !CloudClient.SignedIn)
-            { OpenCloudAccountSettings(); Feedback("请先在设置中登录日志平台，再重试下载。", error: true); return; }
+            { OpenCloudAccountSettings(); TaskFeedback(task, "等待平台登录", "请先在设置中登录日志平台，再重试下载。"); return; }
+            task.Feedback.Clear();
             _cloudTransfers.Retry(job);
             await _cloudTransfers.Completion;
         }
-        catch (IOException ex) { Feedback(ex.Message, error: true); }
+        catch (IOException ex) { TaskFeedback(task, "重试未开始", ex.Message); }
     }
 
     internal Task InitializeCloudAccountAsync() => _cloudRestore ??= RestoreCloudAccountAsync();

@@ -67,3 +67,34 @@ func TestClientZipCoreHandoffAndRestore(t *testing.T) {
 		t.Fatal("默认清理误删原包", err)
 	}
 }
+
+func TestMobileBeginProtocol(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	dir, root := t.TempDir(), t.TempDir()
+	config, _ := json.Marshal(map[string]any{"watch_dirs": []string{root}, "monitor_enabled": false})
+	os.WriteFile(filepath.Join(dir, "config.json"), config, 0600)
+	source := filepath.Join(root, "ios.zip")
+	os.WriteFile(source, []byte("complete source identity fixture"), 0600)
+	c := startClient(t, dir)
+	if m := c.request(t, "initialize", nil); m.Error != "" {
+		t.Fatal(m)
+	}
+	if m := c.request(t, "client_artifacts", map[string]any{"source": source, "platform": "iOS", "pending": true}); m.Error != "" || string(m.Data) != "true" {
+		t.Fatal("旧登记协议应保持兼容", m)
+	}
+	if m := c.request(t, "client_activity", map[string]any{"root": root, "enabled": true}); m.Error != "" {
+		t.Fatal(m)
+	}
+	m := c.request(t, "client_artifacts", map[string]any{"mode": "begin", "source": source, "platform": "iOS"})
+	var begin struct {
+		Reset   bool   `json:"reset_decode"`
+		Archive string `json:"result_archive"`
+		Output  string `json:"output"`
+	}
+	if m.Error != "" || json.Unmarshal(m.Data, &begin) != nil || begin.Reset || begin.Archive != "" || begin.Output != "" {
+		t.Fatal("同一原包应保留服务编号，回复有效产物清单", m)
+	}
+	if m := c.request(t, "client_artifacts", map[string]any{"mode": "invalid", "source": source, "platform": "iOS"}); m.Error == "" {
+		t.Fatal("未知模式应拒绝")
+	}
+}

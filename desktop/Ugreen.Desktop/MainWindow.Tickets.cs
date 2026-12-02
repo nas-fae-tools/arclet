@@ -6,6 +6,7 @@ public sealed partial class MainWindow
 {
     private TicketClient? _tickets;
     private TicketDisplay? _ticketDisplay;
+    private TicketDutyRoster _ticketDutyRoster = new([]);
     private TicketNoticeTracker _ticketNotices = new();
     private TicketSystemNotice _ticketSystemNotice = new();
     private string _ticketUser = "";
@@ -51,6 +52,10 @@ public sealed partial class MainWindow
         var display = IsPreview ? PreviewTicketDisplay() : _tickets?.SignedIn == true ? _tickets.Display(Settings.TicketReminderGap, now, Settings.TicketResumeReminderEnabled, Settings.TicketComparisonMode, Settings.TicketExcludedShifts) : null;
         // 只在实际当班（含班内休息）展示工单附加信息；班前、休假和班后使用原悬浮球。
         _ticketDisplay = display?.Shift.ActiveEnd != null ? display : null;
+        _ticketDutyRoster = IsPreview ? TicketStatus.SortDutyPeople(Enumerable.Range(1, 9).Select(i => new TicketDutyPerson(
+            i == 1 ? "示例本人" : $"示例同事 {i}", display?.Reception.Available == true ? i == 1 ? display.Reception.Count : i + 1 : null,
+            display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1)))
+            : _tickets?.SignedIn == true ? _tickets.DutyRoster(now) : new([]);
         if (display != null)
         {
             var notice = _ticketNotices.Observe(display, now);

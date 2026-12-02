@@ -1,0 +1,91 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Xml.Linq;
+using Ugreen.Desktop;
+
+internal static class DesktopLayoutTests
+{
+    public static void Run(Action<bool, string> check)
+    {
+        var interaction = new TicketBadgeInteraction();
+        check(!interaction.ShouldClose(false, 0) && interaction.Toggle(), "只有主动点击才展开名单，未展开不启动离开等待");
+        check(!interaction.ShouldClose(false, 100) && !interaction.ShouldClose(false, 349), "鼠标移出不足 250 毫秒保留名单");
+        check(!interaction.ShouldClose(true, 349) && !interaction.ShouldClose(false, 500) && !interaction.ShouldClose(false, 749) && interaction.ShouldClose(false, 750),
+            "移入球体或名单取消收起，再次移出重新等待 250 毫秒");
+        interaction.Scroll(-60, 10, 6);
+        check(interaction.Offset == 0, "高精度滚轮不足一格时不跳行");
+        interaction.Scroll(-60, 10, 6); interaction.Scroll(-1200, 10, 6);
+        check(interaction.Offset == 4, "滚动到最后一屏不越过末尾");
+        interaction.LimitOffset(7, 6);
+        check(interaction.Offset == 1 && interaction.Close() && !interaction.Close() && interaction.Offset == 0 && !interaction.Expanded,
+            "刷新缩短名单后修正位置，退出、拖动或菜单关闭操作可以重复执行");
+        check(interaction.Toggle() && interaction.Offset == 0 && !interaction.Toggle(), "重新打开回到首行，再次点击收起");
+        foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0 })
+        {
+            var layout = new RunLogLayout();
+            var initial = (int)(360 * scale);
+            for (var i = 0; i < 8; i++)
+            {
+                var expanded = layout.Toggle(true, 157, initial, scale, 2000, 360);
+                check(expanded == initial + (int)Math.Ceiling(157 * scale) && layout.Toggle(false, 157, expanded, scale, 2000, 360) == initial,
+                    $"{scale:P0} 连续切换第 {i + 1} 次保持完整高度且不漂移");
+            }
+            var limited = layout.Toggle(true, 157, initial, scale, 21, 360);
+            check(limited == initial + 21 && layout.Toggle(false, 157, limited, scale, 2000, 360) == initial, $"{scale:P0} 工作区不足只扣回实际新增高度");
+            var height = layout.Toggle(true, 157, initial, scale, 0, 360);
+            check(height == initial && layout.Toggle(false, 157, height, scale, 1000, 360) == initial, $"{scale:P0} 无外框余量不在收起时额外缩窗");
+        }
+        var resizing = new RunLogLayout();
+        resizing.Toggle(true, 157, 360, 1, 2000, 360);
+        check(resizing.Toggle(false, 157, 617, 1, 2000, 360) == 460, "展开期间用户增高窗口，收起只扣程序增加量");
+        resizing.Toggle(true, 157, 360, 1, 2000, 360);
+        check(resizing.Toggle(false, 157, 1034, 2, 2000, 360) == 720, "跨 DPI 收起按逻辑新增量换算");
+        resizing.Reset();
+        check(resizing.Toggle(false, 157, 800, 1, 2000, 360) == 800, "最大化状态重置后不扣旧新增量");
+
+        foreach (var dpi in new uint[] { 96, 120, 144, 192 })
+        {
+            var scale = dpi / 96.0;
+            var work = new Rectangle(-800, 20, (int)(800 * scale), (int)(600 * scale));
+            var header = TicketBadgeArtwork.MeasureHeader("在线 12 · 接待 123", dpi);
+            foreach (var count in new[] { 0, 1, 6, 12 })
+            foreach (var ball in new[] { new Rectangle(work.Left, work.Top + 100, 64, 64), new Rectangle(work.Right - 64, work.Bottom - 64, 64, 64) })
+            {
+                var layout = TicketBadgeLayout.Create(ball, work, header, count, true, dpi);
+                check(work.Contains(layout.Bounds) && layout.VisibleRows is >= 1 and <= 6 &&
+                    layout.Header.Bottom <= layout.Bounds.Height && layout.ListTop + layout.VisibleRows * layout.RowHeight <= layout.Bounds.Height,
+                    $"{dpi} DPI / {count} 人在屏幕边缘保持完整，列表视口不超过六行");
+                using var bitmap = TicketBadgeArtwork.Render(layout, "在线 12 · 接待 123", SampleRoster(count), 0, dpi, false, true);
+                check(bitmap.Size == layout.Bounds.Size && bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2).A > 0,
+                    $"{dpi} DPI / {count} 人名单位图与实际窗口尺寸一致");
+            }
+            var shortenedBall = new Rectangle(work.Left + 200, work.Bottom - header.Height - (int)Math.Ceiling(64 * scale) - 64, 64, 64);
+            var shortened = TicketBadgeLayout.Create(shortenedBall, work, header, 12, true, dpi);
+            check(shortened.VisibleRows < 6 && shortened.Bounds.Top >= shortenedBall.Bottom, $"{dpi} DPI 底部优先缩短名单而不移动球体");
+        }
+        var icons = new[] { "固件", "Windows", "macOS", "Linux", "安卓", "鸿蒙", "iOS", "PC", "播放器" }.Select(LogTypeArtwork.FileName).ToArray();
+        check(icons.Distinct().Count() == 9 && LogTypeArtwork.FileName("zip") == null && LogTypeArtwork.FileName("") == null,
+            "所有可靠类型有独立图标，未知与扩展名不猜测平台");
+        foreach (var icon in icons)
+        {
+            var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", "LogTypes", icon + ".svg"));
+            check(document.Root?.Name.LocalName == "svg" && document.Root.Attribute("viewBox")?.Value == "0 0 24 24", $"{icon} 矢量素材已随程序打包且使用 24×24 画布");
+        }
+    }
+
+    private static TicketDutyRoster SampleRoster(int count) => new(Enumerable.Range(0, count)
+        .Select(i => new TicketDutyPerson(i == 0 ? "示例本人" : i == 2 ? "较长姓名示例，保持人数列对齐" : $"示例同事 {i}", i == 3 ? null : i == 0 ? 8 : (i - 1) * 12, i != 2, i == 0)).ToArray());
+
+    public static void SaveArtwork(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (var dark in new[] { false, true })
+        foreach (var dpi in new uint[] { 96, 120, 144, 192 })
+        {
+            var header = TicketBadgeArtwork.MeasureHeader("在线 6 · 接待 8", dpi);
+            var layout = TicketBadgeLayout.Create(new(200, 100, 64, 64), new(0, 0, 1200, 1000), header, 9, true, dpi);
+            using var image = TicketBadgeArtwork.Render(layout, "在线 6 · 接待 8", SampleRoster(9), 0, dpi, dark, true);
+            image.Save(Path.Combine(directory, $"roster-{(dark ? "dark" : "light")}-{dpi}.png"), ImageFormat.Png);
+        }
+    }
+}

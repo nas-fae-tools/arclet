@@ -2,9 +2,36 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is ["--desktop-layout"])
+{
+    DesktopLayoutTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
+    return;
+}
+if (args is ["--task-list"])
+{
+    TaskListTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
+    TaskPresentationTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
+    return;
+}
+if (args is ["--feedback"])
+{
+    FeedbackTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
+    return;
+}
+if (args is ["--desktop-layout-art", var layoutDirectory])
+{
+    DesktopLayoutTests.SaveArtwork(Path.GetFullPath(layoutDirectory));
+    return;
+}
+
 if (args is ["--mobile-decode-live", var mobileSerial, var mobileOutput])
 {
     await MobileLogTests.LiveAsync(mobileSerial, mobileOutput);
+    return;
+}
+if (args is ["--mobile-recovery-live", var originalMobile, var recoveryCore, var recoveryDirectory])
+{
+    await MobileRecoveryLiveTests.RunAsync(originalMobile, recoveryCore, recoveryDirectory);
     return;
 }
 if (args is ["--mobile-decode"])
@@ -129,13 +156,16 @@ var link = Path.Combine(directory, "startup.lnk");
 var executable = Path.Combine(directory, "诊断 助手.exe");
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
 FloatingBallTests.Run(Check);
+DesktopLayoutTests.Run(Check);
 await TicketTests.RunAsync();
 await ProAdminTests.RunAsync();
 RestartManagerTests.Run(Check);
 await CloudTransferTests.RunAsync();
 await MobileLogTests.RunAsync();
+FeedbackTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
 ProcessJobTests.Run(Check);
 TaskPresentationTests.Run(Check);
+TaskListTests.Run(Check);
 CoreTaskJsonTests.Run(Check);
 // 模拟单调时间与系统时间分别变化；无需等待一分钟，也不改机器时钟。
 var clock = new TimingClock();

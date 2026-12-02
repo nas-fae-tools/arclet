@@ -125,8 +125,7 @@ func (e *Engine) ClientActivity(root string, enabled bool) error {
 	return nil
 }
 
-// 旧 PC 只核验原包；移动端产物必须在监控根内、与原包同级且名称匹配。前端路径不授予删除资格。
-func (e *Engine) RegisterClientArtifacts(source, archive, output, platform string, pending bool) error {
+func (e *Engine) validateClientSource(source, platform string) error {
 	if !filepath.IsAbs(source) || (!IsClientZip(source) && !strings.HasSuffix(strings.ToLower(source), ".xlog")) ||
 		!slices.Contains([]string{"iOS", "安卓", "鸿蒙", "Windows", "macOS", "Linux", "PC"}, platform) {
 		return fmt.Errorf("客户端产物信息无效")
@@ -140,6 +139,120 @@ func (e *Engine) RegisterClientArtifacts(source, archive, output, platform strin
 	}
 	if !inside {
 		return fmt.Errorf("客户端产物不在监控目录中，已保留")
+	}
+	return nil
+}
+
+// ClientArtifactBegin 是本次明确处理的核验结果；旧记录本身不能为新同名文件授予产物资格。
+type ClientArtifactBegin struct {
+	ResetDecode   bool   `json:"reset_decode"`
+	ResultArchive string `json:"result_archive"`
+	Output        string `json:"output"`
+}
+
+func mobileArtifactName(source, path, base string) bool {
+	return filepath.IsAbs(path) && keyFor(filepath.Dir(path)) == keyFor(filepath.Dir(source)) &&
+		regexp.MustCompile(`^`+regexp.QuoteMeta(keyFor(base))+`(?: \([1-9][0-9]*\))?$`).MatchString(keyFor(path))
+}
+
+// 仅用户发起处理时调用。清理留下的旧身份可在所有旧产物确已消失后退役，
+// 不能把不可访问当作不存在，也不能通过重复登记洗白仍存在的替换文件。
+func (e *Engine) BeginClientArtifacts(source, platform string) (ClientArtifactBegin, error) {
+	result := ClientArtifactBegin{}
+	if err := e.validateClientSource(source, platform); err != nil {
+		return result, err
+	}
+	if !slices.Contains([]string{"iOS", "安卓", "鸿蒙"}, platform) {
+		return result, fmt.Errorf("仅移动端日志需要解密登记")
+	}
+	if err := checkPathWithoutLinks(source); err != nil {
+		return result, fmt.Errorf("原包路径无法核验，文件已保留：%w", err)
+	}
+	e.cleanMu.Lock()
+	defer e.cleanMu.Unlock()
+	e.mu.Lock()
+	active := false
+	for root := range e.clientRoots {
+		if isWithin(root, source) {
+			active = true
+			break
+		}
+	}
+	unavailable := e.cleaning || e.updatePreparing || e.ctx.Err() != nil
+	e.mu.Unlock()
+	if !active || unavailable {
+		return result, fmt.Errorf("客户端处理尚未就绪，请完成清理或恢复服务后重试")
+	}
+	info, err := clientFileInfo(source)
+	if err != nil {
+		return result, fmt.Errorf("原包不存在或身份无法确认，文件已保留：%w", err)
+	}
+	old := e.store.Records()[keyFor(source)]
+	if old.Client != nil && old.Client.Kind != "mobile" {
+		return result, fmt.Errorf("该原包已属于其它核心任务")
+	}
+	artifacts := &ClientArtifacts{Kind: "mobile", Platform: platform, SourceInfo: info, Pending: true}
+	result.ResetDecode = old.Client == nil || old.Client.SourceInfo == nil || *old.Client.SourceInfo != *info
+	if old.Client != nil {
+		stem := clientOutput(source) + "-decoded"
+		if len(old.Client.PreviousOutputs) > 0 || old.Client.ResultArchive != "" &&
+			(!IsClientZip(old.Client.ResultArchive) || !mobileArtifactName(source, clientOutput(old.Client.ResultArchive), stem)) {
+			return result, fmt.Errorf("旧解密结果记录无法核验，文件已保留")
+		}
+		outputBase := stem
+		if old.Client.ResultArchive != "" {
+			outputBase = clientOutput(old.Client.ResultArchive)
+		}
+		if old.OutputDir != "" && !mobileArtifactName(source, old.OutputDir, outputBase) {
+			return result, fmt.Errorf("旧解密目录记录无法核验，文件已保留")
+		}
+		for _, path := range []string{old.Client.ResultArchive, old.OutputDir} {
+			if path == "" {
+				continue
+			}
+			if _, err := os.Lstat(path); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return result, fmt.Errorf("旧解密产物暂不可访问，文件已保留：%w", err)
+			}
+			if err := checkPathWithoutLinks(path); err != nil {
+				return result, fmt.Errorf("旧解密产物涉及链接，文件已保留")
+			}
+			if result.ResetDecode {
+				return result, fmt.Errorf("原包已变化，旧解密产物仍存在；请保留旧文件并重新下载日志")
+			}
+			if path == old.Client.ResultArchive {
+				actual, err := clientFileInfo(path)
+				if err != nil {
+					return result, fmt.Errorf("解密结果包暂不可访问，文件已保留：%w", err)
+				}
+				if old.Client.ResultInfo == nil || *actual != *old.Client.ResultInfo {
+					return result, fmt.Errorf("解密结果包身份已变化，文件已保留")
+				}
+				result.ResultArchive, artifacts.ResultArchive, artifacts.ResultInfo = path, path, actual
+			} else {
+				identity, err := directoryIdentity(path)
+				if err != nil {
+					return result, fmt.Errorf("解密结果目录暂不可访问，文件已保留：%w", err)
+				}
+				if old.Client.OutputIdentity == "" || identity != old.Client.OutputIdentity {
+					return result, fmt.Errorf("解密结果目录身份已变化，文件已保留")
+				}
+				result.Output, artifacts.OutputIdentity = path, identity
+			}
+		}
+	}
+	rec := Record{Time: timestamp(), Size: info.Size, Status: "client", OutputDir: result.Output, Client: artifacts}
+	if result.Output != "" {
+		rec.ExtractedAt = old.ExtractedAt
+	}
+	return result, e.store.Record(keyFor(source), rec)
+}
+
+// 旧 PC 只核验原包；移动端产物必须在监控根内、与原包同级且名称匹配。前端路径不授予删除资格。
+func (e *Engine) RegisterClientArtifacts(source, archive, output, platform string, pending bool) error {
+	if err := e.validateClientSource(source, platform); err != nil {
+		return err
 	}
 	if slices.Contains([]string{"Windows", "macOS", "Linux", "PC"}, platform) {
 		if archive != "" || output != "" || !IsClientZip(source) {
@@ -172,7 +285,7 @@ func (e *Engine) RegisterClientArtifacts(source, archive, output, platform strin
 	}
 	stem := clientOutput(source) + "-decoded"
 	matchName := func(path, base string) bool {
-		return filepath.IsAbs(path) && keyFor(filepath.Dir(path)) == keyFor(filepath.Dir(source)) && regexp.MustCompile(`^`+regexp.QuoteMeta(keyFor(base))+`(?: \([1-9][0-9]*\))?$`).MatchString(keyFor(path))
+		return mobileArtifactName(source, path, base)
 	}
 	if archive != "" && (!IsClientZip(archive) || !matchName(clientOutput(archive), stem)) {
 		return fmt.Errorf("解密结果包路径与原包不匹配，已保留")

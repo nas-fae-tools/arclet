@@ -14,6 +14,12 @@
     <Compile Include="../Ugreen.Desktop/FloatingBallPosition.cs" Link="FloatingBallPosition.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallStatus.cs" Link="FloatingBallStatus.cs"/>
     <Compile Include="../Ugreen.Desktop/TicketStatus.cs" Link="TicketStatus.cs"/>
+    <Compile Include="../Ugreen.Desktop/TaskFeedback.cs" Link="TaskFeedback.cs"/>
+    <Compile Include="../Ugreen.Desktop/TicketBadgeArtwork.cs" Link="TicketBadgeArtwork.cs"/>
+    <Compile Include="../Ugreen.Desktop/TicketBadgeInteraction.cs" Link="TicketBadgeInteraction.cs"/>
+    <Compile Include="../Ugreen.Desktop/RunLogLayout.cs" Link="RunLogLayout.cs"/>
+    <Compile Include="../Ugreen.Desktop/LogTypeArtwork.cs" Link="LogTypeArtwork.cs"/>
+    <Content Include="../Ugreen.Desktop/Assets/Icons/LogTypes/*.svg" Link="Assets/Icons/LogTypes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/TicketClient.cs" Link="TicketClient.cs"/>
     <Compile Include="../Ugreen.Desktop/TicketSessionStore.cs" Link="TicketSessionStore.cs"/>
     <Compile Include="../Ugreen.Desktop/WindowsSessionProtection.cs" Link="WindowsSessionProtection.cs"/>
@@ -39,6 +45,7 @@
     <Compile Include="../Ugreen.Desktop/InstanceGate.cs" Link="InstanceGate.cs"/>
     <Compile Include="../Ugreen.Desktop/ProcessJob.cs" Link="ProcessJob.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
+    <Compile Include="../Ugreen.Desktop/TaskName.cs" Link="TaskName.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskPresentation.cs" Link="TaskPresentation.cs"/>
     <Compile Include="../Ugreen.Desktop/CoreTaskJson.cs" Link="CoreTaskJson.cs"/>
     <Compile Include="../Ugreen.Desktop/CloudTransferQueue.cs" Link="CloudTransferQueue.cs"/>

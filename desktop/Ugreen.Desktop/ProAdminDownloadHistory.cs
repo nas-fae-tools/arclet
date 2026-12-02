@@ -4,7 +4,8 @@ namespace Ugreen.Desktop;
 
 internal sealed record ProAdminDownloadedLog(string Id, string Serial, string LocalPath, DateTimeOffset DownloadedAt,
     ProAdminLog? Log = null, string DecodeId = "", string DecodedArchive = "", string DecodedDirectory = "",
-    CloudTransferStage Stage = CloudTransferStage.Done, string Status = "已下载", bool Hidden = false, string Error = "", string Directory = "");
+    CloudTransferStage Stage = CloudTransferStage.Done, string Status = "已下载", bool Hidden = false, string Error = "", string Directory = "",
+    bool RegistrationPending = false, string Warning = "");
 
 /// <summary>
 /// 去重只认完整落地文件；处理记录也保留未下载完成的操作，以便重启后重试。写入失败仍保留本次内存记录，
@@ -46,21 +47,34 @@ internal sealed class ProAdminDownloadHistory
     {
         if (!File.Exists(localPath)) throw new IOException("完整日志文件不存在，未记录为已下载。");
         var key = Key(log.Id, log.Sn);
-        _entries[key] = _entries.TryGetValue(key, out var known) && string.Equals(known.LocalPath, Path.GetFullPath(localPath), StringComparison.OrdinalIgnoreCase)
-            ? known with { Log = log, Hidden = false }
-            : new(log.Id, log.Sn, Path.GetFullPath(localPath), DateTimeOffset.UtcNow, Log: log);
+        _entries[key] = new(log.Id, log.Sn, Path.GetFullPath(localPath), DateTimeOffset.UtcNow, Log: log);
         Save();
     }
     internal ProAdminDownloadedLog? Find(ProAdminLog log) => _entries.GetValueOrDefault(Key(log.Id, log.Sn));
     internal string TypeForPath(string path) => _entries.Values.FirstOrDefault(e =>
         string.Equals(e.LocalPath, path, StringComparison.OrdinalIgnoreCase))?.Log?.TypeLabel ?? "";
+    internal string[] SerialsForPath(string path)
+    {
+        var full = FullPath(path);
+        if (full.Length == 0) return [];
+        return _entries.Values.Where(e => FullPath(e.LocalPath).Equals(full, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(e => new[] { e.Serial, e.Log?.Sn ?? "" }).Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        // 旧下载记录只提供关联证据，非法路径不能让整张主列表刷新失败。
+        static string FullPath(string value)
+        {
+            try { return Path.IsPathFullyQualified(value) ? Path.GetFullPath(value) : ""; }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return ""; }
+        }
+    }
     internal IEnumerable<ProAdminDownloadedLog> All => _entries.Values;
     internal IEnumerable<ProAdminDownloadedLog> Visible => _entries.Values.Where(e => !e.Hidden);
     internal void Remember(CloudTransfer job, bool hidden = false)
     {
         if (job.Log is not { } log) return;
         _entries[Key(log.Id, log.Sn)] = new(log.Id, log.Sn, job.LocalPath.Length > 0 ? Path.GetFullPath(job.LocalPath) : "", job.Time,
-            log, job.DecodeId, job.DecodedArchive, job.DecodedDirectory, job.Stage, job.Status, hidden, job.Error, Path.GetFullPath(job.Directory));
+            log, job.DecodeId, job.DecodedArchive, job.DecodedDirectory, job.Stage, job.Status, hidden, job.Error, Path.GetFullPath(job.Directory), job.RegistrationPending, job.Warning);
         Save();
     }
     private void Save()

@@ -196,6 +196,7 @@ public sealed partial class MainWindow
             case "archive_done": ApplyArchiveDone(data); break;
             case "archive_batch_done": SetArchiveBusy(false); break;
             case "alert":
+                if (AppWindow.IsVisible) break; // 前台由对应任务状态承接；后台才使用球体或系统通知。
                 // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
                 var alertSource = data.GetProperty("source").GetString() ?? "";
                 if (_shellTaskSources.Contains(alertSource)) break;
@@ -280,6 +281,8 @@ public sealed partial class MainWindow
         var state = Text("state") switch { "running" => TaskState.Running, "succeeded" => TaskState.Succeeded, "failed" => TaskState.Failed, "interrupted" => TaskState.Interrupted, _ => TaskState.Waiting };
         int? attempt = data.TryGetProperty("attempt", out var processingAttempt) ? processingAttempt.GetInt32() : null;
         if (!isNew && !TaskPresentation.CanApply(previous, task.Attempt, state, attempt, activityEvent)) return;
+        if (state is TaskState.Waiting or TaskState.Running && (previous != state || attempt > task.Attempt))
+        { task.Feedback.Clear(); task.ResolvedDeviceSerial = ""; }
         task.State = state;
         task.Source = Text("source");
         task.DeviceSerial = CoreTaskJson.ReadString(data, "device_serial", optional: true);
@@ -351,7 +354,7 @@ public sealed partial class MainWindow
     private Task<JsonElement> RequestManualAnalysisAsync(string[] paths) =>
         CoreRequestAsync("enqueue", new { paths, mode = "reanalyze" });
 
-    private async Task EnqueueInputsAsync(string[] paths, bool floatingBall = false)
+    private async Task EnqueueInputsAsync(string[] paths, bool floatingBall = false, TaskItem? owner = null)
     {
         try
         {
@@ -359,36 +362,37 @@ public sealed partial class MainWindow
             var message = $"已加入 {result.GetInt32()} 个任务";
             if (result.GetInt32() < paths.Distinct(StringComparer.OrdinalIgnoreCase).Count())
                 message += "；正在分析或已排队的输入不会重复添加，未接收的输入请检查路径及当前操作状态";
-            Feedback(message);
+            if (owner == null) Feedback(message);
+            else if (result.GetInt32() == 0) TaskFeedback(owner, "未重复加入", message);
             // 悬浮球用真实等待/运行状态反馈入队成功，避免六秒确认提示遮住整个短任务。
             if (floatingBall) UpdateFloatingBall();
         }
         catch (Exception ex)
         {
-            Feedback(ex.Message, error: true); AppendLog(ex.Message);
+            if (owner != null) TaskFeedback(owner, "重试未开始", ex.Message);
+            else { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
             if (floatingBall) _floatingBall?.ShowNotice(ex.Message);
         }
     }
     private async void OpenTaskReport(TaskItem task)
     {
         if (task.Cloud != null) return;
-        if (IsPreview) { Feedback($"示例报告：{task.Report}"); return; }
+        if (IsPreview) { TaskFeedback(task, "示例报告", task.Report); return; }
         if (!CheckReport(task))
         {
-            Feedback(task.ReportState switch {
+            TaskFeedback(task, "报告不可用", task.ReportState switch {
                 ReportState.Updated => "报告已更新，请打开最新任务的报告。",
                 ReportState.Missing => "报告不存在，请重新分析。",
                 ReportState.Cleaned => "报告已清理，请重新分析。",
                 _ => "报告归属无法确认，请重新分析。"
-            }, error: true);
+            });
             return;
         }
         try { await _reportOpener.OpenAsync(task.Report, task.ReportInfo!); }
         catch (Exception ex)
         {
             CheckReport(task);
-            Feedback($"打开报告失败：{ex.Message}", error: true);
-            AppendLog($"打开报告失败：{task.Report}；{ex.Message}");
+            TaskFeedback(task, "打开报告失败", ex.Message);
         }
     }
     private static bool CheckReport(TaskItem task)
@@ -407,11 +411,11 @@ public sealed partial class MainWindow
     private async void OpenTaskFolder(TaskItem task)
     {
         if (task.Cloud != null) return;
-        if (IsPreview) { Feedback($"示例文件夹：{task.Output}"); return; }
+        if (IsPreview) { TaskFeedback(task, "示例目录", task.Output); return; }
         await RefreshRuntimeHistoryAsync();
-        if (task.OutputState == "unavailable") { Feedback("解压目录暂不可访问，请检查磁盘、网络或访问权限。", error: true); return; }
-        if (!Directory.Exists(task.Output)) { Feedback("解压文件夹不存在，请重新分析。", error: true); return; }
-        OpenRuntimePath(task.Output);
+        if (task.OutputState == "unavailable") { TaskFeedback(task, "目录不可访问", "解压目录暂不可访问，请检查磁盘、网络或访问权限。"); return; }
+        if (!Directory.Exists(task.Output)) { TaskFeedback(task, "目录不存在", "解压文件夹不存在，请重新分析。"); return; }
+        OpenRuntimePath(task.Output, task);
     }
     /// <summary>窗口激活时后台核验历史；并发激活共用一次刷新，不增加轮询计时器。</summary>
     private Task RefreshRuntimeHistoryAsync()
@@ -431,10 +435,10 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) { AppendLog($"刷新任务记录失败：{ex.Message}"); }
     }
-    private void OpenRuntimePath(string path)
+    private void OpenRuntimePath(string path, TaskItem? task = null)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception ex) { Feedback($"打开失败：{ex.Message}", error: true); AppendLog($"打开失败：{path}；{ex.Message}"); }
+        catch (Exception ex) { if (task != null) TaskFeedback(task, "打开失败", ex.Message); else { Feedback($"打开失败：{ex.Message}", error: true); AppendLog($"打开失败：{path}；{ex.Message}"); } }
     }
     private async Task RemoveTasksAsync(TaskItem[] selected)
     {
@@ -446,7 +450,7 @@ public sealed partial class MainWindow
             foreach (var task in targets) { _taskPresentation.Remove(task.Id); Tasks.Remove(task); AppendLog($"已移除任务：{task.Name}，文件保留。"); }
             RefreshEmptyState();
         }
-        catch (Exception ex) { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
+        catch (Exception ex) { OperationFeedback(targets, "移除未完成", ex.Message); }
     }
     private async Task DeleteTasksAsync(TaskItem[] selected, int scope)
     {
@@ -455,7 +459,7 @@ public sealed partial class MainWindow
             await CoreRequestAsync("delete", new { task_ids = selected.Where(t => t.CanDelete).Select(t => t.Id).ToArray(), scope });
             Feedback("删除完成");
         }
-        catch (Exception ex) { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
+        catch (Exception ex) { OperationFeedback(selected, "删除未完成", ex.Message); }
     }
 
     private void RuntimeSettingChanged(string? property)

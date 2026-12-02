@@ -83,6 +83,16 @@ internal static class ProAdminTests
             "不同设备与后来上传的新记录不会被旧下载记录拦截");
         Check(ProAdminLog.LatestFirmware([older, latest]) == latest && restored.ExistingPath(latest) != null,
             "最新已下载时保持最新选择，不退回下载更旧日志");
+        Check(restored.SerialsForPath(Path.Combine(root, ".", "complete.tgz")).SequenceEqual(new[] { latest.Sn }),
+            "重启后按完整规范化源路径恢复设备关联，兼容点路径");
+        Check(restored.SerialsForPath(Path.Combine(root, "other", "complete.tgz")).Length == 0 && restored.SerialsForPath("complete.tgz").Length == 0,
+            "同名不同目录与相对路径不关联设备");
+        Check(restored.SerialsForPath(path + "\0").Length == 0, "非法路径不提供设备身份，也不会中断列表刷新");
+        restored.Remember(latest with { Id = "pc", ClientType = "PC", FileType = "WINDOW_CLIENT_LOG" }, path);
+        Check(restored.SerialsForPath(path.ToUpperInvariant()).Length == 1, "PC 接续与大小写不同的完整路径使用同一可靠 SN");
+        restored.Remember(latest with { Id = "conflict", Sn = "OTHER" }, path);
+        var conflicts = new ProAdminDownloadHistory(data).SerialsForPath(path);
+        Check(conflicts.Length == 2 && TaskPresentation.ResolveSerial(conflicts).Length == 0, "路径记录身份冲突在重启后仍拒绝关联，不选第一条冒充设备");
         File.Delete(path);
         Check(restored.ExistingPath(latest) == null, "本地日志缺失时允许重新下载");
         File.WriteAllText(Path.Combine(data, "proadmin-downloads.json"), "broken");

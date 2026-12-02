@@ -401,6 +401,12 @@ func (s *Server) handle(r request) (any, error) {
 	case "client_activity":
 		return true, s.engine.ClientActivity(r.Root, r.Enabled)
 	case "client_artifacts":
+		if r.Mode == "begin" {
+			return s.engine.BeginClientArtifacts(r.Source, r.Platform)
+		}
+		if r.Mode != "" {
+			return nil, fmt.Errorf("客户端产物登记模式无效")
+		}
 		return true, s.engine.RegisterClientArtifacts(r.Source, r.ResultArchive, r.Output, r.Platform, r.Pending)
 	case "initialize":
 		if !s.initialized {

@@ -146,6 +146,7 @@ internal static class MobileLogTests
             await CancelDecodeAsync(root, log);
             await RecoveryAsync(root, log);
             await ExpiredResultAsync(root, log);
+            await RegistrationRecoveryAsync(root, log);
         }
         finally { Directory.Delete(root, true); }
     }
@@ -239,5 +240,59 @@ internal static class MobileLogTests
         await queue.DisposeAsync();
         Check(stopped && !queue.Busy && queue.Jobs.Single() is { Stage: CloudTransferStage.Cancelled, Action: "重试解密" } && File.Exists(source),
             "退出等待解密请求停止，保留完整原包并提供重试，不依赖云端登录");
+    }
+    private static async Task RegistrationRecoveryAsync(string root, ProAdminLog log)
+    {
+        var folder = Path.Combine(root, "registration"); Directory.CreateDirectory(folder);
+        var source = Path.Combine(folder, "test.zip"); File.WriteAllBytes(source, IosZip());
+        var history = new ProAdminDownloadHistory(folder);
+        history.Remember(new CloudTransfer { Serial = log.Sn, Directory = folder, Log = log, LocalPath = source,
+            DecodeId = "stale-id", Stage = CloudTransferStage.Failed });
+        var uploads = 0; var gets = 0; var registers = 0; var prepared = 0; var protectedWork = false;
+        using var client = new ProAdminClient();
+        MobileLogDecoder NewDecoder() => Decoder(new Handler(async (request, cancellation) => {
+            if (request.Method == HttpMethod.Post) { uploads++; await request.Content!.CopyToAsync(Stream.Null, cancellation); return Json(new { code = 0, data = "new-id" }); }
+            Check(!request.RequestUri!.Query.Contains("stale-id"), "新原包核验后不复用旧结果编号");
+            gets++; return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Zip()) };
+        }));
+        await using (var rejected = new CloudTransferQueue(client, new(), history, _ => true, (_, _) => Task.CompletedTask, NewDecoder(),
+            activity: (_, enabled) => { protectedWork = enabled; return Task.CompletedTask; },
+            register: _ => { registers++; return Task.CompletedTask; },
+            prepare: _ => throw new IOException("原包已变化，旧产物仍存在")))
+        {
+            rejected.Retry(rejected.Jobs.Single()); await rejected.Completion;
+            Check(rejected.Jobs.Single() is { Status: "登记失败", Warning: "", Error: "原包已变化，旧产物仍存在" } && registers == 0 && uploads == 0 && !protectedWork,
+                "初始登记失败不上传、不在 finally 重复登记或伪造服务故障，活动保护正常释放");
+        }
+        await using (var queue = new CloudTransferQueue(client, new(), new(folder), _ => true, (_, _) => Task.CompletedTask, NewDecoder(),
+            activity: (_, enabled) => { protectedWork = enabled; return Task.CompletedTask; },
+            register: _ => { registers++; throw new IOException("测试登记存储暂不可写"); },
+            prepare: _ => { prepared++; return Task.FromResult(new ClientArtifactBegin(true, "", "")); }))
+        {
+            var job = queue.Jobs.Single(); queue.Retry(job); await queue.Completion;
+            Check(job is { RegistrationPending: true, Status: "已解密 · 待登记", Action: "重试登记" } &&
+                Directory.Exists(job.DecodedDirectory) && uploads == 1 && gets == 1 && registers == 1 && !protectedWork,
+                "真实处理成功而最终登记失败时保留结果，单独标记待登记并提供重试登记");
+        }
+        await using (var resumed = new CloudTransferQueue(client, new(), new(folder), _ => true, (_, _) => Task.CompletedTask, NewDecoder(),
+            register: _ => { registers++; return Task.CompletedTask; }, prepare: _ => throw new Exception("补登记不得重新核验并清空未登记产物")))
+        {
+            var job = resumed.Jobs.Single();
+            Check(job.RegistrationPending && job.Action == "重试登记" && job.Warning.Contains("测试登记"), "重启保留待登记标记及实际原因，启动不自动处理");
+            resumed.Retry(job); await resumed.Completion;
+            Check(job is { Stage: CloudTransferStage.Done, RegistrationPending: false, Warning: "" } && registers == 2 && prepared == 1 && uploads == 1 && gets == 1,
+                "补登记成功不重复上传、下载或解压，并清除旧警告");
+        }
+        // 重新下载到同一路径时，历史中的解密编号和产物关联也必须清空。
+        var stale = new CloudTransfer { Serial = log.Sn, Directory = folder, Log = log, LocalPath = source, DecodeId = "stale-id", Stage = CloudTransferStage.Failed };
+        history.Remember(stale); File.Delete(source);
+        using var signedIn = new ProAdminClient(new Handler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath.EndsWith("getInfo")
+            ? Json(new { code = 200, user = new { userName = "test" }, permissions = new[] { "oss:log:url" } })
+            : Json(new { code = 200, data = "https://synthetic.example/test.zip" }))));
+        await signedIn.SignInAsync("synthetic", CancellationToken.None);
+        var downloader = new ProAdminDownload(new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(IosZip()) })));
+        await using var redownload = new CloudTransferQueue(signedIn, downloader, new(folder), _ => true, (_, _) => Task.CompletedTask, NewDecoder());
+        redownload.Retry(redownload.Jobs.Single()); await redownload.Completion;
+        Check(redownload.Jobs.Single() is { Stage: CloudTransferStage.Done, DecodeId: "new-id" } && uploads == 2, "同名重新下载强制丢弃旧服务编号，正常解密新原包");
     }
 }

@@ -112,6 +112,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         }
         else
         {
+            CloseTicketRoster();
             if (_pressed) { _pressed = false; ReleaseCapture(); }
             _hovering = _dropHover = _dropInside = _notice = false;
             _motion.Step(Environment.TickCount64, _state, false, false, false, false, 0, 0);
@@ -143,6 +144,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     public bool ShowNotice(string text)
     {
         if (_window == 0 || !_visible) return false;
+        CloseTicketRoster();
         _ticketNotice = false;
         _noticeText = text;
         _notice = true;
@@ -154,6 +156,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     }
     private void SetDropHover(bool value)
     {
+        if (value) CloseTicketRoster();
         if (_dropHover == value) return;
         _dropHover = value;
         UpdateCaption();
@@ -168,12 +171,14 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         try
         {
-            if (window == _statusWindow || window == _ticketWindow)
+            if (window == _ticketWindow) return ProcessTicketMessage(window, message, wParam, lParam);
+            if (window == _statusWindow)
                 return message == 0x84 ? -1 : message == 0x21 ? 3 : DefWindowProcW(window, message, wParam, lParam);
             switch (message)
             {
                 case 0x21: return 3; // WM_MOUSEACTIVATE: MA_NOACTIVATE
                 case 0x201: // WM_LBUTTONDOWN
+                    CloseTicketRoster();
                     GetCursorPos(out _pressPoint); GetWindowRect(window, out var start);
                     _pressOrigin = new Point(start.Left, start.Top); _pressed = true; _dragged = false;
                     HideTooltip(); HideStatus(); SetCapture(window); Render(); UpdateAnimation(); return 0;
@@ -234,6 +239,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                         UpdateOperationTooltip(); ResumeStatus();
                     }
                     if (wParam is 3 or 4) StatusTimer(wParam);
+                    if (wParam == 5) TicketPointerTick();
                     return 0;
                 case 0x2E0: // WM_DPICHANGED: 原生建议位置只使用一次，按新 DPI 重绘。
                     _dpi = (uint)(wParam & 0xFFFF);
@@ -392,7 +398,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         // TrackPopupMenu 会继续分发窗口消息；重复右键不能嵌套菜单并提前解除气泡抑制。
         if (_menuOpen) return;
-        _menuOpen = true; HideTooltip(); HideStatus();
+        _menuOpen = true; CloseTicketRoster(); HideTooltip(); HideStatus();
         var menu = CreatePopupMenu();
         var foreground = GetForegroundWindow();
         try

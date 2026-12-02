@@ -50,6 +50,9 @@ internal sealed record TicketDisplay(TicketReception Reception, TicketShiftView 
     }
 }
 
+internal sealed record TicketDutyPerson(string Name, int? Count, bool? Online, bool IsSelf);
+internal sealed record TicketDutyRoster(TicketDutyPerson[] People, string Error = "");
+
 /// <summary>
 /// 工单状态只陈述统计和排班事实，不改变接待状态。北京时间与可传入时钟集中在这里，
 /// 避免把 UTC 排班日期、24:00 或账号偏好误当成当天实际班次。
@@ -58,6 +61,29 @@ internal static class TicketStatus
 {
     public static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     public static DateOnly Date(DateTimeOffset time) => DateOnly.FromDateTime(time.ToOffset(BeijingOffset).DateTime);
+
+    // 值班名单由排班确定，不能用在线统计代替：当班离线的人也必须保留。
+    // 复用提醒的区间与唯一映射规则，但不套用接待比较范围或本人是否在线的限制。
+    public static TicketDutyRoster DutyRoster(TicketRealtime? data, TicketUser[]? users, TicketSchedule[]? schedules,
+        TicketShiftDefinition[]? definitions, string userId, DateTimeOffset now)
+    {
+        if (users == null) return new([], "人员信息暂不可用");
+        if (schedules == null || definitions == null) return new([], "班次信息暂不可用");
+        var statisticsAvailable = Reception(data, "", 0, now).Available;
+        var people = new List<TicketDutyPerson>();
+        foreach (var user in users)
+        {
+            if (user.Role == "assistant_engineer" || users.Count(x => x.Id == user.Id) != 1 ||
+                users.Count(x => x.Username == user.Username) != 1 || ActiveSchedule(schedules, definitions, user.Id, now) == null) continue;
+            var statistic = statisticsAvailable ? data!.Engineers!.Rows!.SingleOrDefault(x => x.Name == user.Username) : null;
+            people.Add(new(user.Username, statistic?.Recep, statistic?.Online, user.Id == userId));
+        }
+        return SortDutyPeople(people);
+    }
+
+    internal static TicketDutyRoster SortDutyPeople(IEnumerable<TicketDutyPerson> people) => new(people
+        .OrderByDescending(x => x.Count.HasValue).ThenByDescending(x => x.Count)
+        .ThenBy(x => x.Name, StringComparer.CurrentCulture).ToArray());
 
     public static TicketReception Reception(TicketRealtime? data, string username, int gap, DateTimeOffset now, bool resumeReminderEnabled = false, TicketComparison? comparison = null)
     {

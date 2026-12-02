@@ -1,3 +1,5 @@
+The LogTypes/*.svg assets are original application artwork in a Fluent-inspired style.
+
 The Archive icon geometry in MainWindow.xaml is from Microsoft Fluent UI System Icons:
 https://github.com/microsoft/fluentui-system-icons/blob/main/assets/Archive/SVG/ic_fluent_archive_20_regular.svg
 

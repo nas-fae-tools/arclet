@@ -148,7 +148,7 @@ internal sealed partial class ProAdminWindow : Window
         if (task != null)
         {
             _pending = Pending.None; _pendingTask = task;
-            SerialInput.Text = task.DeviceSerial; _serialText = SerialInput.Text;
+            SerialInput.Text = task.AssociationSerial; _serialText = SerialInput.Text;
             FillRows([], []); SetStatus(""); SetExpanded(true);
         }
         ResizeToContent();
@@ -182,11 +182,13 @@ internal sealed partial class ProAdminWindow : Window
         SerialInput.Text = "";
         await RunQueryAsync(async cancellation => {
             SetStatus("正在读取设备序列号…");
-            if (_owner.IsPreview || task.Cloud != null) serial = task.DeviceSerial;
+            if (task.AssociationSerial.Length > 0) serial = task.AssociationSerial;
+            else if (_owner.IsPreview || task.Cloud != null) serial = "";
             else
             {
                 var result = await _owner.CoreRequestAsync("task_device", new { task_ids = new[] { task.Id } });
                 cancellation.ThrowIfCancellationRequested(); serial = CoreTaskJson.ReadString(result, "device_serial", optional: true);
+                if (serial.Length > 0) _owner.DeviceIdentityResolved(task, serial);
             }
             if (serial.Length > 0) SerialInput.Text = serial;
             SetStatus(serial.Length > 0 ? "" : "未识别到设备序列号，请输入后查询。");

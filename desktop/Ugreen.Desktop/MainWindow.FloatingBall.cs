@@ -85,7 +85,7 @@ public sealed partial class MainWindow
         else if (_ticketDisplay != null && !hasWork && cloudFailure == null)
             statusText = _ticketDisplay.Compose(statusText, state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline));
         _floatingBall.SetState(state, description, statusText, hasWork, ShellRoot.ActualTheme == ElementTheme.Dark, cloud?.DownloadProgress);
-        _floatingBall.SetTicketBadge(_ticketDisplay?.Reception.Badge ?? "");
+        _floatingBall.SetTicketBadge(_ticketDisplay?.Reception.Badge ?? "", _ticketDutyRoster);
         _floatingBall.SetVisible(visible);
         TryShowTicketNotice();
     }
