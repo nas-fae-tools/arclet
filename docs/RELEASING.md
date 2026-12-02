@@ -9,7 +9,7 @@
 3. 正式发布成功后，独立的“同步工具商店”任务通过公网 HTTPS 通知商店按该 Release ID 获取附件并验收结果。商店软件标识 `nasdiag`，匹配安装器 `UGREEN-NasDiag-*-Setup.exe` 与原始 `latest.json`，使用客户端内置的两把对应公钥配置 ECDSA 验证。上游私有仓库沿用商店已配置的 GitHub Token，客户端不接收凭据。定时检查和管理员同步保留为补偿。
 4. 核验 `http://192.168.101.104:9863/api/updates/v1/nasdiag/latest?platform=windows&arch=x64` 及其固定版本原始清单、安装器，与 Release 的版本和字节内容一致，再进行真实客户端隔离数据下载、验签与安装交接验收。
 
-一次性配置：在商店本工具“软件更新 → 发布自动同步”生成密钥，在本仓库添加 Secret `TOOL_STORE_API_KEY`；添加 Variable `TOOL_STORE_URL` 为最终公网 HTTPS 商店根地址，可带反代子路径。发布密钥不能用于下载或后台管理，重置后立即更新 Secret。商店公网访客需登录，软件继续使用内网地址免登录更新；不要把发布密钥写入客户端。
+一次性配置：在商店“工具管理 → API 密钥”创建命名密钥并勾选“发布同步”权限，在本仓库添加 Secret `TOOL_STORE_API_KEY`；添加 Variable `TOOL_STORE_URL` 为最终公网 HTTPS 商店根地址，可带反代子路径。多个软件仓库可共用同一把具有“发布同步”权限的密钥，软件标识仍固定为 `nasdiag`。仅同步发布时无需授予其他权限；密钥重置后更新所有使用它的仓库 Secret。商店公网访客需登录，软件继续使用内网地址免登录更新；不要把发布密钥写入客户端或普通 Variable。
 
 同步每 10 秒查询、最多等待 30 分钟；失败使独立任务失败，不回滚 GitHub Release，也不重建或覆盖资产。修复原因后只重跑失败任务，或 `gh workflow run sync-tool-store.yml --ref main -f tag=vX.Y.Z` 补同步已有正式版。服务重启丢失排队记录时脚本会重新通知。首次旧源桥接与商店同步相互独立，汇总分别报告。
 
