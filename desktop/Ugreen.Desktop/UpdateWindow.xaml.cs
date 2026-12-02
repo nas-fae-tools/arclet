@@ -14,7 +14,8 @@ internal sealed partial class UpdateWindow : Window
         InitializeComponent();
         Title = "软件更新 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true; SetTitleBar(UpdateTitleBar);
-        WindowLayout.Initialize(this, 480, 420, UpdateTitleBar, owner);
+        WindowLayout.Initialize(this, 480, 420, UpdateTitleBar, owner, WindowSizeRange.Update);
+        WindowLayout.ScaleContent(this, BodyZoom, 480, 420);
         _appearance = new(this, UpdateShell, Wallpaper, WallpaperTint, owner.Settings, owner.Backgrounds, owner.Themes, text => StatusText.Text = text);
         UpdateShell.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, UpdateShell);
         UpdateShell.Loaded += (_, _) => WindowLayout.UpdateCaption(this, UpdateShell);

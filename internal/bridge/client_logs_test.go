@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -96,5 +97,66 @@ func TestMobileBeginProtocol(t *testing.T) {
 	}
 	if m := c.request(t, "client_artifacts", map[string]any{"mode": "invalid", "source": source, "platform": "iOS"}); m.Error == "" {
 		t.Fatal("未知模式应拒绝")
+	}
+}
+
+func TestSingleMobileDeletionAndRestart(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	dir, root := t.TempDir(), t.TempDir()
+	config, _ := json.Marshal(map[string]any{"watch_dirs": []string{root}, "monitor_enabled": false})
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "ios.zip")
+	archive := filepath.Join(root, "ios-decoded.zip")
+	output := filepath.Join(root, "ios-decoded")
+	for _, path := range []string{source, archive} {
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(output, 0700); err != nil {
+		t.Fatal(err)
+	}
+	client := startClient(t, dir)
+	if reply := client.request(t, "client_artifacts", map[string]any{"source": source, "result_archive": archive, "output": output, "platform": "iOS"}); reply.Error != "" {
+		t.Fatal(reply)
+	}
+	if reply := client.request(t, "client_delete_preview", map[string]any{"source": source, "expected_output": ""}); reply.Error == "" {
+		t.Fatal("只显示下载原包的旧任务行不可操作后续任务的解密产物")
+	}
+	preview := client.request(t, "client_delete_preview", map[string]any{"source": source})
+	if preview.Error != "" {
+		t.Fatal(preview)
+	}
+	if reply := client.request(t, "client_delete", map[string]any{"scope": 2, "preview_id": "stale"}); reply.Error == "" {
+		t.Fatal("旧预览不能删除")
+	}
+	if reply := client.request(t, "client_delete", map[string]any{"preview_id": preview.ID}); reply.Error == "" {
+		t.Fatal("未提供删除范围必须拒绝")
+	}
+	if reply := client.request(t, "client_delete", map[string]any{"scope": 0, "preview_id": preview.ID}); reply.Error != "" {
+		t.Fatal(reply)
+	}
+	if !slices.ContainsFunc(client.seen, func(msg wireMessage) bool {
+		var paths []string
+		return msg.Event == "client_artifacts_removed" && json.Unmarshal(msg.Data, &paths) == nil && slices.Equal(paths, []string{source})
+	}) {
+		t.Fatal("执行应通报实际删除的原包路径")
+	}
+	client.request(t, "shutdown", nil)
+	client = startClient(t, dir)
+	preview = client.request(t, "client_delete_preview", map[string]any{"source": source})
+	var plan struct{ Targets []struct{ Role string } }
+	if preview.Error != "" || json.Unmarshal(preview.Data, &plan) != nil || len(plan.Targets) != 2 || plan.Targets[0].Role != "archive" || plan.Targets[1].Role != "output" {
+		t.Fatal("重启后应仅列出剩余结果", preview)
+	}
+	if reply := client.request(t, "client_delete", map[string]any{"scope": 1, "preview_id": preview.ID}); reply.Error != "" {
+		t.Fatal(reply)
+	}
+	for _, path := range []string{source, archive, output} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal(path, err)
+		}
 	}
 }

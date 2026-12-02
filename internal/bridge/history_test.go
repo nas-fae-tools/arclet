@@ -37,7 +37,7 @@ func TestResultRemovalDoesNotRevealEarlierFailures(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.event(monitor.Event{Kind: "clean_done", Paths: []string{output}})
-			} else if _, err := s.handle(request{Method: operation, TaskIDs: []string{"latest"}, Scope: 1}); err != nil {
+			} else if _, err := s.handle(request{Method: operation, TaskIDs: []string{"latest"}, Scope: new(1)}); err != nil {
 				t.Fatal(err)
 			}
 			for _, task := range s.tasks {

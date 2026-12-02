@@ -18,6 +18,7 @@
     <Compile Include="../Ugreen.Desktop/TicketBadgeArtwork.cs" Link="TicketBadgeArtwork.cs"/>
     <Compile Include="../Ugreen.Desktop/TicketBadgeInteraction.cs" Link="TicketBadgeInteraction.cs"/>
     <Compile Include="../Ugreen.Desktop/RunLogLayout.cs" Link="RunLogLayout.cs"/>
+    <Compile Include="../Ugreen.Desktop/WindowSizeRange.cs" Link="WindowSizeRange.cs"/>
     <Compile Include="../Ugreen.Desktop/LogTypeArtwork.cs" Link="LogTypeArtwork.cs"/>
     <Content Include="../Ugreen.Desktop/Assets/Icons/LogTypes/*.svg" Link="Assets/Icons/LogTypes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
     <Compile Include="../Ugreen.Desktop/TicketClient.cs" Link="TicketClient.cs"/>

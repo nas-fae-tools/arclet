@@ -43,7 +43,8 @@ public sealed partial class SettingsWindow : Window
         Title = "设置 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(SettingsTitleBar);
-        WindowLayout.Initialize(this, 580, 350, SettingsTitleBar, owner);
+        WindowLayout.Initialize(this, 580, 350, SettingsTitleBar, owner, WindowSizeRange.Settings);
+        WindowLayout.ScaleContent(this, BodyZoom, 580, 350);
         _appearance = new WindowAppearance(this, SettingsShell, SettingsWallpaper, SettingsWallpaperTint, Settings, owner.Backgrounds, owner.Themes, Feedback);
         _appearance.Changed += UpdateAppearanceFields;
         owner.Themes.Changed += RebuildImportedThemes;
@@ -61,8 +62,7 @@ public sealed partial class SettingsWindow : Window
         Settings.PropertyChanged += Settings_Changed;
         AppWindow.Closing += (_, _) => { CommitCloudSerialLimit(); _ = FlushTicketGapAsync(); };
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.CloseCloudLogin(); _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
-        UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
+        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.CloseCloudLogin(this); _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;
         UpdateFields();
@@ -356,15 +356,6 @@ public sealed partial class SettingsWindow : Window
             RequestedTheme = SettingsRoot.ActualTheme
         }.ShowAsync();
     }
-    private void Help_Click(object sender, RoutedEventArgs e)
-    {
-        UsageContent.MaxWidth = Math.Max(160, Math.Min(400, SettingsRoot.ActualWidth - 64));
-        UsageScroll.MaxHeight = Math.Max(72, SettingsRoot.ActualHeight - 128);
-        UsagePreviewHint.Visibility = _owner.IsPreview ? Visibility.Visible : Visibility.Collapsed;
-        UsageContent.RequestedTheme = SettingsRoot.ActualTheme;
-        FlyoutBase.ShowAttachedFlyout((FrameworkElement)sender);
-    }
-    private void CloseUsageHelp_Click(object sender, RoutedEventArgs e) => UsageHelp.Hide();
     private void Feedback(string message)
     {
         SettingsFeedback.Text = message;

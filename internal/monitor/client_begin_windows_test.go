@@ -64,3 +64,33 @@ func TestMobileBeginRejectsSourceLink(t *testing.T) {
 		t.Fatal("不能对链接原包重新绑定", err)
 	}
 }
+
+func TestDeleteClientLockedOutputKeepsOriginal(t *testing.T) {
+	root := t.TempDir()
+	engine := NewEngine(testStore(t), nil)
+	defer engine.Stop()
+	source := filepath.Join(root, "windows.zip")
+	clientZipFixture(t, source, map[string]string{"active.log": "occupied"})
+	engine.EnqueueManual([]string{source})
+	engine.execute(takeJob(t, engine))
+	plan, err := engine.PreviewClientDelete(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(filepath.Join(plan.Output, "active.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	removed, err := engine.DeleteClientSelection(plan, 2)
+	if err == nil || len(removed) != 0 || !strings.Contains(err.Error(), plan.Output) || !strings.Contains(err.Error(), source) {
+		t.Fatal(removed, err)
+	}
+	if _, err = os.Stat(source); err != nil {
+		t.Fatal("占用结果目录时须保留原包", err)
+	}
+}

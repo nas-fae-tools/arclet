@@ -233,9 +233,8 @@ function Toggle-Element($Element) {
 function Assert-SettingsFit([string]$Section) {
     $scroll = Find-Id 'SettingsScroll'
     $viewport = $scroll.Current.BoundingRectangle
-    $help = Find-Id 'OpenHelp'
     $sections = Find-Id 'SettingsSections'
-    Assert-Preview (!$help.Current.IsOffscreen -and $help.Current.BoundingRectangle.Bottom -le $viewport.Top -and $sections.Current.BoundingRectangle.Right -le $help.Current.BoundingRectangle.Left) "分类栏与帮助入口完整显示：$Section"
+    Assert-Preview (!$sections.Current.IsOffscreen -and $sections.Current.BoundingRectangle.Bottom -le $viewport.Top -and !(Find-Id 'OpenHelp')) "分类导航独占顶部：$Section"
     if ($Section -eq '常规') {
         $scale = [PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle) / 96.0
         $previousCenter = $null
@@ -728,11 +727,6 @@ try {
             [void](Open-Settings)
             Assert-SettingsFit '常规'
             Verify-SettingsChoices "choices-$theme"
-            Invoke-Element (Find-Id 'OpenHelp')
-            Assert-IconButton (Find-Id 'CloseUsageHelp') '关闭使用说明'
-            Save-Preview "choices-$theme-help"
-            Invoke-Element (Find-Id 'CloseUsageHelp')
-            Assert-Preview ((Find-Id 'OpenHelp').Current.HasKeyboardFocus) '关闭说明后焦点返回帮助入口'
             $bounds = New-Object PreviewWindowNative+Rect
             [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$bounds)
             $scale = [PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle)/96.0
@@ -958,10 +952,6 @@ try {
     Assert-SettingsFit '常规'
     Verify-SettingsChoices 'settings-choice'
     Save-Preview 'settings-general'
-    Invoke-Element (Find-Id 'OpenHelp')
-    Assert-IconButton (Find-Id 'CloseUsageHelp') '关闭使用说明'
-    Save-Preview 'usage-help'
-    Invoke-Element (Find-Id 'CloseUsageHelp')
     Toggle-Element (Find-Id 'AutostartSwitch')
     Select-Section '目录管理'
     Assert-Preview ([bool](Find-Id 'AddWatchFolder')) '文件夹管理位于目录管理设置'

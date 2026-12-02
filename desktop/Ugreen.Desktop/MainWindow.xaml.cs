@@ -55,9 +55,12 @@ public sealed partial class MainWindow : Window
         RunLogPanel.RegisterPropertyChangedCallback(Expander.IsExpandedProperty, (_, _) =>
         {
             ResizeForRunLog();
+            DispatcherQueue.TryEnqueue(FitRunLog);
             LogAutoScrollBar.Visibility = RunLogPanel.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
             RequestLogScroll();
         });
+        foreach (var element in new FrameworkElement[] { Workbench, TaskToolbar, DeviceFilterBar, HistoryToggle })
+            element.SizeChanged += (_, _) => FitRunLog();
         // 观察已由原生文本控件处理的指针事件，不接管其拖选和滚动。
         RunLog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
             _selectingLog = e.GetCurrentPoint(RunLog).Properties.IsLeftButtonPressed), true);
@@ -70,7 +73,8 @@ public sealed partial class MainWindow : Window
         SetTitleBar(MainTitleBar);
         // 与 XAML 的 32 像素标题栏同步，避免设置与系统窗口按钮上下错位。
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
-        WindowLayout.Initialize(this, Dimension("preview-width", 600, 560), Dimension("preview-height", 360, MinimumWindowHeight), MainTitleBar);
+        WindowLayout.Initialize(this, Dimension("preview-width", 600, WindowSizeRange.Main.MinWidth), Dimension("preview-height", 360, MinimumWindowHeight), MainTitleBar, range: WindowSizeRange.Main);
+        WindowLayout.ScaleContent(this, BodyZoom, 600, 360);
         Settings.Theme = Theme(Argument("preview-theme"));
         Settings.ThemeId = WindowAppearance.NormalizeTheme(Argument("preview-style"));
         Settings.Background = Argument("preview-background") ?? "";
@@ -211,6 +215,7 @@ public sealed partial class MainWindow : Window
     private void ShowPreviewState(string state)
     {
         Tasks.Clear();
+        _previewDeletedSources.Clear();
         WatchFolders.Clear();
         Settings.ArchiveDirectory = state == "empty" ? "" : @"D:\归档";
         _serviceInterrupted = state == "interrupted";
@@ -226,6 +231,17 @@ public sealed partial class MainWindow : Window
             Tasks.Add(Example("NAS_004.tar.gz", TaskState.Waiting, 22, "等待前一个任务完成。"));
             Tasks.Add(Example(NameWidthExample, TaskState.Succeeded, 4,
                 "扫描 946 个文件，未命中规则，用时 21 秒。"));
+            if (state == "client-delete")
+            {
+                Tasks.Clear();
+                var pc = Example("Windows.zip", TaskState.Succeeded, 20);
+                pc.Output = @"D:\诊断包\Windows";
+                pc.ProcessingKind = "client_extract"; pc.SourceTypeLabel = "Windows"; pc.CoreCanDelete = false;
+                Tasks.Add(pc);
+                var mobile = new CloudTransfer { Serial = "PREVIEW", Directory = @"D:\诊断包", LocalPath = @"D:\诊断包\iOS.zip", DecodedArchive = @"D:\诊断包\iOS-decoded.zip", DecodedDirectory = @"D:\诊断包\iOS-decoded",
+                    Log = new("preview", "PREVIEW", "iOS.zip", "client", "iOS", "IOS_CLIENT_LOG", ""), Stage = CloudTransferStage.Done, Status = "已解密" };
+                Tasks.Add(new TaskItem { Cloud = mobile, Source = mobile.LocalPath, Output = mobile.DecodedDirectory, State = TaskState.Succeeded });
+            }
             if (state == "names")
             {
                 // 名称场景只保留下面一个处理中示例，符合串行分析的实际行为。
@@ -581,6 +597,7 @@ public sealed partial class MainWindow : Window
             var queryCloud = new MenuFlyoutItem { Text = "查询云端日志" };
             queryCloud.Click += (_, _) => ShowCloudLogs(task);
             menu.Items.Add(queryCloud);
+            if (transfer.NeedsDecode || transfer.NeedsExtract) AddClientDeleteMenu(menu, task);
             PresentMenu();
             return;
         }
@@ -598,6 +615,7 @@ public sealed partial class MainWindow : Window
             };
             menu.Items.Add(action);
             if (task.CanRemove) { var remove = new MenuFlyoutItem { Text = "移除任务" }; remove.Click += (_, _) => RemovePreview([task]); menu.Items.Add(remove); }
+            AddClientDeleteMenu(menu, task);
             PresentMenu();
             return;
         }
@@ -804,16 +822,24 @@ public sealed partial class MainWindow : Window
         }
         // 正文不播放位移动画。状态变化时先算完整内容再一次调整外框，
         // 不从 SizeChanged 反推增量，避免先挤压列表再扩大窗口的中间画面。
-        RunLog.Measure(new Windows.Foundation.Size(Math.Max(1, RunLogPanel.ActualWidth - 24), double.PositiveInfinity));
-        var contentHeight = RunLog.DesiredSize.Height + RunLogPanel.Padding.Top + RunLogPanel.Padding.Bottom + 1;
+        var contentHeight = (132 + RunLogPanel.Padding.Top + RunLogPanel.Padding.Bottom + 1) * BodyZoom.Factor;
         var size = AppWindow.Size;
         var position = AppWindow.Position;
         var scale = ShellRoot.XamlRoot.RasterizationScale;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         var height = _logLayout.Toggle(RunLogPanel.IsExpanded, contentHeight, size.Height, scale,
-            area.Y + area.Height - 16 - position.Y - size.Height, MinimumWindowHeight);
+            Math.Min(area.Y + area.Height - 16 - position.Y, (int)Math.Floor(WindowSizeRange.Main.MaxHeight * scale)) - size.Height, MinimumWindowHeight);
         if (height != size.Height)
             AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(position.X, position.Y, size.Width, height));
+    }
+    private void FitRunLog()
+    {
+        if (!_ready || !RunLogPanel.IsExpanded || Workbench.ActualHeight <= 0) return;
+        // 保留一整行任务及日志标题；窗口不能再增高时只缩短可滚动的日志正文。
+        var available = Workbench.ActualHeight - Workbench.RowDefinitions[1].ActualHeight - Workbench.RowDefinitions[2].ActualHeight
+            - (DeviceFilterBar.Visibility == Visibility.Visible ? DeviceFilterBar.ActualHeight + 4 : 0)
+            - 44 - RunLogPanel.Margin.Top - 32 - RunLogPanel.Padding.Top - RunLogPanel.Padding.Bottom - 1;
+        RunLog.Height = Math.Clamp(available, 0, 132);
     }
     private void AppendLog(string message) => AddLogEntry($"{DateTime.Now:HH:mm:ss}  {message}");
     private void AddLogEntry(string text)
