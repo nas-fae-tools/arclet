@@ -7,15 +7,30 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 从 Windows Shell 读取系统压缩包与文件夹图标，直接用于原生列表。
-/// 使用 stock icon，TGZ、TAR.GZ 等输入均呈现系统压缩包样式，不受第三方关联影响。
+/// 已知日志类型使用内置 SVG；未知输入从 Windows Shell 读取系统压缩包与文件夹图标。
+/// 回退使用 stock icon，不受 TGZ、TAR.GZ 等扩展名的第三方关联影响。
 /// 位图在 UI 线程首次使用时加载并共用；HICON 转换后立即释放，避免重复列表绘制泄漏句柄。
 /// </summary>
 internal static class ShellIcons
 {
     private static ImageSource? _archive, _folder;
+    private static readonly Dictionary<string, ImageSource> LogTypes = [];
     public static ImageSource Archive => _archive ??= Load(105); // SIID_ZIPFILE
     public static ImageSource Folder => _folder ??= Load(3); // SIID_FOLDER
+
+    public static ImageSource ForLogType(string type, bool directory)
+    {
+        var asset = LogTypeArtwork.FileName(type);
+        if (asset == null) return directory ? Folder : Archive;
+        if (!LogTypes.TryGetValue(asset, out var image))
+        {
+            // 共用 SVG 的四倍显示分辨率，100%–200% DPI 均保持清晰，避免每行重新解码。
+            image = new SvgImageSource(new Uri($"ms-appx:///Assets/Icons/LogTypes/{asset}.svg"))
+                { RasterizePixelWidth = 96, RasterizePixelHeight = 96 };
+            LogTypes[asset] = image;
+        }
+        return image;
+    }
 
     private static ImageSource Load(uint stockId)
     {

@@ -18,7 +18,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AnalysisLevel>latest</AnalysisLevel>
-    <Version>1.0.24</Version>
+    <Version>1.0.25</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Description>NAS诊断助手</Description>
     <Product>NAS诊断助手</Product>
@@ -42,6 +42,7 @@
     <Content Include="Assets/Themes/*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/Illustrations/*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets/Icons/NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/Icons/LogTypes/*.svg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/FloatingBall/*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets/ThemeKit/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -20,6 +20,9 @@ import (
 
 // Task 是界面需要的任务快照，路径均由核心根据实际输入生成。
 type Task struct {
+	ProcessingKind   string              `json:"processing_kind,omitempty"`
+	LogTypeLabel     string              `json:"log_type_label,omitempty"`
+	DeviceSerial     string              `json:"device_serial,omitempty"`
 	ID               string              `json:"id"`
 	Source           string              `json:"source"`
 	Output           string              `json:"output"`
@@ -63,6 +66,9 @@ func (t *Task) snapshot() Task {
 }
 
 func (t *Task) canDelete() bool {
+	if t.ProcessingKind == "client_extract" {
+		return false
+	}
 	expected := t.Source
 	if !t.Directory {
 		expected = analyzer.ArchiveOutputDirectory(t.Source)
@@ -80,17 +86,23 @@ func (t *Task) canDelete() bool {
 }
 
 type request struct {
-	ID        string          `json:"id"`
-	Method    string          `json:"method"`
-	Root      string          `json:"root"`
-	Mode      string          `json:"mode"`
-	Paths     []string        `json:"paths"`
-	TaskIDs   []string        `json:"task_ids"`
-	Scope     int             `json:"scope"`
-	Enabled   bool            `json:"enabled"`
-	Config    json.RawMessage `json:"config"`
-	Task      *Task           `json:"task"`
-	PreviewID string          `json:"preview_id"`
+	Source           string          `json:"source"`
+	ResultArchive    string          `json:"result_archive"`
+	Output           string          `json:"output"`
+	Platform         string          `json:"platform"`
+	Pending          bool            `json:"pending"`
+	ID               string          `json:"id"`
+	Method           string          `json:"method"`
+	Root             string          `json:"root"`
+	Mode             string          `json:"mode"`
+	Paths            []string        `json:"paths"`
+	TaskIDs          []string        `json:"task_ids"`
+	Scope            int             `json:"scope"`
+	Enabled          bool            `json:"enabled"`
+	Config           json.RawMessage `json:"config"`
+	Task             *Task           `json:"task"`
+	PreviewID        string          `json:"preview_id"`
+	SuppressAutoOpen bool            `json:"suppress_auto_open,omitempty"`
 }
 type message struct {
 	ID    string `json:"id,omitempty"`
@@ -118,6 +130,10 @@ func (s *Server) send(m message) { s.writeMu.Lock(); defer s.writeMu.Unlock(); _
 func (s *Server) event(ev monitor.Event) {
 	if ev.Archive != nil {
 		s.archiveEvent(ev)
+		return
+	}
+	if ev.Kind == "client_artifacts_removed" {
+		s.send(message{Event: ev.Kind, Data: ev.Paths})
 		return
 	}
 	if ev.Kind == "monitor_status" {
@@ -153,6 +169,8 @@ func (s *Server) event(ev monitor.Event) {
 		s.tasks[ev.TaskID] = t
 	}
 	t.SuppressAutoOpen = ev.SuppressAutoOpen
+	t.ProcessingKind = ev.ProcessingKind
+	t.LogTypeLabel = ev.ClientType
 	// 新任务获准入队时，引擎已取消同来源的旧自动重试；同步旧快照的活动标记。
 	if ev.Kind == "queued" || ev.Kind == "deferred" {
 		for _, old := range s.tasks {
@@ -194,6 +212,9 @@ func (s *Server) event(ev monitor.Event) {
 		t.State, t.Stage, t.Error = "waiting", ev.Message, ""
 	case "started":
 		t.State, t.Stage, t.Error = "running", "正在分析", ""
+		if t.ProcessingKind == "client_extract" {
+			t.Stage = "解压中"
+		}
 		t.started = ev.Started
 		if t.started.IsZero() {
 			t.started = time.Now()
@@ -211,7 +232,14 @@ func (s *Server) event(ev monitor.Event) {
 		// 解压时间只更新结果时间，不结束进程内的单调耗时采样。
 	case "done":
 		t.State, t.Output, t.Error = "succeeded", ev.Result.OutputDir, ""
+		t.DeviceSerial = ev.Result.DeviceSerial
 		t.Time = time.Now()
+		if t.ProcessingKind == "client_extract" {
+			t.ReportState = "none"
+			t.Stage = "已解压"
+			t.Summary = fmt.Sprintf("已解压 %d 个文件。", ev.Result.Files)
+			break
+		}
 		info, err := monitor.ReadReportInfo(filepath.Join(t.Output, "report", "report.html"))
 		t.ReportState, t.ReportInfo = "available", &info
 		if err != nil {
@@ -235,12 +263,24 @@ func (s *Server) event(ev monitor.Event) {
 	case "interrupted":
 		t.State, t.Stage, t.Error = "interrupted", "", ev.Message
 	}
+	removedClients := []string{}
+	if t.ProcessingKind == "client_extract" && (ev.Kind == "done" || ev.Kind == "queued" || ev.Kind == "deferred") {
+		for id, old := range s.tasks {
+			if old != t && old.ProcessingKind == "client_extract" && contains([]string{t.Source}, old.Source) && old.State != "running" && old.State != "waiting" {
+				delete(s.tasks, id)
+				removedClients = append(removedClients, id)
+			}
+		}
+	}
 	copy := t.snapshot()
 	archiveSnapshots := make([]Task, 0, len(archiveChanged))
 	for _, other := range archiveChanged {
 		archiveSnapshots = append(archiveSnapshots, other.snapshot())
 	}
 	s.mu.Unlock()
+	for _, id := range removedClients {
+		s.send(message{Event: "removed", Data: id})
+	}
 	s.send(message{Event: "task", Data: copy})
 	for _, other := range archiveSnapshots {
 		s.send(message{Event: "task", Data: other})
@@ -304,6 +344,15 @@ func validate(c, previous monitor.Config) error {
 	if c.RecentCount < 1 || c.RecentCount > 20 {
 		return fmt.Errorf("最近记录数量需为 1–20 的整数")
 	}
+	if c.CloudQueryDays != 1 && c.CloudQueryDays != 3 && c.CloudQueryDays != 7 {
+		return fmt.Errorf("云端默认查询范围只能选择近 1、3 或 7 天")
+	}
+	if c.CloudSerialHistoryLimit < 0 || c.CloudSerialHistoryLimit > 10 {
+		return fmt.Errorf("序列号历史数量需为 0–10 的整数，0 表示不启用")
+	}
+	if c.CloudListType != "firmware" && c.CloudListType != "" && c.CloudListType != "client" && c.CloudListType != "player" {
+		return fmt.Errorf("云端默认日志类型无效，请重新选择")
+	}
 	if c.TicketReminderGap < 0 || c.TicketReminderGap > 100 {
 		return fmt.Errorf("工单接待差值阈值需为 0–100 的整数，0 表示关闭")
 	}
@@ -344,6 +393,21 @@ func validPackageTheme(id string) bool {
 
 func (s *Server) handle(r request) (any, error) {
 	switch r.Method {
+	case "client_cancel":
+		if len(r.TaskIDs) != 1 {
+			return nil, fmt.Errorf("请选择一个解压任务")
+		}
+		return true, s.engine.CancelClient(r.TaskIDs[0])
+	case "client_activity":
+		return true, s.engine.ClientActivity(r.Root, r.Enabled)
+	case "client_artifacts":
+		if r.Mode == "begin" {
+			return s.engine.BeginClientArtifacts(r.Source, r.Platform)
+		}
+		if r.Mode != "" {
+			return nil, fmt.Errorf("客户端产物登记模式无效")
+		}
+		return true, s.engine.RegisterClientArtifacts(r.Source, r.ResultArchive, r.Output, r.Platform, r.Pending)
 	case "initialize":
 		if !s.initialized {
 			s.initialized = true
@@ -407,15 +471,15 @@ func (s *Server) handle(r request) (any, error) {
 			return nil, fmt.Errorf("正在准备更新，请取消更新后再添加任务")
 		}
 		for _, p := range r.Paths {
-			if fi, err := os.Stat(p); err != nil || (!fi.IsDir() && !monitor.IsArchive(p)) {
+			if fi, err := os.Stat(p); err != nil || (!fi.IsDir() && !monitor.IsInputArchive(p)) {
 				return nil, fmt.Errorf("输入不存在或格式不支持：%s", p)
 			}
 		}
 		switch r.Mode {
 		case "new":
-			return s.engine.EnqueueNewInputs(r.Paths), nil
+			return s.engine.EnqueueInputs(r.Paths, false, r.SuppressAutoOpen, r.Platform), nil
 		case "", "reanalyze": // 兼容旧客户端明确调用手动分析的语义。
-			return s.engine.EnqueueManual(r.Paths), nil
+			return s.engine.EnqueueInputs(r.Paths, true, r.SuppressAutoOpen, r.Platform), nil
 		default:
 			return nil, fmt.Errorf("分析模式无效，请重新选择输入")
 		}
@@ -425,7 +489,7 @@ func (s *Server) handle(r request) (any, error) {
 				return nil, fmt.Errorf("文件夹不在监控清单中：%s", root)
 			}
 		}
-		return archiveInputs(context.Background(), r.Paths)
+		return archiveInputs(context.Background(), r.Paths, s.engine.IsClientArtifactPath)
 	case "cleanup_list":
 		if r.Mode != "" && r.Mode != "all" && r.Mode != "expired" {
 			return nil, fmt.Errorf("清理模式无效")
@@ -553,6 +617,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			continue
 		}
 		if r.Method == "shutdown" {
+			cancel() // 先停止只读身份查询等后台工作，避免等引擎互斥时仍扫描大包。
 			s.engine.Stop()
 			s.send(message{ID: r.ID, Data: true})
 			return nil
@@ -584,7 +649,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			}(r)
 			continue
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -592,7 +657,13 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer scans.Done()
 				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				data, err := s.scanInputs(scanCtx, r)
+				var data any
+				var err error
+				if r.Method == "task_device" {
+					data, err = s.taskDevice(scanCtx, r.TaskIDs)
+				} else {
+					data, err = s.scanInputs(scanCtx, r)
+				}
 				reply := message{ID: r.ID, Data: data}
 				if err != nil {
 					reply.Error = err.Error()

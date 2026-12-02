@@ -21,7 +21,7 @@ internal static class AnalysisInputPicker
             dialog.GetOptions(out var options);
             dialog.SetOptions(options | 0x200 | 0x40 | 0x800 | 0x8 | 0x100000);
             dialog.SetTitle("选择日志包或存放日志包的文件夹");
-            dialog.SetFileTypes(1, [new FilterSpec("NAS 日志包", "*.tgz;*.tgz*.temp;*.tar.gz")]);
+            dialog.SetFileTypes(1, [new FilterSpec("日志包", "*.tgz;*.tgz*.temp;*.tar.gz;*.zip")]);
             using var events = new DialogEvents(dialog, owner);
             dialog.Advise(events, out cookie);
             var result = dialog.Show(owner);
@@ -73,7 +73,7 @@ internal static class AnalysisInputPicker
                     finally { Marshal.FreeCoTaskMem(text); }
                     item.GetAttributes(0x20000000, out var attributes);
                     if ((attributes & 0x20000000) == 0 && !MainWindow.IsArchive(path))
-                        throw new IOException($"请选择 TGZ、TGZ.TEMP、TAR.GZ 日志包或存放日志包的文件夹：{path}");
+                        throw new IOException($"请选择 TGZ、TGZ.TEMP、TAR.GZ、ZIP 日志包或存放日志包的文件夹：{path}");
                     paths.Add(path);
                 }
                 finally { Marshal.FinalReleaseComObject(item); }

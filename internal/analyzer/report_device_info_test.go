@@ -22,6 +22,7 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 		{name: "with_disk", model: "DXP4800 Plus", sysinfo: `{"sn":"NAS-SN-456","systemVersion":"1.11.0","disk":{"devices":[{"disk_info":{"serial":"DISK-OTHER","name":"/dev/sda","slot":"ata1"}}]}}`, wantModel: "DXP4800 Plus", wantSN: "NAS-SN-456", wantVersion: "1.11.0", disks: true},
 		{name: "model_only", model: "DXP4800", wantModel: "DXP4800", wantSN: "未采集", wantVersion: "未采集"},
 		{name: "sn_only", sysinfo: `{"sn":"NAS-SN-789","deviceName":"DXP4800 Plus"}`, wantModel: "未识别", wantSN: "NAS-SN-789", wantVersion: "未采集"},
+		{name: "nested_disk_sn_first", sysinfo: `{"disk":{"sn":"DISK-WRONG"},"sn":"NAS-TOP-LEVEL"}`, wantModel: "未识别", wantSN: "NAS-TOP-LEVEL", wantVersion: "未采集"},
 		{name: "missing_identity", wantModel: "未识别", wantSN: "未采集", wantVersion: "未采集"},
 		{name: "invalid_disk_structure", model: "DXP4800", sysinfo: `{"sn":"NAS-SN-INVALID-DISK","systemVersion":"1.11.0","disk":{"devices":"invalid"}}`, wantModel: "DXP4800", wantSN: "NAS-SN-INVALID-DISK", wantVersion: "1.11.0"},
 		{name: "html_characters", model: "DXP4800", sysinfo: `{"sn":"NAS<&></section><script>bad()</script>","systemVersion":"1.11<&>"}`, wantModel: "DXP4800", wantSN: "NAS<&></section><script>bad()</script>", wantVersion: "1.11<&>"},
@@ -82,6 +83,16 @@ func TestReportDeviceOverviewIdentity(t *testing.T) {
 				t.Errorf("售后模板内容错误\ngot:  %q\nwant: %q", got, wantAfterSales)
 			}
 		})
+	}
+}
+
+func TestDeviceIdentityConflictDoesNotChooseLastFile(t *testing.T) {
+	root := diagnosticFixture(t, "", map[string]string{
+		"sysinfo.json":     `{"sn":"NAS-A"}`,
+		"sysinfo-old.json": `{"sn":"NAS-B"}`,
+	})
+	if device := extractDeviceInfo(root, ""); device.SN != "" {
+		t.Fatal("冲突设备身份不能自动用于云端查询", device.SN)
 	}
 }
 

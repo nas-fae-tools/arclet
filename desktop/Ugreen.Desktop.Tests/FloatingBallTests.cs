@@ -147,7 +147,28 @@ internal static class FloatingBallTests
         check(FloatingBallTransformation.ResolveState(false, true, true, true, false) == FloatingBallState.Initializing &&
             FloatingBallTransformation.ResolveState(false, false, true, true, true) == FloatingBallState.Initializing,
             "核心初始化尚未结束时，提前上报任务仍保留机器人和初始化提示");
-        var expected = new[] { 1, 8, 5, 6, 4, 5, 5, 5, 2 };
+        check(FloatingBallTransformation.ResolveState(false, true, true, false, false, true) == FloatingBallState.Downloading &&
+            FloatingBallTransformation.ResolveState(true, true, true, false, true, true) == FloatingBallState.Warning &&
+            FloatingBallTransformation.ResolveState(false, false, false, true, true, true) == FloatingBallState.Initializing,
+            "下载优先于分析和暂停，告警与初始化仍优先；下载结束恢复既有任务形态");
+        check(FloatingBallTransformation.FormFor(FloatingBallState.Downloading) == FloatingBallForm.Downloading &&
+            FloatingBallTransformation.FormFor(FloatingBallState.Downloading, true) == FloatingBallForm.Receiving,
+            "下载为独立形态，拖入仍优先显示原有接收舱");
+        var downloadMotion = new FloatingBallMotion();
+        downloadMotion.Step(1000, FloatingBallState.Downloading, true, false, false, false, 0, 0);
+        var downloadPose = downloadMotion.Step(1300, FloatingBallState.Downloading, true, false, false, false, 0, 0);
+        check(downloadPose.ReceivingFlow && downloadPose.Cycle > 0 && downloadMotion.FrameDelay == 33, "下载箭头循环，隐藏窗口沿用既有停止计时逻辑");
+        var staticDownload = downloadMotion.Step(1600, FloatingBallState.Downloading, false, false, false, false, 0, 0);
+        check(!staticDownload.ReceivingFlow && downloadMotion.FrameDelay == 0, "减少动画时下载箭头和未定进度保持静态");
+        using var downloadStart = FloatingBallArtwork.Render(64, FloatingBallState.Downloading, downloadProgress: 0);
+        using var downloadHalf = FloatingBallArtwork.Render(64, FloatingBallState.Downloading, downloadProgress: .5);
+        using var drop = FloatingBallArtwork.Render(64, FloatingBallState.Drop);
+        check(!SamePixels(downloadStart, downloadHalf) && !SamePixels(downloadHalf, drop) && downloadHalf.GetPixel(0, 0).A == 0 &&
+            downloadHalf.GetPixel(32, 32).A >= 240, "真实下载进度改变环形显示，区别于拖入形态，保留透明角落和实色命中中心");
+        var cloudStatus = FloatingBallStatus.FormatCloud("", "diag.tgz", "下载中 50% · 1/2 MiB", 2, "分析：other.tgz");
+        check(cloudStatus.Contains("50%") && cloudStatus.Contains("待下载 2 份") && cloudStatus.Contains("分析：other.tgz") && cloudStatus.Split('\n').Length <= 4,
+            "下载气泡保留真实进度、剩余数量与并行分析，最多四行");
+        var expected = new[] { 1, 8, 5, 6, 4, 5, 5, 5, 2, 4 };
         foreach (var form in Enum.GetValues<FloatingBallForm>())
         {
             var count = FloatingBallArtwork.FrameCount(form);
@@ -266,6 +287,8 @@ internal static class FloatingBallTests
         sheet.Save(Path.Combine(directory, "floating-ball-design.png"), ImageFormat.Png);
         using var receivingWarning = FloatingBallArtwork.Render(128, FloatingBallState.Drop, warning: true);
         receivingWarning.Save(Path.Combine(directory, "floating-ball-drop-warning.png"), ImageFormat.Png);
+        using (var downloading = FloatingBallArtwork.Render(128, FloatingBallState.Downloading, downloadProgress: .5))
+            downloading.Save(Path.Combine(directory, "floating-ball-downloading.png"), ImageFormat.Png);
         GenerateSequences(directory);
         Console.WriteLine("悬浮球形象已导出：" + directory);
     }

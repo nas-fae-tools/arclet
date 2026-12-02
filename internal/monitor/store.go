@@ -51,6 +51,11 @@ type Config struct {
 	TicketResumeReminderEnabled bool     `json:"ticket_resume_reminder_enabled"`
 	TicketComparisonMode        string   `json:"ticket_comparison_mode"`
 	TicketExcludedShifts        []string `json:"ticket_excluded_shifts"`
+	// 云端查询偏好由核心统一保存，账号与下载执行只在前端。
+	CloudQueryDays          int    `json:"cloud_query_days"`
+	CloudListType           string `json:"cloud_list_type"`
+	CloudExpandList         bool   `json:"cloud_expand_list"`
+	CloudSerialHistoryLimit int    `json:"cloud_serial_history_limit"`
 }
 
 // FloatingBallPosition 的坐标表示球体左上角在可移动范围中的比例，不保存绝对屏幕像素。
@@ -61,14 +66,16 @@ type FloatingBallPosition struct {
 }
 
 func DefaultConfig() Config {
-	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80, TicketReminderGap: 2, TicketComparisonMode: "same_shift", TicketExcludedShifts: []string{}}
+	return Config{WatchDirs: []string{}, MonitorEnabled: true, CloseToTray: true, OpenMode: "report", HotkeyCtrl: true, HotkeyAlt: true, HotkeyKey: "O", CleanDays: 3, UpdateCheck: true, ToolStoreURL: "http://192.168.101.104:9863", HotkeyAction: "open", RecentCount: 5, RecentSort: "new", FloatingBallEnabled: true, UIBackgroundTransparency: 80, TicketReminderGap: 2, TicketComparisonMode: "same_shift", TicketExcludedShifts: []string{}, CloudQueryDays: 1, CloudListType: "firmware", CloudSerialHistoryLimit: 5}
 }
 
 type Record struct {
-	Size   int64   `json:"size"`
-	Time   float64 `json:"time"`
-	Status string  `json:"status,omitempty"`
-	Fails  int     `json:"fails,omitempty"`
+	Client       *ClientArtifacts `json:"client,omitempty"`
+	DeviceSerial string           `json:"device_serial,omitempty"`
+	Size         int64            `json:"size"`
+	Time         float64          `json:"time"`
+	Status       string           `json:"status,omitempty"`
+	Fails        int              `json:"fails,omitempty"`
 	// 源日志包的修改时间（纳秒）；旧记录缺省为 0，不将处理时间误当成文件修改时间。
 	Modified int64 `json:"mtime_ns,omitempty"`
 	// 旧记录可从压缩包路径推导；新版目录分析需要保存实际结果位置。
@@ -125,6 +132,18 @@ func NewStore(dir string) (*Store, error) {
 		if err != nil {
 			s.Logger.Printf("读取 %s 失败：%v", item.name, err)
 		}
+	}
+	if s.cfg.CloudQueryDays != 1 && s.cfg.CloudQueryDays != 3 && s.cfg.CloudQueryDays != 7 {
+		s.cfg.CloudQueryDays = 1
+	}
+	if s.cfg.CloudSerialHistoryLimit < 0 || s.cfg.CloudSerialHistoryLimit > 100 {
+		s.cfg.CloudSerialHistoryLimit = 5
+	} else if s.cfg.CloudSerialHistoryLimit > 10 {
+		// 兼容上一版 1–100 的设置，超过新上限时保留允许的最大数量。
+		s.cfg.CloudSerialHistoryLimit = 10
+	}
+	if s.cfg.CloudListType != "firmware" && s.cfg.CloudListType != "" && s.cfg.CloudListType != "client" && s.cfg.CloudListType != "player" {
+		s.cfg.CloudListType = "firmware"
 	}
 	if s.records == nil {
 		s.records = map[string]Record{}

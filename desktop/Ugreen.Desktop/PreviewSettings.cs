@@ -29,6 +29,15 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private string _archiveDirectory = "";
     private string _toolStoreUrl = "http://192.168.101.104:9863";
 
+    private int _cloudQueryDays = 1;
+    private string _cloudListType = "firmware";
+    private bool _cloudExpandList;
+    private int _cloudSerialHistoryLimit = 5;
+    public int CloudQueryDays { get => _cloudQueryDays; set => Set(ref _cloudQueryDays, value); }
+    public string CloudListType { get => _cloudListType; set => Set(ref _cloudListType, value); }
+    public bool CloudExpandList { get => _cloudExpandList; set => Set(ref _cloudExpandList, value); }
+    public int CloudSerialHistoryLimit { get => _cloudSerialHistoryLimit; set => Set(ref _cloudSerialHistoryLimit, value); }
+
     public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
     public bool ShortcutEnabled { get => _shortcutEnabled; set => Set(ref _shortcutEnabled, value); }

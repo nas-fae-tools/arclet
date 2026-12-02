@@ -113,6 +113,9 @@
                 </CommandBar.Resources>
                 <CommandBar.Content>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="CloudLogsButton" Click="CloudLogs_Click" Style="{StaticResource TaskActionButton}" VerticalAlignment="Center" ToolTipService.ToolTip="云端日志：按序列号下载并分析" AutomationProperties.Name="云端日志…" AutomationProperties.AutomationId="CloudLogs">
+                            <FontIcon Glyph="&#xE753;" Style="{StaticResource TaskActionIcon}"/>
+                        </Button>
                         <Button x:Name="AnalyzeButton" Click="AnalyzeArchives_Click" Style="{StaticResource TaskActionButton}" VerticalAlignment="Center" ToolTipService.ToolTip="分析日志包…" AutomationProperties.Name="分析…" AutomationProperties.HelpText="多选日志包或存放日志包的文件夹；文件夹递归扫描 TGZ、TAR.GZ、TGZ.TEMP" AutomationProperties.AutomationId="AnalyzeArchives">
                             <local:ThemeSlot Key="analyze" Width="16" Height="16"><FontIcon Glyph="&#xE9D9;" Style="{StaticResource TaskActionIcon}"/></local:ThemeSlot>
                         </Button>
@@ -131,8 +134,14 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <!-- 沿用原生列表的选择、悬停和焦点样式；时间放在名称下方，不绘制表头或外层卡片。 -->
-            <Grid Grid.Row="0">
-                <ListView x:Name="TaskList" Margin="-12,0,-12,0" Background="Transparent" SelectionMode="Single" IsMultiSelectCheckBoxEnabled="False" ItemsSource="{x:Bind VisibleTasks}" SelectionChanged="TaskList_SelectionChanged" DoubleTapped="TaskList_DoubleTapped" KeyDown="TaskList_KeyDown" ContextRequested="TaskList_ContextRequested" AutomationProperties.Name="任务记录" AutomationProperties.AutomationId="TaskList">
+            <Grid Grid.Row="0" RowSpacing="4">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid x:Name="DeviceFilterBar" ColumnSpacing="8" Visibility="Collapsed" AutomationProperties.AutomationId="DeviceFilterBar">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="DeviceFilterText" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <HyperlinkButton Grid.Column="1" Content="返回全部" Click="ReturnAllLogs_Click" MinHeight="28" Padding="4,0" FontSize="12" AutomationProperties.AutomationId="ReturnAllLogs"/>
+                </Grid>
+                <ListView Grid.Row="1" x:Name="TaskList" Margin="-12,0,-12,0" Background="Transparent" SelectionMode="Single" IsMultiSelectCheckBoxEnabled="False" ItemsSource="{x:Bind VisibleTasks}" SelectionChanged="TaskList_SelectionChanged" DoubleTapped="TaskList_DoubleTapped" KeyDown="TaskList_KeyDown" ContextRequested="TaskList_ContextRequested" AutomationProperties.Name="任务记录" AutomationProperties.AutomationId="TaskList">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -154,36 +163,58 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <!-- 文件图标完整保留，状态图形放在第二行状态文字前，避免遮挡或增加图标列宽。 -->
-                                <Grid Width="24" Height="24" VerticalAlignment="Center" Background="Transparent" ToolTipService.ToolTip="{x:Bind Description, Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Description, Mode=OneWay}" AutomationProperties.AutomationId="TaskInputIcon">
-                                    <Image Source="{x:Bind InputIcon}" Width="24" Height="24" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                <Grid Width="24" Height="24" VerticalAlignment="Center" Background="Transparent" ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Name, Mode=OneWay}" AutomationProperties.AutomationId="TaskInputIcon">
+                                    <Image Source="{x:Bind InputIcon, Mode=OneWay}" Width="24" Height="24" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
                                 </Grid>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                                    <!-- 名称使用中间列的实际宽度，完整显示并按需换行，不挤占右侧操作。 -->
-                                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" TextTrimming="None" FontSize="14" HorizontalAlignment="Left" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}" AutomationProperties.AutomationId="TaskName"/>
+                                    <!-- 时间尾部使用独立自然宽度，前段省略；完整原名继续用于提示与读屏。 -->
+                                    <Grid x:Name="TaskNameLine" ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" AutomationProperties.AutomationId="TaskName">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind DisplayLeading, Mode=OneWay}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="14" AutomationProperties.AccessibilityView="Raw"/>
+                                        <TextBlock x:Name="TaskNameTail" Grid.Column="1" Text="{x:Bind DisplayTrailing, Mode=OneWay}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" FontSize="14" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Grid>
                                     <!-- 状态与时间合并成辅助信息行；普通完成隐藏整个状态段及分隔符。 -->
                                     <Grid SizeChanged="TaskMetadata_SizeChanged">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <!-- 状态图标与文字共用原生提示；透明命中区域不改变行高，不覆盖名称或接管点击。 -->
-                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,8,0" Background="Transparent" Visibility="{x:Bind StatusVisibility, Mode=OneWay}">
+                                        <StackPanel x:Name="TaskTypeSegment" Orientation="Horizontal" Spacing="8" Margin="0,0,8,0" Visibility="{x:Bind LogTypeVisibility, Mode=OneWay}">
+                                            <TextBlock Text="{x:Bind LogTypeLabel, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskLogType"/>
+                                            <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,8,0" Background="Transparent" Visibility="{x:Bind StatusVisibility, Mode=OneWay}">
+                                            <Button Visibility="{x:Bind ReasonVisibility, Mode=OneWay}" Tag="{x:Bind}" Click="TaskStatus_Click" Style="{StaticResource SubtleButtonStyle}" Padding="0" MinWidth="0" MinHeight="0" Height="20" BorderThickness="0" HorizontalContentAlignment="Left" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind DetailReason, Mode=OneWay}" AutomationProperties.AutomationId="TaskStatusReason">
                                             <ToolTipService.ToolTip>
-                                                <ToolTip MaxWidth="360" Placement="Bottom" AutomationProperties.Name="{x:Bind StatusHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskStatusToolTip">
-                                                    <TextBlock Text="{x:Bind StatusHint, Mode=OneWay}" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.AutomationId="TaskStatusHint"/>
+                                                <ToolTip MaxWidth="360" Placement="Bottom" AutomationProperties.Name="{x:Bind DetailReason, Mode=OneWay}" AutomationProperties.AutomationId="TaskStatusToolTip">
+                                                    <TextBlock Text="{x:Bind DetailReason, Mode=OneWay}" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.AutomationId="TaskStatusHint"/>
                                                 </ToolTip>
                                             </ToolTipService.ToolTip>
-                                            <Grid Width="12" Height="12" VerticalAlignment="Center" Visibility="{x:Bind BadgeVisibility, Mode=OneWay}" IsHitTestVisible="False" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind StatusHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskStateIndicator">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Grid Width="12" Height="12" VerticalAlignment="Center" Visibility="{x:Bind BadgeVisibility, Mode=OneWay}" IsHitTestVisible="False" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind DetailReason, Mode=OneWay}" AutomationProperties.AutomationId="TaskStateIndicator">
                                             <ProgressRing Width="12" Height="12" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsRunning, Mode=OneWay}" Foreground="{ThemeResource AccentFillColorDefaultBrush}" Visibility="{x:Bind RunningVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw"/>
                                             <FontIcon Glyph="{x:Bind StateGlyph, Mode=OneWay}" Style="{StaticResource TaskStateIcon}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="{x:Bind FailureVisibility, Mode=OneWay}"/>
                                             <FontIcon Glyph="{x:Bind StateGlyph, Mode=OneWay}" Style="{StaticResource TaskStateIcon}" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind WarningVisibility, Mode=OneWay}"/>
                                             </Grid>
-                                            <TextBlock x:Name="TaskStageText" Text="{x:Bind StatusText, Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.HelpText="{x:Bind StatusHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskStatus"/>
+                                            <TextBlock x:Name="TaskStageText" Text="{x:Bind StatusText, Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.HelpText="{x:Bind DetailReason, Mode=OneWay}" AutomationProperties.AutomationId="TaskStatus"/>
+                                            </StackPanel>
+                                            </Button>
+                                            <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind PlainStatusVisibility, Mode=OneWay}">
+                                            <Grid Width="12" Height="12" VerticalAlignment="Center" Visibility="{x:Bind BadgeVisibility, Mode=OneWay}" IsHitTestVisible="False" AutomationProperties.Name="{x:Bind StatusText, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind StatusHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskPlainStateIndicator">
+                                            <ProgressRing Width="12" Height="12" MinWidth="0" MinHeight="0" IsActive="{x:Bind IsRunning, Mode=OneWay}" Foreground="{ThemeResource AccentFillColorDefaultBrush}" Visibility="{x:Bind RunningVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw"/>
+                                            <FontIcon Glyph="{x:Bind StateGlyph, Mode=OneWay}" Style="{StaticResource TaskStateIcon}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="{x:Bind FailureVisibility, Mode=OneWay}"/>
+                                            <FontIcon Glyph="{x:Bind StateGlyph, Mode=OneWay}" Style="{StaticResource TaskStateIcon}" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind WarningVisibility, Mode=OneWay}"/>
+                                            </Grid>
+                                            <TextBlock x:Name="TaskPlainStageText" Text="{x:Bind StatusText, Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.HelpText="{x:Bind StatusHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskPlainStatus"/>
+                                            </StackPanel>
+
                                             <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="TaskTimeLabel" Grid.Column="1" Text="{x:Bind TimeText, Mode=OneWay}" FontSize="12" ToolTipService.ToolTip="{x:Bind TimeDetail, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind TimeDetail, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskTime"/>
-                                        <StackPanel x:Name="TaskDuration" Grid.Column="2" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0" Visibility="{x:Bind DurationVisibility, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DurationHint, Mode=OneWay}">
+                                        <TextBlock x:Name="TaskTimeLabel" Grid.Column="2" Text="{x:Bind TimeText, Mode=OneWay}" FontSize="12" ToolTipService.ToolTip="{x:Bind TimeDetail, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind TimeDetail, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="TaskTime"/>
+                                        <StackPanel x:Name="TaskDuration" Grid.Column="3" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0" Visibility="{x:Bind DurationVisibility, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DurationHint, Mode=OneWay}">
                                             <TextBlock Text="·" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
                                             <TextBlock Text="{x:Bind DurationText, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="{x:Bind DurationHint, Mode=OneWay}" AutomationProperties.AutomationId="TaskDuration"/>
                                         </StackPanel>
@@ -213,13 +244,12 @@
                                         </Button>
                                     </Grid>
                                 </StackPanel>
-                                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,0" Text="{x:Bind Notice, Mode=OneWay}" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind Notice, Mode=OneWay}" FontSize="12" Visibility="{x:Bind NoticeVisibility, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="{x:Bind Notice, Mode=OneWay}" AutomationProperties.AutomationId="TaskNotice"/>
                             </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
                 <!-- 可收缩的图片行优先让出高度，窄窗口仍完整显示文案和原生按钮。 -->
-                <Grid x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" RowSpacing="6" Margin="24,8" MaxHeight="148" Visibility="Collapsed" AutomationProperties.AutomationId="EmptyState">
+                <Grid Grid.Row="1" x:Name="EmptyState" VerticalAlignment="Center" HorizontalAlignment="Center" RowSpacing="6" Margin="24,8" MaxHeight="148" Visibility="Collapsed" AutomationProperties.AutomationId="EmptyState">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" MaxHeight="80"/>
                         <RowDefinition Height="Auto"/>
@@ -232,7 +262,8 @@
                         <Button Content="目录管理" Click="MonitorSettings_Click"/>
                     </StackPanel>
                 </Grid>
-                <Border x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="8"/>
+                <TextBlock x:Name="DeviceEmptyState" Grid.Row="1" Text="此设备暂无可显示的日志" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <Border Grid.RowSpan="2" x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" CornerRadius="8"/>
             </Grid>
             <!-- 整条批量栏及其间距只在选择模式出现，普通浏览不预留空行。 -->
             <HyperlinkButton x:Name="HistoryToggle" Grid.Row="1" Content="查看全部记录" Click="HistoryToggle_Click" Visibility="Collapsed" HorizontalAlignment="Left" Padding="0" MinHeight="24" Margin="0,4,0,0" FontSize="12" AutomationProperties.AutomationId="HistoryToggle"/>
@@ -275,7 +306,7 @@
                 </StackPanel>
             </Grid>
             <!-- 收起时只保留轻量文字入口；展开内容仍使用原生面板与文本选择。 -->
-            <Expander x:Name="RunLogPanel" Grid.Row="3" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" SizeChanged="RunLogPanel_SizeChanged" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
+            <Expander x:Name="RunLogPanel" Grid.Row="3" Margin="0,8,0,0" MinHeight="32" FontSize="13" Padding="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False" Loaded="RunLogPanel_Loaded" AutomationProperties.Name="运行日志" AutomationProperties.AutomationId="RunLogPanel">
                 <Expander.Header>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
@@ -313,7 +344,9 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <FontIcon x:Name="FeedbackIcon" Glyph="&#xE946;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
-            <TextBlock x:Name="PreviewFeedback" Grid.Column="1" FontSize="12" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="PreviewFeedback" AutomationProperties.LiveSetting="Polite"/>
+            <Button x:Name="FeedbackSummary" Grid.Column="1" Click="FeedbackSummary_Click" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="32" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" BorderThickness="0" AutomationProperties.Name="查看提示详情" AutomationProperties.AutomationId="FeedbackDetails">
+                <TextBlock x:Name="PreviewFeedback" FontSize="12" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="PreviewFeedback" AutomationProperties.LiveSetting="Polite"/>
+            </Button>
             <Button x:Name="RecoverService" Grid.Column="2" Content="恢复服务" Click="RecoverService_Click" Style="{StaticResource SubtleButtonStyle}" MinHeight="32" Padding="8,0" Visibility="Collapsed" AutomationProperties.AutomationId="RecoverService"/>
             <Button x:Name="DismissFeedback" Grid.Column="3" Click="DismissFeedback_Click" Style="{StaticResource SubtleButtonStyle}" Width="32" Height="32" MinWidth="0" MinHeight="0" Padding="0" Visibility="Collapsed" ToolTipService.ToolTip="关闭提示" AutomationProperties.Name="关闭提示" AutomationProperties.AutomationId="DismissFeedback">
                 <FontIcon Glyph="&#xE711;" FontSize="12"/>

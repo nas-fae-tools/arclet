@@ -2,7 +2,7 @@ using System.Drawing;
 
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallForm { Robot, Working, Sleeping, Warning, Receiving, Reception, Information, Offline, UpdateReady }
+internal enum FloatingBallForm { Robot, Working, Sleeping, Warning, Receiving, Reception, Information, Offline, UpdateReady, Downloading }
 
 /// <summary>
 /// 机械变形只持有当前画面和一次打断快照，不保留动画历史。机器人与目标形态沿同一序列
@@ -26,8 +26,8 @@ internal sealed class FloatingBallTransformation : IDisposable
 
     // 告警始终优先；初始化完成前保留机器人，避免核心提前上报的任务抢先变形。
     // 就绪后按实时队列恢复工作；没有任务时才按监控设置进入休眠或就绪形态。
-    internal static FloatingBallState ResolveState(bool warning, bool running, bool waiting, bool initializing, bool monitorEnabled) =>
-        warning ? FloatingBallState.Warning : initializing ? FloatingBallState.Initializing : running ? FloatingBallState.Busy :
+    internal static FloatingBallState ResolveState(bool warning, bool running, bool waiting, bool initializing, bool monitorEnabled, bool downloading = false) =>
+        warning ? FloatingBallState.Warning : initializing ? FloatingBallState.Initializing : downloading ? FloatingBallState.Downloading : running ? FloatingBallState.Busy :
         waiting ? FloatingBallState.Waiting : monitorEnabled ? FloatingBallState.Idle : FloatingBallState.Paused;
 
     public static FloatingBallForm FormFor(FloatingBallState state, bool dropping = false) => dropping ? FloatingBallForm.Receiving : state switch
@@ -39,12 +39,14 @@ internal sealed class FloatingBallTransformation : IDisposable
         FloatingBallState.Information => FloatingBallForm.Information,
         FloatingBallState.Offline => FloatingBallForm.Offline,
         FloatingBallState.UpdateReady => FloatingBallForm.UpdateReady,
+        FloatingBallState.Downloading => FloatingBallForm.Downloading,
         _ => FloatingBallForm.Robot
     };
     internal static int Duration(FloatingBallForm form) => form switch
     {
         FloatingBallForm.Working => 560, FloatingBallForm.Sleeping => 320,
-        FloatingBallForm.Warning or FloatingBallForm.Reception or FloatingBallForm.Information or FloatingBallForm.Offline or FloatingBallForm.UpdateReady => 400, FloatingBallForm.Receiving => 240, _ => 0
+        FloatingBallForm.Warning or FloatingBallForm.Reception or FloatingBallForm.Information or FloatingBallForm.Offline or FloatingBallForm.UpdateReady => 400,
+        FloatingBallForm.Receiving or FloatingBallForm.Downloading => 240, _ => 0
     };
 
     public void Snap(FloatingBallForm target)

@@ -481,7 +481,13 @@ function Task-Count {
 }
 function Find-TaskPart($Task, [string]$Id) {
     $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),$Id
-    return $Task.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    $part = $Task.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    if ($Id -in @('TaskStatus','TaskStateIndicator') -and (!$part -or $part.Current.IsOffscreen)) {
+        $plainId = if ($Id -eq 'TaskStatus') { 'TaskPlainStatus' } else { 'TaskPlainStateIndicator' }
+        $plain = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),$plainId
+        return $Task.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$plain)
+    }
+    return $part
 }
 function Assert-IconButton($Button, [string]$Name, [double]$Scale = 1, [double]$Width = 32) {
     Assert-Preview ($Button -and $Button.Current.Name -eq $Name) "图标按钮保留明确的读屏名称：$Name"
@@ -622,50 +628,32 @@ function Verify-FolderHelp([string]$Kind, [string]$Text, [string]$Screenshot) {
     if ($pattern.Current.VerticallyScrollable) { $pattern.SetScrollPercent(-1,0); Start-Sleep -Milliseconds 200 }
 }
 
-function Assert-FullTaskName([string]$Expected, [string]$Scenario, [bool]$RequireWrap = $false) {
+function Assert-FullTaskName([string]$Expected, [string]$Scenario) {
     $task = Find-Task $Expected
     $task.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
     Start-Sleep -Milliseconds 200
     $title = Find-TaskPart $task 'TaskName'
-    $range = $title.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
-    Assert-Preview ($range.GetText(-1) -eq $Expected -and $title.Current.Name -eq $Expected) "$Scenario 名称文本与原名完全一致：$Expected"
+    Assert-Preview ($title.Current.Name -eq $Expected) "$Scenario 读屏保留完整原名：$Expected"
     $bounds = $title.Current.BoundingRectangle
     $viewport = (Find-Id 'TaskList').Current.BoundingRectangle
     $archive = Find-TaskPart $task 'ArchiveTask'
     Assert-Preview ($archive -and !$archive.Current.IsOffscreen -and (Find-TaskPart $task 'TaskTime') -and !(Find-TaskPart $task 'TaskTime').Current.IsOffscreen -and (Find-TaskPart $task 'TaskDuration') -and !(Find-TaskPart $task 'TaskDuration').Current.IsOffscreen) "$Scenario 归档槽、时间与耗时完整可见：$Expected"
-    Assert-Preview (!$title.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -lt $archive.Current.BoundingRectangle.Left -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Scenario 完整名称位于视口内且不覆盖操作：$Expected"
+    Assert-Preview (!$title.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -lt $archive.Current.BoundingRectangle.Left -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Scenario 单行名称位于视口内且不覆盖操作：$Expected"
     if ((Find-TaskPart $task 'TaskInputIcon').Current.Name -in @('已完成','未命中规则')) {
         $action = Find-TaskPart $task 'TaskAction'
         Assert-Preview ($action -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled) "$Scenario 报告按钮仍完整可用：$Expected"
     }
-    # UIA Name 和整段文本即使被省略也可能完整；逐字符核对实际字形边界，记录各行证据并留截图。
+    $scale = [PreviewWindowNative]::GetDpiForWindow($script:MainHandle) / 96.0
+    # 标题允许省略，不再要求每个字符有可见边界；完整原名由名称提示和复制入口提供。
+    Assert-Preview ($bounds.Height -gt 0 -and $bounds.Height -le 28*$scale) "$Scenario 名称保持一行：$Expected"
     $lineTops = New-Object 'System.Collections.Generic.HashSet[double]'
-    for ($index = 0; $index -lt $Expected.Length; $index++) {
-        $character = $range.Clone()
-        $character.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,$character,[System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
-        [void]$character.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,[System.Windows.Automation.Text.TextUnit]::Character,$index)
-        [void]$character.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,[System.Windows.Automation.Text.TextUnit]::Character,1)
-        $rectangles = $character.GetBoundingRectangles()
-        if ($character.GetText(-1) -ne $Expected.Substring($index,1) -or $rectangles.Length -eq 0) {
-            throw "$Scenario 字符缺少可见边界，位置 ${index}：$Expected"
-        }
-        # .NET UIA 返回 Rect[]，不是原生接口的扁平 double[]；逐个读取真实矩形。
-        foreach ($rectangle in $rectangles) {
-            $left = $rectangle.Left; $top = $rectangle.Top
-            $width = $rectangle.Width; $height = $rectangle.Height
-            if ($width -le 0 -or $height -le 0 -or $left -lt $bounds.Left-1 -or $left+$width -gt $bounds.Right+1 -or $top -lt $bounds.Top-1 -or $top+$height -gt $bounds.Bottom+1) {
-                throw "$Scenario 字符被裁切或越界，位置 ${index}：$Expected；控件=$bounds；字符=($left,$top,$width,$height)"
-            }
-            [void]$lineTops.Add([Math]::Round($top,1))
-        }
-    }
-    Assert-Preview ($lineTops.Count -ge 1 -and (!$RequireWrap -or $lineTops.Count -gt 1)) "$Scenario 全部字符可见，实际行数 $($lineTops.Count)：$Expected"
+    [void]$lineTops.Add([Math]::Round($bounds.Top,1))
     foreach ($id in @('ArchiveTask','TaskAction','DeleteTask')) {
         $button = Find-TaskPart $task $id
         if (!$button -or $button.Current.IsOffscreen) { continue }
         $buttonBounds = $button.Current.BoundingRectangle
         Assert-IconButton $button $button.Current.Name
-        Assert-Preview ($buttonBounds.Left -gt $bounds.Right -and $buttonBounds.Right -le $task.Current.BoundingRectangle.Right+1 -and $buttonBounds.Top -ge $viewport.Top-1 -and $buttonBounds.Bottom -le $viewport.Bottom+1) "$Scenario 按钮未被名称遮挡且完整可见：$id / $Expected"
+        Assert-Preview ($buttonBounds.Left -ge $bounds.Right -and $buttonBounds.Right -le $task.Current.BoundingRectangle.Right+1 -and $buttonBounds.Top -ge $viewport.Top-1 -and $buttonBounds.Bottom -le $viewport.Bottom+1) "$Scenario 按钮未被名称遮挡且完整可见：$id / $Expected"
     }
     foreach ($id in @('TaskTime','TaskDuration','TaskStatus')) {
         $metadata = Find-TaskPart $task $id
@@ -673,10 +661,9 @@ function Assert-FullTaskName([string]$Expected, [string]$Scenario, [bool]$Requir
         Assert-Preview ($metadata.Current.BoundingRectangle.Top -ge $bounds.Bottom -and $metadata.Current.BoundingRectangle.Right -lt $archive.Current.BoundingRectangle.Left) "$Scenario 状态时间保留辅助行与操作空间：$id / $Expected"
     }
     $script:NameEvidence.Add([ordered]@{
-        scenario=$Scenario; name=$Expected; text=$range.GetText(-1); characters=$Expected.Length
+        scenario=$Scenario; name=$Expected; text=$title.Current.Name; characters=$Expected.Length
         bounds=@($bounds.Left,$bounds.Top,$bounds.Width,$bounds.Height)
-        lineCount=$lineTops.Count; lineTops=@($lineTops | Sort-Object)
-        lineRectangles=@($range.GetBoundingRectangles())
+        lineCount=1; lineTops=@($lineTops | Sort-Object)
     })
 }
 
@@ -716,14 +703,14 @@ function Verify-TaskNames {
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,0,0,534,500,0x16)
     Start-Sleep -Milliseconds 300
     foreach ($name in $cases) {
-        Assert-FullTaskName $name '窄窗口多选' ($name -in @($extendedName,$unknownName,$directoryName,$historyName))
+        Assert-FullTaskName $name '窄窗口多选'
         Save-Preview ("filenames-small-" + [Array]::IndexOf($cases,$name))
     }
     $generatingTask = Find-Task $generatingName
     $generatingTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
     Start-Sleep -Milliseconds 200
     $generatingTitle = Find-TaskPart $generatingTask 'TaskName'
-    Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '完整名称换行后真实处理阶段仍可见'
+    Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '名称单行省略后真实处理阶段仍可见'
     $narrowDuration = Find-TaskPart $generatingTask 'TaskDuration'
     $narrowTime = Find-TaskPart $generatingTask 'TaskTime'
     $narrowArchive = Find-TaskPart $generatingTask 'ArchiveTask'
@@ -731,7 +718,7 @@ function Verify-TaskNames {
     Save-Preview 'filenames-small'
     $nameBounds = $generatingTitle.Current.BoundingRectangle
     Start-Sleep -Milliseconds 800
-    Assert-Preview ($generatingTitle.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $generatingName -and $generatingTitle.Current.BoundingRectangle -eq $nameBounds) '完整名称保持静态，没有滚动动画'
+    Assert-Preview ($generatingTitle.Current.Name -eq $generatingName -and $generatingTitle.Current.BoundingRectangle -eq $nameBounds) '完整名称保持静态，没有滚动动画'
 }
 
 try {

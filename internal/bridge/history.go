@@ -97,8 +97,15 @@ func (s *Server) refreshHistory() {
 		}
 		s.historySeq++
 		task := &Task{ID: fmt.Sprintf("history-%d-%d", time.Now().UnixNano(), s.historySeq), Source: item.Source,
-			Output: item.Output, Directory: item.Directory, Historical: true, OutputState: item.OutputState,
+			DeviceSerial: item.Record.DeviceSerial,
+			Output:       item.Output, Directory: item.Directory, Historical: true, OutputState: item.OutputState,
 			Time: time.Unix(0, int64(item.Record.Time*1e9)), State: "succeeded", ReportState: "uncertain", ReportInfo: item.Record.ReportInfo, store: s.store}
+		if item.Record.Client != nil {
+			task.ProcessingKind = "client_extract"
+			task.LogTypeLabel = item.Record.Client.Platform
+			task.ReportState = "none"
+			task.Stage = "已解压"
+		}
 		if item.Record.ExtractedAt > 0 {
 			at := time.Unix(0, int64(item.Record.ExtractedAt*1e9))
 			task.ExtractedAt = &at

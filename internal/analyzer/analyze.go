@@ -37,12 +37,13 @@ type Options struct {
 
 // Result 使用实际路径通知调用方，避免打开前一次任务留下的报告。
 type Result struct {
-	OutputDir   string
-	ReportPath  string
-	Files       int
-	Issues      int
-	Elapsed     time.Duration
-	ExtractedAt time.Time
+	DeviceSerial string // NAS 设备序列号，供任务联动使用；不使用磁盘 SN。
+	OutputDir    string
+	ReportPath   string
+	Files        int
+	Issues       int
+	Elapsed      time.Duration
+	ExtractedAt  time.Time
 }
 
 // session 的所有可变数据属于一次分析。内部并行扫描、解压共享此状态，
@@ -304,6 +305,7 @@ collect:
 		task.logger.Printf("已清理本次生成的 .gz 明文副本：%d 个", cleanCreatedGz(root, task))
 	}
 	result.ReportPath = reportPath
+	result.DeviceSerial = device.SN
 	result.Files = files
 	result.Elapsed = time.Since(started)
 	for _, cat := range cats {

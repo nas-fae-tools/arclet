@@ -13,9 +13,8 @@ import (
 // archiveInputs 只展开用户本次选择的路径，不添加监控目录、不写处理记录、不入队。
 // 完整扫描成功后才返回清单，避免某个目录无法读取时悄悄分析不完整的批次。
 // 链接不参与扫描；Temp 只相对于每个所选根目录排除，显式选择 Temp 本身仍可扫描。
-// 目录发现与显式选择文件同样只按压缩格式（.tgz / .tgz*.temp / .tar.gz）识别，
-// 不要求文件名含 diag_——传输工具会把日志包改名成哈希，按名字过滤会整包漏扫。
-func archiveInputs(ctx context.Context, paths []string) ([]string, error) {
+// NAS 目录发现兼容改名包；ZIP 自动发现必须有已验证的 Windows 产品日志特征，显式选择 ZIP 才允许通用解压。
+func archiveInputs(ctx context.Context, paths []string, exclude ...func(string) bool) ([]string, error) {
 	found := []string{}
 	seen, roots := map[string]bool{}, map[string]bool{}
 	add := func(path string) {
@@ -41,8 +40,8 @@ func archiveInputs(ctx context.Context, paths []string) ([]string, error) {
 			return nil, fmt.Errorf("所选路径是链接，请选择实际日志包或文件夹：%s", root)
 		}
 		if !fi.IsDir() {
-			if !fi.Mode().IsRegular() || !monitor.IsArchive(root) {
-				return nil, fmt.Errorf("文件格式不支持，请选择 TGZ、TGZ.TEMP、TAR.GZ 日志包：%s", root)
+			if !fi.Mode().IsRegular() || !monitor.IsInputArchive(root) {
+				return nil, fmt.Errorf("文件格式不支持，请选择 TGZ、TGZ.TEMP、TAR.GZ、ZIP 日志包：%s", root)
 			}
 			add(root)
 			continue
@@ -60,6 +59,12 @@ func archiveInputs(ctx context.Context, paths []string) ([]string, error) {
 				return fmt.Errorf("无法读取目录或文件：%s：%w", path, archiveReadError(walkErr))
 			}
 			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if len(exclude) > 0 && exclude[0](path) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if d.IsDir() {
@@ -97,7 +102,7 @@ func archiveReadError(err error) error {
 // 无效模式和空选择必须报错，不能因丢失 paths 而意外重新分析整个目录。
 func (s *Server) scanInputs(ctx context.Context, r request) (any, error) {
 	if r.Method == "archive_inputs" {
-		return archiveInputs(ctx, r.Paths)
+		return archiveInputs(ctx, r.Paths, s.engine.IsClientArtifactPath)
 	}
 	if r.Root == "" || !contains(s.store.Config().WatchDirs, r.Root) {
 		return nil, fmt.Errorf("文件夹不在监控清单中：%s", r.Root)
@@ -111,7 +116,7 @@ func (s *Server) scanInputs(ctx context.Context, r request) (any, error) {
 			return nil, fmt.Errorf("扫描模式无效，请重新扫描")
 		}
 	}
-	paths, err := archiveInputs(ctx, []string{r.Root})
+	paths, err := archiveInputs(ctx, []string{r.Root}, s.engine.IsClientArtifactPath)
 	if err != nil {
 		return nil, err
 	}

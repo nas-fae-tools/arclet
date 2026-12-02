@@ -1,9 +1,11 @@
+using System.Collections.ObjectModel;
 using Ugreen.Desktop;
 
 internal static class TaskPresentationTests
 {
     public static void Run(Action<bool, string> check)
     {
+        CheckCloudHandoff(check);
         var presentation = new TaskPresentation();
         var now = DateTime.Now;
         const string output = @"C:\日志A\diag_same";
@@ -67,5 +69,31 @@ internal static class TaskPresentationTests
         check(!presentation.IsRemoved(newAnalysis.Id) && Selected(history, newAnalysis).SequenceEqual(["new-analysis"]), "移除旧 ID 后仍能使用新 ID 重新分析同一目录");
         check(TaskPresentation.OutputKey(@"c:\日志A\DIAG_SAME\", "source-archive") ==
             TaskPresentation.OutputKey(@"c:\日志A\DIAG_SAME", "source-directory"), "归档或改为目录分析沿用完整输出目录归属");
+    }
+
+    private sealed class Row(string key) { public string Key { get; set; } = key; }
+    private static void CheckCloudHandoff(Action<bool, string> check)
+    {
+        var download = new Row("cloud:download");
+        var core = new Row("output:core");
+        var other = new Row("output:other");
+        var visible = new ObservableCollection<Row> { download, other };
+        var uniqueDuringChange = true;
+        visible.CollectionChanged += (_, _) => uniqueDuringChange &= visible.Distinct().Count() == visible.Count;
+        // 核心 task 事件可以先于下载 enqueue 的响应到达，此时下载行尚未取得核心归属。
+        TaskPresentation.UpdateVisible(visible, [core, download, other], r => r.Key);
+        download.Key = core.Key;
+        TaskPresentation.UpdateVisible(visible, [core, other], r => r.Key);
+        check(uniqueDuringChange && visible.SequenceEqual(new[] { core, other }),
+            "核心事件先于下载绑定时，同一任务始终只出现一次，避免 WinUI 自动化兄弟节点形成循环");
+        var changes = 0;
+        visible.CollectionChanged += (_, _) => changes++;
+        TaskPresentation.UpdateVisible(visible, [core, other], r => r.Key);
+        check(changes == 0 && visible.SequenceEqual(new[] { core, other }), "重复快照不再次替换或复制已接续的核心行");
+        var next = new Row(core.Key);
+        check(TaskPresentation.UpdateVisible(visible, [next, other], r => r.Key) && visible.SequenceEqual(new[] { next, other }),
+            "同输出目录的新代表项仍能接替原行，保留无关任务及目标顺序");
+        TaskPresentation.UpdateVisible(visible, [other, next], r => r.Key);
+        check(uniqueDuringChange && visible.SequenceEqual(new[] { other, next }), "任务重排只移动已有对象，变更期间也不产生重复项");
     }
 }

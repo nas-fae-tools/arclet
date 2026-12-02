@@ -13,10 +13,25 @@ import (
 // 输出继续核对来源；活动任务降为中断，不恢复队列，按目录合并初始化恢复的历史。
 func (s *Server) restoreTask(previous *Task) (*Task, error) {
 	if !s.initialized || previous == nil || previous.ID == "" || !filepath.IsAbs(previous.Source) ||
-		(!previous.Directory && !monitor.IsArchive(previous.Source)) {
+		(!previous.Directory && !monitor.IsInputArchive(previous.Source)) {
 		return nil, fmt.Errorf("恢复任务信息无效，请重新选择输入")
 	}
 	task := *previous
+	// 设备身份由核心处理记录或本地设备信息提供，不信任前端恢复的值。
+	task.DeviceSerial = ""
+	task.ProcessingKind = ""
+	task.LogTypeLabel = ""
+	if !task.Directory && monitor.IsClientZip(task.Source) {
+		task.ProcessingKind = "client_extract"
+		task.LogTypeLabel = monitor.ClientZipType(task.Source)
+	}
+	if rec, exists := s.store.Records()[outputKey(task.Source)]; exists {
+		task.DeviceSerial = rec.DeviceSerial
+		if rec.Client != nil && rec.Client.Kind == "extract" {
+			task.ProcessingKind = "client_extract"
+			task.LogTypeLabel = rec.Client.Platform
+		}
+	}
 	task.store = s.store
 	task.waitingRetry, task.archiveBlocked = false, false
 	task.ArchiveState, task.ArchiveHint, task.CanArchive = "", "", false
@@ -29,6 +44,14 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 			task.Source = current
 			expected = monitor.RecordOutput(current, rec)
 		}
+	}
+	if task.ProcessingKind == "client_extract" {
+		expected = task.Source[:len(task.Source)-4]
+		if rec, exists := s.store.Records()[outputKey(task.Source)]; exists && rec.Client != nil && rec.Client.Kind == "extract" {
+			expected = monitor.RecordOutput(task.Source, rec)
+		}
+		task.ReportState = "none"
+		task.ReportInfo = nil
 	}
 	if task.Historical {
 		if rec, exists := s.store.Records()[outputKey(task.Source)]; exists {

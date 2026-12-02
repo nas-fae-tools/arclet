@@ -1,6 +1,22 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Ugreen.Desktop" x:Class="Ugreen.Desktop.SettingsWindow">
     <Grid x:Name="SettingsShell" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.Resources>
+            <!-- 工单阈值与序列号历史共用数字编辑模板，保留原有焦点线和无清除按钮布局。 -->
+            <ControlTemplate x:Key="CompactStepperTextBoxTemplate" TargetType="TextBox">
+                <Grid Background="{TemplateBinding Background}" Control.IsTemplateFocusTarget="True">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal"/>
+                            <VisualState x:Name="PointerOver"/>
+                            <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentElement.Opacity" Value="0.4"/></VisualState.Setters></VisualState>
+                            <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="FocusLine.Opacity" Value="1"/></VisualState.Setters></VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <ScrollViewer x:Name="ContentElement" Padding="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" ZoomMode="Disabled"/>
+                    <Border x:Name="FocusLine" Height="2" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0" IsHitTestVisible="False"/>
+                </Grid>
+            </ControlTemplate>
+
             <x:String x:Key="MonitorFolderHelpText">仅识别文件名含 diag_ 的日志包；移除文件夹不会删除文件。</x:String>
             <x:String x:Key="ArchiveFolderHelpText">添加文件夹，手动归档原包，保留解压目录和报告。归档与监控文件夹需相互独立；移除设置不会删除文件。</x:String>
             <!-- 说明角标与字段同一行，原生提示支持悬停，点击或键盘操作可展开完整说明。 -->
@@ -112,6 +128,7 @@
                         <SelectorBarItem x:Name="MonitorSection" Text="目录管理"/>
                         <SelectorBarItem x:Name="ShortcutSection" Text="快捷键"/>
                         <SelectorBarItem x:Name="TicketSection" Text="工单系统" AutomationProperties.AutomationId="TicketSection"/>
+                        <SelectorBarItem x:Name="CloudSection" Text="日志平台" AutomationProperties.AutomationId="CloudSection"/>
                         <SelectorBarItem x:Name="UpdateSection" Text="关于与更新"/>
                     </SelectorBar.Items>
                 </SelectorBar>
@@ -305,6 +322,57 @@
                         </Grid>
                     </StackPanel>
                     </ContentControl>
+                    <ContentControl x:Name="CloudPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="8" Margin="12,4,12,0">
+                            <Grid x:Name="CloudAccountHeader" ColumnSpacing="8" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock x:Name="CloudAccountStatus" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold" AutomationProperties.AutomationId="CloudAccountStatus"/>
+                                <Button x:Name="CloudLogout" Grid.Column="1" Content="退出登录" Style="{StaticResource SubtleButtonStyle}" Padding="0,4" BorderThickness="0" Click="CloudLogout_Click" AutomationProperties.AutomationId="CloudLogout"/>
+                            </Grid>
+                            <Grid x:Name="CloudLoginFields" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="管理平台账号" VerticalAlignment="Center"/>
+                                <Button x:Name="CloudLogin" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" MinWidth="72" Content="登录" Click="CloudLogin_Click" ToolTipService.ToolTip="打开管理平台原生登录页面" AutomationProperties.AutomationId="CloudLogin"/>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="记住登录" Style="{StaticResource SettingLabel}"/>
+                                <ToggleSwitch x:Name="CloudRemember" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="False" Toggled="CloudRemember_Changed" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.Name="记住登录" AutomationProperties.AutomationId="CloudRemember"/>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="默认查询范围" Style="{StaticResource SettingLabel}"/>
+                                <ComboBox x:Name="CloudDays" Grid.Column="1" Width="120" HorizontalAlignment="Right" SelectionChanged="CloudDefaults_Changed" ToolTipService.ToolTip="按北京时间自然日计算，近 1 天为当天" AutomationProperties.Name="默认查询范围">
+                                    <ComboBoxItem Content="近 1 天" Tag="1"/><ComboBoxItem Content="近 3 天" Tag="3"/><ComboBoxItem Content="近 7 天" Tag="7"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="列表默认类型" Style="{StaticResource SettingLabel}"/>
+                                <ComboBox x:Name="CloudDefaultType" Grid.Column="1" Width="120" HorizontalAlignment="Right" SelectionChanged="CloudDefaults_Changed" AutomationProperties.Name="列表默认类型">
+                                    <ComboBoxItem Content="固件" Tag="firmware"/><ComboBoxItem Content="全部类型" Tag=""/><ComboBoxItem Content="客户端" Tag="client"/><ComboBoxItem Content="播放器" Tag="player"/>
+                                </ComboBox>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="打开时展开列表" Style="{StaticResource SettingLabel}"/>
+                                <ToggleSwitch x:Name="CloudExpand" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="{x:Bind Settings.CloudExpandList, Mode=TwoWay}" AutomationProperties.Name="打开时展开列表"/>
+                            </Grid>
+                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="序列号历史数量" Style="{StaticResource SettingLabel}"/>
+                                <Border x:Name="CloudSerialStepper" Grid.Column="1" Width="96" Height="32" HorizontalAlignment="Right" ToolTipService.ToolTip="0 不启用序列号历史；1–10 保留最近使用的设备">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                        <Button x:Name="CloudSerialDecrease" Content="−" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="CloudSerialLimit_Step" Tag="-1" AutomationProperties.Name="减少序列号历史数量"/>
+                                        <TextBox x:Name="CloudSerialLimit" Grid.Column="1" Text="5" Template="{StaticResource CompactStepperTextBoxTemplate}" Height="30" MinHeight="0" MinWidth="0" Padding="2,5" BorderThickness="0" Background="Transparent" TextAlignment="Center" MaxLength="32" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanged="CloudSerialLimit_TextChanged" PreviewKeyDown="CloudSerialLimit_KeyDown" LostFocus="CloudSerialLimit_LostFocus" AutomationProperties.Name="序列号历史数量" AutomationProperties.AutomationId="CloudSerialLimit"/>
+                                        <Button x:Name="CloudSerialIncrease" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" BorderThickness="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="CloudSerialLimit_Step" Tag="1" AutomationProperties.Name="增加序列号历史数量"><TextBlock Text="+"/></Button>
+                                    </Grid>
+                                </Border>
+                            </Grid>
+                            <TextBlock x:Name="CloudAccountFeedback" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="CloudAccountFeedback"/>
+                        </StackPanel>
+                    </ContentControl>
                     <ContentControl x:Name="TicketPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="12" Margin="12,4,12,0">
                             <StackPanel Spacing="8">
@@ -347,24 +415,8 @@
                                         <Grid>
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
                                             <Button x:Name="TicketGapDecrease" Content="−" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="TicketGap_Step" Tag="-1" AutomationProperties.Name="减少接待差值阈值" AutomationProperties.AutomationId="TicketGapDecrease"/>
-                                            <TextBox x:Name="TicketGap" Grid.Column="1" Text="2" Height="30" MinHeight="0" MinWidth="0" Padding="2,5" BorderThickness="0" Background="Transparent" TextAlignment="Center" MaxLength="32" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanged="TicketGap_TextChanged" PreviewKeyDown="TicketGap_KeyDown" LostFocus="TicketGap_LostFocus" Loaded="TicketGap_Loaded" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap">
-                                                <TextBox.Template>
-                                                    <!-- 步进器只需要数字编辑区；省去原生清空按钮，避免挤占数字和两侧按钮。 -->
-                                                    <ControlTemplate TargetType="TextBox">
-                                                        <Grid Background="{TemplateBinding Background}" Control.IsTemplateFocusTarget="True">
-                                                            <VisualStateManager.VisualStateGroups>
-                                                                <VisualStateGroup x:Name="CommonStates">
-                                                                    <VisualState x:Name="Normal"/>
-                                                                    <VisualState x:Name="PointerOver"/>
-                                                                    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ContentElement.Opacity" Value="0.4"/></VisualState.Setters></VisualState>
-                                                                    <VisualState x:Name="Focused"><VisualState.Setters><Setter Target="FocusLine.Opacity" Value="1"/></VisualState.Setters></VisualState>
-                                                                </VisualStateGroup>
-                                                            </VisualStateManager.VisualStateGroups>
-                                                            <ScrollViewer x:Name="ContentElement" Padding="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Hidden" IsTabStop="False" AutomationProperties.AccessibilityView="Raw" ZoomMode="Disabled"/>
-                                                            <Border x:Name="FocusLine" Height="2" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0" IsHitTestVisible="False"/>
-                                                        </Grid>
-                                                    </ControlTemplate>
-                                                </TextBox.Template>
+                                            <TextBox x:Name="TicketGap" Template="{StaticResource CompactStepperTextBoxTemplate}" Grid.Column="1" Text="2" Height="30" MinHeight="0" MinWidth="0" Padding="2,5" BorderThickness="0" Background="Transparent" TextAlignment="Center" MaxLength="32" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" TextChanged="TicketGap_TextChanged" PreviewKeyDown="TicketGap_KeyDown" LostFocus="TicketGap_LostFocus" Loaded="TicketGap_Loaded" AutomationProperties.Name="接待差值提醒阈值" AutomationProperties.AutomationId="TicketGap">
+
                                             </TextBox>
                                             <Button x:Name="TicketGapIncrease" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" MinWidth="0" MinHeight="0" Padding="0" BorderThickness="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" FontSize="16" Click="TicketGap_Step" Tag="1" SizeChanged="TicketGapAlignment_SizeChanged" AutomationProperties.Name="增加接待差值阈值" AutomationProperties.AutomationId="TicketGapIncrease">
                                                 <TextBlock x:Name="TicketGapIncreaseGlyph" Text="+" SizeChanged="TicketGapAlignment_SizeChanged" AutomationProperties.AutomationId="TicketGapIncreaseGlyph"/>
@@ -538,7 +590,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="自动清理仅删除过期解压文件夹及报告，保留源包。"/>
+                            <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="自动清理仅删除过期结果目录，包含 PC 解压和移动端解密目录；保留原包及解密结果 ZIP。"/>
                             <ToggleSwitch x:Name="CleanupEnabled" Grid.Column="1" IsOn="{x:Bind Settings.CleanupEnabled, Mode=TwoWay}" Toggled="CleanupEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动清理"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
@@ -554,7 +606,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="仅用于手动清理：开启后列出身份可确认的已分析源包，包括解压结果已清理的包；默认保留。"/>
+                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="仅用于手动清理：开启后列出身份可确认的日志包，包括客户端原包和解密结果 ZIP、结果目录已清理的包；默认保留。"/>
                             <ToggleSwitch x:Name="CleanSources" Grid.Column="1" IsOn="{x:Bind Settings.CleanSources, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="同时删除源日志包"/>
                         </Grid>
                     </StackPanel>

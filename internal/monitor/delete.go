@@ -135,12 +135,29 @@ func (e *Engine) CleanupCandidatesIn(root string, all bool) ([]string, error) {
 		return nil, err
 	}
 	result := []string{}
+	paths = append(paths, e.clientOutputs(root, all)...)
+	seen := map[string]bool{}
 	for _, p := range paths {
-		if !e.protected(p) && !e.sourceDirectoryProtected(p, all) && !e.watchDirectory(p) {
+		if !seen[keyFor(p)] && e.clientOutputEligible(p) && !e.protected(p) && !e.sourceDirectoryProtected(p, all) && !e.watchDirectory(p) {
+			seen[keyFor(p)] = true
 			result = append(result, p)
 		}
 	}
-	return result, nil
+	// 重叠监控范围只删除最外层候选，避免重复删除与计数。
+	outer := []string{}
+	for _, p := range result {
+		nested := false
+		for _, q := range result {
+			if keyFor(p) != keyFor(q) && isWithin(q, p) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			outer = append(outer, p)
+		}
+	}
+	return outer, nil
 }
 
 // CleanSelected 再次发现候选，只清理用户确认过的路径；期间新增候选不纳入删除。
@@ -152,6 +169,11 @@ func (e *Engine) CleanSelected(selected []string) bool {
 func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool, error) {
 	if _, err := e.cleanupRoots(root); err != nil {
 		return false, err
+	}
+	if all {
+		if err := e.validateCleanupPreview(root, selected); err != nil {
+			return false, err
+		}
 	}
 	allow := map[string]bool{}
 	for _, p := range selected {
@@ -198,15 +220,21 @@ func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
 	// 未开启「同时删除源日志包」时只列解压文件夹，源包保持不动。
 	// WinUI 按 JSON 数组枚举清单，空源包列表也必须返回 []，不能序列化为 null。
 	if !e.store.Config().CleanSources {
-		return CleanupPlan{Outputs: outputs, Sources: []string{}}, nil
+		return CleanupPlan{Outputs: outputs, Sources: []string{}}, e.rememberCleanupPreview(root, outputs)
 	}
 	sources, err := e.cleanupSources(outputs, root)
+	if err == nil {
+		err = e.rememberCleanupPreview(root, append(append([]string{}, outputs...), sources...))
+	}
 	return CleanupPlan{Outputs: outputs, Sources: sources}, err
 }
 
 func (e *Engine) cleanupSources(outputs []string, root string) ([]string, error) {
-	sources := []string{}
+	sources := e.clientSources(root)
 	seen := map[string]bool{}
+	for _, p := range sources {
+		seen[keyFor(p)] = true
+	}
 	records := e.store.Records()
 	// 结果目录可能先被自动清理。把仍位于监控范围内的缺失输出加入核对，
 	// 再从真实目录项恢复源包路径（不能把处理记录的大小写归一化键当作文件名）。

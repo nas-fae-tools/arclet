@@ -28,6 +28,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private Point _pressPoint, _pressOrigin;
     private FloatingBallPosition? _position;
     private FloatingBallState _state;
+    private double? _downloadProgress;
     private string _description = "正在初始化", _noticeText = "";
     private float _pointerX, _pointerY;
     private bool _dropAllowed;
@@ -41,7 +42,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             if (!value) SetDropHover(false);
         }
     }
-    public event Action? Open, Disable, StatusOpening, UpdateRequested;
+    public event Action? Open, Disable, StatusOpening, UpdateRequested, CloudLogsRequested;
     public event Action<FloatingBallPosition>? PositionChanged;
     public event Action<string[]>? Dropped;
 
@@ -111,6 +112,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         }
         else
         {
+            CloseTicketRoster();
             if (_pressed) { _pressed = false; ReleaseCapture(); }
             _hovering = _dropHover = _dropInside = _notice = false;
             _motion.Step(Environment.TickCount64, _state, false, false, false, false, 0, 0);
@@ -120,15 +122,17 @@ internal sealed partial class FloatingBallWindow : IDisposable
         UpdateAnimation();
         PaintTicketBadge();
     }
-    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme)
+    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme, double? downloadProgress = null)
     {
         var changed = state != _state;
         var workChanged = hasWork != _hasWork;
+        var progressChanged = downloadProgress != _downloadProgress;
+        _downloadProgress = downloadProgress;
         _hasWork = hasWork;
         _state = state; _description = description;
         CancelTicketNoticeForWork();
         UpdateCaption();
-        if (_visible && changed) Render();
+        if (_visible && (changed || progressChanged)) Render();
         if (changed) _statusDirty = true;
         SetStatus(statusText, darkTheme);
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
@@ -140,6 +144,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     public bool ShowNotice(string text)
     {
         if (_window == 0 || !_visible) return false;
+        CloseTicketRoster();
         _ticketNotice = false;
         _noticeText = text;
         _notice = true;
@@ -151,6 +156,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     }
     private void SetDropHover(bool value)
     {
+        if (value) CloseTicketRoster();
         if (_dropHover == value) return;
         _dropHover = value;
         UpdateCaption();
@@ -165,12 +171,14 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         try
         {
-            if (window == _statusWindow || window == _ticketWindow)
+            if (window == _ticketWindow) return ProcessTicketMessage(window, message, wParam, lParam);
+            if (window == _statusWindow)
                 return message == 0x84 ? -1 : message == 0x21 ? 3 : DefWindowProcW(window, message, wParam, lParam);
             switch (message)
             {
                 case 0x21: return 3; // WM_MOUSEACTIVATE: MA_NOACTIVATE
                 case 0x201: // WM_LBUTTONDOWN
+                    CloseTicketRoster();
                     GetCursorPos(out _pressPoint); GetWindowRect(window, out var start);
                     _pressOrigin = new Point(start.Left, start.Top); _pressed = true; _dragged = false;
                     HideTooltip(); HideStatus(); SetCapture(window); Render(); UpdateAnimation(); return 0;
@@ -231,6 +239,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                         UpdateOperationTooltip(); ResumeStatus();
                     }
                     if (wParam is 3 or 4) StatusTimer(wParam);
+                    if (wParam == 5) TicketPointerTick();
                     return 0;
                 case 0x2E0: // WM_DPICHANGED: 原生建议位置只使用一次，按新 DPI 重绘。
                     _dpi = (uint)(wParam & 0xFFFF);
@@ -315,7 +324,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         var pose = _motion.Step(now, _state, animate,
             _hovering, _pressed, _dropHover, _pointerX, _pointerY);
         using var bitmap = FloatingBallArtwork.Render(PixelSize, _dropHover ? FloatingBallState.Drop : _state,
-            pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
+            pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork, _downloadProgress);
         GetWindowRect(_window, out var rect);
         DrawLayeredBitmap(_window, bitmap, new Point(rect.Left, rect.Top), 255);
         PaintTicketBadge();
@@ -389,16 +398,19 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         // TrackPopupMenu 会继续分发窗口消息；重复右键不能嵌套菜单并提前解除气泡抑制。
         if (_menuOpen) return;
-        _menuOpen = true; HideTooltip(); HideStatus();
+        _menuOpen = true; CloseTicketRoster(); HideTooltip(); HideStatus();
         var menu = CreatePopupMenu();
         var foreground = GetForegroundWindow();
         try
         {
-            AppendMenuW(menu, 0, 1, "打开主窗口"); AppendMenuW(menu, 0, 2, "关闭悬浮球");
+            AppendMenuW(menu, 0, 1, "打开主窗口");
+            AppendMenuW(menu, 0, 3, "云端日志");
+            AppendMenuW(menu, 0, 2, "关闭悬浮球");
             GetCursorPos(out var point);
             SetForegroundWindow(_window); // 仅主动打开菜单时临时前置，保证点击外部可关闭菜单。
             var selected = TrackPopupMenu(menu, 0x180, point.X, point.Y, 0, _window, 0);
             if (selected == 1) Open?.Invoke();
+            else if (selected == 3) CloudLogsRequested?.Invoke();
             else
             {
                 if (selected == 2) Disable?.Invoke();

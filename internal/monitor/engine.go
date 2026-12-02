@@ -16,11 +16,13 @@ import (
 	"github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
 )
 
-// Event 传递任务阶段、日志和结果；Paths 仅携带清理实际删除的文件夹，避免误报。
+// Event 传递任务阶段、日志和结果；clean_done 的 Paths 保持目录语义，client_artifacts_removed 另发实际删除路径。
 // 接收方必须在 UI 线程处理窗口及托盘操作。
 type Event struct {
 	Kind, Message, Path string
 	Paths               []string
+	ClientType          string
+	ProcessingKind      string
 	TaskID              string
 	Result              analyzer.Result
 	Elapsed             time.Duration
@@ -35,6 +37,7 @@ type Event struct {
 }
 type job struct {
 	path, key, output string
+	clientType        string
 	id                string
 	manual            bool
 	stableWait        bool
@@ -50,7 +53,11 @@ type job struct {
 // taskEvent 一并携带本次任务的累计处理时间和实际处理次数，避免失败/写入等待漏计。
 // 重试预算 attempt 与处理次数 runs 分开：文件变化可重置预算，已经花费的时间仍保留。
 func (j job) taskEvent(kind, message string) Event {
-	return Event{Kind: kind, Message: message, Path: j.path, Output: j.output, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt, SuppressAutoOpen: j.suppressAutoOpen}
+	kindOfWork := ""
+	if !j.directory && IsClientZip(j.path) {
+		kindOfWork = "client_extract"
+	}
+	return Event{ProcessingKind: kindOfWork, ClientType: j.clientType, Kind: kind, Message: message, Path: j.path, Output: j.output, TaskID: j.id, Elapsed: j.elapsed, Attempt: j.runs, ExtractedAt: j.extractedAt, SuppressAutoOpen: j.suppressAutoOpen}
 }
 
 type retry struct {
@@ -61,6 +68,7 @@ type retry struct {
 // Engine 只有一个分析 worker；扫描与 UI 始终可响应。opMu 把删除和分析互斥，
 // queued 中的输出路径也受保护，防止清理删除尚未开始的任务输入或输出。
 type Engine struct {
+	cleanupPreviews           map[string]map[string]cleanupIdentity
 	store                     *Store
 	emit                      func(Event)
 	ctx                       context.Context
@@ -97,6 +105,8 @@ type Engine struct {
 	readable                  func(string) bool
 	cleanMu                   sync.Mutex
 	cleaning                  bool
+	clientControls            map[string]*clientControl
+	clientRoots               map[string]bool
 	lastClean                 time.Time
 	analyze                   func(context.Context, analyzer.Options) (analyzer.Result, error)
 	timeout                   time.Duration
@@ -106,6 +116,8 @@ type Engine struct {
 func NewEngine(s *Store, emit func(Event)) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{store: s, emit: emit, ctx: ctx, cancel: cancel, started: time.Now(), queued: map[string]job{}, retries: map[string]retry{}, roots: map[string]*watchRoot{}, observed: map[string]observation{}, pending: map[string]pendingFile{}, sourceDirs: map[string]string{}, now: time.Now, readable: fileReadable, wake: make(chan struct{}, 1), scanWake: make(chan struct{}, 1), analyze: analyzer.Analyze, timeout: 30 * time.Minute}
+	e.clientControls = map[string]*clientControl{}
+	e.clientRoots = map[string]bool{}
 	e.candidates = map[string]string{}
 	e.notices = make(chan watchNotice, 1024)
 	e.scanResults = make(chan watchScan, 32)
@@ -204,6 +216,9 @@ func IsArchive(name string) bool {
 // 改名成哈希的日志包（657cb8360cc8.tgz 里其实是 diag_X68004J…/）。
 func IsLogArchive(path string) bool {
 	name := filepath.Base(path)
+	if IsClientZip(path) {
+		return ClientZipType(path) != ""
+	}
 	if !IsArchive(name) {
 		return false
 	}
@@ -266,6 +281,9 @@ func IsOutputDirectoryName(path string) bool {
 // 原包归档后，哈希目录中的报告仍可作为跳过依据；普通目录输入也可能有报告，
 // 因此不能将这条证据混入 IsOutputDirectoryName 的手动删除资格。
 func IsOutputDirectoryForScan(path string) bool {
+	if clientOutputForScan(path) {
+		return true
+	}
 	if IsOutputDirectoryName(path) {
 		return true
 	}
@@ -275,6 +293,9 @@ func IsOutputDirectoryForScan(path string) bool {
 }
 
 func (e *Engine) enqueue(j job) bool {
+	if !j.directory && IsClientZip(j.path) {
+		j.clientType = ClientZipType(j.path)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.enqueueLocked(j)
@@ -315,6 +336,11 @@ func (e *Engine) enqueueLocked(j job) bool {
 		}
 		e.sourceDirs[j.key] = j.path
 	}
+	if !j.directory && IsClientZip(j.path) {
+		j.output = clientOutput(j.path)
+		ctx, cancel := context.WithCancel(e.ctx)
+		e.clientControls[j.id] = &clientControl{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	}
 	waitStable := j.stableWait
 	j.stableWait = false
 	e.queued[j.key] = j
@@ -332,12 +358,13 @@ func (e *Engine) enqueueLocked(j job) bool {
 }
 
 // EnqueueManual 接收拖入、文件选择、Shell 及“重新分析/重试”的明确手动意图，允许重做成功包，仍去重活动任务。
-func (e *Engine) EnqueueManual(paths []string) int { return e.enqueueInputs(paths, true) }
+func (e *Engine) EnqueueManual(paths []string) int { return e.EnqueueInputs(paths, true, false) }
 
 // EnqueueNewInputs 保留仅接收未成功输入的协议语义，不用于明确手动拖入或选择。
-func (e *Engine) EnqueueNewInputs(paths []string) int { return e.enqueueInputs(paths, false) }
+func (e *Engine) EnqueueNewInputs(paths []string) int { return e.EnqueueInputs(paths, false, false) }
 
-func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {
+// EnqueueInputs 允许云端批次逐包提交且保留批次完成策略；new 模式同时去重监控已接收或已完成的同一文件。
+func (e *Engine) EnqueueInputs(paths []string, reanalyze, suppressAutoOpen bool, platform ...string) int {
 	n := 0
 	for _, p := range paths {
 		p, err := filepath.Abs(p)
@@ -345,12 +372,32 @@ func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {
 			continue
 		}
 		fi, err := os.Stat(p)
-		if err != nil || (!fi.IsDir() && !IsArchive(p)) {
+		if err != nil || (!fi.IsDir() && !IsInputArchive(p)) {
 			continue
 		}
-		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir()}
-		if rec, ok := e.store.Records()[j.key]; ok && rec.Archive != nil && rec.OutputDir != "" {
-			j.output = rec.OutputDir
+		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir(), suppressAutoOpen: suppressAutoOpen}
+		if !fi.IsDir() && IsClientZip(p) {
+			j.clientType = ClientZipType(p)
+			if j.clientType == "" && len(platform) > 0 {
+				switch platform[0] {
+				case "Windows", "macOS", "Linux", "PC":
+					j.clientType = platform[0]
+				}
+			}
+			j.output = clientOutput(p)
+		}
+		if rec, ok := e.store.Records()[j.key]; ok {
+			if rec.Archive != nil && rec.OutputDir != "" {
+				j.output = rec.OutputDir
+			}
+			if !fi.IsDir() && IsClientZip(p) && j.clientType == "" && rec.Client != nil && rec.Client.SourceInfo != nil {
+				if info, err := clientFileInfo(p); err == nil && *info == *rec.Client.SourceInfo {
+					switch rec.Client.Platform {
+					case "Windows", "macOS", "Linux", "PC":
+						j.clientType = rec.Client.Platform
+					}
+				}
+			}
 		}
 		e.mu.Lock()
 		skip := false
@@ -465,6 +512,9 @@ func (e *Engine) worker() {
 		var j job
 		if len(e.jobs) > 0 {
 			j = e.jobs[0]
+			if control := e.clientControls[j.id]; control != nil {
+				control.started = true
+			}
 			e.jobs = e.jobs[1:]
 		}
 		e.mu.Unlock()
@@ -492,6 +542,10 @@ func (e *Engine) failTask(j job, reason string) {
 	e.event(j.taskEvent("failed", reason))
 }
 func (e *Engine) execute(j job) {
+	if !j.directory && IsClientZip(j.path) {
+		e.executeClient(j)
+		return
+	}
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 	keepQueued := false
@@ -553,6 +607,7 @@ func (e *Engine) execute(j job) {
 		}
 		rec := records[j.key]
 		rec.Time, rec.Status, rec.OutputDir = timestamp(), "running", j.output
+		rec.DeviceSerial = ""
 		rec.Size, rec.Modified = j.signature.Size, j.signature.Modified
 		if j.directory {
 			rec.ExtractedAt = knownExtraction
@@ -642,6 +697,7 @@ func (e *Engine) execute(j job) {
 		}
 	default:
 		rec.Status = "ok"
+		rec.DeviceSerial = result.DeviceSerial
 		rec.Fails = 0
 		if result.OutputDir != "" {
 			rec.OutputDir = result.OutputDir
@@ -714,6 +770,28 @@ func (e *Engine) protected(path string) bool {
 	return e.protectedLocked(path)
 }
 func (e *Engine) protectedLocked(path string) bool {
+	for root := range e.clientRoots {
+		if isWithin(root, path) || isWithin(path, root) {
+			return true
+		}
+	}
+	for source, rec := range e.store.Records() {
+		if rec.Client == nil || !rec.Client.Pending {
+			continue
+		}
+		if rec.Client.Kind == "mobile" && pendingMobileDerived(source, path) {
+			return true
+		}
+		paths := []string{source, rec.OutputDir, rec.Client.ResultArchive}
+		for _, out := range rec.Client.PreviousOutputs {
+			paths = append(paths, out.Path)
+		}
+		for _, p := range paths {
+			if p != "" && (isWithin(path, p) || isWithin(p, path)) {
+				return true
+			}
+		}
+	}
 	for _, j := range e.queued {
 		if isWithin(path, j.output) || isWithin(j.output, path) || isWithin(path, j.path) {
 			return true
@@ -886,12 +964,12 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 		if auto {
 			marker = "auto"
 		}
-		roots, err := e.cleanupRoots(root)
+		_, err := e.cleanupRoots(root)
 		if err != nil {
 			e.event(Event{Kind: "clean_done", Message: err.Error()})
 			return
 		}
-		targets, err := findOutputs(e.ctx, roots, cfg.CleanDays, all)
+		targets, err := e.CleanupCandidatesIn(root, all)
 		if err != nil {
 			e.event(Event{Kind: "clean_done", Message: "清理扫描失败：" + err.Error()})
 			return
@@ -904,6 +982,13 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 		}
 		targets = filtered
 		confirmedSources := map[string]bool{}
+		confirmedFiles := map[string]ReportInfo{}
+		confirmedDirs := map[string]string{}
+		for _, p := range targets {
+			if identity, err := directoryIdentity(p); err == nil {
+				confirmedDirs[keyFor(p)] = identity
+			}
+		}
 		// 源日志包只在用户显式开启「同时删除源日志包」时才纳入清理，默认保留。
 		if all && cfg.CleanSources {
 			sources, sourceErr := e.cleanupSources(targets, root)
@@ -913,6 +998,9 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			}
 			for _, p := range sources {
 				confirmedSources[keyFor(p)] = true
+				if identity, err := ReadReportInfo(p); err == nil {
+					confirmedFiles[keyFor(p)] = identity
+				}
 			}
 		}
 		if len(targets)+len(confirmedSources) == 0 {
@@ -959,9 +1047,15 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 		n := 0
 		sourceRemoved, failures := 0, 0
 		var removed []string
+		var removedFiles []string
 		for _, p := range targets {
 			if e.ctx.Err() != nil {
 				return
+			}
+			identity, idErr := directoryIdentity(p)
+			if idErr != nil || identity != confirmedDirs[keyFor(p)] {
+				e.message("结果目录身份已变化，请重新确认：" + p)
+				continue
 			}
 			valid := false
 			currentRoots, rootErr := e.cleanupRoots(root)
@@ -980,7 +1074,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			// 等待分析结束期间目录可能被替换为链接或变为较新输出，删除前重新核对。
 			fi, statErr := os.Lstat(p)
 			if statErr != nil || !fi.IsDir() || checkPathWithoutLinks(p) != nil ||
-				!all && !fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) {
+				!all && !fi.ModTime().Before(time.Now().Add(-time.Duration(cfg.CleanDays)*24*time.Hour)) || !e.clientOutputEligible(p) {
 				continue
 			}
 			// 同一锁下检查队列并声明删除路径；删除期间拒绝新入队，封住检查后的竞态。
@@ -1018,6 +1112,11 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 				if !confirmedSources[keyFor(source)] {
 					continue
 				}
+				actual, idErr := ReadReportInfo(source)
+				if idErr != nil || actual != confirmedFiles[keyFor(source)] {
+					e.message("日志包身份已变化，请重新确认：" + source)
+					continue
+				}
 				e.mu.Lock()
 				if e.protectedLocked(source) {
 					e.mu.Unlock()
@@ -1030,6 +1129,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 					failures++
 				} else {
 					sourceRemoved++
+					removedFiles = append(removedFiles, source)
 					e.store.Logger.Print("已清理源日志包：" + source)
 				}
 				e.mu.Lock()
@@ -1045,6 +1145,7 @@ func (e *Engine) clean(root string, all, auto bool, confirm func([]string) bool)
 			summary += fmt.Sprintf("；%d 项失败，请查看运行日志", failures)
 		}
 		e.message(summary)
+		e.event(Event{Kind: "client_artifacts_removed", Paths: append(append([]string{}, removed...), removedFiles...)})
 		e.event(Event{Kind: "clean_done", Path: marker, Paths: removed, Message: summary})
 	}()
 	return true

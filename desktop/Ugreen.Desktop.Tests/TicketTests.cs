@@ -13,6 +13,7 @@ internal static class TicketTests
         var now = DateTimeOffset.Parse("2026-11-30T18:00:00+08:00");
         TicketRealtime Data(params TicketEngineer[] rows) => new(true, now, new(rows));
         TicketComparisonTests.Run(Check);
+        TicketDutyTests.Run(Check);
         UpdatePromptTests.Run(Check);
         var normal = Data(new("本人", 4, true), new("同事", 3, true), new("离线", 0, false));
         Check(TicketStatus.Reception(normal, "本人", 2, now) is { OnlineCount: 2, Reminder: TicketReminder.None }, "在线人数排除离线账号，差值不足阈值不提醒");
@@ -224,8 +225,12 @@ internal static class TicketTests
         }
         var scheduleCalls = calls.Count(x => x.Contains("/shifts/"));
         var userCalls = calls.Count(x => x == "/api/users");
+        var beforeRoster = calls.Count;
+        check(client.DutyRoster().People is [{ Name: "本人", Count: 2 }] && client.DutyRoster().People.Length == 1 && calls.Count == beforeRoster,
+            "展开或重复读取值班名单仅使用缓存，不新增网络请求");
         mode = "offline"; await client.RefreshAsync();
         check(!client.Display(2).Reception.Available && client.Display(2).Shift.ActiveEnd != null && calls.Count(x => x.Contains("/shifts/")) == scheduleCalls, "统计断网不清除有效班次，也不增加排班轮询");
+        check(client.DutyRoster().People is [{ Name: "本人", Count: null, Online: null }], "实际客户端统计失败仍可展示当班人员，不沿用旧接待量");
         mode = "timeout"; await client.RefreshAsync();
         check(!client.Display(2).Reception.Available && client.StatisticsError.Length > 0, "统计超时显示不可用");
         mode = "normal"; await client.RefreshAsync();

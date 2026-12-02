@@ -100,7 +100,7 @@ internal static class WindowLayout
             Math.Clamp(position.Y + (referenceSize.Height - size.Height) / 2, area.Y, area.Y + area.Height - size.Height),
             size.Width, size.Height));
     }
-    private static void Constrain(Window window)
+    internal static void Constrain(Window window)
     {
         var area = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         var size = window.AppWindow.Size;
