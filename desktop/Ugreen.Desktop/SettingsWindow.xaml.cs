@@ -323,14 +323,14 @@ public sealed partial class SettingsWindow : Window
                 var sources = result.GetProperty("sources").EnumerateArray().Select(p => p.GetString()!).ToArray();
                 if (outputs.Length + sources.Length == 0)
                 {
-                    Feedback(Settings.CleanSources ? "没有可清理的解压结果或已分析源包；未分析或已变化的源包会保留。" : "没有可清理的解压结果；清理已分析源包需开启“同时删除源日志包”。");
+                    Feedback(Settings.CleanSources ? "没有可清理的结果目录或已确认日志包；未分析或已变化的源包会保留。" : "没有可清理的结果目录；清理已确认日志包需开启“同时删除源日志包”。");
                     return;
                 }
                 var sections = new List<string>();
-                if (outputs.Length > 0) sections.Add("解压文件夹及报告：\n" + string.Join("\n", outputs));
-                if (sources.Length > 0) sections.Add("源日志包：\n" + string.Join("\n", sources));
+                if (outputs.Length > 0) sections.Add("结果目录：\n" + string.Join("\n", outputs));
+                if (sources.Length > 0) sections.Add("日志包：\n" + string.Join("\n", sources));
                 var message = string.Join("\n\n", sections) + "\n\n删除后无法恢复，请确认保留了所需日志。";
-                if (await ShowDialog($"清理 {outputs.Length} 个文件夹、{sources.Length} 个源包？", message, "清理") == ContentDialogResult.Primary)
+                if (await ShowDialog($"清理 {outputs.Length} 个结果目录、{sources.Length} 个日志包？", message, "清理") == ContentDialogResult.Primary)
                 {
                     Feedback("正在清理…");
                     var accepted = await _owner.CoreRequestAsync("cleanup", new { root = row.Path, mode = "all", paths = outputs.Concat(sources).ToArray() });

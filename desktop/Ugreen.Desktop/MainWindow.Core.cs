@@ -159,6 +159,7 @@ public sealed partial class MainWindow
             if (retainedTasks.Length > 0) state = await _core.RequestAsync("snapshot");
             foreach (var task in state.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
             foreach (var completed in Tasks.Where(t => t.State == TaskState.Succeeded)) CheckReport(completed);
+            await RestoreClientArtifactsAsync();
             _serviceInterrupted = false;
             _serviceError = "";
             if (recovering) Feedback("");
@@ -211,9 +212,12 @@ public sealed partial class MainWindow
             case "removed":
                 _taskPresentation.Remove(data.GetString()!);
                 if (Tasks.FirstOrDefault(t => t.Id == data.GetString()) is { } removed) Tasks.Remove(removed);
-                foreach (var result in Tasks.Where(t => t.State == TaskState.Succeeded && t.ReportState == ReportState.Available && !File.Exists(t.Report)))
+                foreach (var result in Tasks.Where(t => !t.IsClientExtract && t.State == TaskState.Succeeded && t.ReportState == ReportState.Available && !File.Exists(t.Report)))
                 { result.ReportState = ReportState.Missing; result.Refresh(); }
                 RefreshEmptyState(); break;
+            case "client_artifacts_removed":
+                _cloudTransfers?.ArtifactsRemoved(data.EnumerateArray().Select(p => p.GetString() ?? ""));
+                break;
             case "clean_done":
                 Feedback(data.GetString() ?? "清理完成");
                 _settingsWindow?.CompleteCleanup(data.GetString() ?? "清理完成");
@@ -279,8 +283,10 @@ public sealed partial class MainWindow
         task.State = state;
         task.Source = Text("source");
         task.DeviceSerial = CoreTaskJson.ReadString(data, "device_serial", optional: true);
-        var cloudType = CloudHistory.TypeForPath(task.Source);
-        if (cloudType.Length > 0) task.SourceTypeLabel = cloudType;
+        task.ProcessingKind = CoreTaskJson.ReadString(data, "processing_kind", optional: true);
+        var cloudType = CoreTaskJson.ReadString(data, "log_type_label", optional: true);
+        if (cloudType.Length == 0 && !task.IsClientExtract) cloudType = CloudHistory.TypeForPath(task.Source);
+        if (task.IsClientExtract || cloudType.Length > 0) task.SourceTypeLabel = cloudType;
         else if (task.DeviceSerial.Length > 0 && task.SourceTypeLabel.Length == 0) task.SourceTypeLabel = "固件";
         task.CoreCanArchive = data.TryGetProperty("can_archive", out var canArchive) && canArchive.GetBoolean();
         task.ArchiveState = data.TryGetProperty("archive_state", out var archiveState) ? archiveState.GetString() ?? "" : "";
@@ -306,6 +312,7 @@ public sealed partial class MainWindow
             "uncertain" => ReportState.Uncertain, "available" => ReportState.Available,
             _ => task.State == TaskState.Succeeded ? ReportState.Uncertain : ReportState.Available
         };
+        if (task.IsClientExtract) task.ReportState = ReportState.Available;
         if (isNew) Tasks.Add(task);
         if (task.State == TaskState.Running)
             foreach (var old in Tasks.Where(t => t != task && t.State == TaskState.Succeeded && string.Equals(t.Output, task.Output, StringComparison.OrdinalIgnoreCase)))
@@ -326,6 +333,7 @@ public sealed partial class MainWindow
     private void OpenCompletedTask(TaskItem task)
     {
         if (task.SuppressAutoOpen) return;
+        if (task.IsClientExtract) { if (Settings.CompletionMode != 0) OpenTaskFolder(task); return; }
         if (Settings.CompletionMode is 1 or 3) OpenTaskReport(task);
         if (Settings.CompletionMode is 2 or 3) OpenTaskFolder(task);
     }
@@ -385,7 +393,7 @@ public sealed partial class MainWindow
     }
     private static bool CheckReport(TaskItem task)
     {
-        if (task.OutputState == "unavailable") return false;
+        if (task.IsClientExtract || task.OutputState == "unavailable") return false;
         if (!File.Exists(task.Report))
         {
             if (task.ReportState != ReportState.Cleaned) task.ReportState = ReportState.Missing;

@@ -54,6 +54,7 @@ internal sealed class ProAdminDownloadHistory
     internal ProAdminDownloadedLog? Find(ProAdminLog log) => _entries.GetValueOrDefault(Key(log.Id, log.Sn));
     internal string TypeForPath(string path) => _entries.Values.FirstOrDefault(e =>
         string.Equals(e.LocalPath, path, StringComparison.OrdinalIgnoreCase))?.Log?.TypeLabel ?? "";
+    internal IEnumerable<ProAdminDownloadedLog> All => _entries.Values;
     internal IEnumerable<ProAdminDownloadedLog> Visible => _entries.Values.Where(e => !e.Hidden);
     internal void Remember(CloudTransfer job, bool hidden = false)
     {

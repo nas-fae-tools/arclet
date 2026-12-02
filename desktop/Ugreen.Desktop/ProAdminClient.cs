@@ -12,19 +12,23 @@ internal sealed record ProAdminLog(string Id, string Sn, string FilePath, string
     public string Name => FilePath.Replace('\\', '/').Split('/').Last();
     // 平台的 clientType 是自由文本而非数值枚举；只识别明确平台名，不能把 PC、TV 猜成移动端。
     public string TypeLabel => LogType.ToLowerInvariant() switch {
-        "firmware" => "固件", "player" => "播放器", "client" => PlatformLabel(ClientType), _ => ""
+        "firmware" => "固件", "player" => "播放器", "client" => FileType.ToUpperInvariant() switch {
+            "WINDOW_CLIENT_LOG" => "Windows", "MACOS_CLIENT_LOG" => "macOS", "LINUX_CLIENT_LOG" => "Linux", "ANDROID_CLIENT_LOG" => "安卓", "HARMONY_CLIENT_LOG" => "鸿蒙", "IOS_CLIENT_LOG" => "iOS", _ => PlatformLabel(ClientType)
+        }, _ => ""
     };
     internal static string PlatformLabel(string type) => type.Trim().ToLowerInvariant() switch {
         "android" or "安卓" => "安卓", "harmony" or "harmonyos" or "鸿蒙" => "鸿蒙",
         "ios" or "iphone" or "ipad" => "iOS", "windows" or "win" or "win32" or "win64" => "Windows",
-        "macos" or "mac" or "osx" => "macOS", "linux" => "Linux", "web" => "Web",
+        "macos" or "mac" or "osx" => "macOS", "linux" => "Linux", "pc" => "PC", "web" => "Web",
         "apple tv" or "appletv" or "tvos" => "Apple TV", _ => ""
     };
     public int? DecodeType => LogType.Equals("client", StringComparison.OrdinalIgnoreCase) ? TypeLabel switch {
         "安卓" or "鸿蒙" => 0, "iOS" => 1, _ => null
     } : null;
     public bool CanAnalyze => LogType.Equals("firmware", StringComparison.OrdinalIgnoreCase) && IsArchive(Name);
-    public string Summary => string.Join(" · ", new[] { CreatedAt, TypeLabel }.Where(s => s.Length > 0));
+    public bool CanExtract => LogType.Equals("client", StringComparison.OrdinalIgnoreCase) &&
+        TypeLabel is ("Windows" or "macOS" or "Linux" or "PC") && Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+    public string Summary => string.Join(" · ", new[] { TypeLabel, CreatedAt }.Where(s => s.Length > 0));
     internal static ProAdminLog? LatestFirmware(IEnumerable<ProAdminLog> logs) => logs.Where(l => l.CanAnalyze)
         .OrderByDescending(l => l.CreatedAt, StringComparer.Ordinal).ThenBy(l => l.Id, StringComparer.Ordinal).FirstOrDefault();
     internal static bool IsArchive(string name) => name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ||

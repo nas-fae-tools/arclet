@@ -70,11 +70,12 @@ func DefaultConfig() Config {
 }
 
 type Record struct {
-	DeviceSerial string  `json:"device_serial,omitempty"`
-	Size         int64   `json:"size"`
-	Time         float64 `json:"time"`
-	Status       string  `json:"status,omitempty"`
-	Fails        int     `json:"fails,omitempty"`
+	Client       *ClientArtifacts `json:"client,omitempty"`
+	DeviceSerial string           `json:"device_serial,omitempty"`
+	Size         int64            `json:"size"`
+	Time         float64          `json:"time"`
+	Status       string           `json:"status,omitempty"`
+	Fails        int              `json:"fails,omitempty"`
 	// 源日志包的修改时间（纳秒）；旧记录缺省为 0，不将处理时间误当成文件修改时间。
 	Modified int64 `json:"mtime_ns,omitempty"`
 	// 旧记录可从压缩包路径推导；新版目录分析需要保存实际结果位置。

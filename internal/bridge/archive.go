@@ -11,6 +11,9 @@ import (
 // archiveStatus 只形成展示快照；执行资格仍由引擎重新核对活动队列与持久记录。
 // 不在任务锁内获取引擎锁，避免排队事件持有引擎锁时产生反向锁序。
 func (t *Task) archiveStatus() (bool, string, string) {
+	if t.ProcessingKind == "client_extract" {
+		return false, "", "客户端原包不提供 NAS 归档"
+	}
 	if t.ArchiveState == "copying" {
 		return false, "copying", "正在归档原包"
 	}

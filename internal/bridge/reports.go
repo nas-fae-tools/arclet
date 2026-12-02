@@ -13,7 +13,7 @@ func (s *Server) refreshReports(cleaned []string) {
 	var changed []Task
 	s.mu.Lock()
 	for _, task := range s.tasks {
-		if task.State != "succeeded" || task.OutputState == "unavailable" {
+		if task.ProcessingKind == "client_extract" || task.State != "succeeded" || task.OutputState == "unavailable" {
 			continue
 		}
 		previous := task.ReportState

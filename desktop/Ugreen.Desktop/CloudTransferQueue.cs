@@ -13,10 +13,13 @@ internal sealed class CloudTransfer
     public ProAdminLog? Log { get; set; }
     public string LocalPath { get; set; } = "";
     public string CoreTaskId { get; set; } = "";
+    public bool CorePersisted { get; set; }
     public string DecodeId { get; set; } = "";
     public string DecodedArchive { get; set; } = "";
     public string DecodedDirectory { get; set; } = "";
     public DateTimeOffset Time { get; init; } = DateTimeOffset.Now;
+    public bool NeedsCore => Log?.CanAnalyze == true || Log?.CanExtract == true;
+    public bool NeedsExtract => Log?.CanExtract == true;
     public bool NeedsDecode => Log?.DecodeType != null;
     public CloudTransferStage Stage { get; set; }
     public string Status { get; set; } = "等待下载";
@@ -46,10 +49,10 @@ internal sealed class CloudTransfer
     public bool CanCancel => Active && Stage != CloudTransferStage.Submitting;
     public bool CanRetry => Stage is CloudTransferStage.Failed or CloudTransferStage.Cancelled or CloudTransferStage.PendingResume or CloudTransferStage.Missing;
     public string Name => Log?.Name ?? Serial;
-    public string Action => CanCancel ? "取消" : CanRetry ? NeedsDecode && File.Exists(DecodedArchive) ? "重试解压" : File.Exists(LocalPath) ? NeedsDecode ? "重试解密" : Log?.CanAnalyze == true ? "重试分析" : "继续处理" : Log == null ? "重试查询" : "重试下载"
+    public string Action => CanRetry && NeedsExtract && File.Exists(LocalPath) ? "解压" : CanCancel ? "取消" : CanRetry ? NeedsDecode && File.Exists(DecodedArchive) ? "重试解压" : File.Exists(LocalPath) ? NeedsDecode ? "重试解密" : Log?.CanAnalyze == true ? "重试分析" : "继续处理" : Log == null ? "重试查询" : "重试下载"
         : Stage == CloudTransferStage.Done && (NeedsDecode ? System.IO.Directory.Exists(DecodedDirectory) : File.Exists(LocalPath)) ? "打开目录" : "";
     public string OpenDirectory => NeedsDecode && System.IO.Directory.Exists(DecodedDirectory) ? DecodedDirectory : Path.GetDirectoryName(LocalPath) ?? "";
-    public bool MatchesCore(string source) => (Log?.CanAnalyze == true || Log is { LogType.Length: 0, ClientType.Length: 0 }) && Stage is (CloudTransferStage.Submitted or CloudTransferStage.Done) && LocalPath.Length > 0 && !string.IsNullOrWhiteSpace(source) &&
+    public bool MatchesCore(string source) => (NeedsCore || Log is { LogType.Length: 0, ClientType.Length: 0 }) && (Stage is (CloudTransferStage.Submitted or CloudTransferStage.Done) || NeedsExtract && Stage == CloudTransferStage.PendingResume) && LocalPath.Length > 0 && !string.IsNullOrWhiteSpace(source) &&
         string.Equals(Path.GetFullPath(source), Path.GetFullPath(LocalPath), StringComparison.OrdinalIgnoreCase);
     public void BindCore(IEnumerable<(string Id, string Source)> tasks)
     {
@@ -85,6 +88,8 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
     private readonly MobileLogDecoder _decoder;
     private readonly Func<string, bool> _validRoot;
     private readonly Func<string, bool, Task> _enqueue;
+    private readonly Func<string, bool, Task>? _activity;
+    private readonly Func<CloudTransfer, Task>? _register;
     private CancellationTokenSource? _batch, _current;
     private CloudTransfer? _active;
     public List<CloudTransfer> Jobs { get; } = [];
@@ -93,13 +98,14 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
     public event Action? Changed;
 
     public CloudTransferQueue(ProAdminClient client, ProAdminDownload downloads, ProAdminDownloadHistory history,
-        Func<string, bool> validRoot, Func<string, bool, Task> enqueue, MobileLogDecoder? decoder = null)
+        Func<string, bool> validRoot, Func<string, bool, Task> enqueue, MobileLogDecoder? decoder = null, Func<string, bool, Task>? activity = null, Func<CloudTransfer, Task>? register = null)
     {
-        _client = client; _downloads = downloads; _history = history; _validRoot = validRoot; _enqueue = enqueue; _decoder = decoder ?? new();
+        _client = client; _downloads = downloads; _history = history; _validRoot = validRoot; _enqueue = enqueue; _decoder = decoder ?? new(); _activity = activity; _register = register;
         foreach (var entry in history.Visible)
         {
             // 固件仍由核心历史恢复；客户端下载记录只恢复展示，不在启动时重新上传。
-            if (entry.Log?.CanAnalyze == true && entry.Stage is CloudTransferStage.Submitted or CloudTransferStage.Done) continue;
+            if (entry.Stage == CloudTransferStage.Submitted && entry.Log?.CanAnalyze == true ||
+                entry.Stage == CloudTransferStage.Done && entry.Log?.CanAnalyze == true) continue;
             var log = entry.Log ?? new ProAdminLog(entry.Id, entry.Serial, Path.GetFileName(entry.LocalPath), "", "", "", "");
             var job = new CloudTransfer { Serial = entry.Serial, Directory = entry.Directory.Length > 0 ? entry.Directory : Path.GetDirectoryName(entry.LocalPath)!, Log = log,
                 LocalPath = entry.LocalPath, DecodeId = entry.DecodeId, DecodedArchive = entry.DecodedArchive, DecodedDirectory = entry.DecodedDirectory,
@@ -108,6 +114,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
             { job.Stage = CloudTransferStage.Missing; job.Status = "文件不存在"; }
             else if (job.Active || entry.Stage == CloudTransferStage.Submitted)
             { job.Stage = CloudTransferStage.PendingResume; job.Status = "待继续"; }
+            if (job.NeedsExtract && job.Stage is (CloudTransferStage.Done or CloudTransferStage.PendingResume)) { job.Stage = CloudTransferStage.PendingResume; job.Status = "待解压"; }
             Jobs.Add(job);
         }
     }
@@ -131,6 +138,18 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
         else { job.Stage = CloudTransferStage.Cancelled; job.Status = "操作已取消"; SaveJob(job); }
         Changed?.Invoke();
     }
+    public void ArtifactsRemoved(IEnumerable<string> paths)
+    {
+        var removed = paths.Select(Path.GetFullPath).ToArray();
+        bool Deleted(string path) => path.Length > 0 && removed.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFullPath(path).StartsWith(p.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        foreach (var job in Jobs.Where(j => !j.Active && (j.NeedsDecode || j.NeedsExtract)).ToArray())
+        {
+            var resultGone = !System.IO.Directory.Exists(job.DecodedDirectory);
+            if (resultGone && (Deleted(job.DecodedDirectory) || !File.Exists(job.LocalPath) && Deleted(job.LocalPath) ||
+                !File.Exists(job.DecodedArchive) && Deleted(job.DecodedArchive))) Remove(job);
+        }
+    }
     public void Remove(CloudTransfer job)
     {
         if (job.Active) return;
@@ -145,7 +164,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
         {
             var job = jobs[index];
             if (job.Log is { } log && Jobs.FirstOrDefault(j => j != job && j.Log?.Id == log.Id && j.Serial.Equals(log.Sn, StringComparison.OrdinalIgnoreCase)) is { } existing)
-            { jobs[index] = job = existing; }
+            { jobs[index] = job = existing; job.Log = log; }
             if (job.Log is { } selected && job.LocalPath.Length == 0 && _history.Find(selected) is { } saved)
             {
                 job.LocalPath = saved.LocalPath; job.DecodeId = saved.DecodeId;
@@ -155,7 +174,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
             job.ResetProgress();
             job.Warning = _history.ReadError;
             job.Stage = job.Log == null ? CloudTransferStage.Querying : CloudTransferStage.Waiting;
-            job.Status = job.Log == null ? "查询最新固件日志…" : File.Exists(job.LocalPath) ? job.NeedsDecode ? "等待解密" : job.Log.CanAnalyze ? "等待分析" : "等待处理" : "等待下载";
+            job.Status = job.Log == null ? "查询最新固件日志…" : File.Exists(job.LocalPath) ? job.NeedsDecode ? "等待解密" : job.NeedsExtract ? "等待解压" : job.Log.CanAnalyze ? "等待分析" : "等待处理" : "等待下载";
             if (!Jobs.Contains(job)) Jobs.Add(job);
             SaveJob(job);
         }
@@ -174,8 +193,10 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 _active = job;
                 using var current = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 _current = current;
+                var protectedRoot = false;
                 try
                 {
+                    if (_activity != null) { await _activity(job.Directory, true); protectedRoot = true; }
                     current.Token.ThrowIfCancellationRequested();
                     if (job.Log == null)
                     {
@@ -198,16 +219,30 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 catch (OperationCanceledException)
                 {
                     var complete = File.Exists(job.LocalPath);
-                    job.Stage = complete && job.Log?.CanAnalyze == false && !job.NeedsDecode ? CloudTransferStage.Done : CloudTransferStage.Cancelled;
-                    job.Status = complete ? job.NeedsDecode ? "已取消，原包已保留" : job.Log?.CanAnalyze == false ? "已下载" : "已下载，待分析" : "下载已取消";
+                    job.Stage = complete && !job.NeedsCore && !job.NeedsDecode ? CloudTransferStage.Done : CloudTransferStage.Cancelled;
+                    job.Status = complete && job.NeedsExtract ? "已取消，原包已保留" : complete ? job.NeedsDecode ? "已取消，原包已保留" : job.Log?.CanAnalyze == false ? "已下载" : "已下载，待分析" : "下载已取消";
                 }
                 catch (Exception ex)
                 {
                     job.Stage = CloudTransferStage.Failed;
-                    job.Status = File.Exists(job.LocalPath) ? job.NeedsDecode ? "解密未完成" : job.Log?.CanAnalyze == true ? "已下载，待分析" : "云端操作失败" : "云端操作失败";
+                    job.Status = File.Exists(job.LocalPath) ? job.NeedsExtract ? "已下载，待解压" : job.NeedsDecode ? "解密未完成" : job.Log?.CanAnalyze == true ? "已下载，待分析" : "云端操作失败" : "云端操作失败";
                     job.Error = ex is IOException ? ex.Message : "操作失败，请检查网络和目录权限后重试。";
                 }
-                finally { _current = null; _active = null; SaveJob(job); Changed?.Invoke(); }
+                finally
+                {
+                    SaveJob(job);
+                    if (protectedRoot)
+                    {
+                        try { if ((job.NeedsDecode || job.NeedsExtract) && File.Exists(job.LocalPath) && _register != null) await _register(job); }
+                        catch (Exception) { job.Warning = "客户端产物登记失败，文件已保留，请恢复分析服务后重试。"; }
+                        finally
+                        {
+                            try { if (_activity != null) await _activity(job.Directory, false); }
+                            catch (Exception) { job.Warning = "客户端活动状态未释放，请恢复分析服务后重试清理。"; }
+                        }
+                    }
+                    _current = null; _active = null; Changed?.Invoke();
+                }
             }
         }
         finally { _batch?.Dispose(); _batch = null; Changed?.Invoke(); }
@@ -218,7 +253,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
             throw new IOException("监控目录已移除或不可用，请在设置中检查目录后重试。");
         var log = job.Log!;
         if (job.NeedsDecode && File.Exists(job.DecodedArchive))
-        { await DecodeAsync(job, cancellation); return; }
+        { if (_register != null) await _register(job); await DecodeAsync(job, cancellation); return; }
         if (!File.Exists(job.LocalPath)) job.LocalPath = _history.ExistingPath(log) ?? "";
         if (!File.Exists(job.LocalPath))
         {
@@ -240,20 +275,21 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
         if (job.NeedsDecode)
         {
             job.Stage = CloudTransferStage.WaitingDecode; job.Status = "等待解密"; SaveJob(job); Changed?.Invoke();
+            if (_register != null) await _register(job);
             await DecodeAsync(job, cancellation);
         }
-        else if (log.CanAnalyze)
+        else if (job.NeedsCore)
         {
-            job.Stage = CloudTransferStage.Submitting; job.Status = "等待分析"; Changed?.Invoke();
+            job.Stage = CloudTransferStage.Submitting; job.Status = job.NeedsExtract ? "等待解压" : "等待分析"; Changed?.Invoke();
             await _enqueue(job.LocalPath, batch);
-            job.Stage = CloudTransferStage.Submitted; job.Status = "等待分析";
+            job.Stage = CloudTransferStage.Submitted; job.Status = job.NeedsExtract ? "等待解压" : "等待分析";
         }
         else { job.Stage = CloudTransferStage.Done; job.Status = "已下载"; }
         Changed?.Invoke();
     }
     private void SaveJob(CloudTransfer job)
     {
-        try { _history.Remember(job); }
+        try { _history.Remember(job, hidden: job.CorePersisted); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { job.Warning = "处理记录保存失败，完整文件已保留，请检查数据目录权限。"; }
     }
@@ -274,14 +310,14 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                     job.DecodeId = await _decoder.UploadAsync(job.LocalPath, job.Log!, progress, cancellation); SaveJob(job);
                 }
                 job.Stage = CloudTransferStage.FetchingResult; job.Status = "获取结果"; job.ResetProgress(); Changed?.Invoke();
-                try { job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, job.Name, progress, cancellation); }
+                try { job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, Path.GetFileName(job.LocalPath), progress, cancellation); }
                 catch (MobileDecodeExpiredException)
                 {
                     job.DecodeId = ""; SaveJob(job);
                     job.Stage = CloudTransferStage.Uploading; job.Status = "结果已过期，重新上传"; Changed?.Invoke();
                     job.DecodeId = await _decoder.UploadAsync(job.LocalPath, job.Log!, progress, cancellation); SaveJob(job);
                     job.Stage = CloudTransferStage.FetchingResult; job.Status = "获取结果"; Changed?.Invoke();
-                    job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, job.Name, progress, cancellation);
+                    job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, Path.GetFileName(job.LocalPath), progress, cancellation);
                 }
                 SaveJob(job);
             }

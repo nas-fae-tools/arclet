@@ -33,7 +33,8 @@ internal static class CloudTransferTests
         // 处理记录会在队列构造时恢复，各场景必须使用独立数据目录。
         string Scenario(string name) { var path = Path.Combine(root, name); Directory.CreateDirectory(path); return path; }
         try { await LifecycleAsync(Scenario("lifecycle")); await CancelAsync(Scenario("cancel")); await LatestAsync(Scenario("latest"));
-            await ShutdownAsync(Scenario("shutdown")); await RefreshLatestAsync(Scenario("refresh")); }
+            await ShutdownAsync(Scenario("shutdown")); await RefreshLatestAsync(Scenario("refresh"));
+            await PcHandoffAsync(Scenario("pc")); }
         finally { Directory.Delete(root, true); }
     }
     private static async Task<ProAdminClient> ClientAsync(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? action = null)
@@ -92,6 +93,34 @@ internal static class CloudTransferTests
         queue.Cancel(queue.Jobs[1]); queue.Cancel(queue.Jobs[0]); await queue.Completion;
         Check(queue.Jobs.All(j => j.Stage == CloudTransferStage.Cancelled) && !queue.Busy, "可取消当前及等待下载项，返回后批次和网络请求均已结束");
         Check(!Directory.GetFiles(root, "*.part").Any(), "取消不留下未完成临时包");
+    }
+    private static async Task PcHandoffAsync(string root)
+    {
+        using var client = await ClientAsync();
+        var history = new ProAdminDownloadHistory(root);
+        var log = new ProAdminLog("pc", "SN001", "logs/mac.zip", "client", "PC", "MACOS_CLIENT_LOG", "2026-12-02 09:07:18");
+        var source = Path.Combine(root, "mac.zip"); File.WriteAllText(source, "isolated complete package");
+        history.Remember(log, source);
+        var steps = new List<string>(); var submitted = 0;
+        await using var queue = new CloudTransferQueue(client, Downloader(() => throw new Exception("不应重复下载")), history, _ => true,
+            (path, _) => { Check(path == source, "旧 PC 记录按真实源路径交接核心"); submitted++; steps.Add("enqueue"); return Task.CompletedTask; },
+            activity: (_, enabled) => { steps.Add(enabled ? "protect" : "release"); return Task.CompletedTask; });
+        var job = queue.Jobs.Single();
+        Check(submitted == 0 && job.Status == "待解压" && job.Action == "解压" && job.CanRetry, "旧版已下载 PC 记录只提供解压入口，启动不自动处理");
+        queue.Retry(job); await queue.Completion;
+        Check(submitted == 1 && job.Stage == CloudTransferStage.Submitted && job.Status == "等待解压" && steps.SequenceEqual(new[] { "protect", "enqueue", "release" }),
+            "PC 复用完整原包，活动保护覆盖核心交接，完整结束后释放");
+        job.BindCore([("real-pc-core", source)]);
+        Check(job.CoreTaskId == "real-pc-core" && job.Log!.TypeLabel == "macOS", "PC 按真实核心任务接续同一行并保留 macOS 类型");
+        var done = new CloudTransfer { Serial = "SN001", Directory = root, Log = log, LocalPath = source, Stage = CloudTransferStage.Submitted };
+        history.Remember(done);
+        await using var restarted = new CloudTransferQueue(client, Downloader(), new(root), _ => true, (_, _) => Task.CompletedTask);
+        Check(restarted.Jobs.Single().Action == "解压", "已交接但核心尚未持久确认的 PC 重启保留本地解压入口");
+        var pending = restarted.Jobs.Single(); pending.BindCore([("restored-core", source)]);
+        Check(pending.CoreTaskId == "restored-core", "重启待继续行仍可被真实核心历史接续");
+        done.CorePersisted = true; history.Remember(done, hidden: true);
+        await using var confirmed = new CloudTransferQueue(client, Downloader(), new(root), _ => true, (_, _) => Task.CompletedTask);
+        Check(confirmed.Jobs.Count == 0, "核心确认持久化后下载行隐藏，重启由核心历史唯一恢复");
     }
     private static async Task LatestAsync(string root)
     {

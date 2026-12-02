@@ -590,7 +590,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="自动清理仅删除过期解压文件夹及报告，保留源包。"/>
+                            <TextBlock Text="自动清理" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="自动清理仅删除过期结果目录，包含 PC 解压和移动端解密目录；保留原包及解密结果 ZIP。"/>
                             <ToggleSwitch x:Name="CleanupEnabled" Grid.Column="1" IsOn="{x:Bind Settings.CleanupEnabled, Mode=TwoWay}" Toggled="CleanupEnabled_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="自动清理"/>
                         </Grid>
                         <Grid Style="{StaticResource CompactSettingRow}">
@@ -606,7 +606,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="仅用于手动清理：开启后列出身份可确认的已分析源包，包括解压结果已清理的包；默认保留。"/>
+                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="仅用于手动清理：开启后列出身份可确认的日志包，包括客户端原包和解密结果 ZIP、结果目录已清理的包；默认保留。"/>
                             <ToggleSwitch x:Name="CleanSources" Grid.Column="1" IsOn="{x:Bind Settings.CleanSources, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="同时删除源日志包"/>
                         </Grid>
                     </StackPanel>

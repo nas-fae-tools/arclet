@@ -275,10 +275,10 @@ func (e *Engine) readTree(root *watchRoot, scope string, initial, force bool) wa
 			// 解压目录是本工具自己的产物，里面可能有大量内层压缩包
 			// （appLog/…/BaiduKernel_xxx.log.tar.gz 之类）。扫描按扩展名识别日志包后，
 			// 必须在这里挡住，否则这些内层包会被当成日志包重新分析（用户提报）。
-			if keyFor(path) != keyFor(root.path) && IsOutputDirectoryForScan(path) {
+			if keyFor(path) != keyFor(root.path) && (IsOutputDirectoryForScan(path) || e.IsClientArtifactPath(path)) {
 				return filepath.SkipDir
 			}
-		} else if fi.Mode().IsRegular() && IsLogArchive(path) {
+		} else if fi.Mode().IsRegular() && IsInputArchive(path) && !e.IsClientArtifactPath(path) && IsLogArchive(path) {
 			result.files[path] = fi
 		}
 		return nil
@@ -440,6 +440,9 @@ func (e *Engine) scheduleScan(root *watchRoot) {
 	}()
 }
 func (e *Engine) allowed(root *watchRoot, path string) bool {
+	if e.IsClientArtifactPath(path) {
+		return false
+	}
 	rel, err := filepath.Rel(root.path, path)
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
@@ -761,6 +764,10 @@ func (e *Engine) checkPending() {
 		if err != nil && !os.IsNotExist(err) {
 			// 临时权限/共享锁问题继续等待，不把仍在写入的任务误判为消失。
 			e.mu.Lock()
+			if IsClientZip(j.path) && e.clientControls[j.id] == nil {
+				e.mu.Unlock()
+				continue
+			}
 			item.checkAt = e.now().Add(time.Second)
 			e.pending[j.key] = item
 			e.mu.Unlock()
@@ -768,8 +775,17 @@ func (e *Engine) checkPending() {
 		}
 		if err != nil || fi.IsDir() {
 			e.mu.Lock()
+			if IsClientZip(j.path) && e.clientControls[j.id] == nil {
+				e.mu.Unlock()
+				continue
+			}
 			delete(e.pending, j.key)
 			delete(e.queued, j.key)
+			if control := e.clientControls[j.id]; control != nil {
+				control.cancel()
+				close(control.done)
+				delete(e.clientControls, j.id)
+			}
 			e.mu.Unlock()
 			e.failTask(j, "源日志包不存在或已变为文件夹，请重新选择输入")
 			continue
@@ -777,6 +793,10 @@ func (e *Engine) checkPending() {
 		if signatureOf(fi) != j.signature {
 			j.signature = signatureOf(fi)
 			e.mu.Lock()
+			if IsClientZip(j.path) && e.clientControls[j.id] == nil {
+				e.mu.Unlock()
+				continue
+			}
 			e.pending[j.key] = pendingFile{job: j, checkAt: stabilityDeadline(j.path, e.now())}
 			e.queued[j.key] = j
 			e.mu.Unlock()
@@ -784,12 +804,20 @@ func (e *Engine) checkPending() {
 		}
 		if !e.readable(j.path) {
 			e.mu.Lock()
+			if IsClientZip(j.path) && e.clientControls[j.id] == nil {
+				e.mu.Unlock()
+				continue
+			}
 			item.checkAt = e.now().Add(time.Second)
 			e.pending[j.key] = item
 			e.mu.Unlock()
 			continue
 		}
 		e.mu.Lock()
+		if IsClientZip(j.path) && e.clientControls[j.id] == nil {
+			e.mu.Unlock()
+			continue
+		}
 		delete(e.pending, j.key)
 		e.queued[j.key] = j
 		e.jobs = append(e.jobs, j)

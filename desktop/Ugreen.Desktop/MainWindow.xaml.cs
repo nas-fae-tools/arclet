@@ -506,16 +506,24 @@ public sealed partial class MainWindow : Window
         _updatingSelection = false;
         UpdateSelection();
     }
-    private void TaskAction_Click(object sender, RoutedEventArgs e)
+    private async void TaskAction_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not TaskItem task) return;
         if (task.Cloud != null) { CloudTaskAction(task); return; }
+        if (task.IsClientExtract)
+        {
+            if (task.ActionText == "打开目录") OpenTaskFolder(task);
+            else if (task.ActionText == "重试解压") QueuePreview(task);
+            else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { Feedback(ex.Message, error: true); } }
+            return;
+        }
         if (task.ActionText == "打开报告") OpenTaskReport(task);
         else if (task.ActionText is "重试" or "重新分析") QueuePreview(task);
     }
     private void QueuePreview(TaskItem task)
     {
         if (task.Cloud != null) return;
+        if (task.IsClientExtract && !File.Exists(task.Source)) { Feedback("原日志包不存在，请重新下载后解压。", error: true); return; }
         if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source]); return; }
         task.State = TaskState.Waiting;
         task.Error = "";
@@ -533,7 +541,7 @@ public sealed partial class MainWindow : Window
             if (element is Button) return;
             if (element is ListViewItem { Content: TaskItem task })
             {
-                if (task.State == TaskState.Succeeded && task.ReportState == ReportState.Available) OpenTaskReport(task);
+                if (task.State == TaskState.Succeeded) { if (task.IsClientExtract) OpenTaskFolder(task); else if (task.ReportState == ReportState.Available) OpenTaskReport(task); }
                 return;
             }
             element = VisualTreeHelper.GetParent(element);
@@ -573,6 +581,19 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetAutomationId(cloud, "QueryCloudLogs");
         cloud.Click += (_, _) => ShowCloudLogs(task);
         menu.Items.Add(cloud);
+        if (task.IsClientExtract)
+        {
+            var action = new MenuFlyoutItem { Text = task.ActionText, IsEnabled = task.ActionText.Length > 0 };
+            action.Click += async (_, _) => {
+                if (task.ActionText == "打开目录") OpenTaskFolder(task);
+                else if (task.ActionText == "重试解压") QueuePreview(task);
+                else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { Feedback(ex.Message, error: true); } }
+            };
+            menu.Items.Add(action);
+            if (task.CanRemove) { var remove = new MenuFlyoutItem { Text = "移除任务" }; remove.Click += (_, _) => RemovePreview([task]); menu.Items.Add(remove); }
+            if (e.TryGetPosition(container, out var clientPoint)) menu.ShowAt(container, clientPoint); else menu.ShowAt(container);
+            return;
+        }
         if (task.State == TaskState.Failed)
         {
             var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = task.CanDelete };
@@ -620,7 +641,7 @@ public sealed partial class MainWindow : Window
     {
         if (_selectionMode || e.Key != VirtualKey.Enter || e.Handled || TaskList.SelectedItems.Count != 1) return;
         if (TaskList.SelectedItems[0] is TaskItem { State: TaskState.Succeeded, ReportState: ReportState.Available } task)
-        { OpenTaskReport(task); e.Handled = true; }
+        { if (task.IsClientExtract) OpenTaskFolder(task); else OpenTaskReport(task); e.Handled = true; }
     }
     private async void DeleteTask_Click(object sender, RoutedEventArgs e)
     {
@@ -921,7 +942,7 @@ public sealed partial class MainWindow : Window
     }
     private async void AnalyzeArchives_Click(object sender, RoutedEventArgs e) => await PickAnalysisInputsAsync();
     private async void EmptyAnalyze_Click(object sender, RoutedEventArgs e) => await PickAnalysisInputsAsync();
-    internal static bool IsArchive(string path) => path.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ||
+    internal static bool IsArchive(string path) => path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
         path.Contains(".tgz", StringComparison.OrdinalIgnoreCase) && path.EndsWith(".temp", StringComparison.OrdinalIgnoreCase);
     private void AddPreviewInputs(IEnumerable<string> paths)

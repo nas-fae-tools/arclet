@@ -51,9 +51,25 @@ public sealed partial class MainWindow
         {
             if (_cloudTransfers != null) return _cloudTransfers;
             _cloudTransfers = new(CloudClient, new(), CloudHistory,
-                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync);
+                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync, activity: SetClientActivityAsync, register: RegisterClientArtifactsAsync);
             _cloudTransfers.Changed += CloudTransfersChanged;
             return _cloudTransfers;
+        }
+    }
+    private async Task SetClientActivityAsync(string root, bool enabled) =>
+        _ = await CoreRequestAsync("client_activity", new { root, enabled });
+    private async Task RegisterClientArtifactsAsync(CloudTransfer job) =>
+        _ = await CoreRequestAsync("client_artifacts", new { source = job.LocalPath, result_archive = job.DecodedArchive,
+            output = job.DecodedDirectory, platform = job.Log?.TypeLabel, pending = job.Stage != CloudTransferStage.Done });
+    private async Task RestoreClientArtifactsAsync()
+    {
+        // 旧记录仅核验和登记；启动不上传、不解压，隐藏记录仍参与安全清理。
+        foreach (var entry in CloudHistory.All.ToArray())
+        {
+            if (entry.Log?.DecodeType == null && entry.Log?.CanExtract != true || entry.LocalPath.Length == 0) continue;
+            try { await CoreRequestAsync("client_artifacts", new { source = entry.LocalPath, result_archive = entry.DecodedArchive,
+                output = entry.DecodedDirectory, platform = entry.Log.TypeLabel, pending = entry.Stage is not (CloudTransferStage.Done or CloudTransferStage.Submitted) }); }
+            catch (Exception ex) { AppendLog($"客户端产物未登记，文件已保留：{ex.Message}"); }
         }
     }
     private void CloudTransfersChanged()
@@ -89,6 +105,12 @@ public sealed partial class MainWindow
         {
             job.BindCore(Tasks.OrderBy(t => t.State is TaskState.Running or TaskState.Waiting ? 0 : 1)
                 .ThenByDescending(t => t.Time).Select(t => (t.Id, t.Source)));
+            if (job.NeedsExtract && !job.CorePersisted && Tasks.Any(t => t.Id == job.CoreTaskId && t.State != TaskState.Waiting))
+            {
+                job.CorePersisted = true;
+                try { CloudHistory.Remember(job, hidden: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppendLog("PC 下载关联未保存，文件已保留。"); }
+            }
             if (job.CoreTaskId.Length == 0) yield return view;
         }
     }
@@ -248,10 +270,17 @@ public sealed partial class MainWindow
     {
         if (!FileOperationsReady || _exiting) throw new IOException("下载完成，分析服务暂不可用或正在准备更新；文件已保留，请恢复后重试分析。");
         // 文件刚发布到监控目录，监控可能已先接收。new 同时核对活动项和成功记录，不能使用允许重做的 reanalyze。
-        await CoreRequestAsync("enqueue", new { paths = new[] { path }, mode = "new", suppress_auto_open = batch });
+        await CoreRequestAsync("enqueue", new { paths = new[] { path }, mode = "new", suppress_auto_open = batch, platform = CloudHistory.TypeForPath(path) });
         // 监控可能已经完成或恢复了此文件；读取真实快照，确保零新增时也能接续已有任务。
         var snapshot = await CoreRequestAsync("snapshot");
         foreach (var task in snapshot.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
+        if (!Tasks.Any(t => string.Equals(t.Source, path, StringComparison.OrdinalIgnoreCase)) && CloudHistory.TypeForPath(path) is "Windows" or "macOS" or "Linux" or "PC")
+        {
+            // 清理和隐藏保留去重，用户再次主动选择时才允许重新解压。
+            await CoreRequestAsync("enqueue", new { paths = new[] { path }, mode = "reanalyze", suppress_auto_open = batch, platform = CloudHistory.TypeForPath(path) });
+            snapshot = await CoreRequestAsync("snapshot");
+            foreach (var task in snapshot.GetProperty("tasks").EnumerateArray()) ApplyCoreTask(task, false);
+        }
         if (!Tasks.Any(t => string.Equals(t.Source, path, StringComparison.OrdinalIgnoreCase)))
             throw new IOException("完整文件已保留，但分析服务尚未确认接收，请重试分析。");
     }

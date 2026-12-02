@@ -115,11 +115,15 @@ func scanJobs(ctx context.Context, paths []string) ([]job, error) {
 			continue
 		}
 		fi, err := os.Lstat(path)
-		if err != nil || !fi.Mode().IsRegular() || !IsArchive(path) {
+		if err != nil || !fi.Mode().IsRegular() || !IsInputArchive(path) {
 			return nil, fmt.Errorf("日志包已变化或无法读取，请重新扫描：%s", path)
 		}
 		seen[key] = true
-		jobs = append(jobs, job{path: path, key: key, output: analyzer.OutputDirectory(path, ""), signature: signatureOf(fi), stableWait: true})
+		label := ""
+		if IsClientZip(path) {
+			label = ClientZipType(path)
+		}
+		jobs = append(jobs, job{clientType: label, path: path, key: key, output: analyzer.OutputDirectory(path, ""), signature: signatureOf(fi), stableWait: true})
 	}
 	return jobs, nil
 }
@@ -199,6 +203,6 @@ func (e *Engine) UpdateStatus() UpdateStatus {
 	for key := range e.retries {
 		keys[key] = true
 	}
-	cleaning := e.cleaning || e.deleting != "" || len(e.archivePaths) > 0
+	cleaning := e.cleaning || e.deleting != "" || len(e.archivePaths) > 0 || len(e.clientRoots) > 0
 	return UpdateStatus{Preparing: e.updatePreparing, Ready: e.updatePreparing && len(keys) == 0 && !cleaning, Pending: len(keys), Cleaning: cleaning}
 }

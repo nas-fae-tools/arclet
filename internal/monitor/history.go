@@ -60,6 +60,9 @@ func (item HistoryItem) SortTime() float64 {
 func (e *Engine) History() []HistoryItem {
 	byOutput := map[string]HistoryItem{}
 	for source, rec := range e.store.Records() {
+		if rec.Client != nil && rec.Client.Kind != "extract" {
+			continue
+		}
 		output := RecordOutput(source, rec)
 		if !filepath.IsAbs(source) || !filepath.IsAbs(output) || rec.Time <= 0 {
 			continue
@@ -90,7 +93,7 @@ func (e *Engine) History() []HistoryItem {
 		// 明明报告还在却打不开。这里用磁盘上的报告补回归属：合并时只保留该目录 Time
 		// 最大的一条记录，所以补上的必定是该目录最新的成功结果，不会把被后续分析
 		// 覆盖的报告算到旧记录头上；重新分析未完成时会有更新的记录占位，也不会命中。
-		if item.Record.Status == "ok" && item.Record.ReportInfo == nil && item.OutputState == "available" {
+		if item.Record.Client == nil && item.Record.Status == "ok" && item.Record.ReportInfo == nil && item.OutputState == "available" {
 			if info, err := ReadReportInfo(filepath.Join(item.Output, "report", "report.html")); err == nil {
 				item.Record.ReportInfo = &info
 			}

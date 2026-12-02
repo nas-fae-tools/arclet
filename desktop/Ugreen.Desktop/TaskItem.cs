@@ -19,6 +19,8 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Source { get; set; } = "";
     public string DeviceSerial { get; set; } = "";
+    public string ProcessingKind { get; set; } = "";
+    public bool IsClientExtract => ProcessingKind == "client_extract";
     public string Name => Cloud?.Name ?? Path.GetFileName(Source.TrimEnd('\\', '/'));
     internal string SourceTypeLabel { get; set; } = "";
     public string LogTypeLabel => Cloud?.Log?.TypeLabel ?? SourceTypeLabel;
@@ -57,7 +59,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string ArchiveState { get; set; } = "";
     public string ArchiveHint { get; set; } = "仅归档原包，解压目录和报告保留原位置";
     public bool CanArchive => Cloud == null && State != TaskState.Failed && !ArchiveBusy && CoreCanArchive;
-    public Visibility ArchiveVisibility => Cloud != null || State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility ArchiveVisibility => Cloud != null || IsClientExtract || State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
     public string ArchiveText => ArchiveState switch { "completed" => "已归档", "copying" => "归档中…", _ => "归档…" };
     public string ArchiveName => $"{ArchiveText} {Name}";
     public string ArchiveToolTip => $"{(ArchiveState is "copying" or "completed" ? ArchiveText : "归档原包…")}\n{ArchiveHint}";
@@ -78,7 +80,7 @@ public sealed class TaskItem : INotifyPropertyChanged
         TaskState.Interrupted => string.IsNullOrWhiteSpace(Error) ? "任务已中断，可手动重试。" : Error,
         _ => StatusText
     };
-    public string Notice => Cloud != null ? string.Join("\n", new[] { Cloud.Error, Cloud.Warning }.Where(s => s.Length > 0)) : OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
+    public string Notice => IsClientExtract ? Error : Cloud != null ? string.Join("\n", new[] { Cloud.Error, Cloud.Warning }.Where(s => s.Length > 0)) : OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",
         ReportState.Cleaned => "报告已随解压文件夹清理，可重新分析。",
@@ -91,27 +93,28 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string Description => Cloud != null ? $"{Cloud.Name}\n{Cloud.Serial}\n{StatusHint}\n{Cloud.LocalPath}" : $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
     public string StatusText => Cloud?.Status ?? (OutputState == "unavailable" ? "暂不可访问" : State switch
     {
-        TaskState.Waiting => string.IsNullOrEmpty(Stage) ? "等待分析" : Stage,
-        TaskState.Running => string.IsNullOrEmpty(Stage) ? "正在分析" : Stage,
+        TaskState.Waiting => string.IsNullOrEmpty(Stage) ? IsClientExtract ? "等待解压" : "等待分析" : Stage,
+        TaskState.Running => string.IsNullOrEmpty(Stage) ? IsClientExtract ? "解压中" : "正在分析" : Stage,
+        TaskState.Succeeded when IsClientExtract => "已解压",
         TaskState.Succeeded => ReportState switch
         {
             ReportState.Updated => "报告已更新", ReportState.Missing => "报告不存在",
             ReportState.Cleaned => "报告已清理", ReportState.Uncertain => "报告需确认",
             _ => Summary.Contains("未命中规则", StringComparison.Ordinal) ? "未命中规则" : "已完成"
         },
-        TaskState.Failed => "分析失败", _ => "已中断"
+        TaskState.Failed => IsClientExtract ? "解压失败" : "分析失败", _ => "已中断"
     });
     // 只给处理中和异常任务显示状态标记，普通完成和等待任务保留原生文件图标。
     // 普通完成项省略重复文字；未命中规则及报告异常仍需准确显示，不能暗示没有故障。
     public string StateGlyph => State == TaskState.Failed ? "\uEA39" : "\uE7BA";
     public bool IsRunning => State == TaskState.Running;
     public Visibility RunningVisibility => IsRunning ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility WarningVisibility => OutputState == "unavailable" || State == TaskState.Interrupted || State == TaskState.Succeeded && ReportState != ReportState.Available ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WarningVisibility => OutputState == "unavailable" || State == TaskState.Interrupted || !IsClientExtract && State == TaskState.Succeeded && ReportState != ReportState.Available ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FailureVisibility => State == TaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => IsRunning || State == TaskState.Failed || WarningVisibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility StatusVisibility => Cloud == null && OutputState != "unavailable" && State == TaskState.Succeeded && ReportState == ReportState.Available &&
+    public Visibility StatusVisibility => !IsClientExtract && Cloud == null && OutputState != "unavailable" && State == TaskState.Succeeded && ReportState == ReportState.Available &&
         !Summary.Contains("未命中规则", StringComparison.Ordinal) ? Visibility.Collapsed : Visibility.Visible;
-    public string ActionText => Cloud?.Action ?? (State switch
+    public string ActionText => Cloud?.Action ?? (IsClientExtract ? State switch { TaskState.Waiting or TaskState.Running => "取消", TaskState.Succeeded when OutputState != "unavailable" => "打开目录", TaskState.Failed or TaskState.Interrupted => "重试解压", _ => "" } : State switch
     {
         TaskState.Succeeded when ReportState == ReportState.Available && OutputState != "unavailable" => "打开报告",
         TaskState.Succeeded when OutputState == "unavailable" => "",

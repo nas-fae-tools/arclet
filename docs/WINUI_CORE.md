@@ -129,3 +129,9 @@ Windows 11 专业版 26200，`python build_release.py --winui --no-deploy` 通�
 修复前在 Windows 桌面复现：自动滚动开关将日志标题从 32 撑高至 40 逻辑像素，收起时外框先缩 8 像素，再随正文收起缩 157 像素，专项脚本在“实际变化 2 次”断言失败。固定开关高度后，同一脚本在真实 WinUI 预览窗口通过 74 项检查，覆盖 100% 缩放、浅色/深色、UIA 操作与真实鼠标点击、连续三次和快速切换、任务列表位置及高度、开关可操作和文本选择；展开与收起均只调整一次外框。
 
 `python build_release.py --winui --no-deploy` 通过，包括全部 Go 测试、`go vet`、.NET 检查，WinUI 为 0 警告、0 错误。外框采样、截图及构建日志位于忽略目录 `dev-data/log-layout`。本次未重跑完整预览回归，未验证其他实际缩放、跨屏或 Windows 10，未提交、发布或部署。
+
+## 客户端 ZIP 队列与清理（2026-12-02）
+
+ZIP 显式输入走同一个 worker，`task` 增加可选 `processing_kind="client_extract"`、`log_type_label`，使用真实 ID、源路径及实际（可能带序号的）输出目录。客户端完成为 `report_state="none"`，报告和 NAS 归档不适用；恢复忽略前端类型/资格，从核心记录重新核验。云端 `enqueue` 可传可选 `platform`（Windows/macOS/Linux/PC），只补充类型展示，不改变 ZIP 安全解压规则或删除资格。
+
+`client_cancel(task_ids=[ID])` 只取消已登记的 ZIP 解压任务，并等待本地写入结束。`client_activity(root,enabled)` 在监控根内登记云端工作的临时活动保护；更新空闲检查同时等待该保护释放。`client_artifacts(source,result_archive,output,platform,pending)` 核验移动端产物及旧 PC 原包的路径关系、文件身份与监控范围，保存到现有处理记录；PC 结果目录只能由核心解压任务登记。登记不等待长时间的 NAS 分析锁，不阻塞界面管道。`client_artifacts_removed` 的数据为实际删除路径数组；原 `clean_done` 数据仍为中文文本。完整边界及验证见 [云端日志](WINUI_CLOUD_LOGS.md#pc-zip-与客户端清理)。

@@ -195,6 +195,7 @@ internal static class MobileLogTests
             : Json(new { code = 200, data = "https://synthetic.example/test.zip" }))));
         await client.SignInAsync("synthetic", CancellationToken.None);
         var downloads = 0; var uploads = 0; var gets = 0;
+        var protectedWork = false; var registrations = 0;
         var downloader = new ProAdminDownload(new Handler((_, _) => { downloads++; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(IosZip()) }); }));
         var decoder = Decoder(new Handler(async (request, cancellation) => {
             if (request.Method == HttpMethod.Post)
@@ -202,7 +203,9 @@ internal static class MobileLogTests
             gets++;
             return gets == 1 ? new(HttpStatusCode.ServiceUnavailable) : new(HttpStatusCode.OK) { Content = new ByteArrayContent(Zip()) };
         }));
-        await using var queue = new CloudTransferQueue(client, downloader, new(folder), _ => true, (_, _) => throw new Exception("移动日志不能提交 NAS 分析"), decoder);
+        await using var queue = new CloudTransferQueue(client, downloader, new(folder), _ => true, (_, _) => throw new Exception("移动日志不能提交 NAS 分析"), decoder,
+            activity: (_, enabled) => { protectedWork = enabled; return Task.CompletedTask; },
+            register: job => { Check(protectedWork && File.Exists(job.LocalPath), "移动产物登记前仍保持核心活动保护"); registrations++; return Task.CompletedTask; });
         queue.Selected([log], folder); await queue.Completion;
         var job = queue.Jobs.Single();
         Check(job.Stage == CloudTransferStage.Failed && File.Exists(job.LocalPath) && job.DecodeId == "77" && job.Action == "重试解密", "获取结果失败保留原包和服务结果编号，提供解密重试");
@@ -212,6 +215,10 @@ internal static class MobileLogTests
         queue.Selected([log], folder); await queue.Completion;
         Check(queue.Jobs.Count == 1 && downloads == 1 && uploads == 1 && gets == 2, "重新选择已处理日志仍保持一行并复用完整结果");
         Check(!job.MatchesCore(job.LocalPath), "移动端结果不接续 NAS 核心任务");
+        Check(!protectedWork && registrations == 6, "移动端成功和失败均登记产物，再释放活动保护");
+        Directory.Delete(job.DecodedDirectory, true);
+        queue.ArtifactsRemoved([job.DecodedDirectory]);
+        Check(queue.Jobs.Count == 0 && new ProAdminDownloadHistory(folder).ExistingPath(log) == job.LocalPath, "实际清理通知移除移动完成行，保留下载去重");
     }
     private static async Task CancelDecodeAsync(string root, ProAdminLog log)
     {

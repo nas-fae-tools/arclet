@@ -38,6 +38,10 @@ internal static class ProAdminTests
 
     public static async Task RunAsync()
     {
+        var pc = Firmware with { LogType = "client", ClientType = "PC", FileType = "WINDOW_CLIENT_LOG", FilePath = "1.21.zip" };
+        Check(pc.TypeLabel == "Windows" && pc.CanExtract && pc.Summary.StartsWith("Windows · "), "真实 PC 文件类型显示 Windows，云端列表按类型和时间排列");
+        Check((pc with { FileType = "" }).TypeLabel == "PC" && (pc with { ClientType = "unknown", FileType = "" }).TypeLabel == "", "泛 PC 不冒充 Windows，未知类型省略");
+        Check((pc with { FileType = "MACOS_CLIENT_LOG" }).TypeLabel == "macOS" && (pc with { FileType = "LINUX_CLIENT_LOG" }).TypeLabel == "Linux", "PC 按平台具体文件类型区分 macOS 和 Linux");
         var root = Path.Combine(Path.GetTempPath(), "nasdiag-cloud-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
