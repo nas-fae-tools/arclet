@@ -29,7 +29,7 @@ public sealed partial class SettingsWindow
             CloudDays.SelectedIndex = Settings.CloudQueryDays switch { 3 => 1, 7 => 2, _ => 0 };
             CloudDefaultType.SelectedIndex = Settings.CloudListType switch { "" => 1, "client" => 2, "player" => 3, _ => 0 };
             if (!_cloudSerialDirty) CloudSerialLimit.Text = Settings.CloudSerialHistoryLimit.ToString(CultureInfo.CurrentCulture);
-            CloudDays.IsEnabled = CloudDefaultType.IsEnabled = CloudExpand.IsEnabled = CloudSerialLimit.IsEnabled = _owner.RuntimeReady;
+            CloudDays.IsEnabled = CloudDefaultType.IsEnabled = CloudSerialLimit.IsEnabled = _owner.RuntimeReady;
             UpdateCloudSerialButtons();
         }
         finally { _syncCloudAccount = false; }

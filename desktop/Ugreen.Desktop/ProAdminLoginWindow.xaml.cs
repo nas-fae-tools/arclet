@@ -13,14 +13,16 @@ internal sealed partial class ProAdminLoginWindow : Window
     private readonly string _dataDirectory;
     private readonly CancellationTokenSource _lifetime = new();
     private bool _checking, _closed;
+    internal Window Initiator { get; }
     internal Task Pending { get; private set; } = Task.CompletedTask;
     public ProAdminLoginWindow(Window owner, ElementTheme theme, string dataDirectory, Func<string, CancellationToken, Task> acceptLogin)
     {
-        _acceptLogin = acceptLogin; _dataDirectory = dataDirectory;
+        Initiator = owner; _acceptLogin = acceptLogin; _dataDirectory = dataDirectory;
         InitializeComponent();
         Title = "登录管理平台 · NAS诊断助手";
         ExtendsContentIntoTitleBar = true; SetTitleBar(LoginTitle);
-        WindowLayout.Initialize(this, 900, 680, LoginTitle, owner);
+        WindowLayout.Initialize(this, 900, 680, LoginTitle, owner, WindowSizeRange.Login);
+        WindowLayout.ScaleContent(this, BodyZoom, 900, 680);
         LoginRoot.RequestedTheme = theme;
         LoginRoot.Loaded += async (_, _) => await InitializeAsync();
         Closed += (_, _) => { _closed = true; _lifetime.Cancel(); Browser.Close(); };

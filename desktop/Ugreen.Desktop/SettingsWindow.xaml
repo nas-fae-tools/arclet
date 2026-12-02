@@ -84,7 +84,8 @@
                 <BitmapIconSource UriSource="ms-appx:///Assets/normal.png" ShowAsMonochrome="False"/>
             </TitleBar.IconSource>
         </TitleBar>
-        <Grid x:Name="SettingsRoot" Grid.Row="1" Margin="16,4,16,8">
+        <local:WindowContentZoom x:Name="BodyZoom" Grid.Row="1">
+        <Grid x:Name="SettingsRoot" Margin="16,4,16,8">
             <Grid.Resources>
                 <ResourceDictionary>
                     <ResourceDictionary.ThemeDictionaries>
@@ -118,9 +119,7 @@
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <Grid Margin="0,0,0,8" ColumnSpacing="8">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <ScrollViewer HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+            <ScrollViewer Margin="0,0,0,8" HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
                 <SelectorBar x:Name="SettingsSections" Padding="0" SelectionChanged="SettingsSections_SelectionChanged" AutomationProperties.AutomationId="SettingsSections">
                     <SelectorBar.Items>
                         <SelectorBarItem x:Name="GeneralSection" Text="常规" IsSelected="True"/>
@@ -132,36 +131,7 @@
                         <SelectorBarItem x:Name="UpdateSection" Text="关于与更新"/>
                     </SelectorBar.Items>
                 </SelectorBar>
-                </ScrollViewer>
-                <Button x:Name="OpenHelpButton" Grid.Column="1" Style="{StaticResource FolderActionButton}" VerticalAlignment="Center" Click="Help_Click" ToolTipService.ToolTip="使用说明" AutomationProperties.Name="使用说明" AutomationProperties.AutomationId="OpenHelp">
-                    <local:ThemeSlot Key="info" Width="16" Height="16"><FontIcon Glyph="&#xE946;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/></local:ThemeSlot>
-                    <FlyoutBase.AttachedFlyout>
-                        <Flyout x:Name="UsageHelp" Placement="BottomEdgeAlignedRight" ShouldConstrainToRootBounds="True">
-                            <Grid x:Name="UsageContent" MaxWidth="400" RowSpacing="12">
-                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBlock Text="使用说明" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="1" Click="CloseUsageHelp_Click" Style="{StaticResource FolderActionButton}" ToolTipService.ToolTip="关闭（Esc）" AutomationProperties.Name="关闭使用说明" AutomationProperties.AutomationId="CloseUsageHelp">
-                                        <FontIcon Glyph="&#xE711;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
-                                    </Button>
-                                </Grid>
-                                <ScrollViewer x:Name="UsageScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" AutomationProperties.AutomationId="UsageScroll">
-                                    <StackPanel Spacing="10">
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="分析："/><Run Text="点“分析…”选择日志包，或直接拖入。"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="监控："/><Run Text="在“目录管理”添加监控文件夹，自动分析新增或变化的日志包；已有包用“扫描…”手动选择。"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="扫描："/><Run Text="点目录“扫描…”，勾选后分析；多包只更新任务列表。"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="结果："/><Run Text="双击打开报告，右键打开解压目录。"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="管理："/><Run Text="“移除任务”保留文件；“删除”按确认范围删除。"/></TextBlock>
-                                        <TextBlock TextWrapping="Wrap"><Run FontWeight="SemiBold" Text="退出："/><Run Text="驻留托盘时，右键托盘图标选“退出”。"/></TextBlock>
-                                        <TextBlock x:Name="UsagePreviewHint" Text="当前为预览，不操作实际文件。" Style="{StaticResource Description}" TextWrapping="Wrap" Visibility="Collapsed"/>
-                                    </StackPanel>
-                                </ScrollViewer>
-                            </Grid>
-                        </Flyout>
-                    </FlyoutBase.AttachedFlyout>
-                </Button>
-            </Grid>
+            </ScrollViewer>
             <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch" Padding="0,0,8,8" AutomationProperties.AutomationId="SettingsScroll">
                 <Grid HorizontalAlignment="Stretch">
                     <ContentControl x:Name="AppearancePanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
@@ -352,11 +322,6 @@
                                 <ComboBox x:Name="CloudDefaultType" Grid.Column="1" Width="120" HorizontalAlignment="Right" SelectionChanged="CloudDefaults_Changed" AutomationProperties.Name="列表默认类型">
                                     <ComboBoxItem Content="固件" Tag="firmware"/><ComboBoxItem Content="全部类型" Tag=""/><ComboBoxItem Content="客户端" Tag="client"/><ComboBoxItem Content="播放器" Tag="player"/>
                                 </ComboBox>
-                            </Grid>
-                            <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="打开时展开列表" Style="{StaticResource SettingLabel}"/>
-                                <ToggleSwitch x:Name="CloudExpand" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="{x:Bind Settings.CloudExpandList, Mode=TwoWay}" AutomationProperties.Name="打开时展开列表"/>
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -712,5 +677,6 @@
             </ScrollViewer>
             <TextBlock x:Name="SettingsFeedback" Grid.Row="2" Margin="0,8,0,0" Visibility="Collapsed" Style="{StaticResource Description}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SettingsFeedback"/>
         </Grid>
+        </local:WindowContentZoom>
     </Grid>
 </Window>

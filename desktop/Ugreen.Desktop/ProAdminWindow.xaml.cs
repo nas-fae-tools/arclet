@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Ugreen.Desktop;
 
@@ -48,11 +48,17 @@ internal sealed partial class ProAdminWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private Task? _operation, _closeTask;
     private bool _closed, _closing, _starting = true, _started, _sizePending, _presented;
-    private (bool Expanded, int Count, string Status, bool Help, uint Dpi, int WorkWidth, int WorkHeight, double FilterWidth)? _layoutKey;
+    private (bool Expanded, int Count, string Status, bool Folder, bool Login, uint Dpi, int WorkWidth, int WorkHeight, double FilterWidth)? _layoutKey;
     private bool _sync = true; // 初始化绑定和 ItemsSource 时不把空控件反写到保留的查询条件。
+    private double? _manualWidth, _manualHeight;
     private string _serialText = "";
+    private TextBox? _serialEditor;
+    private CancellationTokenSource? _queryCancellation;
+    private int _pasteSequence;
+    private bool _handedOff;
     private enum Pending { None, Query, Latest, Selected }
     private Pending _pending;
+    private Pending _queuedInput;
     private TaskItem? _pendingTask;
     internal bool Busy => _starting || _operation is { IsCompleted: false } || _closing;
 
@@ -65,9 +71,13 @@ internal sealed partial class ProAdminWindow : Window
         Title = "云端日志 · NAS诊断助手";
         if (owner.IsPreview) { Title += " · 界面预览"; CloudTitle.Title += " · 界面预览"; }
         ExtendsContentIntoTitleBar = true; SetTitleBar(CloudTitle);
-        WindowLayout.Initialize(this, CloudPickerLayout.Width, 80, CloudTitle, owner);
+        WindowLayout.Initialize(this, CloudPickerLayout.Width, 80, CloudTitle, owner, WindowSizeRange.Cloud, (width, height) =>
+        {
+            _manualWidth = width; _manualHeight = height; _layoutKey = null; ScheduleSize();
+        });
+        WindowLayout.ScaleContent(this, BodyZoom, CloudPickerLayout.Width, 80, cloud: true);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
-        { presenter.IsResizable = false; presenter.IsMaximizable = false; }
+        { presenter.IsResizable = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
         _appearance = new(this, CloudShell, Wallpaper, WallpaperTint, owner.Settings, owner.Backgrounds, owner.Themes, SetStatus);
         CloudShell.ActualThemeChanged += (_, _) => WindowLayout.UpdateCaption(this, CloudShell);
         CloudShell.Loaded += async (_, _) => {
@@ -87,6 +97,9 @@ internal sealed partial class ProAdminWindow : Window
         AppWindow.Changed += (_, args) => { if (args.DidPositionChange) ScheduleSize(); };
         LogList.ItemsSource = _rows;
         RestorePicker();
+        FromDate.DateChanged += (_, _) => FilterChanged();
+        ToDate.DateChanged += (_, _) => FilterChanged();
+        LogType.SelectionChanged += (_, _) => FilterChanged();
         _serialText = SerialInput.Text;
         owner.WatchFolders.CollectionChanged += FoldersChanged;
         AppWindow.Closing += (sender, args) => { if (!_closed) { args.Cancel = true; _ = CloseAsync(); } };
@@ -101,7 +114,7 @@ internal sealed partial class ProAdminWindow : Window
         {
             var dates = CloudLogDefaults.Dates(_owner.Settings.CloudQueryDays, DateTimeOffset.UtcNow);
             state.From = dates.From; state.To = dates.To; state.Type = _owner.Settings.CloudListType;
-            state.Expanded = _owner.Settings.CloudExpandList; state.Initialized = true;
+            state.Initialized = true;
         }
         _sync = true;
         SerialInput.Text = state.Serial;
@@ -113,7 +126,7 @@ internal sealed partial class ProAdminWindow : Window
     }
     private void SavePicker()
     {
-        if (_sync || _closed) return;
+        if (_sync || _closing || _closed || _handedOff) return;
         var state = _owner.CloudPicker;
         state.Serial = SerialInput.Text;
         if (FromDate.Date is { } from) state.From = DateOnly.FromDateTime(from.Date);
@@ -160,6 +173,13 @@ internal sealed partial class ProAdminWindow : Window
     private void ResumePending()
     {
         if (Busy || _closed || _owner.CloudAccountBusy) return;
+        if (_queuedInput != Pending.None)
+        {
+            var action = _queuedInput; _queuedInput = Pending.None;
+            if (action == Pending.Latest) _ = HandOffAsync(null);
+            else _ = QueryAsync();
+            return;
+        }
         if (_pendingTask is { } task)
         {
             _pendingTask = null;
@@ -168,11 +188,9 @@ internal sealed partial class ProAdminWindow : Window
         else if (Client.SignedIn && _pending != Pending.None)
         {
             var pending = _pending; _pending = Pending.None;
-            DispatcherQueue.TryEnqueue(async () => {
-                if (pending == Pending.Latest) await HandOffAsync(null);
-                else if (pending == Pending.Selected) await HandOffAsync(LogList.SelectedItems.Cast<ProAdminRow>().Select(r => r.Log).ToArray());
-                else await QueryAsync();
-            });
+            if (pending == Pending.Latest) _ = HandOffAsync(null);
+            else if (pending == Pending.Selected) _ = HandOffAsync(LogList.SelectedItems.Cast<ProAdminRow>().Select(r => r.Log).ToArray());
+            else _ = QueryAsync();
         }
     }
     private async Task ResolveTaskAsync(TaskItem task)
@@ -193,7 +211,7 @@ internal sealed partial class ProAdminWindow : Window
             if (serial.Length > 0) SerialInput.Text = serial;
             SetStatus(serial.Length > 0 ? "" : "未识别到设备序列号，请输入后查询。");
         });
-        if (serial.Length > 0 && !_closing) { ResetDefaults(); await QueryAsync(); }
+        if (serial.Length > 0 && !_closing) { _sync = true; ResetDefaults(); _sync = false; SetExpanded(true); await QueryAsync(); }
     }
     private void FoldersChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => Refresh();
     private void SetStatus(string text)
@@ -205,9 +223,8 @@ internal sealed partial class ProAdminWindow : Window
     private void UpdateFeedback()
     {
         var feedback = StatusText.Text.Length > 0;
-        AccountSettings.Visibility = feedback && !Client.SignedIn ? Visibility.Visible : Visibility.Collapsed;
+        LoginPrompt.Visibility = _pending != Pending.None && !Client.SignedIn ? Visibility.Visible : Visibility.Collapsed;
         FolderSettings.Visibility = feedback && (_owner.WatchFolders.Count == 0 || !Directory.Exists(_owner.WatchFolders[0])) ? Visibility.Visible : Visibility.Collapsed;
-        HelpLinks.Visibility = AccountSettings.Visibility == Visibility.Visible || FolderSettings.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         FeedbackPanel.Visibility = feedback ? Visibility.Visible : Visibility.Collapsed;
     }
     private void Refresh()
@@ -215,14 +232,10 @@ internal sealed partial class ProAdminWindow : Window
         if (_closed) return;
         var busy = Busy || _owner.CloudAccountBusy;
         UpdateFeedback();
-        AccountSettings.IsEnabled = FolderSettings.IsEnabled = !busy;
-        QueryButton.IsEnabled = !busy && SerialInput.Text.Trim().Length > 0;
-        LatestButton.IsEnabled = QueryButton.IsEnabled && !_owner.CloudDownloadBusy;
+        FolderSettings.IsEnabled = !busy;
         DownloadButton.IsEnabled = !busy && !_owner.CloudDownloadBusy && LogList.SelectedItems.Count > 0;
-        SerialInput.IsEnabled = FromDate.IsEnabled = ToDate.IsEnabled = LogType.IsEnabled = LogList.IsEnabled = !busy;
-        var queryName = Busy && !_starting ? "正在查询日志" : "查询日志";
-        ToolTipService.SetToolTip(QueryButton, queryName);
-        AutomationProperties.SetName(QueryButton, queryName);
+        SerialInput.IsEnabled = !busy || _queryCancellation != null;
+        FromDate.IsEnabled = ToDate.IsEnabled = LogType.IsEnabled = LogList.IsEnabled = !busy;
         QueryProgress.Visibility = Busy && !_starting ? Visibility.Visible : Visibility.Collapsed;
         LogList.Visibility = SelectionFooter.Visibility = _rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectionText.Text = $"共 {_rows.Count} 份 · 已选 {LogList.SelectedItems.Count} 份";
@@ -236,31 +249,38 @@ internal sealed partial class ProAdminWindow : Window
         foreach (var row in _rows) row.Status = _owner.CloudHistory.ExistingPath(row.Log) != null ? "已下载" : "";
         Refresh(); ResumePending();
     }
-    private void AccountSettings_Click(object sender, RoutedEventArgs e) => _owner.OpenCloudAccountSettings();
+    private void Login_Click(Microsoft.UI.Xaml.Documents.Hyperlink sender, Microsoft.UI.Xaml.Documents.HyperlinkClickEventArgs args) =>
+        _owner.LoginCloudAccount(this, CloudShell.RequestedTheme);
     private bool RequireLogin(Pending pending)
     {
-        if (Client.SignedIn) { _pending = Pending.None; return true; }
-        _pending = pending; SetStatus("请先在设置中登录日志平台。"); Refresh(); return false;
+        if (_owner.IsPreview || Client.SignedIn) { _pending = Pending.None; return true; }
+        _pending = pending; SetExpanded(true); SetStatus(""); Refresh(); return false;
     }
-    private async Task RunQueryAsync(Func<CancellationToken, Task> action)
+    private async Task RunQueryAsync(Func<CancellationToken, Task> action, bool replaceable = false)
     {
         if (Busy || _owner.CloudAccountBusy) return;
         if (!_owner.CloudOperationsReady) { SetStatus("正在准备更新或退出，请稍后重试。"); return; }
-        if (_owner.IsPreview) { SetStatus("预览模式不查询或下载文件。"); return; }
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        if (replaceable) _queryCancellation = cancellation;
         try
         {
             // 独立异步边界使 Busy 在查询整个生命周期内有效。
-            _operation = QueryCoreAsync(action); Refresh(); _owner.NotifyCloudAccount(); await _operation;
+            _operation = QueryCoreAsync(action, cancellation.Token); Refresh(); _owner.NotifyCloudAccount(); await _operation;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            SetStatus(ex is IOException ? ex.Message : "查询失败，请检查网络后重试。");
-            if (ex is ProAdminAuthenticationException) _owner.ExpireCloudAccount();
+            if (cancellation.IsCancellationRequested) return;
+            if (ex is ProAdminAuthenticationException && replaceable)
+            {
+                _owner.ExpireCloudAccount(); RequireLogin(Pending.Query);
+            }
+            else SetStatus(ex is IOException ? ex.Message : "查询失败，请检查网络后重试。");
         }
-        finally { _operation = null; if (!_closing) { Refresh(); _owner.NotifyCloudAccount(); } }
+        finally { _operation = null; _queryCancellation = null; if (!_closing) { Refresh(); _owner.NotifyCloudAccount(); ResumePending(); } }
     }
-    private async Task QueryCoreAsync(Func<CancellationToken, Task> action) { await Task.Yield(); await action(_lifetime.Token); }
+    private static async Task QueryCoreAsync(Func<CancellationToken, Task> action, CancellationToken token)
+    { await Task.Yield(); token.ThrowIfCancellationRequested(); await action(token); }
     private void SetExpanded(bool expanded)
     {
         ListPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
@@ -290,22 +310,39 @@ internal sealed partial class ProAdminWindow : Window
         var frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
         MeasureControls();
         var filterWidth = FromDate.MinWidth + ToDate.MinWidth + LogType.Width + 24 + MeasureText("至", FromDate) + 24;
-        var key = (expanded, expanded ? _rows.Count : 0, StatusText.Text, HelpLinks.Visibility == Visibility.Visible, dpi, area.Width, area.Height, filterWidth);
-        if (_layoutKey == key) return;
-        _layoutKey = key;
-        // 隐藏时也计入完整筛选行，收起和展开同宽；首行星号列填满输入区，两个图标靠右。
-        var contentWidth = CloudPickerLayout.ContentWidth(filterWidth);
+        var key = (expanded, expanded ? _rows.Count : 0, StatusText.Text, FolderSettings.Visibility == Visibility.Visible, LoginPrompt.Visibility == Visibility.Visible, dpi, area.Width, area.Height, filterWidth);
+        // 隐藏时也计入完整筛选行，收起和展开同宽。
+        var contentWidth = CloudPickerLayout.ContentWidth(_manualWidth ?? filterWidth);
         var width = Math.Max(1, (CloudPickerLayout.OuterWidth(scale, area.Width, contentWidth, frameWidth) - frameWidth) / scale);
+        var zoom = CloudPickerLayout.Zoom(width);
+        var layoutWidth = width / zoom;
+        var wrap = layoutWidth < filterWidth;
+        var stackDates = wrap && layoutWidth < FromDate.MinWidth + ToDate.MinWidth + 64;
+        if (stackDates) FromDate.MinWidth = ToDate.MinWidth = Math.Min(FromDate.MinWidth, Math.Max(1, layoutWidth - 24));
+        if (_layoutKey == key) return;
+        if (_layoutKey != null) _manualHeight = null;
+        _layoutKey = key;
+        FilterRow.RowSpacing = 0;
+        DateSeparator.Visibility = stackDates ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumnSpan(FromDate, stackDates ? 4 : 1);
+        Grid.SetColumn(ToDate, stackDates ? 0 : 2);
+        Grid.SetColumnSpan(ToDate, stackDates ? 4 : wrap ? 2 : 1);
+        Grid.SetRow(ToDate, stackDates ? 1 : 0);
+        Grid.SetRow(LogType, stackDates ? 2 : wrap ? 1 : 0);
+        Grid.SetColumn(LogType, wrap ? 0 : 3);
+        Grid.SetColumnSpan(LogType, wrap ? 4 : 1);
+        LogType.HorizontalAlignment = wrap ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
         LogList.Height = expanded ? CloudLogDefaults.ListHeight(_rows.Count) : 0;
-        CloudContent.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
-        var fit = CloudPickerLayout.Fit(CloudContent.DesiredSize.Height, LogList.Height, scale, frameHeight, area.Width, area.Height, contentWidth, frameWidth);
-        if (fit.ListHeight != LogList.Height)
+        CloudContent.Measure(new Windows.Foundation.Size(layoutWidth, double.PositiveInfinity));
+        var heightBudget = _manualHeight is { } manualHeight ? Math.Min(area.Height, (int)Math.Round(manualHeight * scale) + frameHeight) : area.Height;
+        var fit = CloudPickerLayout.Fit(Math.Max(_manualHeight ?? 0, CloudTitle.Height + CloudContent.DesiredSize.Height * zoom), LogList.Height * zoom, scale, frameHeight, area.Width, heightBudget, contentWidth, frameWidth);
+        if (fit.ListHeight / zoom != LogList.Height)
         {
-            LogList.Height = fit.ListHeight;
-            CloudContent.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+            LogList.Height = fit.ListHeight / zoom;
+            CloudContent.Measure(new Windows.Foundation.Size(layoutWidth, double.PositiveInfinity));
         }
         // 在激活之前也安排一次布局，使首次显示使用最终内容和尺寸。
-        CloudContent.Arrange(new Windows.Foundation.Rect(0, 0, width, Math.Max(1, (fit.Height - frameHeight) / scale)));
+        CloudContent.Arrange(new Windows.Foundation.Rect(0, 0, layoutWidth, Math.Max(CloudContent.DesiredSize.Height, ((fit.Height - frameHeight) / scale - CloudTitle.Height) / zoom)));
         var size = new Windows.Graphics.SizeInt32(fit.Width, fit.Height);
         if (size.Width != AppWindow.Size.Width || size.Height != AppWindow.Size.Height) AppWindow.Resize(size);
         WindowLayout.Constrain(this);
@@ -349,25 +386,66 @@ internal sealed partial class ProAdminWindow : Window
         SerialInput.ApplyTemplate();
         var input = TemplatePart<TextBox>(SerialInput, "TextBox");
         if (input == null) return;
-        input.ApplyTemplate();
-        if (TemplatePart<Button>(input, "DeleteButton") is { } clear)
+        if (!ReferenceEquals(_serialEditor, input))
         {
-            // 原生焦点状态仍可能将按钮设为可见；宽度和透明度同时归零，确保不占位也不溢出图标。
-            clear.MinWidth = clear.MaxWidth = clear.Width = 0;
-            clear.Padding = new Thickness(0); clear.Opacity = 0; clear.IsHitTestVisible = false;
+            if (_serialEditor != null) _serialEditor.Paste -= Serial_Paste;
+            _serialEditor = input;
+            input.Paste += Serial_Paste;
         }
     }
-    private async void Query_Click(object sender, RoutedEventArgs e)
+    private async void Serial_Paste(object sender, TextControlPasteEventArgs args)
     {
-        SetExpanded(true); SavePicker(); await QueryAsync();
+        args.Handled = true;
+        await PasteSerialAsync((TextBox)sender);
     }
-    private async void Latest_Click(object sender, RoutedEventArgs e) => await HandOffAsync(null);
+    private async Task PasteSerialAsync(TextBox editor)
+    {
+        var sequence = ++_pasteSequence;
+        var before = editor.Text;
+        var start = editor.SelectionStart;
+        var length = editor.SelectionLength;
+        try
+        {
+            var clipboard = Clipboard.GetContent();
+            if (!clipboard.Contains(StandardDataFormats.Text)) return;
+            var pasted = (await clipboard.GetTextAsync()).Trim();
+            if (_closing || sequence != _pasteSequence || editor.Text != before) return;
+            if (pasted.Any(char.IsControl)) { SetStatus("请只粘贴一个设备序列号。"); return; }
+            var serial = before.Remove(start, length).Insert(start, pasted).Trim();
+            SerialInput.Text = serial;
+            editor.Select(Math.Min(start + pasted.Length, serial.Length), 0);
+            UpdateSerial(serial);
+            RequestInput(Pending.Query);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        { if (!_closing) SetStatus("无法读取剪贴板，请重新复制序列号后粘贴。"); }
+    }
+    private void UpdateSerial(string serial)
+    {
+        if (_serialText == serial) return;
+        _serialText = serial;
+        _queuedInput = _pending = Pending.None;
+        _queryCancellation?.Cancel();
+        _rows.Clear(); SetStatus(""); SetExpanded(false); SavePicker(); Refresh();
+    }
+    private void RequestInput(Pending action)
+    {
+        if (_closing || _sync || string.IsNullOrWhiteSpace(SerialInput.Text)) return;
+        SerialInput.IsSuggestionListOpen = false;
+        if (action == Pending.Query) SetExpanded(true);
+        SavePicker(); _pending = Pending.None; _queuedInput = action;
+        _queryCancellation?.Cancel(); ResumePending();
+    }
+    private void FilterChanged()
+    {
+        if (ListPanel.Visibility == Visibility.Visible) RequestInput(Pending.Query);
+    }
     private void Serial_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (_sync || _serialText == sender.Text) return;
-        _serialText = sender.Text;
-        _rows.Clear(); _pending = Pending.None; SetStatus(""); SavePicker(); Refresh();
-        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) ShowSerialHistory(sender.Text);
+        UpdateSerial(sender.Text);
+        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput && sender.Text.Length > 0) ShowSerialHistory(sender.Text);
+        else if (sender.Text.Length == 0) sender.IsSuggestionListOpen = false;
     }
     private void Serial_GotFocus(object sender, RoutedEventArgs e) => ConfigureSerialInput();
     private void Serial_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
@@ -377,10 +455,13 @@ internal sealed partial class ProAdminWindow : Window
             if (current is TextBox) { ShowSerialHistory(""); break; }
     }
     private void Serial_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
-    { sender.Text = args.SelectedItem?.ToString() ?? ""; sender.IsSuggestionListOpen = false; }
-    private void Serial_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    { sender.Text = args.SelectedItem?.ToString() ?? ""; }
+    private async void Serial_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Down && !SerialInput.IsSuggestionListOpen)
+        if (e.Key == Windows.System.VirtualKey.Insert && _serialEditor != null &&
+            Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+        { e.Handled = true; await PasteSerialAsync(_serialEditor); }
+        else if (e.Key == Windows.System.VirtualKey.Down && !SerialInput.IsSuggestionListOpen)
         { ShowSerialHistory(""); e.Handled = true; }
         else if (e.Key == Windows.System.VirtualKey.Escape && SerialInput.IsSuggestionListOpen)
         { SerialInput.IsSuggestionListOpen = false; e.Handled = true; }
@@ -391,11 +472,10 @@ internal sealed partial class ProAdminWindow : Window
         SerialInput.ItemsSource = items;
         SerialInput.IsSuggestionListOpen = items.Length > 0;
     }
-    private async void Serial_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    private void Serial_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        // 原生建议选择只回填；输入后单独按回车仍沿用下载/查询行为。
-        if (args.ChosenSuggestion != null) return;
-        if (ListPanel.Visibility == Visibility.Visible) await QueryAsync(); else await HandOffAsync(null);
+        UpdateSerial(sender.Text);
+        RequestInput(args.ChosenSuggestion != null ? Pending.Query : Pending.Latest);
     }
     private void FillRows(IEnumerable<ProAdminLog> logs, HashSet<string> selected)
     {
@@ -421,23 +501,26 @@ internal sealed partial class ProAdminWindow : Window
             var selected = LogList.SelectedItems.Cast<ProAdminRow>().Select(r => r.Log.Id).ToHashSet();
             SetStatus("");
             _owner.RememberCloudSerial(SerialInput.Text);
-            var logs = await Client.QueryAsync(SerialInput.Text, DateOnly.FromDateTime(from.Date), DateOnly.FromDateTime(to.Date),
-                CloudLogDefaults.TypeForIndex(LogType.SelectedIndex), cancellation);
+            var type = CloudLogDefaults.TypeForIndex(LogType.SelectedIndex);
+            IReadOnlyList<ProAdminLog> logs = _owner.IsPreview
+                ? [new("preview", SerialInput.Text, "示例日志.zip", type.Length == 0 ? "firmware" : type, "", "", from.ToString("yyyy-MM-dd"))]
+                : await Client.QueryAsync(SerialInput.Text.Trim(), DateOnly.FromDateTime(from.Date), DateOnly.FromDateTime(to.Date), type, cancellation);
             cancellation.ThrowIfCancellationRequested(); FillRows(logs, selected); SavePicker();
             SetStatus(logs.Count == 0 ? "所选日期内无匹配日志。" : "");
-        });
+        }, replaceable: true);
     }
     private async void Download_Click(object sender, RoutedEventArgs e) => await HandOffAsync(LogList.SelectedItems.Cast<ProAdminRow>().Select(r => r.Log).ToArray());
     private async Task HandOffAsync(ProAdminLog[]? logs)
     {
-        if (Busy || _owner.CloudDownloadBusy) return;
+        if (Busy) return;
+        if (_owner.CloudDownloadBusy) { SetStatus("已有云端下载正在处理，请完成后重试。"); return; }
         if (SerialInput.Text.Trim().Length == 0) { SetStatus("请输入完整设备序列号。"); return; }
         if (logs is { Length: 0 }) { SetStatus("请先勾选要下载的日志。"); return; }
         if (!RequireLogin(logs == null ? Pending.Latest : Pending.Selected)) return;
         try
         {
-            var root = _owner.CloudDownloadRoot();
-            SavePicker(); _owner.RememberCloudSerial(SerialInput.Text); _owner.BeginCloudDownload(SerialInput.Text, logs, root);
+            _owner.BeginCloudDownload(SerialInput.Text.Trim(), logs);
+            _handedOff = true;
             await CloseAsync(); _owner.ShowRuntimeWindow();
         }
         catch (IOException ex) { SetStatus(ex.Message); }
@@ -463,6 +546,7 @@ internal sealed partial class ProAdminWindow : Window
     private async Task CloseCoreAsync()
     {
         SavePicker(); _closing = true; _pending = Pending.None; _pendingTask = null; _lifetime.Cancel();
+        _owner.CloseCloudLogin(this);
         if (_operation != null) { try { await _operation; } catch (Exception) { } }
         _closed = true; _lifetime.Dispose();
         _owner.WatchFolders.CollectionChanged -= FoldersChanged; Close();

@@ -97,7 +97,8 @@ type request struct {
 	Mode             string          `json:"mode"`
 	Paths            []string        `json:"paths"`
 	TaskIDs          []string        `json:"task_ids"`
-	Scope            int             `json:"scope"`
+	Scope            *int            `json:"scope"`
+	ExpectedOutput   *string         `json:"expected_output"`
 	Enabled          bool            `json:"enabled"`
 	Config           json.RawMessage `json:"config"`
 	Task             *Task           `json:"task"`
@@ -122,6 +123,8 @@ type Server struct {
 	tasks            map[string]*Task
 	initialized      bool
 	archivePreviewID string
+	clientDeleteID   string
+	clientDeletePlan monitor.ClientDeletePlan
 	archivePreview   []monitor.ArchiveItem
 	previewCancel    context.CancelFunc
 }
@@ -393,6 +396,37 @@ func validPackageTheme(id string) bool {
 
 func (s *Server) handle(r request) (any, error) {
 	switch r.Method {
+	case "client_delete_preview":
+		plan, err := s.engine.PreviewClientDelete(r.Source)
+		if err != nil {
+			return nil, err
+		}
+		if r.ExpectedOutput != nil && outputKey(*r.ExpectedOutput) != outputKey(plan.Output) {
+			return nil, fmt.Errorf("任务的结果目录已变化，请刷新后重新选择")
+		}
+		s.mu.Lock()
+		s.clientDeleteID, s.clientDeletePlan = r.ID, plan
+		s.mu.Unlock()
+		return map[string]any{"preview_id": r.ID, "targets": plan.Targets}, nil
+	case "client_delete":
+		if r.Scope == nil {
+			return nil, fmt.Errorf("请选择客户端文件的删除范围")
+		}
+		s.mu.Lock()
+		if r.PreviewID == "" || r.PreviewID != s.clientDeleteID {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("客户端文件预览已变化，请重新确认")
+		}
+		plan := s.clientDeletePlan
+		s.clientDeleteID, s.clientDeletePlan = "", monitor.ClientDeletePlan{}
+		s.mu.Unlock()
+		removed, err := s.engine.DeleteClientSelection(plan, *r.Scope)
+		if len(removed) > 0 {
+			s.send(message{Event: "client_artifacts_removed", Data: removed})
+			s.forgetCleanedOutputs(removed)
+			s.refreshHistory()
+		}
+		return removed, err
 	case "client_cancel":
 		if len(r.TaskIDs) != 1 {
 			return nil, fmt.Errorf("请选择一个解压任务")
@@ -504,7 +538,11 @@ func (s *Server) handle(r request) (any, error) {
 		}
 		return s.engine.CleanSelectedIn(r.Root, r.Mode == "all", r.Paths)
 	case "delete":
-		if r.Scope < 0 || r.Scope > 2 {
+		scope := 0
+		if r.Scope != nil {
+			scope = *r.Scope
+		}
+		if scope < 0 || scope > 2 {
 			return nil, fmt.Errorf("删除范围无效")
 		}
 		deleted := []string{}
@@ -522,27 +560,27 @@ func (s *Server) handle(r request) (any, error) {
 		s.mu.Unlock()
 		for _, task := range selected {
 			id := task.ID
-			if task.Directory && r.Scope == 0 {
+			if task.Directory && scope == 0 {
 				return deleted, fmt.Errorf("目录任务没有源日志包，请选择删除解压文件夹")
 			}
 			var err error
 			if task.Directory {
 				err = s.engine.DeleteDirectory(task.Source)
 			} else {
-				err = s.engine.DeleteFiles(task.Source, r.Scope != 1, r.Scope != 0)
+				err = s.engine.DeleteFiles(task.Source, scope != 1, scope != 0)
 			}
 			if err != nil {
 				return deleted, err
 			}
 			// 仅删除源包时目录结果仍可打开；删除输出后才移除对应行。
-			if r.Scope != 0 || monitor.OutputState(task.Output) == "missing" {
+			if scope != 0 || monitor.OutputState(task.Output) == "missing" {
 				s.mu.Lock()
 				delete(s.tasks, id)
 				s.mu.Unlock()
 				s.send(message{Event: "removed", Data: id})
 			}
 			var cleaned []string
-			if r.Scope != 0 {
+			if scope != 0 {
 				cleaned = []string{task.Output}
 			}
 			s.refreshReports(cleaned)

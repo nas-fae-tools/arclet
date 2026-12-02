@@ -7,6 +7,16 @@ internal static class DesktopLayoutTests
 {
     public static void Run(Action<bool, string> check)
     {
+        foreach (var range in new[] { WindowSizeRange.Main, WindowSizeRange.Settings, WindowSizeRange.Login, WindowSizeRange.Update })
+        foreach (var scale in new[] { 1d, 1.25, 1.5, 2 })
+        {
+            var large = range.Pixels(scale, 3840, 2160);
+            check(large.MinWidth == Math.Ceiling(range.MinWidth * scale) && large.MinHeight == Math.Ceiling(range.MinHeight * scale) && large.MaxWidth == Math.Floor(range.MaxWidth * scale) && large.MaxHeight == Math.Floor(range.MaxHeight * scale), $"{scale:P0} 外框范围按当前 DPI 换算");
+            check(range.Pixels(scale, 320, 200) == new WindowSizeRange(320, 200, 320, 200), "小工作区优先于固定上下限");
+        }
+        check(WindowSizeRange.Main.Proportional(600, 360, 900, 400) == (900, 540), "斜向拖动保持起始窗口比例");
+        check(WindowSizeRange.Cloud.Proportional(480, 80, 900, 100) == (560, 93), "云端等比放大止于客户区上限");
+        check(WindowSizeRange.Main.Proportional(900, 540, 300, 200) == (600, 360), "等比缩小时先碰到的高度下限同时约束宽度");
         var interaction = new TicketBadgeInteraction();
         check(!interaction.ShouldClose(false, 0) && interaction.Toggle(), "只有主动点击才展开名单，未展开不启动离开等待");
         check(!interaction.ShouldClose(false, 100) && !interaction.ShouldClose(false, 349), "鼠标移出不足 250 毫秒保留名单");

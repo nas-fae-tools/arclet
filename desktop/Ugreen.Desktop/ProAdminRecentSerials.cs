@@ -5,12 +5,13 @@ namespace Ugreen.Desktop;
 /// <summary>仅保存最近使用的设备 SN；与下载、分析记录分开，不包含令牌，也不进入诊断导出白名单。</summary>
 internal sealed class ProAdminRecentSerials
 {
-    private readonly string _path;
+    private readonly string? _path;
     private readonly List<string> _serials = [];
     internal string ReadError { get; } = "";
     internal static bool ValidLimit(int limit) => limit is >= 0 and <= 10;
-    internal ProAdminRecentSerials(string dataDirectory)
+    internal ProAdminRecentSerials(string? dataDirectory)
     {
+        if (dataDirectory == null) return;
         _path = Path.Combine(dataDirectory, "proadmin-recent-serials.json");
         try
         {
@@ -39,6 +40,7 @@ internal sealed class ProAdminRecentSerials
     {
         limit = ValidLimit(limit) ? limit : 5;
         if (_serials.Count > limit) _serials.RemoveRange(limit, _serials.Count - limit);
+        if (_path == null) return;
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporary = _path + ".tmp";
         try

@@ -8,14 +8,13 @@ public sealed partial class MainWindow
     private CloudTransferQueue? _cloudTransfers;
     private readonly Dictionary<CloudTransfer, TaskItem> _cloudViews = [];
     private bool _lastCloudBusy;
-    internal CloudPickerState CloudPicker { get; } = new();
+    internal CloudPickerState CloudPicker { get; private set; } = new();
     internal ProAdminDownloadHistory CloudHistory => _cloudHistory ??= new(Backgrounds.DataDirectory);
     private ProAdminDownloadHistory? _cloudHistory;
-    internal ProAdminRecentSerials CloudSerials => _cloudSerials ??= new(Backgrounds.DataDirectory);
+    internal ProAdminRecentSerials CloudSerials => _cloudSerials ??= new(IsPreview ? null : Backgrounds.DataDirectory);
     private ProAdminRecentSerials? _cloudSerials;
     internal void RememberCloudSerial(string serial)
     {
-        if (IsPreview) return;
         try { CloudSerials.Remember(serial, Settings.CloudSerialHistoryLimit); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { AppendLog("序列号历史未保存，请检查数据目录权限。"); Feedback("序列号历史未保存，本次操作仍将继续。", error: true); }
@@ -133,12 +132,18 @@ public sealed partial class MainWindow
         if (!Directory.Exists(root)) throw new IOException("第一个监控目录不可用，请检查路径或目录权限。");
         return root;
     }
-    internal void BeginCloudDownload(string serial, ProAdminLog[]? selected, string root)
+    internal void BeginCloudDownload(string serial, ProAdminLog[]? selected)
     {
-        if (IsPreview) throw new IOException("预览模式不下载或分析文件。");
         if (!CloudOperationsReady || CloudDownloadBusy) throw new IOException("当前无法开始下载，请完成现有操作后重试。");
-        if (selected == null) CloudTransfers.Latest(serial, Settings.CloudQueryDays, root);
-        else CloudTransfers.Selected(selected, root);
+        if (IsPreview) Feedback("已模拟交接云端日志下载任务");
+        else
+        {
+            var root = CloudDownloadRoot();
+            if (selected == null) CloudTransfers.Latest(serial, Settings.CloudQueryDays, root);
+            else CloudTransfers.Selected(selected, root);
+        }
+        CloudPicker = new();
+        RememberCloudSerial(serial);
     }
     private async void CloudTaskAction(TaskItem task)
     {
@@ -188,7 +193,7 @@ public sealed partial class MainWindow
         _cloudWindow?.RefreshAccount();
     }
     internal void OpenCloudAccountSettings() => ShowSettings("cloud");
-    internal void LoginCloudAccount(SettingsWindow owner, ElementTheme theme)
+    internal void LoginCloudAccount(Window owner, ElementTheme theme)
     {
         if (IsPreview) { CloudAccountStatus = "预览模式不执行登录。"; NotifyCloudAccount(); return; }
         if (_cloudLogin != null) { _cloudLogin.Activate(); return; }
@@ -245,11 +250,14 @@ public sealed partial class MainWindow
         try { CloudSessionStore.Clear(); }
         catch (Exception) { CloudAccountStatus = "无法清除本地加密会话，请检查数据目录权限后再次退出登录。"; }
     }
-    internal void CloseCloudLogin() => _cloudLogin?.Close();
+    internal void CloseCloudLogin(Window owner)
+    {
+        if (_cloudLogin is { } login && ReferenceEquals(login.Initiator, owner)) login.Close();
+    }
     private Task ShutdownCloudAsync() => _cloudShutdown ??= ShutdownCloudCoreAsync();
     private async Task ShutdownCloudCoreAsync()
     {
-        _cloudLifetime.Cancel(); CloseCloudLogin();
+        _cloudLifetime.Cancel(); _cloudLogin?.Close();
         if (_cloudWindow != null) await _cloudWindow.CloseAsync();
         if (_cloudTransfers != null) await _cloudTransfers.DisposeAsync();
         if (_cloudRestore != null) await _cloudRestore;

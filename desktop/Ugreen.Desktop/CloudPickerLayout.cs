@@ -4,7 +4,8 @@ namespace Ugreen.Desktop;
 internal static class CloudPickerLayout
 {
     internal const int Width = 480;
-    internal static double ContentWidth(double filterWidth) => Math.Max(Width, filterWidth);
+    internal static double Zoom(double clientWidth) => Math.Max(1, clientWidth / Width);
+    internal static double ContentWidth(double filterWidth) => Math.Clamp(filterWidth, Width, 560);
 
     internal static int OuterWidth(double scale, int workWidth, double contentWidth = Width, int frameWidth = 0) =>
         Math.Min((int)Math.Ceiling(contentWidth * scale) + frameWidth, workWidth);
@@ -16,8 +17,9 @@ internal static class CloudPickerLayout
     internal static (int Width, int Height, double ListHeight) Fit(double contentHeight, double listHeight,
         double scale, int frameHeight, int workWidth, int workHeight, double contentWidth = Width, int frameWidth = 0)
     {
-        var height = (int)Math.Ceiling(contentHeight * scale) + frameHeight;
+        workHeight = Math.Min(workHeight, (int)Math.Floor(600 * scale) + frameHeight);
+        var height = (int)Math.Ceiling(Math.Max(80, contentHeight) * scale) + frameHeight;
         var overflow = Math.Max(0, height - workHeight);
-        return (OuterWidth(scale, workWidth, contentWidth, frameWidth), Math.Min(height, workHeight), Math.Max(0, listHeight - overflow / scale));
+        return (OuterWidth(scale, workWidth, contentWidth, frameWidth), Math.Min(height, workHeight), Math.Max(Math.Min(56, listHeight), listHeight - overflow / scale));
     }
 }

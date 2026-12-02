@@ -145,21 +145,7 @@ try {
     $taskScroll.SetScrollPercent(-1,0)
     Save-Preview '02-selected-tasks'
     [void](Open-Settings)
-    Invoke-Element (Find-Id 'OpenHelp')
-    Wait-Scan { Find-Id 'CloseUsageHelp' } '使用说明以轻量浮层打开'
-    Save-Preview '03-usage-help'
-    Invoke-Element (Find-Id 'CloseUsageHelp')
-    Wait-Scan { !(Find-Id 'CloseUsageHelp') } '右上角关闭说明'
-    Assert-Preview ((Find-Id 'OpenHelp').Current.HasKeyboardFocus) '关闭说明后焦点返回入口'
-    Invoke-Element (Find-Id 'OpenHelp')
-    Send-PreviewKey 0x1B
-    Wait-Scan { !(Find-Id 'CloseUsageHelp') } 'Esc 关闭说明'
-    Invoke-Element (Find-Id 'OpenHelp')
-    $rect = (Find-Id 'SettingsSections').Current.BoundingRectangle
-    [void][PreviewWindowNative]::MovePointer([int]($rect.Left+5),[int]($rect.Top+5))
-    [PreviewWindowNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-    [PreviewWindowNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-    Wait-Scan { !(Find-Id 'CloseUsageHelp') } '点击外部关闭说明'
+    Assert-Preview ([bool](Find-Id 'SettingsSections')) '分类导航可用'
     Close-Settings
 
     # 用新的独立数据目录开启“完成后打开目录”，验证抑制策略没有偷偷改永久设置。
@@ -214,19 +200,7 @@ try {
     $settingsHandle = Open-Settings
     $dpiScale = [PreviewWindowNative]::GetDpiForWindow($settingsHandle)/96.0
     [void][PreviewWindowNative]::SetWindowPos($settingsHandle,[IntPtr]::Zero,0,0,[int](400*$dpiScale),[int](360*$dpiScale),0x16)
-    Invoke-Element (Find-Id 'OpenHelp')
-    Wait-Scan { Find-Id 'CloseUsageHelp' } '窄窗口深色说明可以打开'
-    Save-Preview '04-narrow-dark-help'
-    $closeRect = (Find-Id 'CloseUsageHelp').Current.BoundingRectangle
-    Assert-Preview (!$closeRect.IsEmpty -and !(Find-Id 'CloseUsageHelp').Current.IsOffscreen) '窄窗口说明关闭按钮可见'
-    $helpScroll = (Find-Id 'UsageScroll').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-    Assert-Preview $helpScroll.Current.VerticallyScrollable '窄窗口说明使用原生纵向滚动'
-    $helpScroll.SetScrollPercent(-1,100)
-    Start-Sleep -Milliseconds 200
-    Assert-Preview ($helpScroll.Current.VerticalScrollPercent -gt 99) '窄窗口可滚动查看完全退出说明'
-    Save-Preview '05-narrow-dark-help-bottom'
-    Send-PreviewKey 0x1B
-    Wait-Scan { !(Find-Id 'CloseUsageHelp') } '窄窗口说明可用 Esc 关闭'
+    Assert-Preview (!(Find-Id 'SettingsSections').Current.IsOffscreen) '窄窗口深色分类导航可见'
     Close-Settings
     @{phase='after';scan_ms=$scanMilliseconds;enqueue_ms=$enqueueMilliseconds;response=$response;queue_response=$queueResponse;test_directory=$testRoot;checks=$script:Checks.ToArray();screenshots=$script:Screenshots.ToArray()} |
         ConvertTo-Json -Depth 6 | Set-Content (Join-Path $OutputDirectory 'scan-selection-results.json') -Encoding UTF8

@@ -7,6 +7,8 @@ internal static class CloudPickerTests
         foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0 })
         {
             var collapsed = CloudPickerLayout.Fit(80, 0, scale, 8, 1920, 1080);
+            var capped = CloudPickerLayout.Fit(740, 336, scale, 8, 4000, 3000, CloudPickerLayout.ContentWidth(700), 16);
+            check(capped.Width == 560 * scale + 16 && capped.Height == 600 * scale + 8 && capped.ListHeight == 196, $"{scale:P0} 云端客户区封顶后保留滚动结果");
             foreach (var count in new[] { 0, 1, 6, 12 })
             {
                 var list = CloudLogDefaults.ListHeight(count);
