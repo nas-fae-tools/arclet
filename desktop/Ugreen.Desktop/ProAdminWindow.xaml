@@ -1,0 +1,78 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:Ugreen.Desktop" x:Class="Ugreen.Desktop.ProAdminWindow">
+    <Grid x:Name="CloudShell">
+        <Grid.Resources>
+            <Style x:Key="CloudAction" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Width" Value="32"/><Setter Property="Height" Value="32"/>
+                <Setter Property="MinWidth" Value="32"/><Setter Property="MinHeight" Value="32"/>
+                <Setter Property="Padding" Value="0"/><Setter Property="BorderThickness" Value="0"/>
+            </Style>
+            <Style x:Key="CloudIcon" TargetType="FontIcon">
+                <Setter Property="FontSize" Value="16"/><Setter Property="Width" Value="16"/><Setter Property="Height" Value="16"/>
+                <Setter Property="IsHitTestVisible" Value="False"/>
+            </Style>
+        </Grid.Resources>
+        <Border x:Name="Wallpaper" IsHitTestVisible="False"/>
+        <Border x:Name="WallpaperTint" IsHitTestVisible="False"/>
+        <Grid x:Name="CloudContent">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TitleBar x:Name="CloudTitle" Title="云端日志" Height="32"/>
+            <StackPanel Grid.Row="1" Margin="12,8,12,8" Spacing="6">
+                <Grid x:Name="InputRow" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <AutoSuggestBox x:Name="SerialInput" MinWidth="0" HorizontalAlignment="Stretch" PlaceholderText="输入设备序列号" TextChanged="Serial_TextChanged" GotFocus="Serial_GotFocus" PreviewKeyDown="Serial_PreviewKeyDown" SuggestionChosen="Serial_SuggestionChosen" QuerySubmitted="Serial_QuerySubmitted" AutomationProperties.Name="设备序列号" AutomationProperties.AutomationId="CloudSerial"/>
+                    <Button x:Name="LatestButton" Grid.Column="1" Style="{StaticResource CloudAction}" Click="Latest_Click" ToolTipService.ToolTip="下载最新固件日志" AutomationProperties.Name="下载最新固件日志" AutomationProperties.AutomationId="CloudLatest"><FontIcon Glyph="&#xE896;" Style="{StaticResource CloudIcon}"/></Button>
+                    <Grid Grid.Column="2">
+                        <Button x:Name="QueryButton" Style="{StaticResource CloudAction}" Click="Query_Click" ToolTipService.ToolTip="查询日志" AutomationProperties.Name="查询日志" AutomationProperties.AutomationId="CloudQuery"><FontIcon Glyph="&#xE721;" Style="{StaticResource CloudIcon}"/></Button>
+                        <ProgressBar x:Name="QueryProgress" Visibility="Collapsed" IsIndeterminate="True" Height="2" VerticalAlignment="Bottom" Margin="4,0,4,1" IsHitTestVisible="False"/>
+                    </Grid>
+                </Grid>
+                <StackPanel x:Name="FeedbackPanel" Visibility="Collapsed" Spacing="4">
+                    <TextBlock x:Name="StatusText" Visibility="Collapsed" MaxLines="3" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="CloudStatus"/>
+                    <Grid x:Name="HelpLinks" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12">
+                            <HyperlinkButton x:Name="FolderSettings" Content="设置监控目录" Padding="0,4" Click="ManageFolders_Click" Visibility="Collapsed"/>
+                            <HyperlinkButton x:Name="AccountSettings" Content="前往设置登录" Padding="0,4" Click="AccountSettings_Click" Visibility="Collapsed" AutomationProperties.AutomationId="CloudAccountSettings"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+            <Grid x:Name="ListPanel" Grid.Row="2" Visibility="Collapsed" Margin="12,0,12,8">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid x:Name="FilterRow" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <CalendarDatePicker x:Name="FromDate" MinWidth="132" HorizontalAlignment="Stretch" PlaceholderText="开始日期" DateFormat="{}{year.full}-{month.integer(2)}-{day.integer(2)}" AutomationProperties.Name="上传开始日期"/>
+                    <TextBlock Grid.Column="1" Text="至" VerticalAlignment="Center"/>
+                    <CalendarDatePicker x:Name="ToDate" Grid.Column="2" MinWidth="132" HorizontalAlignment="Stretch" PlaceholderText="结束日期" DateFormat="{}{year.full}-{month.integer(2)}-{day.integer(2)}" AutomationProperties.Name="上传结束日期"/>
+                    <ComboBox x:Name="LogType" Grid.Column="3" Width="108" MinWidth="0" HorizontalAlignment="Stretch" SelectedIndex="0" AutomationProperties.Name="日志类型">
+                        <ComboBoxItem Content="固件" Tag="firmware"/><ComboBoxItem Content="全部类型" Tag=""/><ComboBoxItem Content="客户端" Tag="client"/><ComboBoxItem Content="播放器" Tag="player"/>
+                    </ComboBox>
+                </Grid>
+                <ListView x:Name="LogList" Grid.Row="1" Margin="0,6,0,0" Visibility="Collapsed" SelectionMode="Multiple" IsMultiSelectCheckBoxEnabled="False" SelectionChanged="Selection_Changed" AutomationProperties.AutomationId="CloudLogList">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Height" Value="56"/><Setter Property="Padding" Value="0,2"/></Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:ProAdminRow">
+                            <Grid RowSpacing="2" ColumnSpacing="8" VerticalAlignment="Center">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <!-- 使用原生复选框的强调色底框，避免列表模板在浅色背景只剩白色勾号。 -->
+                                <CheckBox Grid.RowSpan="2" MinWidth="0" Padding="0" IsChecked="{x:Bind Selected, Mode=OneWay}" Click="RowSelection_Click" Tag="{x:Bind}" AutomationProperties.Name="{x:Bind Name}"/>
+                                <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                                <!-- 同行文本统一行框和垂直位置，避免日期及纯中文状态的原生字形度量不同导致错位。 -->
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind Summary}" FontSize="12" Opacity="0.75" Height="20" LineHeight="20" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind Status, Mode=OneWay}" FontSize="12" Opacity="0.75" Height="20" LineHeight="20" LineStackingStrategy="BlockLineHeight" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <Grid x:Name="SelectionFooter" Grid.Row="2" Visibility="Collapsed" ColumnSpacing="8" Margin="0,6,0,0" Padding="0,6,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <CheckBox x:Name="SelectAllLogs" Content="全选" MinWidth="0" Padding="8,0,0,0" VerticalContentAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" IsThreeState="True" Click="SelectAll_Click" AutomationProperties.Name="全选日志" AutomationProperties.AutomationId="CloudSelectAll"/>
+                    <TextBlock x:Name="SelectionText" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <Button x:Name="DownloadButton" Grid.Column="2" Content="下载所选" Style="{StaticResource AccentButtonStyle}" Click="Download_Click" IsEnabled="False" AutomationProperties.AutomationId="CloudDownload"/>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

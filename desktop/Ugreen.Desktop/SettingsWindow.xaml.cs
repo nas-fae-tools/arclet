@@ -59,9 +59,9 @@ public sealed partial class SettingsWindow : Window
             UpdateThemedLogo();
         };
         Settings.PropertyChanged += Settings_Changed;
-        AppWindow.Closing += (_, _) => { _ = FlushTicketGapAsync(); };
+        AppWindow.Closing += (_, _) => { CommitCloudSerialLimit(); _ = FlushTicketGapAsync(); };
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
+        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.CloseCloudLogin(); _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         UsageHelp.Closed += (_, _) => { if (!_closed) OpenHelpButton.Focus(FocusState.Programmatic); };
         AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;
@@ -74,7 +74,7 @@ public sealed partial class SettingsWindow : Window
         SettingsSections.SelectedItem = section switch
         {
             "monitor" or "cleanup" => MonitorSection, "shortcut" => ShortcutSection,
-            "appearance" => AppearanceSection, "update" => UpdateSection, "tickets" => TicketSection, _ => GeneralSection
+            "appearance" => AppearanceSection, "update" => UpdateSection, "tickets" => TicketSection, "cloud" => CloudSection, _ => GeneralSection
         };
         UpdateSettingsPanel();
     }
@@ -86,6 +86,9 @@ public sealed partial class SettingsWindow : Window
         ShortcutPanel.Visibility = SettingsSections.SelectedItem == ShortcutSection ? Visibility.Visible : Visibility.Collapsed;
         UpdatePanel.Visibility = SettingsSections.SelectedItem == UpdateSection ? Visibility.Visible : Visibility.Collapsed;
         TicketPanel.Visibility = SettingsSections.SelectedItem == TicketSection ? Visibility.Visible : Visibility.Collapsed;
+        CloudPanel.Visibility = SettingsSections.SelectedItem == CloudSection ? Visibility.Visible : Visibility.Collapsed;
+        if (SettingsSections.SelectedItem == CloudSection) _ = _owner.InitializeCloudAccountAsync();
+        UpdateCloudAccount();
         SettingsScroll.ChangeView(null, 0, null, true);
         RefreshUpdateState();
     }
@@ -108,6 +111,7 @@ public sealed partial class SettingsWindow : Window
     {
         var runtimeReady = _owner.RuntimeReady;
         UpdateTicketAccount();
+        UpdateCloudAccount();
         ArchiveDirectoryText.Text = Settings.ArchiveDirectory;
         ToolTipService.SetToolTip(ArchiveDirectoryText, Settings.ArchiveDirectory);
         ArchiveFolderList.Visibility = Settings.ArchiveDirectory.Length == 0 ? Visibility.Collapsed : Visibility.Visible;

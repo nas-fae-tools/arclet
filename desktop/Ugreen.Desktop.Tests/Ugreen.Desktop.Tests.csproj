@@ -16,6 +16,11 @@
     <Compile Include="../Ugreen.Desktop/TicketStatus.cs" Link="TicketStatus.cs"/>
     <Compile Include="../Ugreen.Desktop/TicketClient.cs" Link="TicketClient.cs"/>
     <Compile Include="../Ugreen.Desktop/TicketSessionStore.cs" Link="TicketSessionStore.cs"/>
+    <Compile Include="../Ugreen.Desktop/WindowsSessionProtection.cs" Link="WindowsSessionProtection.cs"/>
+    <Compile Include="../Ugreen.Desktop/ProAdminClient.cs" Link="ProAdminClient.cs"/>
+    <Compile Include="../Ugreen.Desktop/ProAdminDownload.cs" Link="ProAdminDownload.cs"/>
+    <Compile Include="../Ugreen.Desktop/ProAdminDownloadHistory.cs" Link="ProAdminDownloadHistory.cs"/>
+    <Compile Include="../Ugreen.Desktop/ProAdminSessionStore.cs" Link="ProAdminSessionStore.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallArtwork.cs" Link="FloatingBallArtwork.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallMotion.cs" Link="FloatingBallMotion.cs"/>
     <Compile Include="../Ugreen.Desktop/FloatingBallTransformation.cs" Link="FloatingBallTransformation.cs"/>
@@ -35,6 +40,13 @@
     <Compile Include="../Ugreen.Desktop/ProcessJob.cs" Link="ProcessJob.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskPresentation.cs" Link="TaskPresentation.cs"/>
+    <Compile Include="../Ugreen.Desktop/CoreTaskJson.cs" Link="CoreTaskJson.cs"/>
+    <Compile Include="../Ugreen.Desktop/CloudTransferQueue.cs" Link="CloudTransferQueue.cs"/>
+    <Compile Include="../Ugreen.Desktop/MobileLogDecoder.cs" Link="MobileLogDecoder.cs"/>
+    <Compile Include="../Ugreen.Desktop/MobileDecodeSession.cs" Link="MobileDecodeSession.cs"/>
+    <Compile Include="../Ugreen.Desktop/IosLogArchive.cs" Link="IosLogArchive.cs"/>
+    <Compile Include="../Ugreen.Desktop/CloudPickerLayout.cs" Link="CloudPickerLayout.cs"/>
+    <Compile Include="../Ugreen.Desktop/ProAdminRecentSerials.cs" Link="ProAdminRecentSerials.cs"/>
     <Compile Include="../Ugreen.Desktop/UpdatePromptState.cs" Link="UpdatePromptState.cs"/>
     <Compile Include="../Ugreen.Desktop/UpdateClient.cs" Link="UpdateClient.cs"/>
     <Compile Include="../Ugreen.Desktop/BackgroundFile.cs" Link="BackgroundFile.cs"/>

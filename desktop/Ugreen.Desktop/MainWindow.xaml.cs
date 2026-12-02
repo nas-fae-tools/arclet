@@ -74,6 +74,7 @@ public sealed partial class MainWindow : Window
         Settings.Background = Argument("preview-background") ?? "";
         _appearance = new WindowAppearance(this, ShellRoot, MainWallpaper, MainWallpaperTint, Settings, Backgrounds, Themes, ReportAppearanceIssue);
         ShellRoot.Loaded += ShellRoot_Loaded;
+        ShellRoot.Loaded += (_, _) => { if (IsPreview && Argument("preview-cloud") != null) ShowCloudLogs(); };
         ShellRoot.ActualThemeChanged += (_, _) =>
         {
             WindowLayout.UpdateCaption(this, ShellRoot);
@@ -97,6 +98,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => { _floatingBall?.Dispose(); _durationTimer.Stop(); _feedbackTimer.Stop(); _backgroundSaveTimer.Stop(); _updatePromptTimer.Stop(); _updateWindow?.CloseForExit(); _updateCancellation?.Cancel(); Settings.PropertyChanged -= Settings_Changed; Visuals.Changed -= UpdateThemedResources; Visuals.Dispose(); _settingsWindow?.Close(); };
         if (!IsPreview) InitializeRuntime();
         _ = InitializeTicketsAsync();
+        Closed += (_, _) => { _ = ShutdownCloudAsync(); };
         Closed += (_, _) => { _ticketClock.Stop(); _ticketNoticeClock.Stop(); if (_tickets != null) { _tickets.Changed -= UpdateTickets; _ = _tickets.DisposeAsync(); } };
     }
 
@@ -125,7 +127,7 @@ public sealed partial class MainWindow : Window
         if (Argument("preview-page") is { } page) ShowSettings(page);
         WindowLayout.UpdateCaption(this, ShellRoot);
         UpdateCompletionOptions();
-        if (!IsPreview) { RefreshEmptyState(); UpdateMonitorStatus(); SortTasks(); }
+        if (!IsPreview) { _ = CloudTransfers; CloudTransfersChanged(); RefreshEmptyState(); UpdateMonitorStatus(); SortTasks(); }
     }
     private void Settings_Changed(object? sender, PropertyChangedEventArgs e)
     {
@@ -171,9 +173,12 @@ public sealed partial class MainWindow : Window
         {
             time.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
             duration.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var typeWidth = 0d;
+            if (row.FindName("TaskTypeSegment") is StackPanel type && type.Visibility == Visibility.Visible)
+            { type.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity)); typeWidth = type.DesiredSize.Width; }
             // 时间和耗时使用自然宽度；窄窗口只截断阶段，保留图标、分隔符和右侧操作。
             stage.MaxWidth = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width -
-                (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - 40);
+                (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - typeWidth - 40);
         }
     }
     /// <summary>两个入口编辑同一份完成后设置；监控暂停时手动分析仍可使用。</summary>
@@ -321,8 +326,11 @@ public sealed partial class MainWindow : Window
     private void SortTasks()
     {
         if (!_ready) return;
+        var cloudViews = CloudTaskViews().ToArray();
         var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
-        string Key(TaskItem task) => TaskPresentation.OutputKey(task.Output, task.Id);
+        string Key(TaskItem task) => task.Cloud is { } cloud
+            ? Tasks.FirstOrDefault(t => t.Id == cloud.CoreTaskId) is { } core ? TaskPresentation.OutputKey(core.Output, core.Id) : "cloud:" + cloud.ViewId
+            : TaskPresentation.OutputKey(task.Output, task.Id);
         var selectedOutputs = selected.Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var focused = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) as DependencyObject;
         while (focused != null && focused is not ListViewItem) focused = VisualTreeHelper.GetParent(focused);
@@ -331,9 +339,10 @@ public sealed partial class MainWindow : Window
         var ids = TaskPresentation.Select(Tasks.Select(t => new TaskPresentation.Entry(t.Id, t.Output, t.State, t.Historical, t.Time, t.PresentationOrder)))
             .Select(entry => entry.Id).ToHashSet();
         var representatives = Tasks.Where(t => ids.Contains(t.Id)).ToArray();
-        var results = representatives.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
+        var allRows = representatives.Concat(cloudViews).ToArray();
+        var results = allRows.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
         var recent = results.Take(Settings.RecentCount).ToHashSet();
-        var ordered = representatives.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
+        var ordered = allRows.Where(t => IsPreview || _showAllRecords || !t.IsHistoryResult || recent.Contains(t))
             .OrderBy(t => t.State == TaskState.Running ? 0 : t.State == TaskState.Waiting ? 1 : 2)
             .ThenBy(t => Settings.SortOrder == 1 ? t.SortTime.Ticks : -t.SortTime.Ticks)
             .ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -341,19 +350,7 @@ public sealed partial class MainWindow : Window
         var byOutput = ordered.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
         var scroll = FindScroll(TaskList);
         var offset = scroll?.VerticalOffset;
-        var replaced = false;
-        // 用原位置替换代表项，迁移选择与焦点到新的任务 ID，避免先删再添造成行闪动。
-        for (var i = 0; i < VisibleTasks.Count; i++)
-            if (byOutput.TryGetValue(Key(VisibleTasks[i]), out var replacement) && VisibleTasks[i] != replacement)
-            { VisibleTasks[i] = replacement; replaced = true; }
-        var desired = ordered.ToHashSet();
-        foreach (var removed in VisibleTasks.Where(t => !desired.Contains(t)).ToArray()) VisibleTasks.Remove(removed);
-        var visible = VisibleTasks.ToHashSet();
-        for (var i = 0; i < ordered.Length; i++)
-        {
-            if (visible.Add(ordered[i])) VisibleTasks.Insert(i, ordered[i]);
-            else if (VisibleTasks[i] != ordered[i]) VisibleTasks.Move(VisibleTasks.IndexOf(ordered[i]), i);
-        }
+        var replaced = TaskPresentation.UpdateVisible(VisibleTasks, ordered, Key);
         if (_selectionMode)
         {
             var existingSelection = TaskList.SelectedItems.Cast<TaskItem>().ToHashSet();
@@ -512,11 +509,13 @@ public sealed partial class MainWindow : Window
     private void TaskAction_Click(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not TaskItem task) return;
+        if (task.Cloud != null) { CloudTaskAction(task); return; }
         if (task.ActionText == "打开报告") OpenTaskReport(task);
         else if (task.ActionText is "重试" or "重新分析") QueuePreview(task);
     }
     private void QueuePreview(TaskItem task)
     {
+        if (task.Cloud != null) return;
         if (!IsPreview) { _ = EnqueueInputsAsync([!File.Exists(task.Source) && Directory.Exists(task.Output) ? task.Output : task.Source]); return; }
         task.State = TaskState.Waiting;
         task.Error = "";
@@ -546,9 +545,34 @@ public sealed partial class MainWindow : Window
         while (element != null && element is not ListViewItem) element = VisualTreeHelper.GetParent(element);
         if (element is not ListViewItem { Content: TaskItem task } container) return;
         e.Handled = true;
-        // 失败项只提供普通删除；其它状态保留原有归档、目录和隐藏操作，选择模式使用批量工具栏。
+        // 云端查询不操作源文件，失败项也可使用；文件操作资格仍沿用核心计算。
         if (_selectionMode) return;
         var menu = new MenuFlyout();
+        if (task.Cloud is { } transfer)
+        {
+            if (transfer.Action.Length > 0)
+            {
+                var action = new MenuFlyoutItem { Text = transfer.Action };
+                action.Click += (_, _) => CloudTaskAction(task); menu.Items.Add(action);
+            }
+            if (task.CanRemove)
+            {
+                var removeCloud = new MenuFlyoutItem { Text = "移除任务" };
+                removeCloud.Click += (_, _) => RemovePreview([task]); menu.Items.Add(removeCloud);
+            }
+            var queryCloud = new MenuFlyoutItem { Text = "查询云端日志" };
+            queryCloud.Click += (_, _) => ShowCloudLogs(task);
+            menu.Items.Add(queryCloud);
+            if (menu.Items.Count > 0)
+            {
+                if (e.TryGetPosition(container, out var cloudPoint)) menu.ShowAt(container, cloudPoint); else menu.ShowAt(container);
+            }
+            return;
+        }
+        var cloud = new MenuFlyoutItem { Text = "查询云端日志" };
+        AutomationProperties.SetAutomationId(cloud, "QueryCloudLogs");
+        cloud.Click += (_, _) => ShowCloudLogs(task);
+        menu.Items.Add(cloud);
         if (task.State == TaskState.Failed)
         {
             var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = task.CanDelete };
@@ -616,6 +640,14 @@ public sealed partial class MainWindow : Window
     /// <summary>移除只释放本次任务记录，与删除文件分开；活动项继续处理，失败项只能删除。</summary>
     private void RemovePreview(TaskItem[] selected)
     {
+        foreach (var task in selected.Where(t => t.Cloud != null && t.CanRemove))
+        {
+            try { _cloudTransfers?.Remove(task.Cloud!); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { Feedback("移除记录未能保存，请检查数据目录权限后重试；文件已保留。", error: true); }
+        }
+        selected = selected.Where(t => t.Cloud == null).ToArray();
+        if (selected.Length == 0) return;
         if (!IsPreview) { _ = RemoveTasksAsync(selected); return; }
         var targets = selected.Where(t => t.CanRemove && Tasks.Contains(t)).ToArray();
         foreach (var task in targets)

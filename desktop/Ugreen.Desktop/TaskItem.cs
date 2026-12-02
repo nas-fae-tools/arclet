@@ -15,9 +15,14 @@ public enum ReportState { Available, Updated, Missing, Cleaned, Uncertain }
 public sealed class TaskItem : INotifyPropertyChanged
 {
     private readonly TaskTiming _timing = new();
+    internal CloudTransfer? Cloud { get; init; }
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Source { get; set; } = "";
-    public string Name => Path.GetFileName(Source.TrimEnd('\\', '/'));
+    public string DeviceSerial { get; set; } = "";
+    public string Name => Cloud?.Name ?? Path.GetFileName(Source.TrimEnd('\\', '/'));
+    internal string SourceTypeLabel { get; set; } = "";
+    public string LogTypeLabel => Cloud?.Log?.TypeLabel ?? SourceTypeLabel;
+    public Visibility LogTypeVisibility => LogTypeLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public ImageSource InputIcon => IsDirectoryInput ? ShellIcons.Folder : ShellIcons.Archive;
     public string Output { get; set; } = "";
     public string Report => Path.Combine(Output, "report", "report.html");
@@ -31,7 +36,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     public bool IsHistoryResult => Historical || State == TaskState.Succeeded;
     public DateTime SortTime => IsHistoryResult ? ExtractedAt ?? Time : Time;
     public string TimeText => SortTime.ToString(Historical ? "MM-dd HH:mm" : "HH:mm");
-    public string TimeDetail => $"{(IsHistoryResult && ExtractedAt.HasValue ? "解压时间" : "处理时间")}：{SortTime:yyyy-MM-dd HH:mm:ss}";
+    public string TimeDetail => $"{(Cloud != null ? "下载时间" : IsHistoryResult && ExtractedAt.HasValue ? "解压时间" : "处理时间")}：{SortTime:yyyy-MM-dd HH:mm:ss}";
     public long ElapsedMilliseconds => _timing.ElapsedMilliseconds;
     public int Attempt => _timing.Attempt;
     public string DurationText => _timing.Text;
@@ -44,15 +49,15 @@ public sealed class TaskItem : INotifyPropertyChanged
     public ReportState ReportState { get; set; } = ReportState.Available;
     internal ReportInfo? ReportInfo { get; set; }
     public TaskState State { get; set; }
-    public bool CanRemove => State is not (TaskState.Waiting or TaskState.Running) && (State != TaskState.Failed || Historical);
+    public bool CanRemove => Cloud != null ? !Cloud.Active : State is not (TaskState.Waiting or TaskState.Running) && (State != TaskState.Failed || Historical);
     // 缺少能力字段的旧核心继续保护目录输入；预览和旧快照沿用日志包的删除资格。
     public bool? CoreCanDelete { get; set; }
     public bool CoreCanArchive { get; set; }
     public bool ArchiveBusy { get; set; }
     public string ArchiveState { get; set; } = "";
     public string ArchiveHint { get; set; } = "仅归档原包，解压目录和报告保留原位置";
-    public bool CanArchive => State != TaskState.Failed && !ArchiveBusy && CoreCanArchive;
-    public Visibility ArchiveVisibility => State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
+    public bool CanArchive => Cloud == null && State != TaskState.Failed && !ArchiveBusy && CoreCanArchive;
+    public Visibility ArchiveVisibility => Cloud != null || State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
     public string ArchiveText => ArchiveState switch { "completed" => "已归档", "copying" => "归档中…", _ => "归档…" };
     public string ArchiveName => $"{ArchiveText} {Name}";
     public string ArchiveToolTip => $"{(ArchiveState is "copying" or "completed" ? ArchiveText : "归档原包…")}\n{ArchiveHint}";
@@ -61,19 +66,19 @@ public sealed class TaskItem : INotifyPropertyChanged
     public Visibility ArchiveIconVisibility => ArchiveState is "copying" or "completed" ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ArchivedVisibility => ArchiveState == "completed" ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ArchivingVisibility => IsArchiving ? Visibility.Visible : Visibility.Collapsed;
-    public bool CanDelete => (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
+    public bool CanDelete => Cloud == null && (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
     public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
     public string DeleteName => $"删除 {Name}";
     public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包、解压文件夹及报告";
     // 历史记录只有失败状态，不能把本次运行日志冒充上次的失败原因；当前失败保留核心原文。
-    public string StatusHint => State switch
+    public string StatusHint => Cloud != null ? string.Join("\n", new[] { Cloud.Status, Cloud.Error, Cloud.Warning }.Where(s => s.Length > 0)) : State switch
     {
         TaskState.Failed when Historical => "上次失败，未保存原因",
         TaskState.Failed => string.IsNullOrWhiteSpace(Error) ? "未获取到失败原因" : Error,
         TaskState.Interrupted => string.IsNullOrWhiteSpace(Error) ? "任务已中断，可手动重试。" : Error,
         _ => StatusText
     };
-    public string Notice => OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
+    public string Notice => Cloud != null ? string.Join("\n", new[] { Cloud.Error, Cloud.Warning }.Where(s => s.Length > 0)) : OutputState == "unavailable" ? "解压目录暂不可访问，请检查磁盘、网络或访问权限。" : State == TaskState.Failed ? StatusHint : !string.IsNullOrEmpty(Error) ? Error : ReportState switch
     {
         ReportState.Missing => "报告不存在，可重新分析。",
         ReportState.Cleaned => "报告已随解压文件夹清理，可重新分析。",
@@ -82,9 +87,9 @@ public sealed class TaskItem : INotifyPropertyChanged
         _ => ""
     };
     // 失败和中断原因由状态悬停提示展示，不在各任务中重复全局服务错误；报告归属说明保留。
-    public Visibility NoticeVisibility => State is TaskState.Failed or TaskState.Interrupted || Notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    public string Description => $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
-    public string StatusText => OutputState == "unavailable" ? "暂不可访问" : State switch
+    public Visibility NoticeVisibility => Notice.Length == 0 || Cloud == null && State is (TaskState.Failed or TaskState.Interrupted) ? Visibility.Collapsed : Visibility.Visible;
+    public string Description => Cloud != null ? $"{Cloud.Name}\n{Cloud.Serial}\n{StatusHint}\n{Cloud.LocalPath}" : $"{Source}\n解压目录：{Output}\n{StatusText} · {TimeDetail}\n{(Attempt > 0 ? DurationHint + "\n" : "")}{Summary}\n{Notice}".TrimEnd();
+    public string StatusText => Cloud?.Status ?? (OutputState == "unavailable" ? "暂不可访问" : State switch
     {
         TaskState.Waiting => string.IsNullOrEmpty(Stage) ? "等待分析" : Stage,
         TaskState.Running => string.IsNullOrEmpty(Stage) ? "正在分析" : Stage,
@@ -95,7 +100,7 @@ public sealed class TaskItem : INotifyPropertyChanged
             _ => Summary.Contains("未命中规则", StringComparison.Ordinal) ? "未命中规则" : "已完成"
         },
         TaskState.Failed => "分析失败", _ => "已中断"
-    };
+    });
     // 只给处理中和异常任务显示状态标记，普通完成和等待任务保留原生文件图标。
     // 普通完成项省略重复文字；未命中规则及报告异常仍需准确显示，不能暗示没有故障。
     public string StateGlyph => State == TaskState.Failed ? "\uEA39" : "\uE7BA";
@@ -104,19 +109,19 @@ public sealed class TaskItem : INotifyPropertyChanged
     public Visibility WarningVisibility => OutputState == "unavailable" || State == TaskState.Interrupted || State == TaskState.Succeeded && ReportState != ReportState.Available ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FailureVisibility => State == TaskState.Failed ? Visibility.Visible : Visibility.Collapsed;
     public Visibility BadgeVisibility => IsRunning || State == TaskState.Failed || WarningVisibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility StatusVisibility => OutputState != "unavailable" && State == TaskState.Succeeded && ReportState == ReportState.Available &&
+    public Visibility StatusVisibility => Cloud == null && OutputState != "unavailable" && State == TaskState.Succeeded && ReportState == ReportState.Available &&
         !Summary.Contains("未命中规则", StringComparison.Ordinal) ? Visibility.Collapsed : Visibility.Visible;
-    public string ActionText => State switch
+    public string ActionText => Cloud?.Action ?? (State switch
     {
         TaskState.Succeeded when ReportState == ReportState.Available && OutputState != "unavailable" => "打开报告",
         TaskState.Succeeded when OutputState == "unavailable" => "",
         TaskState.Succeeded when ReportState != ReportState.Updated => "重新分析",
         TaskState.Interrupted => "重试", _ => ""
-    };
+    });
     public Visibility ActionVisibility => ActionText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // 行内只展示图标，操作文字继续用于提示、读屏及现有点击分派，不改变任务操作资格。
-    public string ActionGlyph => ActionText == "打开报告" ? "\uE9F9" : "\uE72C";
-    public string ActionIconKey => ActionText == "打开报告" ? "open-report" : "retry";
+    public string ActionGlyph => ActionText == "取消" ? "\uE711" : ActionText == "打开目录" ? "\uE8B7" : ActionText == "打开报告" ? "\uE9F9" : "\uE72C";
+    public string ActionIconKey => ActionText == "取消" ? "cancel" : ActionText == "打开目录" ? "open-folder" : ActionText == "打开报告" ? "open-report" : "retry";
     public string ActionName => $"{ActionText} {Name}";
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -138,7 +143,7 @@ public sealed class TaskItem : INotifyPropertyChanged
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
         foreach (var property in new[] { nameof(Source), nameof(Name), nameof(CanArchive), nameof(ArchiveVisibility), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
             nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StatusHint), nameof(StateGlyph),
-            nameof(TimeText), nameof(TimeDetail), nameof(OutputState),
+            nameof(TimeText), nameof(TimeDetail), nameof(OutputState), nameof(LogTypeLabel), nameof(LogTypeVisibility),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
             nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionIconKey), nameof(ActionName),
             nameof(Error), nameof(Log), nameof(Summary), nameof(ReportState), nameof(Notice), nameof(NoticeVisibility),

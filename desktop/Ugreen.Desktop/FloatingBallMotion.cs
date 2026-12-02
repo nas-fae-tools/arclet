@@ -48,8 +48,8 @@ internal sealed class FloatingBallMotion
         if (pressed)
         {
             ResetPose(); _action = -1; _nextAction = 0;
-            return new(Scale: .96f, Highlight: true, Cycle: form == FloatingBallForm.Receiving ? _receivingPhase : _workPhase,
-                ReceivingFlow: form == FloatingBallForm.Receiving);
+            return new(Scale: .96f, Highlight: true, Cycle: form is FloatingBallForm.Receiving or FloatingBallForm.Downloading ? _receivingPhase : _workPhase,
+                ReceivingFlow: form is FloatingBallForm.Receiving or FloatingBallForm.Downloading);
         }
         var expression = FloatingBallExpression.Normal;
         float tilt = 0, y = 0, scale = 1;
@@ -66,7 +66,7 @@ internal sealed class FloatingBallMotion
             if (_warningAge < 2.4f)
             { scale += .018f * MathF.Pow(MathF.Sin(_warningAge / 1.2f * MathF.PI), 2); FrameDelay = 33; }
         }
-        else if (form == FloatingBallForm.Receiving)
+        else if (form is FloatingBallForm.Receiving or FloatingBallForm.Downloading)
         {
             // 接收箭头独立累计1.2秒循环，不改变工作光轨；拖动冻结，松开从原相位继续。
             _receivingPhase = (_receivingPhase + elapsed / 1.2f) % 1;
@@ -111,7 +111,8 @@ internal sealed class FloatingBallMotion
         if (Math.Abs(_tilt - tilt) > .01f || Math.Abs(_y - y) > .01f || Math.Abs(_scale - scale) > .001f)
             FrameDelay = 33;
         return new(expression, _tilt, _y, _scale, hovered || dropping,
-            form == FloatingBallForm.Receiving ? _receivingPhase : _workPhase, form == FloatingBallForm.Receiving);
+            form is FloatingBallForm.Receiving or FloatingBallForm.Downloading ? _receivingPhase : _workPhase,
+            form is FloatingBallForm.Receiving or FloatingBallForm.Downloading);
     }
 
     private void Schedule(long now) => _nextAction = now + _random.Next(5000, 12001);

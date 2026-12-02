@@ -332,12 +332,13 @@ func (e *Engine) enqueueLocked(j job) bool {
 }
 
 // EnqueueManual 接收拖入、文件选择、Shell 及“重新分析/重试”的明确手动意图，允许重做成功包，仍去重活动任务。
-func (e *Engine) EnqueueManual(paths []string) int { return e.enqueueInputs(paths, true) }
+func (e *Engine) EnqueueManual(paths []string) int { return e.EnqueueInputs(paths, true, false) }
 
 // EnqueueNewInputs 保留仅接收未成功输入的协议语义，不用于明确手动拖入或选择。
-func (e *Engine) EnqueueNewInputs(paths []string) int { return e.enqueueInputs(paths, false) }
+func (e *Engine) EnqueueNewInputs(paths []string) int { return e.EnqueueInputs(paths, false, false) }
 
-func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {
+// EnqueueInputs 允许云端批次逐包提交且保留批次完成策略；new 模式同时去重监控已接收或已完成的同一文件。
+func (e *Engine) EnqueueInputs(paths []string, reanalyze, suppressAutoOpen bool) int {
 	n := 0
 	for _, p := range paths {
 		p, err := filepath.Abs(p)
@@ -348,7 +349,7 @@ func (e *Engine) enqueueInputs(paths []string, reanalyze bool) int {
 		if err != nil || (!fi.IsDir() && !IsArchive(p)) {
 			continue
 		}
-		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir()}
+		j := job{path: p, key: keyFor(p), output: analyzer.OutputDirectory(p, ""), manual: true, signature: signatureOf(fi), directory: fi.IsDir(), suppressAutoOpen: suppressAutoOpen}
 		if rec, ok := e.store.Records()[j.key]; ok && rec.Archive != nil && rec.OutputDir != "" {
 			j.output = rec.OutputDir
 		}
@@ -553,6 +554,7 @@ func (e *Engine) execute(j job) {
 		}
 		rec := records[j.key]
 		rec.Time, rec.Status, rec.OutputDir = timestamp(), "running", j.output
+		rec.DeviceSerial = ""
 		rec.Size, rec.Modified = j.signature.Size, j.signature.Modified
 		if j.directory {
 			rec.ExtractedAt = knownExtraction
@@ -642,6 +644,7 @@ func (e *Engine) execute(j job) {
 		}
 	default:
 		rec.Status = "ok"
+		rec.DeviceSerial = result.DeviceSerial
 		rec.Fails = 0
 		if result.OutputDir != "" {
 			rec.OutputDir = result.OutputDir

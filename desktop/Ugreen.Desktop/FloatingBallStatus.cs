@@ -13,6 +13,16 @@ namespace Ugreen.Desktop;
 /// </summary>
 internal static class FloatingBallStatus
 {
+    public static string FormatCloud(string status, string name, string stage, int waiting, string analysis)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(status)) lines.Add(SingleLine(status));
+        lines.Add("云端：" + SingleLine(name));
+        lines.Add(SingleLine(stage) + (waiting > 0 ? $" · 待下载 {waiting} 份" : ""));
+        if (!string.IsNullOrWhiteSpace(analysis)) lines.Add(SingleLine(analysis));
+        return string.Join('\n', lines.Take(4));
+    }
+
     public static string Format(string status, string? name, string stage, string duration, int queued, bool monitorPaused)
     {
         var lines = new List<string>();

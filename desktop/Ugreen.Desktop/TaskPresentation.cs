@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace Ugreen.Desktop;
 
 public enum TaskState { Waiting, Running, Succeeded, Failed, Interrupted }
@@ -41,6 +43,26 @@ internal sealed class TaskPresentation
 
     public static string OutputKey(string output, string id) => string.IsNullOrEmpty(output)
         ? id : Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
+
+    // 核心事件可能先于下载绑定到达，两行此时已同时存在。不能直接 SetItem 替换下载行：
+    // 那会把同一核心对象放入两次，WinUI 的自动化兄弟节点遍历可能因此循环并卡住 UI。
+    // 先移除失效行，再移动或插入目标项；包括 CollectionChanged 回调期间也不能出现重复对象。
+    public static bool UpdateVisible<T>(ObservableCollection<T> visible, T[] ordered, Func<T, string> key) where T : class
+    {
+        var byOutput = ordered.ToDictionary(key, StringComparer.OrdinalIgnoreCase);
+        var replaced = visible.Any(item => byOutput.TryGetValue(key(item), out var replacement) && item != replacement);
+        var desired = ordered.ToHashSet();
+        var seen = new HashSet<T>();
+        for (var i = 0; i < visible.Count; i++)
+            if (!desired.Contains(visible[i]) || !seen.Add(visible[i])) visible.RemoveAt(i--);
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            var existing = visible.IndexOf(ordered[i]);
+            if (existing < 0) visible.Insert(i, ordered[i]);
+            else if (existing != i) visible.Move(existing, i);
+        }
+        return replaced;
+    }
 
     public static Entry[] Select(IEnumerable<Entry> entries) => entries
         .GroupBy(entry => OutputKey(entry.Output, entry.Id), StringComparer.OrdinalIgnoreCase)

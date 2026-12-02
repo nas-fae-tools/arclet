@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting, Reception, Information, Offline, UpdateReady }
+internal enum FloatingBallState { Idle, Busy, Paused, Warning, Drop, Initializing, Waiting, Reception, Information, Offline, UpdateReady, Downloading }
 
 /// <summary>
 /// 原创机械形态共用正面机位和透明画布；每条序列的首帧都是机器人，后续帧是真实 3D 素材。
@@ -23,7 +23,9 @@ internal static class FloatingBallArtwork
         new(() => [Idle.Value]), new(() => Sequence("working", 7)), new(() => Sequence("sleeping", 4)),
         new(() => Sequence("warning", 5)), new(() => Sequence("receiving", 3)),
         new(() => Sequence("reception", 4)), new(() => Sequence("information", 4)), new(() => Sequence("offline", 4)),
-        new(() => [Idle.Value, Load("update-ready")])
+        new(() => [Idle.Value, Load("update-ready")]),
+        // 下载沿用机械接收舱的开合素材，云朵、箭头和真实进度由绘图层区分，不扩大旧主题素材要求。
+        new(() => DefaultSequence(FloatingBallForm.Receiving))
     ];
 
     public static void EnsureAssets() { foreach (var sequence in Sequences) _ = sequence.Value; _ = Blink.Value; _ = Wink.Value; }
@@ -65,7 +67,7 @@ internal static class FloatingBallArtwork
     }
 
     public static Bitmap Render(int size, FloatingBallState state, float phase = 0,
-        FloatingBallPose? pose = null, Image? body = null, bool transforming = false, bool warning = false, ThemeBallArtwork? theme = null)
+        FloatingBallPose? pose = null, Image? body = null, bool transforming = false, bool warning = false, ThemeBallArtwork? theme = null, double? downloadProgress = null)
     {
         var bitmap = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bitmap);
@@ -93,6 +95,7 @@ internal static class FloatingBallArtwork
             var image = expression == FloatingBallExpression.Blink ? theme?.Image("blink") ?? Blink.Value : expression == FloatingBallExpression.Wink ? theme?.Image("wink") ?? Wink.Value : body ?? fallback!;
             g.DrawImage(image, new Rectangle(3, 3, 58, 58));
             if (form == FloatingBallForm.Working) DrawOrbit(g, phase, accent);
+            if (state == FloatingBallState.Downloading) DrawDownload(g, visual, phase, downloadProgress, accent);
         }
         g.Restore(transform);
         if (state == FloatingBallState.Information)
@@ -144,6 +147,27 @@ internal static class FloatingBallArtwork
             g.DrawLine(mark, 52.5f, 46.5f, 52.5f, 51); g.DrawLine(mark, 52.5f, 54, 52.5f, 54.2f);
         }
         return bitmap;
+    }
+
+    private static void DrawDownload(Graphics g, FloatingBallPose pose, float phase, double? progress, Color accent)
+    {
+        using var track = new Pen(Color.FromArgb(70, accent), 2.2f);
+        using var arc = new Pen(accent, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawArc(track, 6, 6, 52, 52, -90, 360);
+        // 未取得长度时只循环，不伪造百分比；关闭系统动画时显示静态弧和箭头。
+        var sweep = progress.HasValue ? (float)Math.Clamp(progress.Value, 0, 1) * 360 : 80;
+        if (sweep > 0) g.DrawArc(arc, 6, 6, 52, 52, progress.HasValue || !pose.ReceivingFlow ? -90 : -90 + phase * 360, sweep);
+        using var mark = new Pen(Color.White, 1.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var cloud = new GraphicsPath();
+        cloud.AddArc(22, 24, 9, 9, 90, 160);
+        cloud.AddArc(27, 20, 12, 12, 195, 150);
+        cloud.AddArc(35, 25, 8, 8, 255, 195);
+        cloud.AddLine(39, 33, 26, 33);
+        g.DrawPath(mark, cloud);
+        var offset = pose.ReceivingFlow ? 1.5f * MathF.Sin(phase * MathF.Tau) : 0;
+        g.DrawLine(mark, 32, 32 + offset, 32, 43 + offset);
+        g.DrawLine(mark, 27, 38 + offset, 32, 43 + offset);
+        g.DrawLine(mark, 37, 38 + offset, 32, 43 + offset);
     }
 
     private static Bitmap Load(string name)

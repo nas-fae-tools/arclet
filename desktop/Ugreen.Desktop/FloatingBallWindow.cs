@@ -28,6 +28,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private Point _pressPoint, _pressOrigin;
     private FloatingBallPosition? _position;
     private FloatingBallState _state;
+    private double? _downloadProgress;
     private string _description = "正在初始化", _noticeText = "";
     private float _pointerX, _pointerY;
     private bool _dropAllowed;
@@ -41,7 +42,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             if (!value) SetDropHover(false);
         }
     }
-    public event Action? Open, Disable, StatusOpening, UpdateRequested;
+    public event Action? Open, Disable, StatusOpening, UpdateRequested, CloudLogsRequested;
     public event Action<FloatingBallPosition>? PositionChanged;
     public event Action<string[]>? Dropped;
 
@@ -120,15 +121,17 @@ internal sealed partial class FloatingBallWindow : IDisposable
         UpdateAnimation();
         PaintTicketBadge();
     }
-    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme)
+    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme, double? downloadProgress = null)
     {
         var changed = state != _state;
         var workChanged = hasWork != _hasWork;
+        var progressChanged = downloadProgress != _downloadProgress;
+        _downloadProgress = downloadProgress;
         _hasWork = hasWork;
         _state = state; _description = description;
         CancelTicketNoticeForWork();
         UpdateCaption();
-        if (_visible && changed) Render();
+        if (_visible && (changed || progressChanged)) Render();
         if (changed) _statusDirty = true;
         SetStatus(statusText, darkTheme);
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
@@ -315,7 +318,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         var pose = _motion.Step(now, _state, animate,
             _hovering, _pressed, _dropHover, _pointerX, _pointerY);
         using var bitmap = FloatingBallArtwork.Render(PixelSize, _dropHover ? FloatingBallState.Drop : _state,
-            pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork);
+            pose.Cycle, pose, _transformation.Image, _transformation.Animating, _state == FloatingBallState.Warning, _themeArtwork, _downloadProgress);
         GetWindowRect(_window, out var rect);
         DrawLayeredBitmap(_window, bitmap, new Point(rect.Left, rect.Top), 255);
         PaintTicketBadge();
@@ -394,11 +397,14 @@ internal sealed partial class FloatingBallWindow : IDisposable
         var foreground = GetForegroundWindow();
         try
         {
-            AppendMenuW(menu, 0, 1, "打开主窗口"); AppendMenuW(menu, 0, 2, "关闭悬浮球");
+            AppendMenuW(menu, 0, 1, "打开主窗口");
+            AppendMenuW(menu, 0, 3, "云端日志");
+            AppendMenuW(menu, 0, 2, "关闭悬浮球");
             GetCursorPos(out var point);
             SetForegroundWindow(_window); // 仅主动打开菜单时临时前置，保证点击外部可关闭菜单。
             var selected = TrackPopupMenu(menu, 0x180, point.X, point.Y, 0, _window, 0);
             if (selected == 1) Open?.Invoke();
+            else if (selected == 3) CloudLogsRequested?.Invoke();
             else
             {
                 if (selected == 2) Disable?.Invoke();

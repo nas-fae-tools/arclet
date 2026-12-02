@@ -85,6 +85,7 @@ public sealed partial class MainWindow
         App.Diagnostics?.Write("开始退出程序");
         _floatingBall?.Dispose(); _floatingBall = null;
         _settingsWindow?.Close();
+        await ShutdownCloudAsync();
         if (_tickets != null) await _tickets.DisposeAsync();
         await backgroundSave;
         await ticketSave;
@@ -265,7 +266,7 @@ public sealed partial class MainWindow
     }
     private void ApplyCoreTask(JsonElement data, bool activityEvent = true)
     {
-        string Text(string key) => data.GetProperty(key).GetString() ?? "";
+        string Text(string key) => CoreTaskJson.ReadString(data, key);
         var id = Text("id");
         if (_taskPresentation.IsRemoved(id)) return;
         var task = Tasks.FirstOrDefault(t => t.Id == id);
@@ -277,6 +278,10 @@ public sealed partial class MainWindow
         if (!isNew && !TaskPresentation.CanApply(previous, task.Attempt, state, attempt, activityEvent)) return;
         task.State = state;
         task.Source = Text("source");
+        task.DeviceSerial = CoreTaskJson.ReadString(data, "device_serial", optional: true);
+        var cloudType = CloudHistory.TypeForPath(task.Source);
+        if (cloudType.Length > 0) task.SourceTypeLabel = cloudType;
+        else if (task.DeviceSerial.Length > 0 && task.SourceTypeLabel.Length == 0) task.SourceTypeLabel = "固件";
         task.CoreCanArchive = data.TryGetProperty("can_archive", out var canArchive) && canArchive.GetBoolean();
         task.ArchiveState = data.TryGetProperty("archive_state", out var archiveState) ? archiveState.GetString() ?? "" : "";
         task.ArchiveHint = data.TryGetProperty("archive_hint", out var archiveHint) ? archiveHint.GetString() ?? "" : "归档服务尚未就绪";
@@ -358,6 +363,7 @@ public sealed partial class MainWindow
     }
     private async void OpenTaskReport(TaskItem task)
     {
+        if (task.Cloud != null) return;
         if (IsPreview) { Feedback($"示例报告：{task.Report}"); return; }
         if (!CheckReport(task))
         {
@@ -392,6 +398,7 @@ public sealed partial class MainWindow
     }
     private async void OpenTaskFolder(TaskItem task)
     {
+        if (task.Cloud != null) return;
         if (IsPreview) { Feedback($"示例文件夹：{task.Output}"); return; }
         await RefreshRuntimeHistoryAsync();
         if (task.OutputState == "unavailable") { Feedback("解压目录暂不可访问，请检查磁盘、网络或访问权限。", error: true); return; }
@@ -423,7 +430,8 @@ public sealed partial class MainWindow
     }
     private async Task RemoveTasksAsync(TaskItem[] selected)
     {
-        var targets = selected.Where(t => t.CanRemove).ToArray();
+        var targets = selected.Where(t => t.Cloud == null && t.CanRemove).ToArray();
+        if (targets.Length == 0) return;
         try
         {
             await CoreRequestAsync("remove", new { task_ids = targets.Select(t => t.Id).ToArray() });
@@ -469,6 +477,10 @@ public sealed partial class MainWindow
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
         next["recent_count"] = Settings.RecentCount;
+        next["cloud_query_days"] = Settings.CloudQueryDays;
+        next["cloud_list_type"] = Settings.CloudListType;
+        next["cloud_expand_list"] = Settings.CloudExpandList;
+        next["cloud_serial_history_limit"] = Settings.CloudSerialHistoryLimit;
         next["ticket_reminder_gap"] = Settings.TicketReminderGap;
         next["ticket_resume_reminder_enabled"] = Settings.TicketResumeReminderEnabled;
         next["ticket_comparison_mode"] = Settings.TicketComparisonMode;
@@ -505,6 +517,9 @@ public sealed partial class MainWindow
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            // 保存成功后才裁剪本地历史，落盘失败回滚设置时不能提前丢掉记录。
+            if (previous["cloud_serial_history_limit"]?.GetValue<int>() != _savedConfig["cloud_serial_history_limit"]?.GetValue<int>())
+                TrimCloudSerials(_savedConfig["cloud_serial_history_limit"]?.GetValue<int>() ?? 5);
             if (ticketGap != null || ticketResume != null || ticketMode != null || ticketExcluded != null)
             {
                 _syncSettings = true;
@@ -593,6 +608,13 @@ public sealed partial class MainWindow
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
             var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
             Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
+            var cloudDays = c["cloud_query_days"]?.GetValue<int>() ?? 1;
+            Settings.CloudQueryDays = CloudLogDefaults.ValidDays(cloudDays) ? cloudDays : 1;
+            var cloudType = c["cloud_list_type"]?.GetValue<string>() ?? "firmware";
+            Settings.CloudListType = CloudLogDefaults.ValidType(cloudType) ? cloudType : "firmware";
+            Settings.CloudExpandList = Flag("cloud_expand_list");
+            var serialLimit = c["cloud_serial_history_limit"]?.GetValue<int>() ?? 5;
+            Settings.CloudSerialHistoryLimit = ProAdminRecentSerials.ValidLimit(serialLimit) ? serialLimit : 5;
             Settings.TicketReminderGap = Math.Clamp(c["ticket_reminder_gap"]?.GetValue<int>() ?? 2, 0, 100);
             Settings.TicketResumeReminderEnabled = Flag("ticket_resume_reminder_enabled");
             Settings.TicketComparisonMode = c["ticket_comparison_mode"]?.GetValue<string>() ?? "same_shift";

@@ -2,6 +2,36 @@ using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using Ugreen.Desktop;
 
+if (args is ["--mobile-decode-live", var mobileSerial, var mobileOutput])
+{
+    await MobileLogTests.LiveAsync(mobileSerial, mobileOutput);
+    return;
+}
+if (args is ["--mobile-decode"])
+{
+    await MobileLogTests.RunAsync();
+    return;
+}
+if (args is ["--cloud-transfer"])
+{
+    await CloudTransferTests.RunAsync();
+    return;
+}
+if (args is ["--core-task-json"])
+{
+    CoreTaskJsonTests.Run((condition, message) => {
+        if (!condition) throw new Exception(message);
+        Console.WriteLine(message);
+    });
+    return;
+}
+
+if (args is ["--cloud-logs"])
+{
+    await ProAdminTests.RunAsync();
+    return;
+}
+
 if (args is ["--ticket-notifications", var notificationOutput])
 {
     TicketNotificationDesktopTests.Run(Path.GetFullPath(notificationOutput));
@@ -100,9 +130,13 @@ var executable = Path.Combine(directory, "诊断 助手.exe");
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); Console.WriteLine(message); }
 FloatingBallTests.Run(Check);
 await TicketTests.RunAsync();
+await ProAdminTests.RunAsync();
 RestartManagerTests.Run(Check);
+await CloudTransferTests.RunAsync();
+await MobileLogTests.RunAsync();
 ProcessJobTests.Run(Check);
 TaskPresentationTests.Run(Check);
+CoreTaskJsonTests.Run(Check);
 // 模拟单调时间与系统时间分别变化；无需等待一分钟，也不改机器时钟。
 var clock = new TimingClock();
 var timing = new TaskTiming(clock);

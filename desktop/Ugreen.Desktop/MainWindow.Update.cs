@@ -71,14 +71,14 @@ public sealed partial class MainWindow
     private async Task TryShowUpdateAsync()
     {
         if (_updatePrompts.Pending == null || _exiting || UpdateInProgress) { _updatePromptTimer.Stop(); return; }
-        if (_probingUpdateIdle || !RuntimeReady || _archiveBusy || UpdateSourceBusy || _updateWindow != null ||
+        if (_probingUpdateIdle || !RuntimeReady || _archiveBusy || CloudBusy || UpdateSourceBusy || _updateWindow != null ||
             Tasks.Any(t => t.State is TaskState.Running or TaskState.Waiting) || HasBusinessPopup()) return;
         _probingUpdateIdle = true;
         try
         {
             // 只查询实际清理/归档状态，不调用 prepare_update，避免等待弹窗时冻结新任务。
             var status = await CoreRequestAsync("update_status");
-            if (_exiting || UpdateSourceBusy || _archiveBusy || HasBusinessPopup() ||
+            if (_exiting || UpdateSourceBusy || _archiveBusy || CloudBusy || HasBusinessPopup() ||
                 status.GetProperty("pending").GetInt32() != 0 || status.GetProperty("cleaning").GetBoolean() ||
                 Tasks.Any(t => t.State is TaskState.Running or TaskState.Waiting)) return;
             if (_updatePrompts.Take(true) is not { } manifest) return;
@@ -173,6 +173,7 @@ public sealed partial class MainWindow
             RefreshUpdateWindows();
             var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NasDiag", "Updates", manifest.Version);
             var installer = await Updates.DownloadAsync(cache, cancellation.Token);
+            if (CloudBusy) throw new IOException("云端日志正在登录、查询或下载，请完成或取消后重试更新。安装包已保留。");
             if (!UpdateInstallation.IsInstalled(Environment.ProcessPath!))
             {
                 Process.Start(new ProcessStartInfo(installer) { UseShellExecute = true });

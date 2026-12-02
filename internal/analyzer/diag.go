@@ -187,9 +187,9 @@ func extractDeviceInfo(root, model string, runs ...*session) deviceInfo {
 
 	device := deviceInfo{Model: model}
 	uglinkTime := ""
+	snConflict := false
 
 	// 仅解码身份字段的 JSON 字符串，保留磁盘结构异常时的提取能力，且不把转义序列当作显示值。
-	snRe := regexp.MustCompile(`"sn"\s*:\s*("(?:[^"\\]|\\.)+")`)
 	versionRe := regexp.MustCompile(`"systemVersion"\s*:\s*("(?:[^"\\]|\\.)+")`)
 	uglinkRe := regexp.MustCompile(`"uglink":("(?:[^"\\]|\\.)+")`)
 	tsRe := regexp.MustCompile(`\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`)
@@ -204,7 +204,15 @@ func extractDeviceInfo(root, model string, runs ...*session) deviceInfo {
 		if strings.HasPrefix(base, "sysinfo") {
 			if content, err := task.readFile(path); err == nil {
 				var value string
-				if m := snRe.FindSubmatch(content); len(m) > 1 && json.Unmarshal(m[1], &value) == nil {
+				// NAS 身份只读取顶层 sn；嵌套的磁盘字段和多设备冲突不能用于云端查询。
+				var identity struct {
+					SN string `json:"sn"`
+				}
+				if json.Unmarshal(content, &identity) == nil && strings.TrimSpace(identity.SN) != "" {
+					value = strings.TrimSpace(identity.SN)
+					if device.SN != "" && !strings.EqualFold(device.SN, value) {
+						snConflict = true
+					}
 					device.SN = value
 				}
 				if m := versionRe.FindSubmatch(content); len(m) > 1 && json.Unmarshal(m[1], &value) == nil {
@@ -240,6 +248,9 @@ func extractDeviceInfo(root, model string, runs ...*session) deviceInfo {
 		return nil
 	})
 
+	if snConflict {
+		device.SN = ""
+	}
 	return device
 }
 

@@ -14,7 +14,8 @@ internal sealed class ThemeBallArtwork : IDisposable
     private readonly Bitmap[][] _sequences;
     public Bitmap Image(string name) => _images[name];
     // 旧主题仍只需原有 22 张素材；新增工单形态使用内置完整序列，不扩大主题包必需字段。
-    public Bitmap[] Sequence(FloatingBallForm form) => (int)form < _sequences.Length ? _sequences[(int)form] : FloatingBallArtwork.DefaultSequence(form);
+    public Bitmap[] Sequence(FloatingBallForm form) => form == FloatingBallForm.Downloading ? _sequences[(int)FloatingBallForm.Receiving] :
+        (int)form < _sequences.Length ? _sequences[(int)form] : FloatingBallArtwork.DefaultSequence(form);
 
     public ThemeBallArtwork(ThemeDefinition theme)
     {

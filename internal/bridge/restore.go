@@ -17,6 +17,11 @@ func (s *Server) restoreTask(previous *Task) (*Task, error) {
 		return nil, fmt.Errorf("恢复任务信息无效，请重新选择输入")
 	}
 	task := *previous
+	// 设备身份由核心处理记录或本地设备信息提供，不信任前端恢复的值。
+	task.DeviceSerial = ""
+	if rec, exists := s.store.Records()[outputKey(task.Source)]; exists {
+		task.DeviceSerial = rec.DeviceSerial
+	}
 	task.store = s.store
 	task.waitingRetry, task.archiveBlocked = false, false
 	task.ArchiveState, task.ArchiveHint, task.CanArchive = "", "", false

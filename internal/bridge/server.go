@@ -20,6 +20,7 @@ import (
 
 // Task 是界面需要的任务快照，路径均由核心根据实际输入生成。
 type Task struct {
+	DeviceSerial     string              `json:"device_serial,omitempty"`
 	ID               string              `json:"id"`
 	Source           string              `json:"source"`
 	Output           string              `json:"output"`
@@ -80,17 +81,18 @@ func (t *Task) canDelete() bool {
 }
 
 type request struct {
-	ID        string          `json:"id"`
-	Method    string          `json:"method"`
-	Root      string          `json:"root"`
-	Mode      string          `json:"mode"`
-	Paths     []string        `json:"paths"`
-	TaskIDs   []string        `json:"task_ids"`
-	Scope     int             `json:"scope"`
-	Enabled   bool            `json:"enabled"`
-	Config    json.RawMessage `json:"config"`
-	Task      *Task           `json:"task"`
-	PreviewID string          `json:"preview_id"`
+	ID               string          `json:"id"`
+	Method           string          `json:"method"`
+	Root             string          `json:"root"`
+	Mode             string          `json:"mode"`
+	Paths            []string        `json:"paths"`
+	TaskIDs          []string        `json:"task_ids"`
+	Scope            int             `json:"scope"`
+	Enabled          bool            `json:"enabled"`
+	Config           json.RawMessage `json:"config"`
+	Task             *Task           `json:"task"`
+	PreviewID        string          `json:"preview_id"`
+	SuppressAutoOpen bool            `json:"suppress_auto_open,omitempty"`
 }
 type message struct {
 	ID    string `json:"id,omitempty"`
@@ -211,6 +213,7 @@ func (s *Server) event(ev monitor.Event) {
 		// 解压时间只更新结果时间，不结束进程内的单调耗时采样。
 	case "done":
 		t.State, t.Output, t.Error = "succeeded", ev.Result.OutputDir, ""
+		t.DeviceSerial = ev.Result.DeviceSerial
 		t.Time = time.Now()
 		info, err := monitor.ReadReportInfo(filepath.Join(t.Output, "report", "report.html"))
 		t.ReportState, t.ReportInfo = "available", &info
@@ -303,6 +306,15 @@ func validate(c, previous monitor.Config) error {
 	}
 	if c.RecentCount < 1 || c.RecentCount > 20 {
 		return fmt.Errorf("最近记录数量需为 1–20 的整数")
+	}
+	if c.CloudQueryDays != 1 && c.CloudQueryDays != 3 && c.CloudQueryDays != 7 {
+		return fmt.Errorf("云端默认查询范围只能选择近 1、3 或 7 天")
+	}
+	if c.CloudSerialHistoryLimit < 0 || c.CloudSerialHistoryLimit > 10 {
+		return fmt.Errorf("序列号历史数量需为 0–10 的整数，0 表示不启用")
+	}
+	if c.CloudListType != "firmware" && c.CloudListType != "" && c.CloudListType != "client" && c.CloudListType != "player" {
+		return fmt.Errorf("云端默认日志类型无效，请重新选择")
 	}
 	if c.TicketReminderGap < 0 || c.TicketReminderGap > 100 {
 		return fmt.Errorf("工单接待差值阈值需为 0–100 的整数，0 表示关闭")
@@ -413,9 +425,9 @@ func (s *Server) handle(r request) (any, error) {
 		}
 		switch r.Mode {
 		case "new":
-			return s.engine.EnqueueNewInputs(r.Paths), nil
+			return s.engine.EnqueueInputs(r.Paths, false, r.SuppressAutoOpen), nil
 		case "", "reanalyze": // 兼容旧客户端明确调用手动分析的语义。
-			return s.engine.EnqueueManual(r.Paths), nil
+			return s.engine.EnqueueInputs(r.Paths, true, r.SuppressAutoOpen), nil
 		default:
 			return nil, fmt.Errorf("分析模式无效，请重新选择输入")
 		}
@@ -553,6 +565,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			continue
 		}
 		if r.Method == "shutdown" {
+			cancel() // 先停止只读身份查询等后台工作，避免等引擎互斥时仍扫描大包。
 			s.engine.Stop()
 			s.send(message{ID: r.ID, Data: true})
 			return nil
@@ -584,7 +597,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			}(r)
 			continue
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -592,7 +605,13 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer scans.Done()
 				scanCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 				defer stop()
-				data, err := s.scanInputs(scanCtx, r)
+				var data any
+				var err error
+				if r.Method == "task_device" {
+					data, err = s.taskDevice(scanCtx, r.TaskIDs)
+				} else {
+					data, err = s.scanInputs(scanCtx, r)
+				}
 				reply := message{ID: r.ID, Data: data}
 				if err != nil {
 					reply.Error = err.Error()
