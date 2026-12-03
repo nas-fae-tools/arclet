@@ -17,10 +17,11 @@ internal sealed partial class FloatingBallWindow
     private string _statusText = "服务初始化中";
     private Bitmap? _statusImage;
     private FloatingBallStatusLayout _statusLayout;
+    private Rectangle _statusTicketBounds;
     private float _statusOpacity, _statusFrom, _statusTarget;
     private long _statusFadeStart;
     public bool StatusVisible => _statusTarget > 0 && _statusWindow != 0;
-    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen && (_notice || !_ticketInteraction.Expanded && !_ticketFading);
+    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen;
     private bool AnimateStatus => _ui.AnimationsEnabled;
 
     private void CreateStatusWindow(nint instance)
@@ -43,11 +44,18 @@ internal sealed partial class FloatingBallWindow
         if (_statusOpacity > 0) PaintStatus();
     }
 
-    private bool PointerOverBall() => GetCursorPos(out var point) && WindowFromPoint(point) == _window;
+    private nint StatusHoverWindow()
+    {
+        if (!GetCursorPos(out var point)) return 0;
+        var hit = WindowFromPoint(point);
+        return hit == _window || hit == _ticketWindow && _ticketInteraction.Expanded && !TicketObscured ? hit : 0;
+    }
     private void ScheduleStatus()
     {
-        if (!CanShowStatus || _statusWindow == 0 || !PointerOverBall()) return;
-        var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = _window };
+        if (!CanShowStatus || _statusWindow == 0) return;
+        var anchor = StatusHoverWindow();
+        if (anchor == 0) return;
+        var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = anchor };
         TrackMouseEvent(ref track);
         if (_hasWork || _notice) { ShowStatus(); return; }
         if (_statusTarget > 0 || _statusPending) return;
@@ -62,7 +70,7 @@ internal sealed partial class FloatingBallWindow
         // 先标记展开目标再取得当前耗时：回调会更新任务资格，不能递归展开或先画出旧秒数。
         _statusTarget = 1;
         StatusOpening?.Invoke();
-        if (!CanShowStatus || !_notice && !_hasWork && !PointerOverBall()) { HideStatus(); return; }
+        if (!CanShowStatus || !_notice && !_hasWork && StatusHoverWindow() == 0) { HideStatus(); return; }
         _statusDirty = true;
         FadeStatus(1);
     }
@@ -95,7 +103,7 @@ internal sealed partial class FloatingBallWindow
             KillTimer(_window, 3);
             if (!_statusPending) return;
             _statusPending = false;
-            if (!CanShowStatus || !PointerOverBall()) return;
+            if (!CanShowStatus || StatusHoverWindow() == 0) return;
             ShowStatus();
         }
         else if (id == 4)
@@ -117,7 +125,7 @@ internal sealed partial class FloatingBallWindow
         {
             GetWindowRect(_window, out var ball);
             var text = _notice ? _noticeText : _statusText;
-            var layout = FloatingBallStatus.Layout(text, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi);
+            var layout = FloatingBallStatus.Layout(text, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi, _statusTicketBounds);
             if (layout.Bounds.IsEmpty) { HideStatus(); return; }
             var image = FloatingBallStatus.Render(text, layout, _dpi, _darkTheme, _state == FloatingBallState.Warning);
             _statusImage?.Dispose(); _statusImage = image; _statusLayout = layout; _statusDirty = false;
@@ -140,9 +148,19 @@ internal sealed partial class FloatingBallWindow
     {
         if (!CanShowStatus) return;
         // 有任务时不依赖鼠标再次移动；空闲仍核对真实命中，避免恢复旧悬停标记。
-        if (_hasWork || _notice) ShowStatus();
-        else if (PointerOverBall()) { _hovering = true; ScheduleStatus(); }
-        else HideStatus(false);
+        if (_hasWork || _notice) { ShowStatus(); return; }
+        var anchor = StatusHoverWindow();
+        if (anchor == 0) { HideStatus(false); return; }
+        if (anchor == _window) _hovering = true;
+        ScheduleStatus();
+    }
+
+    private void SetStatusTicketBounds(Rectangle bounds)
+    {
+        if (_statusTicketBounds == bounds) return;
+        _statusTicketBounds = bounds;
+        _statusDirty = true;
+        if (_statusOpacity > 0) PaintStatus();
     }
 
     private void RefreshStatusAppearance()

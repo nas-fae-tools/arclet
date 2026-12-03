@@ -39,12 +39,16 @@ internal sealed partial class FloatingBallWindow
         switch (message)
         {
             case 0x21: return 3; // 标记可点击，但仍然不激活窗口或夺走编辑焦点。
+            case 0x200:
+                if (_ticketInteraction.Expanded && !_ticketPressed) ScheduleStatus();
+                return 0;
+            case 0x2A3: ResumeStatus(); return 0;
             case 0x201: _ticketPressed = true; SetCapture(window); return 0;
             case 0x202:
                 var pressed = _ticketPressed; _ticketPressed = false; ReleaseCapture();
                 if (pressed && GetCursorPos(out var cursor) && _ticketLayout.Header.Contains(cursor.X - _ticketPoint.X, cursor.Y - _ticketPoint.Y))
                 {
-                    if (_ticketInteraction.Toggle()) HideStatus();
+                    _ticketInteraction.Toggle();
                     _ticketFadeFrom = _ticketOpacity;
                     _ticketFadeStart = Environment.TickCount64;
                     _ticketFading = AnimateStatus && !TicketObscured;
@@ -77,7 +81,8 @@ internal sealed partial class FloatingBallWindow
     // 球旁工单提示低于原有错误/通知，不覆盖六秒坏包提醒；系统通知由主窗口独立提交。
     public bool ShowTicketNotice(string text)
     {
-        if (_notice || !CanShowStatus || _hasWork || _state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return false;
+        if (_notice || !CanShowStatus || _hasWork || _ticketInteraction.Expanded || _ticketFading ||
+            _state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return false;
         var shown = ShowNotice(text);
         _ticketNotice = shown;
         return shown;
@@ -94,6 +99,7 @@ internal sealed partial class FloatingBallWindow
         if (!_visible || _ticketBadge.Length == 0)
         {
             if (_ticketWindow != 0) ShowWindow(_ticketWindow, 0);
+            SetStatusTicketBounds(Rectangle.Empty);
             return;
         }
         if (_ticketWindow == 0)
@@ -121,7 +127,6 @@ internal sealed partial class FloatingBallWindow
             {
                 _ticketFading = false;
                 KillTimer(_window, 5);
-                if (!_ticketInteraction.Expanded) ResumeStatus();
             }
         }
         if (!_ticketFading) _ticketOpacity = target;
@@ -146,6 +151,7 @@ internal sealed partial class FloatingBallWindow
             _ticketPoint = point; _ticketDrawnKey = drawnKey;
         }
         ShowWindow(_ticketWindow, 4);
+        SetStatusTicketBounds(_ticketLayout.VisibleRows > 0 ? _ticketLayout.Bounds : Rectangle.Empty);
     }
     private string _ticketDrawnKey = "";
     private void DisposeTicketBadge()

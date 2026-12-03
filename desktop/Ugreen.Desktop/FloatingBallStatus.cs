@@ -51,7 +51,7 @@ internal static class FloatingBallStatus
     private static StringFormat TextFormat() => new(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
 
     /// <summary>所有位置使用当前显示器的物理像素；气泡在球体外侧，负坐标和缩放不会改变命中区。</summary>
-    public static FloatingBallStatusLayout Layout(string text, Rectangle ball, Rectangle work, uint dpi)
+    public static FloatingBallStatusLayout Layout(string text, Rectangle ball, Rectangle work, uint dpi, Rectangle roster = default)
     {
         var scale = dpi / 96f;
         using var bitmap = new Bitmap(1, 1);
@@ -61,14 +61,35 @@ internal static class FloatingBallStatus
         var logicalWidth = Math.Clamp(lines.Select(line => graphics.MeasureString(line, font, int.MaxValue, format).Width).DefaultIfEmpty(0).Max() + 38, 160, 288);
         var height = (int)Math.Ceiling((lines.Length * 20 + 32) * scale);
         var margin = (int)Math.Ceiling(8 * scale);
-        var leftSpace = ball.Left - work.Left - margin * 2;
-        var rightSpace = work.Right - ball.Right - margin * 2;
+        if (height > work.Height - margin * 2) return default;
+        var y = Math.Clamp(ball.Top + (ball.Height - height) / 2, work.Top + margin, work.Bottom - margin - height);
+        var leftEdge = ball.Left - margin;
+        var rightEdge = ball.Right + margin;
+        // 名单可在球体上下两侧展开，气泡优先保持原有垂直对齐，再从横向避开名单。
+        if (!roster.IsEmpty && roster.Top < y + height && roster.Bottom > y)
+        {
+            leftEdge = Math.Min(leftEdge, roster.Left - margin);
+            rightEdge = Math.Max(rightEdge, roster.Right + margin);
+            if (Math.Max(leftEdge - work.Left - margin, work.Right - margin - rightEdge) < 64 * scale)
+            {
+                var above = roster.Top - height - margin;
+                var below = roster.Bottom + margin;
+                var freeY = above >= work.Top + margin ? above : below;
+                if (freeY <= work.Bottom - margin - height)
+                {
+                    y = freeY;
+                    leftEdge = ball.Left - margin;
+                    rightEdge = ball.Right + margin;
+                }
+            }
+        }
+        var leftSpace = leftEdge - work.Left - margin;
+        var rightSpace = work.Right - margin - rightEdge;
         var onLeft = leftSpace >= rightSpace;
         var width = Math.Min((int)Math.Ceiling(logicalWidth * scale), onLeft ? leftSpace : rightSpace);
         // 工作区极窄且无法在球体外放下一行时不覆盖球体；正常桌面总能选择空间更大的一侧。
-        if (width < 64 * scale || height > work.Height - margin * 2) return default;
-        var x = onLeft ? ball.Left - margin - width : ball.Right + margin;
-        var y = Math.Clamp(ball.Top + (ball.Height - height) / 2, work.Top + margin, work.Bottom - margin - height);
+        if (width < 64 * scale) return default;
+        var x = onLeft ? leftEdge - width : rightEdge;
         var tail = Math.Clamp((ball.Top + ball.Height / 2f - y) / scale, 22, height / scale - 22);
         return new(new Rectangle(x, y, width, height), onLeft, tail);
     }

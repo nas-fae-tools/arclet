@@ -181,7 +181,17 @@ try {
             $open=Read-RosterRect $badge
             Assert-Preview ($work.Contains($open) -and !$open.IntersectsWith($ball) -and $open.Height -gt $compact.Height) "$side $edge 名单移开后常驻并避开球体及任务栏"
             Assert-Preview ([TicketWindowNative]::Title($badge) -match '示例同事 3，C 班，离线') "$side $edge 显示离线人员实际班次"
-            Capture-Ticket "roster-$side-$edge" @($script:TicketBall,$badge)
+            [void][PreviewWindowNative]::MovePointer($ball.Left+$half,$ball.Top+$half)
+            Wait-Ticket {$script:RosterBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_'); [TicketWindowNative]::IsWindowVisible($script:RosterBubble) -and [TicketWindowNative]::Title($script:RosterBubble).Contains('距下班')} "$side $edge 名单展开时悬停球体仍显示班次气泡"
+            $bubble=Read-RosterRect $script:RosterBubble
+            Assert-Preview ($work.Contains($bubble) -and !$bubble.IntersectsWith($open) -and !$bubble.IntersectsWith($ball)) "$side $edge 状态气泡避开已展开名单和球体"
+            Capture-Ticket "roster-$side-$edge" @($script:TicketBall,$badge,$script:RosterBubble)
+            [void][PreviewWindowNative]::MovePointer($open.Left+$open.Width/2,$open.Top+$open.Height/2)
+            Assert-Preview ([TicketWindowNative]::PointerHits($badge)) "$side $edge 状态气泡未挡住名单"
+            Wait-Ticket {[TicketWindowNative]::IsWindowVisible($script:RosterBubble)} "$side $edge 悬停名单仍可查看状态气泡"
+            [void][PreviewWindowNative]::MovePointer($work.Left+$work.Width/2,$work.Top+$work.Height/2)
+            Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:RosterBubble)} "$side $edge 移开后只收起状态气泡"
+            Assert-Preview ((Read-RosterRect $badge) -eq $open) "$side $edge 移开后名单保持展开"
             Click-RosterHeader $point
             Start-Sleep -Milliseconds 180
             Assert-Preview ((Read-RosterRect $badge) -eq $compact) "$side $edge 点击原标题位置收起并恢复相同边界"

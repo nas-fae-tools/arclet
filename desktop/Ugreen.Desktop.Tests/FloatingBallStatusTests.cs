@@ -34,6 +34,11 @@ internal static class FloatingBallStatusTests
             check(work.Contains(layout.Bounds) && !ball.IntersectsWith(layout.Bounds) && layout.Bounds.Width <= 288 * dpi / 96,
                 $"{dpi / 96d:P0} 缩放负坐标边缘气泡完整可见且避开球体");
             check(layout.TailOnRight == (point.X > -960), "气泡朝工作区内侧展开，尾巴指向球体");
+            var roster = TicketBadgeLayout.Create(ball, work, TicketBadgeArtwork.MeasureHeader("在线 3 · 接待 7", dpi), 12, true, dpi);
+            var besideRoster = FloatingBallStatus.Layout(combined, ball, work, dpi, roster.Bounds);
+            check(!besideRoster.Bounds.IsEmpty && work.Contains(besideRoster.Bounds) && !besideRoster.Bounds.IntersectsWith(roster.Bounds) &&
+                !besideRoster.Bounds.IntersectsWith(ball) && besideRoster.Bounds.Size == layout.Bounds.Size,
+                $"{dpi / 96d:P0} 边缘展开名单时，状态气泡完整显示并避开名单和球体");
             using var light = FloatingBallStatus.Render(combined, layout, dpi, false, true);
             using var dark = FloatingBallStatus.Render(combined, layout, dpi, true, true);
             var sample = new Point(light.Width / 2, light.Height - (int)(9 * dpi / 96));
@@ -42,5 +47,11 @@ internal static class FloatingBallStatusTests
             check(light.GetPixel(sample.X, sample.Y).GetBrightness() > dark.GetPixel(sample.X, sample.Y).GetBrightness(),
                 "气泡跟随浅深主题");
         }
+        var narrowWork = new Rectangle(0, 0, 320, 480);
+        var middleBall = new Rectangle(128, 168, 64, 64);
+        var narrowRoster = TicketBadgeLayout.Create(middleBall, narrowWork, new Size(110, 23), 12, true, 96);
+        var narrowLayout = FloatingBallStatus.Layout(combined, middleBall, narrowWork, 96, narrowRoster.Bounds);
+        check(!narrowLayout.Bounds.IsEmpty && narrowWork.Contains(narrowLayout.Bounds) && !narrowLayout.Bounds.IntersectsWith(narrowRoster.Bounds) &&
+            !narrowLayout.Bounds.IntersectsWith(middleBall), "展开名单两侧太窄时，气泡向名单另一侧避让并保持可见");
     }
 }
