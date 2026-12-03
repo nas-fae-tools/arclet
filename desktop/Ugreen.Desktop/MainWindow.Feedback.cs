@@ -68,23 +68,72 @@ public sealed partial class MainWindow
         try { var data = new DataPackage(); data.SetText(text); Clipboard.SetContent(data); return true; }
         catch (Exception) { return false; }
     }
-    private void AddTaskInfoMenu(MenuFlyout menu, TaskItem task)
+    private static MenuFlyoutItem TaskMenuItem(string text, Symbol icon, Action click)
     {
+        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon) };
+        item.Click += (_, _) => click();
+        return item;
+    }
+
+    private void CopyTaskValue(TaskItem task, string value)
+    {
+        if (!CopyText(value)) TaskFeedback(task, "复制失败", "剪贴板暂不可用，请稍后重试。");
+    }
+
+    private MenuFlyoutItem CopyTaskItem(TaskItem task, string label, string value)
+    {
+        var item = new MenuFlyoutItem { Text = label, IsEnabled = value.Length > 0 };
+        item.Click += (_, _) => CopyTaskValue(task, value);
+        return item;
+    }
+
+    private void AddTaskInfoMenu(MenuFlyout menu, TaskItem task, bool reasonFirst, bool queryFirst)
+    {
+        var cloud = new MenuFlyoutItem { Text = "查询云端日志" };
+        AutomationProperties.SetAutomationId(cloud, "QueryCloudLogs");
+        cloud.Click += (_, _) => ShowCloudLogs(task);
+        if (queryFirst) menu.Items.Insert(0, cloud);
         if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-        var device = new MenuFlyoutItem { Text = "查看同设备日志", IsEnabled = task.AssociationSerial.Length > 0 };
+        var devices = new MenuFlyoutSubItem { Text = "同设备日志", Icon = new SymbolIcon(Symbol.Find) };
+        var device = new MenuFlyoutItem { Text = "查看本地日志", IsEnabled = task.AssociationSerial.Length > 0 };
         AutomationProperties.SetAutomationId(device, "ShowDeviceLogs");
         ToolTipService.SetToolTip(device, device.IsEnabled ? task.AssociationSerial : "尚未识别到可靠的设备序列号");
         AutomationProperties.SetHelpText(device, device.IsEnabled ? task.AssociationSerial : "尚未识别到可靠的设备序列号");
-        device.Click += (_, _) => ShowDeviceLogs(task); menu.Items.Add(device);
-        AddCopy("复制文件名", task.Name);
-        AddCopy("复制路径", task.Cloud?.LocalPath ?? task.Source);
-        if (task.HasReason) AddCopy("复制原因", task.DetailReason);
-        void AddCopy(string label, string value)
+        device.Click += (_, _) => ShowDeviceLogs(task);
+        devices.Items.Add(device);
+        if (!queryFirst) devices.Items.Add(cloud);
+        menu.Items.Add(devices);
+        var copy = new MenuFlyoutSubItem { Text = "复制", Icon = new SymbolIcon(Symbol.Copy) };
+        if (task.Cloud is { NeedsDecode: true, Stage: CloudTransferStage.Done } || task.Cloud == null && task.State == TaskState.Succeeded)
         {
-            var item = new MenuFlyoutItem { Text = label, IsEnabled = value.Length > 0 };
-            item.Click += (_, _) => { if (!CopyText(value)) TaskFeedback(task, "复制失败", "剪贴板暂不可用，请稍后重试。"); };
-            menu.Items.Add(item);
+            var logDirectory = new MenuFlyoutItem { Text = "日志目录路径", IsEnabled = false };
+            AutomationProperties.SetAutomationId(logDirectory, "CopyLogDirectory");
+            string path = "";
+            // 仅展开复制菜单时查询，保持主菜单即时响应。固件可有多层输出，不能用外层目录兜底。
+            logDirectory.Loaded += async (_, _) =>
+            {
+                try
+                {
+                    if (task.Cloud is { } transfer) path = transfer.DecodedDirectory;
+                    else if (task.IsClientExtract) path = task.Output;
+                    else if (!IsPreview)
+                    {
+                        var result = await CoreRequestAsync("task_log_directory", new { task_ids = new[] { task.Id } });
+                        path = result.GetProperty("path").GetString() ?? "";
+                    }
+                    logDirectory.IsEnabled = path.Length > 0 && await Task.Run(() => Directory.Exists(path));
+                    SetPathHint(logDirectory.IsEnabled ? path : "日志目录尚未生成或无法访问");
+                }
+                catch (Exception ex) { logDirectory.IsEnabled = false; SetPathHint(ex.Message); }
+            };
+            void SetPathHint(string hint) { ToolTipService.SetToolTip(logDirectory, hint); AutomationProperties.SetHelpText(logDirectory, hint); }
+            logDirectory.Click += (_, _) => CopyTaskValue(task, path);
+            copy.Items.Add(logDirectory);
         }
+        var source = task.Cloud?.LocalPath ?? task.Source;
+        if (source.Length > 0) copy.Items.Add(CopyTaskItem(task, "源路径", source));
+        if (task.HasReason && !reasonFirst) copy.Items.Add(CopyTaskItem(task, "原因", task.DetailReason));
+        if (copy.Items.Count > 0) menu.Items.Add(copy);
     }
     private void FeedbackSummary_Click(object sender, RoutedEventArgs e)
     {

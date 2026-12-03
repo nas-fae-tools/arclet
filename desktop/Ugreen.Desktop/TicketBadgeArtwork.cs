@@ -6,23 +6,34 @@ using System.Drawing.Text;
 namespace Ugreen.Desktop;
 
 /// <summary>标记与名单使用同一窗口；将布局和绘制与 HWND 分离，以便在不同 DPI、工作区下验证边界。</summary>
-internal readonly record struct TicketBadgeLayout(Rectangle Bounds, Rectangle Header, int ListTop, int RowHeight, int VisibleRows)
+internal readonly record struct TicketBadgeLayout(Rectangle Bounds, Rectangle Header, Rectangle Panel, int ListTop, int RowHeight, int VisibleRows, bool Above)
 {
     public static TicketBadgeLayout Create(Rectangle ball, Rectangle work, Size header, int people, bool expanded, uint dpi)
     {
         var scale = dpi / 96.0;
         var rowHeight = (int)Math.Ceiling(26 * scale);
         var padding = (int)Math.Ceiling(12 * scale);
-        var width = Math.Max(1, Math.Min(work.Width, expanded ? Math.Max(header.Width, (int)Math.Ceiling(220 * scale)) : header.Width));
-        var belowRows = Math.Max(0, (work.Bottom - ball.Bottom - header.Height - padding) / rowHeight);
-        var above = expanded ? belowRows == 0 : work.Bottom - ball.Bottom < header.Height;
+        var gap = (int)Math.Ceiling(4 * scale);
+        if (work.Width > 2 * gap + header.Width) work.Inflate(-gap, 0);
+        if (work.Height > ball.Height + 2 * (header.Height + gap)) work.Inflate(0, -gap);
+        // 折叠时也按六行所需空间选边，确保点击与刷新前后标题仍在同一位置。
+        var below = work.Bottom - ball.Bottom;
+        var above = below < header.Height + gap + padding + 6 * rowHeight && ball.Top - work.Top > below;
         var space = above ? ball.Top - work.Top : work.Bottom - ball.Bottom;
-        var rows = expanded ? Math.Min(Math.Min(6, Math.Max(1, people)), Math.Max(0, (space - header.Height - padding) / rowHeight)) : 0;
-        var height = Math.Max(1, Math.Min(work.Height, header.Height + (rows > 0 ? padding + rows * rowHeight : 0)));
-        var x = Math.Clamp(ball.Left + (ball.Width - width) / 2, work.Left, Math.Max(work.Left, work.Right - width));
-        var y = Math.Clamp(above ? ball.Top - height : ball.Bottom, work.Top, Math.Max(work.Top, work.Bottom - height));
-        var headerRect = new Rectangle(0, above ? Math.Max(0, height - header.Height) : 0, width, Math.Min(header.Height, height));
-        return new(new(x, y, width, height), headerRect, above ? padding / 2 : header.Height + padding / 2, rowHeight, rows);
+        int CenterX(int width) => Math.Clamp(ball.Left + (ball.Width - width) / 2, work.Left, work.Right - width);
+        var headerWidth = Math.Min(header.Width, work.Width);
+        var headerHeight = Math.Min(header.Height, work.Height);
+        var headerY = Math.Clamp(above ? ball.Top - headerHeight : ball.Bottom, work.Top, work.Bottom - headerHeight);
+        var title = new Rectangle(CenterX(headerWidth), headerY, headerWidth, headerHeight);
+        var rows = expanded ? Math.Min(Math.Clamp(people, 1, 6), Math.Max(0, (space - headerHeight - gap - padding) / rowHeight)) : 0;
+        if (rows == 0) return new(title, new(Point.Empty, title.Size), Rectangle.Empty, 0, rowHeight, 0, above);
+        var panelWidth = Math.Min(work.Width, (int)Math.Ceiling(220 * scale));
+        var panelHeight = padding + rowHeight * rows;
+        var panel = new Rectangle(CenterX(panelWidth), above ? title.Top - gap - panelHeight : title.Bottom + gap, panelWidth, panelHeight);
+        var bounds = Rectangle.Union(title, panel);
+        title.Offset(-bounds.X, -bounds.Y);
+        panel.Offset(-bounds.X, -bounds.Y);
+        return new(bounds, title, panel, panel.Top + padding / 2, rowHeight, rows, above);
     }
 }
 
@@ -51,23 +62,30 @@ internal static class TicketBadgeArtwork
         using var foreground = new SolidBrush(dark ? Color.FromArgb(231, 240, 246) : Color.FromArgb(31, 50, 65));
         using var secondary = new SolidBrush(dark ? Color.FromArgb(173, 190, 203) : Color.FromArgb(88, 109, 125));
         using var border = new Pen(Color.FromArgb(140, 110, 160, 170));
-        using var path = new GraphicsPath();
-        var radius = Math.Min(10 * scale, Math.Max(1, Math.Min(width, height) - 2));
-        path.AddArc(1, 1, radius, radius, 180, 90); path.AddArc(width - radius - 1, 1, radius, radius, 270, 90);
-        path.AddArc(width - radius - 1, height - radius - 1, radius, radius, 0, 90); path.AddArc(1, height - radius - 1, radius, radius, 90, 90); path.CloseFigure();
-        graphics.FillPath(background, path); graphics.DrawPath(border, path);
+        void DrawCard(Rectangle card)
+        {
+            var radius = Math.Min(10 * scale, Math.Max(1, Math.Min(card.Width, card.Height) - 2));
+            using var path = new GraphicsPath();
+            path.AddArc(card.Left + 1, card.Top + 1, radius, radius, 180, 90);
+            path.AddArc(card.Right - radius - 1, card.Top + 1, radius, radius, 270, 90);
+            path.AddArc(card.Right - radius - 1, card.Bottom - radius - 1, radius, radius, 0, 90);
+            path.AddArc(card.Left + 1, card.Bottom - radius - 1, radius, radius, 90, 90);
+            path.CloseFigure(); graphics.FillPath(background, path); graphics.DrawPath(border, path);
+        }
         using var left = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         using var right = new StringFormat(left) { Alignment = StringAlignment.Far };
         var header = layout.Header;
-        graphics.DrawString(text, font, foreground, new RectangleF(8 * scale, header.Top, Math.Max(0, width - 30 * scale), header.Height), left);
+        DrawCard(header);
+        graphics.DrawString(text, font, foreground, new RectangleF(header.Left + 8 * scale, header.Top, Math.Max(0, header.Width - 30 * scale), header.Height), left);
         using var arrow = new Pen(foreground.Color, scale) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        var ax = width - 13 * scale; var ay = header.Top + header.Height / 2f;
-        var direction = expanded ? -1 : 1;
+        var ax = header.Right - 13 * scale; var ay = header.Top + header.Height / 2f;
+        var direction = expanded != layout.Above ? -1 : 1;
         graphics.DrawLines(arrow, new PointF[] { new(ax - 3 * scale, ay - direction * scale), new(ax, ay + direction * 2 * scale), new(ax + 3 * scale, ay - direction * scale) });
         if (layout.VisibleRows == 0) return image;
 
-        var separator = header.Top > 0 ? header.Top : header.Bottom;
-        graphics.DrawLine(border, 8 * scale, separator, width - 8 * scale, separator);
+        DrawCard(layout.Panel);
+        graphics.TranslateTransform(layout.Panel.Left, 0);
+        width = layout.Panel.Width;
         if (roster.People.Length == 0)
             graphics.DrawString(roster.Error.Length > 0 ? roster.Error : "当前无值班人员", font, secondary,
                 new RectangleF(8 * scale, layout.ListTop, Math.Max(0, width - 16 * scale), layout.RowHeight), left);
@@ -75,19 +93,19 @@ internal static class TicketBadgeArtwork
         {
             var scroll = roster.People.Length > layout.VisibleRows;
             var edge = (scroll ? 14 : 8) * scale;
-            var countWidth = 64 * scale;
+            var countWidth = Math.Min(width / 3f, Math.Max(24 * scale, roster.People.Max(person => graphics.MeasureString(person.Count?.ToString() ?? "—", font).Width)));
             for (var row = 0; row < layout.VisibleRows && offset + row < roster.People.Length; row++)
             {
                 var person = roster.People[offset + row];
                 var y = layout.ListTop + row * layout.RowHeight;
                 var nameWidth = Math.Max(0, width - edge - countWidth - 16 * scale);
-                var offlineWidth = person.Online == false ? graphics.MeasureString(" · 离线", font).Width : 0;
-                // 长姓名可以省略，但明确的离线状态不能跟着被截掉，也不能挤占接待人数列。
-                graphics.DrawString(person.Name, person.IsSelf ? bold : font, person.Online == false ? secondary : foreground,
-                    new RectangleF(8 * scale, y, Math.Max(0, nameWidth - offlineWidth), layout.RowHeight), left);
-                if (person.Online == false)
-                    graphics.DrawString(" · 离线", font, secondary,
-                        new RectangleF(8 * scale + nameWidth - offlineWidth, y, offlineWidth, layout.RowHeight), left);
+                var detail = $" · {person.ShiftCode} 班" + (person.Online == false ? " · 离线" : "");
+                var detailWidth = Math.Min(nameWidth, (float)Math.Ceiling(graphics.MeasureString(detail, font).Width));
+                var nameFont = person.IsSelf ? bold : font;
+                var textWidth = Math.Min(nameWidth - detailWidth, (float)Math.Ceiling(graphics.MeasureString(person.Name, nameFont).Width));
+                graphics.DrawString(person.Name, nameFont, person.Online == false ? secondary : foreground,
+                    new RectangleF(8 * scale, y, textWidth, layout.RowHeight), left);
+                graphics.DrawString(detail, font, secondary, new RectangleF(8 * scale + textWidth, y, detailWidth, layout.RowHeight), left);
                 graphics.DrawString(person.Count?.ToString() ?? "—", font, foreground,
                     new RectangleF(width - edge - countWidth, y, countWidth, layout.RowHeight), right);
             }
@@ -100,5 +118,17 @@ internal static class TicketBadgeArtwork
             }
         }
         return image;
+    }
+
+    public static Bitmap FadePanel(Bitmap image, TicketBadgeLayout layout, byte opacity)
+    {
+        var frame = new Bitmap(image.Width, image.Height, PixelFormat.Format32bppPArgb);
+        using var graphics = Graphics.FromImage(frame);
+        graphics.DrawImage(image, layout.Header, layout.Header, GraphicsUnit.Pixel);
+        using var attributes = new ImageAttributes();
+        attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity / 255f });
+        var panel = layout.Panel;
+        graphics.DrawImage(image, panel, panel.X, panel.Y, panel.Width, panel.Height, GraphicsUnit.Pixel, attributes);
+        return frame;
     }
 }

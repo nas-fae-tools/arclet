@@ -144,10 +144,10 @@ internal sealed partial class FloatingBallWindow : IDisposable
     public bool ShowNotice(string text)
     {
         if (_window == 0 || !_visible) return false;
-        CloseTicketRoster();
         _ticketNotice = false;
         _noticeText = text;
         _notice = true;
+        PaintTicketBadge();
         _statusDirty = true;
         if (_statusOpacity > 0) PaintStatus();
         UpdateOperationTooltip(); ResumeStatus();
@@ -156,7 +156,6 @@ internal sealed partial class FloatingBallWindow : IDisposable
     }
     private void SetDropHover(bool value)
     {
-        if (value) CloseTicketRoster();
         if (_dropHover == value) return;
         _dropHover = value;
         UpdateCaption();
@@ -178,7 +177,6 @@ internal sealed partial class FloatingBallWindow : IDisposable
             {
                 case 0x21: return 3; // WM_MOUSEACTIVATE: MA_NOACTIVATE
                 case 0x201: // WM_LBUTTONDOWN
-                    CloseTicketRoster();
                     GetCursorPos(out _pressPoint); GetWindowRect(window, out var start);
                     _pressOrigin = new Point(start.Left, start.Top); _pressed = true; _dragged = false;
                     HideTooltip(); HideStatus(); SetCapture(window); Render(); UpdateAnimation(); return 0;
@@ -211,6 +209,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                 case 0x202: // WM_LBUTTONUP
                     if (!_pressed) return 0;
                     _pressed = false; ReleaseCapture();
+                    PaintTicketBadge();
                     if (_dragged)
                     {
                         GetWindowRect(window, out var final);
@@ -235,11 +234,12 @@ internal sealed partial class FloatingBallWindow : IDisposable
                     if (wParam == 2)
                     {
                         KillTimer(window, 2); _notice = false; _statusDirty = true;
+                        PaintTicketBadge();
                         if (_statusOpacity > 0) PaintStatus();
                         UpdateOperationTooltip(); ResumeStatus();
                     }
                     if (wParam is 3 or 4) StatusTimer(wParam);
-                    if (wParam == 5) TicketPointerTick();
+                    if (wParam == 5 && _ticketFading) PaintTicketBadge();
                     return 0;
                 case 0x2E0: // WM_DPICHANGED: 原生建议位置只使用一次，按新 DPI 重绘。
                     _dpi = (uint)(wParam & 0xFFFF);
@@ -398,7 +398,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     {
         // TrackPopupMenu 会继续分发窗口消息；重复右键不能嵌套菜单并提前解除气泡抑制。
         if (_menuOpen) return;
-        _menuOpen = true; CloseTicketRoster(); HideTooltip(); HideStatus();
+        _menuOpen = true; PaintTicketBadge(); HideTooltip(); HideStatus();
         var menu = CreatePopupMenu();
         var foreground = GetForegroundWindow();
         try
@@ -418,7 +418,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             }
             PostMessageW(_window, 0, 0, 0);
         }
-        finally { DestroyMenu(menu); _menuOpen = false; UpdateOperationTooltip(); ResumeStatus(); }
+        finally { DestroyMenu(menu); _menuOpen = false; PaintTicketBadge(); UpdateOperationTooltip(); ResumeStatus(); }
     }
     private static MonitorInfo MonitorInfoFor(nint monitor)
     {

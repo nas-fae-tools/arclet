@@ -78,8 +78,8 @@ try {
     [void][PreviewWindowNative]::MovePointer([int]($taskRect.Left+60),[int]($taskRect.Top+$taskRect.Height/2))
     [PreviewWindowNative]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
     [PreviewWindowNative]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
-    Wait-Archive { Find-Name '归档…' } '任务右键归档菜单未出现'
-    Invoke-Element (Find-Name '归档…')
+    Wait-Archive { Find-Name '归档原包…' } '任务右键归档菜单未出现'
+    Invoke-Element (Find-Name '归档原包…')
     Wait-ArchiveConfirm
     Assert-Preview (Test-Path -LiteralPath $source) '任务右键使用同一确认并保留原包'
     Invoke-Element (Find-Name '取消')

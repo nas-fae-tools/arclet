@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     {
         if (task.State is TaskState.Waiting or TaskState.Running || task.Cloud is { Active: true } or { RegistrationPending: true } || task.Source.Length == 0) return;
         if (task.Cloud is { CanRetry: true } retry && !(retry.NeedsExtract && retry.Stage == CloudTransferStage.PendingResume)) return;
-        var ranges = new MenuFlyoutSubItem { Text = "删除文件…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = false };
+        var ranges = new MenuFlyoutSubItem { Text = "删除文件", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = false };
         menu.Items.Add(ranges);
         menu.Opened += async (_, _) =>
         {

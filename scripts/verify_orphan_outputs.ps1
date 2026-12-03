@@ -77,7 +77,7 @@ function Wait-Orphan([scriptblock]$Condition, [string]$Message) {
 }
 function Open-DirectoryDelete([string]$Name) {
     Show-TaskMenu (Find-Task $Name)
-    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 200
     Assert-Preview ((Find-Id 'DeleteOutput') -and !(Find-Id 'DeleteSource') -and !(Find-Id 'DeleteBoth')) '目录任务菜单仅提供删除解压文件夹'
     Invoke-Element (Find-Id 'DeleteOutput')
@@ -101,7 +101,7 @@ try {
 
     Remove-Item -LiteralPath $missingArchive
     Show-TaskMenu (Find-Task 'diag_missing-source.tgz')
-    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 200
     Invoke-Element (Find-Id 'DeleteBoth')
     Assert-Preview ((Find-Id 'DeletePaths').Current.Name -eq ($missingArchive + "（已不存在）`n" + $missingOutput)) '日志包任务确认标明源包已不存在并列出解压目录'
@@ -109,7 +109,7 @@ try {
     Invoke-Element (Find-Name '取消')
     Assert-Preview (Test-Path -LiteralPath $missingOutput) '取消删除保留缺失源包任务的解压目录'
     Show-TaskMenu (Find-Task 'diag_missing-source.tgz')
-    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 200
     Invoke-Element (Find-Id 'DeleteBoth')
     Invoke-Element (Find-Name '删除')

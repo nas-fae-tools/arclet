@@ -2056,12 +2056,24 @@ func diagFindTS(line string) string {
 	return ""
 }
 
+var storageDBName = regexp.MustCompile(`(?i)^storage[\s_.-]*db(\.\w+)?$`)
+
+// CaptureRootForFile 从已确认的普通文件定位采集根，供诊断和桌面复制目录共用。
+func CaptureRootForFile(path string) string {
+	name := filepath.Base(path)
+	isDiagLog := !strings.HasSuffix(name, ".gz") && (strings.HasPrefix(name, "kern.log") || strings.HasPrefix(name, "syslog") || strings.HasPrefix(name, "storage_serv"))
+	if !(isDiagLog || strings.EqualFold(name, "sysinfo.json") || strings.EqualFold(name, "mdstat.log") || storageDBName.MatchString(name)) {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	if strings.EqualFold(filepath.Base(dir), "log") || strings.EqualFold(filepath.Base(dir), "appLog") {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
 // diskDiagCaptureRoot 只接受唯一采集根，避免跨设备组合诊断证据。
 func diskDiagCaptureRoot(root string, task *session) string {
-	isDiagLog := func(name string) bool {
-		return !strings.HasSuffix(name, ".gz") && (strings.HasPrefix(name, "kern.log") || strings.HasPrefix(name, "syslog") || strings.HasPrefix(name, "storage_serv"))
-	}
-	storageDBName := regexp.MustCompile(`(?i)^storage[\s_.-]*db(\.\w+)?$`)
 	roots := map[string]bool{}
 	_ = task.walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info == nil {
@@ -2073,15 +2085,11 @@ func diskDiagCaptureRoot(root string, task *session) string {
 			}
 			return nil
 		}
-		name := info.Name()
-		if !info.Mode().IsRegular() || !(isDiagLog(name) || strings.EqualFold(name, "sysinfo.json") || strings.EqualFold(name, "mdstat.log") || storageDBName.MatchString(name)) {
-			return nil
+		if info.Mode().IsRegular() {
+			if dir := CaptureRootForFile(path); dir != "" {
+				roots[dir] = true
+			}
 		}
-		dir := filepath.Dir(path)
-		if strings.EqualFold(filepath.Base(dir), "log") || strings.EqualFold(filepath.Base(dir), "appLog") {
-			dir = filepath.Dir(dir)
-		}
-		roots[dir] = true
 		return nil
 	})
 	if len(roots) == 1 {

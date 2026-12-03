@@ -164,7 +164,7 @@ try {
     Invoke-Element (Find-Id 'HistoryToggle')
     Wait-History { (Task-Count) -eq 3 } '滚动验收后切回最近三条'
     Show-TaskMenu (Find-Task 'diag_history_08.tgz')
-    Invoke-Element (Find-Name '移除任务')
+    Invoke-Element (Find-Name '从列表移除')
     Wait-History { (Read-HistoryRecord ($outputs[8]+'.tgz')).hidden -eq $true } '移除任务持久保存输出目录隐藏标记'
     Wait-History { (Task-Count) -eq 3 -and (History-Names) -notcontains 'diag_history_08.tgz' } '隐藏后的最近列表由下一条有效记录补足'
     Stop-Preview

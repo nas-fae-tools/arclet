@@ -5,7 +5,7 @@ namespace Ugreen.Desktop;
 
 internal sealed record TicketIdentity(string Id, string Username);
 internal sealed record TicketUser(string Id, string Username, string Role);
-internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "");
+internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "", string[]? ResumeNames = null);
 internal sealed record TicketSession(string Token, TicketIdentity User);
 internal sealed record TicketEngineer(string Name, int? Recep, bool? Online);
 internal sealed record TicketTeam(TicketEngineer[]? Rows);
@@ -25,13 +25,14 @@ internal sealed record TicketShiftDefinition(
 internal enum TicketReminder { None, Alone, Gap, Resume }
 internal sealed record TicketReception(bool Available, int OnlineCount = 0, int? Count = null,
     bool SelfOnline = false, TicketReminder Reminder = TicketReminder.None, string Fact = "",
-    bool SelfOffline = false, int? OtherOnlineMinimum = null, bool ComparisonAvailable = true, string ComparisonLabel = "全部在线")
+    bool SelfOffline = false, int? OtherOnlineMinimum = null, bool ComparisonAvailable = true, string ComparisonLabel = "全部在线",
+    int? ResumeMinimum = null)
 {
     public string Badge => Available ? $"在线 {OnlineCount} · 接待 {Count?.ToString() ?? "—"}" : "在线 — · 接待 —";
     public string Text => Available ? $"在线 {OnlineCount} 人" + (Count is { } count ? $" · 今日接待 {count} 个" : " · 未匹配本人") : "工单数据暂不可用";
     // 气泡上一行已有本人接待量；系统通知单独出现，才补足接待量上下文。
     public string NotificationText => Reminder == TicketReminder.Resume
-        ? $"今日接待 {Count} 个，{ComparisonLabel}范围最低 {OtherOnlineMinimum} 个，可上线接待。"
+        ? $"今日接待 {Count} 个，{ComparisonLabel}范围最低 {ResumeMinimum} 个，可上线接待。"
         : Reminder == TicketReminder.Gap && Count is { } count ? $"今日接待 {count} 个，{ComparisonLabel}范围最低 {OtherOnlineMinimum} 个，多 {count - OtherOnlineMinimum} 个。" : Fact;
 }
 internal sealed record TicketShiftView(string Title, string Countdown = "", string Encouragement = "", DateTimeOffset? ActiveEnd = null);
@@ -50,7 +51,7 @@ internal sealed record TicketDisplay(TicketReception Reception, TicketShiftView 
     }
 }
 
-internal sealed record TicketDutyPerson(string Name, int? Count, bool? Online, bool IsSelf);
+internal sealed record TicketDutyPerson(string Name, int? Count, bool? Online, bool IsSelf, string ShiftCode);
 internal sealed record TicketDutyRoster(TicketDutyPerson[] People, string Error = "");
 
 /// <summary>
@@ -74,9 +75,9 @@ internal static class TicketStatus
         foreach (var user in users)
         {
             if (user.Role == "assistant_engineer" || users.Count(x => x.Id == user.Id) != 1 ||
-                users.Count(x => x.Username == user.Username) != 1 || ActiveSchedule(schedules, definitions, user.Id, now) == null) continue;
+                users.Count(x => x.Username == user.Username) != 1 || ActiveSchedule(schedules, definitions, user.Id, now) is not { } schedule) continue;
             var statistic = statisticsAvailable ? data!.Engineers!.Rows!.SingleOrDefault(x => x.Name == user.Username) : null;
-            people.Add(new(user.Username, statistic?.Recep, statistic?.Online, user.Id == userId));
+            people.Add(new(user.Username, statistic?.Recep, statistic?.Online, user.Id == userId, schedule.ShiftCode));
         }
         return SortDutyPeople(people);
     }
@@ -102,10 +103,13 @@ internal static class TicketStatus
         var label = comparison?.Label ?? "全部在线";
         if (self.Online == false)
         {
-            var ready = resumeReminderEnabled && otherMinimum is { } lowest && self.Recep <= lowest;
+            // 持平需要等范围内最少的当班同事追上，离线同事也能阻止提前上线提醒。
+            var resumeMinimum = rows.Where(x => x.Name != username &&
+                (comparison == null || available && comparison.ResumeNames?.Contains(x.Name) == true)).Select(x => x.Recep).Min();
+            var ready = resumeReminderEnabled && otherMinimum.HasValue && resumeMinimum is { } lowest && self.Recep <= lowest;
             return new(true, online.Length, self.Recep, Reminder: ready ? TicketReminder.Resume : TicketReminder.None,
-                Fact: ready ? self.Recep == otherMinimum ? "接待已持平，可上线" : "接待低于比较范围最低，可上线" : "当前离线，暂停接待",
-                SelfOffline: true, OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label);
+                Fact: ready ? self.Recep == resumeMinimum ? "接待已持平，可上线" : "接待低于比较范围最低，可上线" : "当前离线，暂停接待",
+                SelfOffline: true, OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label, ResumeMinimum: resumeMinimum);
         }
         if (online.Length == 1) return new(true, 1, self.Recep, true, TicketReminder.Alone, "当前仅你在线");
         var difference = self.Recep!.Value - otherMinimum;
@@ -125,7 +129,8 @@ internal static class TicketStatus
         if (own == null) return new(false, [], label, "本人当前排班不明确或未当班，接待比较已暂停");
         if (!Reception(data, username, 2, now).Available) return new(false, [], label, "工单数据暂不可用，接待比较已暂停");
         var names = new List<string>();
-        foreach (var engineer in data!.Engineers!.Rows!.Where(x => x.Name != username && x.Online == true))
+        var resumeNames = new List<string>();
+        foreach (var engineer in data!.Engineers!.Rows!.Where(x => x.Name != username))
         {
             var matches = users.Where(x => x.Username == engineer.Name).ToArray();
             if (matches.Length != 1 || users.Count(x => x.Id == matches[0].Id) != 1 ||
@@ -139,9 +144,11 @@ internal static class TicketStatus
                 "exclude_shifts" => !excluded.Contains(row.ShiftCode),
                 _ => false
             };
-            if (include) names.Add(engineer.Name);
+            if (!include) continue;
+            resumeNames.Add(engineer.Name);
+            if (engineer.Online == true) names.Add(engineer.Name);
         }
-        return new(true, names.ToArray(), label);
+        return new(true, names.ToArray(), label, ResumeNames: resumeNames.ToArray());
     }
 
     private static TicketSchedule? ActiveSchedule(TicketSchedule[] schedules, TicketShiftDefinition[] definitions, string id, DateTimeOffset now)

@@ -3,7 +3,8 @@
     [string]$Output = "$PSScriptRoot/../dev-data/ticket-verification/ui",
     [switch]$Accessibility,
     [switch]$RuntimeSettings,
-    [switch]$SettingsOnly
+    [switch]$SettingsOnly,
+    [switch]$RosterOnly
 )
 
 # 默认明确预览；RuntimeSettings 仅在独立数据目录验证核心设置保存，不登录或联网。
@@ -133,6 +134,65 @@ function Capture-Ticket([string]$Name,[IntPtr[]]$Windows) {
     finally {$graphics.Dispose();$bitmap.Dispose()}
 }
 try {
+    if ($RosterOnly) {
+        Start-Preview "--preview-state=empty --preview-ticket=reception --data-dir=`"$OutputDirectory/data`""
+        [void][TicketWindowNative]::ShowWindow($script:MainHandle,0)
+        Wait-Ticket {$script:TicketBall=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagFloatingBall_'); [TicketWindowNative]::IsWindowVisible($script:TicketBall)} '隔离预览显示悬浮球'
+        $badge=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagTicketBadge_')
+        $work=[Windows.Forms.Screen]::FromHandle($script:TicketBall).WorkingArea
+        function Read-RosterRect([IntPtr]$Window) {
+            $rect=New-Object PreviewWindowNative+Rect
+            if (![PreviewWindowNative]::GetWindowRect($Window,[ref]$rect)) {throw '无法读取窗口位置'}
+            [Drawing.Rectangle]::FromLTRB($rect.Left,$rect.Top,$rect.Right,$rect.Bottom)
+        }
+        function Click-RosterHeader($point) {
+            [void][PreviewWindowNative]::MovePointer($point.X,$point.Y)
+            if (![TicketWindowNative]::PointerHits($badge)) {throw '鼠标没有命中名单标题'}
+            [PreviewWindowNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            [PreviewWindowNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        }
+        $pinned=$false
+        foreach ($side in @('left','right')) { foreach ($edge in @('top','bottom')) {
+            $ball=Read-RosterRect $script:TicketBall
+            $half=[int]($ball.Width/2)
+            $targetX=if ($side -eq 'left') {$work.Left+$half} else {$work.Right-$half}
+            $targetY=if ($edge -eq 'top') {$work.Top+$half} else {$work.Bottom-$half}
+            [void][PreviewWindowNative]::MovePointer($ball.Left+$half,$ball.Top+$half)
+            if (![TicketWindowNative]::PointerHits($script:TicketBall)) {throw '拖动起点没有命中球体'}
+            [PreviewWindowNative]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            try {Start-Sleep -Milliseconds 60; [void][PreviewWindowNative]::MovePointer($targetX,$targetY); Start-Sleep -Milliseconds 120}
+            finally {[PreviewWindowNative]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+            Start-Sleep -Milliseconds 200
+            $ball=Read-RosterRect $script:TicketBall
+            Assert-Preview ([Math]::Abs($ball.Left+$half-$targetX) -le 1 -and [Math]::Abs($ball.Top+$half-$targetY) -le 1) "$side $edge 球体到达工作区边缘"
+            if ($pinned) {
+                Assert-Preview ([TicketWindowNative]::Title($badge).Contains('A1 班')) "$side $edge 拖动后恢复展开名单"
+                $open=Read-RosterRect $badge
+                $headerY=if ($edge -eq 'top') {$open.Top+8} else {$open.Bottom-8}
+                $headerX=if ($side -eq 'left') {$open.Left+24} else {$open.Right-24}
+                Click-RosterHeader ([Drawing.Point]::new($headerX,$headerY))
+                Start-Sleep -Milliseconds 180
+            }
+            $compact=Read-RosterRect $badge
+            $point=[Drawing.Point]::new($compact.Left+$compact.Width/2,$compact.Top+$compact.Height/2)
+            Click-RosterHeader $point
+            [void][PreviewWindowNative]::MovePointer($work.Left+$work.Width/2,$work.Top+$work.Height/2)
+            Start-Sleep -Milliseconds 600
+            $open=Read-RosterRect $badge
+            Assert-Preview ($work.Contains($open) -and !$open.IntersectsWith($ball) -and $open.Height -gt $compact.Height) "$side $edge 名单移开后常驻并避开球体及任务栏"
+            Assert-Preview ([TicketWindowNative]::Title($badge) -match '示例同事 3，C 班，离线') "$side $edge 显示离线人员实际班次"
+            Capture-Ticket "roster-$side-$edge" @($script:TicketBall,$badge)
+            Click-RosterHeader $point
+            Start-Sleep -Milliseconds 180
+            Assert-Preview ((Read-RosterRect $badge) -eq $compact) "$side $edge 点击原标题位置收起并恢复相同边界"
+            Click-RosterHeader $point
+            Start-Sleep -Milliseconds 180
+            $pinned=$true
+        }}
+        [pscustomobject]@{checks=$script:Checks;screenshots=$script:Screenshots} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
+        Write-Output "名单四角实机验收通过 $($script:Checks.Count) 项"
+        return
+    }
     Start-Preview '--preview-state=empty --preview-page=general --preview-theme=light'
     Start-Sleep -Milliseconds 400
     $settings=Find-Window '设置'
@@ -195,7 +255,7 @@ try {
         $expectedBadge=if($case-eq 'information'){'在线 6 · 接待 8'}elseif($case-eq 'offline'){'在线 1 · 接待 8'}else{'在线 6 · 接待 2'}
         Assert-Preview ([TicketWindowNative]::Title($script:BusyBadge).Contains($expectedBadge)) "$case：任务期间统计标记内容准确"
         $style=[TicketWindowNative]::GetWindowLongPtrW($script:BusyBadge,-20).ToInt64()
-        Assert-Preview (($style-band 0x080800A8)-eq 0x080800A8) "$case：任务期间标记仍不激活并鼠标穿透"
+        Assert-Preview (($style-band 0x080800A8)-eq 0x08080088) "$case：任务期间标记接受点击并保持非激活"
         [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
         Start-Sleep -Milliseconds 500
         Assert-Preview ([TicketWindowNative]::Title($script:BusyBubble).Contains($expected) -and [TicketWindowNative]::Title($script:BusyBubble) -notmatch '距下班|在线|接待|辛苦') "$case：悬停继续显示任务"
@@ -224,7 +284,7 @@ try {
             $expected=switch($case){'unavailable'{'在线 — · 接待 —'} 'information'{'在线 6 · 接待 8'} 'offline'{'在线 1 · 接待 8'} 'resume'{'在线 1 · 接待 5'} 'resume-lower'{'在线 1 · 接待 4'} default{'在线 6 · 接待 2'}}
             Assert-Preview ([TicketWindowNative]::Title($badge).Contains($expected)) "$case：人数与不可用状态准确"
             $style=[TicketWindowNative]::GetWindowLongPtrW($badge,-20).ToInt64()
-            Assert-Preview (($style-band 0x080800A8)-eq 0x080800A8) "$case：标记不激活并鼠标穿透"
+            Assert-Preview (($style-band 0x080800A8)-eq 0x08080088) "$case：标记接受点击并保持非激活"
         }
         # 提醒会短暂显示六秒，等待结束后再验证真实悬停气泡。
         if ($case-eq 'information') {Start-Sleep -Seconds 7}
@@ -268,7 +328,7 @@ try {
             [void][PreviewWindowNative]::GetWindowRect($badge,[ref]$badgeRect)
             Assert-Preview ($badgeRect.Right-le $work.Right -and $badgeRect.Left-ge $work.Left -and $badgeRect.Bottom-le $work.Bottom -and $badgeRect.Top-ge $work.Top) '常驻人数及接待量跟随球体并避让屏幕边缘'
             $hit=[TicketWindowNative]::WindowFromPoint((New-Object TicketWindowNative+Point ([int](($badgeRect.Left+$badgeRect.Right)/2)),([int](($badgeRect.Top+$badgeRect.Bottom)/2))))
-            Assert-Preview ($hit-ne $badge) '常驻统计文字区域鼠标实际穿透'
+            Assert-Preview ($hit-eq $badge) '常驻统计文字区域可实际点击'
             Capture-Ticket 'ticket-edge' @($script:TicketBall,$badge)
         }
         [void][TicketWindowNative]::ShowWindow($script:MainHandle,5)

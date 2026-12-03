@@ -18,7 +18,7 @@ internal static class TicketDutyTests
         var roster = Roster();
         check(roster.People.Length == 3 && roster.People[1] is { Name: "本人", IsSelf: true, Count: 8 } && roster.People[0].Count == 100,
             "名单按当前班次筛选并按接待量倒序，本人与离线人员参与排序");
-        check(roster.People.Single(p => p.Name == "甲") is { Count: 0, Online: false }, "当班离线人员保留，零接待不会误显示为缺失");
+        check(roster.People.Single(p => p.Name == "甲") is { Count: 0, Online: false, ShiftCode: "A" } && roster.People[1].ShiftCode == "C", "离线和本人各自保留实际班次与接待量");
         check(TicketStatus.Compare(data, users, schedules, definitions, "s", "本人", "same_shift", [], now).Names.Length == 1 && roster.People.Length == 3,
             "名单独立于在线人数与接待比较范围");
         data = data with { Engineers = new([new("本人", 100, true), new("甲", 50, true), new("乙", 0, true)]) };
@@ -45,7 +45,7 @@ internal static class TicketDutyTests
         definitions = [new("N", "跨夜班", "22:00", "06:00", null, null)];
         schedules = [new("s", today, "N"), new("a", today, "N"), new("b", today.AddDays(1), "N")];
         now = today.AddDays(1).AddHours(1);
-        check(Roster().People.Select(p => p.Name).SequenceEqual(new[] { "本人", "甲" }), "跨夜按前一天真实区间，不混入今晚班次");
+        check(Roster().People.Select(p => p.Name).SequenceEqual(new[] { "本人", "甲" }) && Roster().People.All(p => p.ShiftCode == "N"), "跨夜按前一天真实区间显示班次");
         now = today.AddDays(1).AddHours(6);
         check(Roster().People.Length == 0, "跨夜班次结束立即移除，空名单不展示旧人员");
     }

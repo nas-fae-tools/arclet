@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         _ticketDisplay = display?.Shift.ActiveEnd != null ? display : null;
         _ticketDutyRoster = IsPreview ? TicketStatus.SortDutyPeople(Enumerable.Range(1, 9).Select(i => new TicketDutyPerson(
             i == 1 ? "示例本人" : $"示例同事 {i}", display?.Reception.Available == true ? i == 1 ? display.Reception.Count : i + 1 : null,
-            display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1)))
+            display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1, i % 2 == 0 ? "A1" : "C")))
             : _tickets?.SignedIn == true ? _tickets.DutyRoster(now) : new([]);
         if (display != null)
         {
@@ -92,7 +92,7 @@ public sealed partial class MainWindow
         "off-duty" => new(new(true, 6, 2, true), new("今日休息")),
         "offline" or "resume" or "resume-lower" => new(TicketStatus.Reception(new(true, DateTimeOffset.UtcNow,
             new([new("示例本人", Argument("preview-ticket") == "offline" ? 8 : Argument("preview-ticket") == "resume-lower" ? 4 : 5, false),
-                new("示例同事", 5, true), new("示例离线同事", 0, false)])), "示例本人", Settings.TicketReminderGap, DateTimeOffset.UtcNow, Settings.TicketResumeReminderEnabled),
+                new("示例同事", 5, true), new("示例离线同事", 5, false)])), "示例本人", Settings.TicketReminderGap, DateTimeOffset.UtcNow, Settings.TicketResumeReminderEnabled),
             new("示例班 · 当班", "距下班 2 小时 18 分钟", ActiveEnd: _previewTicketEnd)),
         _ => null
     };

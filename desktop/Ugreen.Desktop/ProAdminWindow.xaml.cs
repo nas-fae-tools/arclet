@@ -521,7 +521,7 @@ internal sealed partial class ProAdminWindow : Window
         {
             _owner.BeginCloudDownload(SerialInput.Text.Trim(), logs);
             _handedOff = true;
-            await CloseAsync(); _owner.ShowRuntimeWindow();
+            await CloseAsync();
         }
         catch (IOException ex) { SetStatus(ex.Message); }
     }

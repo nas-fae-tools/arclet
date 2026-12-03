@@ -393,7 +393,7 @@
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <TextBlock Text="接待持平时提醒上线" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                <ToggleSwitch x:Name="TicketResumeReminder" Grid.Column="1" Toggled="TicketResumeReminder_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" ToolTipService.ToolTip="离线时，今日接待量不高于所选范围内在线工程师最低值时提醒；每次连续离线最多提醒一次" AutomationProperties.Name="接待持平时提醒上线" AutomationProperties.AutomationId="TicketResumeReminder"/>
+                                <ToggleSwitch x:Name="TicketResumeReminder" Grid.Column="1" Toggled="TicketResumeReminder_Toggled" OnContent="" OffContent="" Width="40" MinWidth="0" ToolTipService.ToolTip="离线时，本人接待量不高于比较范围内其他当班工程师的最低值才提醒。离线同事也参与比较。" AutomationProperties.Name="接待持平时提醒上线" AutomationProperties.AutomationId="TicketResumeReminder"/>
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0" ColumnSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

@@ -20,7 +20,7 @@ internal sealed partial class FloatingBallWindow
     private float _statusOpacity, _statusFrom, _statusTarget;
     private long _statusFadeStart;
     public bool StatusVisible => _statusTarget > 0 && _statusWindow != 0;
-    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen && !_ticketInteraction.Expanded;
+    private bool CanShowStatus => _visible && !_pressed && !_dropInside && !_menuOpen && (_notice || !_ticketInteraction.Expanded && !_ticketFading);
     private bool AnimateStatus => _ui.AnimationsEnabled;
 
     private void CreateStatusWindow(nint instance)
@@ -131,7 +131,8 @@ internal sealed partial class FloatingBallWindow
     private void SetDragPresence(bool inside)
     {
         _dropInside = inside;
-        if (inside) { CloseTicketRoster(); HideStatus(); }
+        PaintTicketBadge();
+        if (inside) HideStatus();
         else ResumeStatus();
     }
 

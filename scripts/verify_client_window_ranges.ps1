@@ -91,7 +91,7 @@ try {
     Start-Sleep -Milliseconds 300
     foreach ($name in @('Windows.zip','iOS.zip')) {
         Show-TaskMenu (Find-Task $name)
-        (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Start-Sleep -Milliseconds 200
         Invoke-Element (Find-Id 'DeleteClientBoth')
         $paths = (Find-Id 'DeletePaths').Current.Name
@@ -193,7 +193,7 @@ try {
         Close-Settings
         foreach ($scope in @('DeleteClientSource','DeleteClientOutput')) {
             Show-TaskMenu (Find-Task 'iOS.zip')
-            (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
             Start-Sleep -Milliseconds 200
             Invoke-Element (Find-Id $scope)
             $paths = (Find-Id 'DeletePaths').Current.Name

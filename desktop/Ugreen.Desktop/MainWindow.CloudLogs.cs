@@ -144,6 +144,8 @@ public sealed partial class MainWindow
         }
         CloudPicker = new();
         RememberCloudSerial(serial);
+        // 下载交接独立于关闭偏好；正式版没有托盘恢复入口时保留主窗口。
+        if (AppWindow.IsVisible && (_system != null || IsPreview)) AppWindow.Hide();
     }
     private async void CloudTaskAction(TaskItem task)
     {

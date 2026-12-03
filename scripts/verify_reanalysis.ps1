@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
-    [string]$Output = "$PSScriptRoot/../dev-data/winui/reanalysis"
+    [string]$Output = "$PSScriptRoot/../dev-data/winui/reanalysis",
+    [switch]$TaskMenuOnly
 )
 
 # 真实 WinUI、真实核心与隔离日志包；不写正式配置，不打开报告、不调整系统显示设置。
@@ -8,8 +9,10 @@ $helpers = [IO.File]::ReadAllText("$PSScriptRoot/verify_ui_preview.ps1")
 $boundary = $helpers.IndexOf("`ntry {")
 if ($boundary -lt 0) { throw '未找到界面验证工具的函数区' }
 . ([scriptblock]::Create($helpers.Substring(0,$boundary))) $Executable $Output
-$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('ugreen-reanalysis-' + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('ugreen-installer-' + [guid]::NewGuid().ToString('N'))
 $data = Join-Path $testRoot 'data'
+$launchArgs = "--data-dir `"$data`""
+if ($TaskMenuOnly) { $launchArgs += " --installer-test-root `"$testRoot`"" }
 [void][IO.Directory]::CreateDirectory($data)
 $encoding = New-Object Text.UTF8Encoding $false
 $config = @{watch_dirs=@();monitor_enabled=$false;recent_count=20;open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;update_check=$false;floating_ball_enabled=$false}
@@ -22,14 +25,37 @@ for ($i=0; $i -lt 10; $i++) {
     $name = if ($i -in @(4,5)) { 'diag_same' } else { 'diag_other_' + $i }
     $result = Join-Path $folder $name
     [void][IO.Directory]::CreateDirectory((Join-Path $result 'report'))
-    [IO.File]::WriteAllText((Join-Path $result 'syslog'),'ordinary diagnostic log',$encoding)
+    $capture = $result
+    if ($i -eq 9) {
+        $capture = Join-Path $result 'inner-capture'
+        [void][IO.Directory]::CreateDirectory($capture)
+    }
+    [IO.File]::WriteAllText((Join-Path $capture 'syslog'),'ordinary diagnostic log',$encoding)
     [IO.File]::WriteAllText((Join-Path $result 'report/report.html'),'<html>previous report</html>',$encoding)
     $source = $result + '.tgz'
     $sources += $source
     $outputs += $result
     $records[$source.ToLowerInvariant()] = @{size=32;status='ok';time=1700000000+$i;extracted_at=1700000000+$i;output_dir=$result}
+    if ($TaskMenuOnly) {
+        $record = $records[$source.ToLowerInvariant()]
+        if ($i -eq 8) { $record.status = 'incomplete' }
+        if ($i -eq 7) { $record.status = 'running' }
+        if ($i -eq 6) { $record.client = @{kind='extract';platform='Windows'} }
+    }
 }
 [IO.File]::WriteAllText((Join-Path $data 'processed.json'),($records | ConvertTo-Json -Depth 5),$encoding)
+if ($TaskMenuOnly) {
+    $mobileResult = Join-Path $testRoot 'iOS-decoded'
+    [void][IO.Directory]::CreateDirectory($mobileResult)
+    $mobileSource = Join-Path $testRoot 'iOS.zip'
+    [IO.File]::WriteAllText($mobileSource,'isolated fixture',$encoding)
+    $cloudRows = @(
+        @{Id='ios';Serial='TEST';LocalPath=$mobileSource;DecodedDirectory=$mobileResult;Directory=$testRoot;Stage=5;Status='已解密';Log=@{Id='ios';Sn='TEST';FilePath='iOS.zip';LogType='client';ClientType='ios';FileType='IOS_CLIENT_LOG'}},
+        @{Id='retry';Serial='TEST';LocalPath='';Directory=$testRoot;Stage=6;Status='下载失败';Log=@{Id='retry';Sn='TEST';FilePath='retry.zip';LogType='client';ClientType='ios';FileType='IOS_CLIENT_LOG'}}
+    )
+    foreach ($entry in $cloudRows) { $entry.DownloadedAt = [DateTimeOffset]::UtcNow.ToString('o') }
+    [IO.File]::WriteAllText((Join-Path $data 'proadmin-downloads.json'),(ConvertTo-Json -InputObject $cloudRows -Depth 4),$encoding)
+}
 # 多个文件让真实解压阶段可被 UIA 采样；等待状态由源包独占锁确定，不注入伪造事件。
 $fixture = @'
 import io, tarfile, sys
@@ -58,7 +84,7 @@ function Result-Rows([string]$Path) {
     })
 }
 function Submit-Reanalysis([string]$Path) {
-    $second = Start-Process -FilePath $PreviewExe -ArgumentList "--data-dir `"$data`" --shell-analyze `"$Path`"" -PassThru -WindowStyle Hidden
+    $second = Start-Process -FilePath $PreviewExe -ArgumentList "$launchArgs --shell-analyze `"$Path`"" -PassThru -WindowStyle Hidden
     if (!$second.WaitForExit(10000)) { throw '重新分析入口没有完成转交' }
 }
 function Read-ReanalysisRecord([string]$Path) {
@@ -72,8 +98,41 @@ function Scroll-Offset {
 }
 
 try {
-    Start-Preview "--data-dir `"$data`""
-    Wait-Reanalysis { (Task-Count) -eq 10 } '十个独立输出目录恢复为十行'
+    Start-Preview $launchArgs
+    $expectedRows = if ($TaskMenuOnly) { 12 } else { 10 }
+    Wait-Reanalysis { (Task-Count) -eq $expectedRows } '独立输出目录和云端记录按任务恢复'
+    Show-TaskMenu (Find-Task 'diag_other_9.tgz')
+    (Find-Name '复制').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Wait-Reanalysis { $item = Find-Id 'CopyLogDirectory'; $item -and $item.Current.IsEnabled -and $item.Current.HelpText -eq (Join-Path $outputs[9] 'inner-capture') } '原包缺失时复制项指向实际内层采集目录'
+    Assert-Preview ([bool](Find-Name '源路径') -and !(Find-Name '文件名')) '复制菜单区分日志目录和源路径'
+    Send-PreviewKey 0x1B
+    Send-PreviewKey 0x1B
+    if ($TaskMenuOnly) {
+        Show-TaskMenu (Find-Task 'diag_other_8.tgz')
+        Assert-Preview ([bool](Find-Name '复制失败原因') -and !(Find-Name '从列表移除') -and !(Find-Name '归档原包…')) '历史失败任务提供原因，隐藏归档和移除'
+        Send-PreviewKey 0x1B
+        Show-TaskMenu (Find-Task 'diag_other_7.tgz')
+        Assert-Preview ([bool](Find-Name '重试分析') -and !(Find-Name '打开报告')) '中断记录显示重试分析'
+        Send-PreviewKey 0x1B
+        Show-TaskMenu (Find-Task 'diag_other_6.tgz')
+        Assert-Preview ([bool](Find-Name '打开日志目录') -and !(Find-Name '打开报告')) '客户端已解压记录提供结果目录'
+        (Find-Name '复制').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Wait-Reanalysis { $item = Find-Id 'CopyLogDirectory'; $item -and $item.Current.IsEnabled -and $item.Current.HelpText -eq $outputs[6] } '客户端复制项使用本次解压结果'
+        Send-PreviewKey 0x1B
+        Send-PreviewKey 0x1B
+        Show-TaskMenu (Find-Task 'iOS.zip')
+        Assert-Preview ([bool](Find-Name '打开日志目录') -and !(Find-Name '打开报告')) '已解密任务提供日志目录'
+        (Find-Name '复制').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Wait-Reanalysis { $item = Find-Id 'CopyLogDirectory'; $item -and $item.Current.IsEnabled -and $item.Current.HelpText -eq $mobileResult } '移动端复制实际解密结果目录'
+        Send-PreviewKey 0x1B
+        Send-PreviewKey 0x1B
+        Show-TaskMenu (Find-Task 'retry.zip')
+        Assert-Preview ([bool](Find-Name '重试下载') -and !(Find-Name '打开日志目录')) '云端缺少本地文件时提供重试下载'
+        Send-PreviewKey 0x1B
+        Stop-Preview
+        Write-Output ($script:Checks -join [Environment]::NewLine)
+        return
+    }
     Assert-Preview ((Result-Rows $outputs[4]).Count -eq 1 -and (Result-Rows $outputs[5]).Count -eq 1) '不同目录同名包分别展示完整路径'
     Toggle-Element (Find-Id 'SelectionMode')
     $row = (Result-Rows $outputs[4])[0]
@@ -123,7 +182,7 @@ try {
     Wait-Reanalysis { (Read-ReanalysisRecord $outputs[4]).status -eq 'ok' -and (Find-TaskPart (Result-Rows $outputs[4])[0] 'TaskName').Current.Name -eq 'diag_same' } '源包缺失后改为分析目录仍延续同一行'
     Assert-Preview ((Result-Rows $outputs[4]).Count -eq 1 -and (Task-Count) -eq 10) '压缩包与目录输入按结果路径合并'
     Show-TaskMenu (Result-Rows $outputs[4])[0]
-    Invoke-Element (Find-Name '移除任务')
+    Invoke-Element (Find-Name '从列表移除')
     Wait-Reanalysis { (Result-Rows $outputs[4]).Count -eq 0 -and (Task-Count) -eq 9 } '移除当前结果后旧任务不重新出现'
     Assert-Preview ((Test-Path $outputs[4]) -and (Test-Path $sources[5])) '移除记录保留结果文件和另一个同名包'
     Invoke-Element (Find-Name '删除 diag_same.tgz')
@@ -132,7 +191,7 @@ try {
     [void](Open-Settings); Close-Settings
     Assert-Preview ((Result-Rows $outputs[4]).Count -eq 0 -and (Result-Rows $outputs[5]).Count -eq 0) '核验快照不会重新显示已移除或已删除结果'
     Stop-Preview
-    Start-Preview "--data-dir `"$data`""
+    Start-Preview $launchArgs
     Wait-Reanalysis { (Task-Count) -eq 8 } '重启继续遵守隐藏记录和已删除目录'
     Save-Preview '03-removed-and-deleted'
     Stop-Preview

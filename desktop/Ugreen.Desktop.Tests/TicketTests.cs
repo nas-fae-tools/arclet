@@ -120,7 +120,7 @@ internal static class TicketTests
     private static void VerifyResume(DateTimeOffset now, TicketShiftView shift, Action<bool, string> check)
     {
         TicketReception Reception(int self, int? other = 5, bool enabled = true, bool online = false) => TicketStatus.Reception(
-            new(true, now, new(other is { } count ? [new("本人", self, online), new("同事", count, true), new("其他离线", 0, false)] : [new("本人", self, online)])),
+            new(true, now, new(other is { } count ? [new("本人", self, online), new("同事", count, true), new("其他离线", count, false)] : [new("本人", self, online)])),
             "本人", 2, now, enabled);
         var offline = Reception(7, enabled: false);
         var equal = Reception(5);
@@ -128,7 +128,7 @@ internal static class TicketTests
         check(offline is { SelfOffline: true, SelfOnline: false, Reminder: TicketReminder.None, OtherOnlineMinimum: 5 } &&
             offline.Badge == "在线 1 · 接待 7" && offline.Fact == "当前离线，暂停接待", "关闭上线提醒仍保留明确离线状态与本人接待量");
         check(equal.Reminder == TicketReminder.Resume && equal.Fact == "接待已持平，可上线" && lower.Reminder == TicketReminder.Resume &&
-            lower.Fact == "接待低于比较范围最低，可上线", "离线本人接待量等于或低于其他在线最低即提醒上线");
+            lower.Fact == "接待低于比较范围最低，可上线", "离线本人接待量等于或低于其他当班最低即提醒上线");
         check(Reception(6).Reminder == TicketReminder.None && Reception(0, other: null).Reminder == TicketReminder.None &&
             !Reception(5, online: true).SelfOffline, "高于最低值、无人在线或本人已在线均不触发上线提醒");
         var missing = TicketStatus.Reception(new(true, now, new([new("同事", 5, true)])), "本人", 2, now, true);

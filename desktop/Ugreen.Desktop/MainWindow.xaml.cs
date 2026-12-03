@@ -577,75 +577,65 @@ public sealed partial class MainWindow : Window
         // 云端查询不操作源文件，失败项也可使用；文件操作资格仍沿用核心计算。
         if (_selectionMode) return;
         var menu = new MenuFlyout();
-        void PresentMenu()
+        var firmware = task.Cloud == null && !task.IsClientExtract;
+        var failed = firmware && task.State == TaskState.Failed;
+        var unavailable = firmware && task.OutputState == "unavailable";
+        var reasonFirst = (failed || unavailable) && task.HasReason;
+        if (reasonFirst) menu.Items.Add(CopyTaskItem(task, failed ? "复制失败原因" : "复制原因", task.DetailReason));
+        var originalAction = task.ActionText;
+        if (originalAction.Length > 0)
         {
-            AddTaskInfoMenu(menu, task);
-            if (e.TryGetPosition(container, out var point)) menu.ShowAt(container, point); else menu.ShowAt(container);
-        }
-        if (task.Cloud is { } transfer)
-        {
-            if (transfer.Action.Length > 0)
+            var label = originalAction switch
             {
-                var action = new MenuFlyoutItem { Text = transfer.Action };
-                action.Click += (_, _) => CloudTaskAction(task); menu.Items.Add(action);
-            }
-            if (task.CanRemove)
-            {
-                var removeCloud = new MenuFlyoutItem { Text = "移除任务" };
-                removeCloud.Click += (_, _) => RemovePreview([task]); menu.Items.Add(removeCloud);
-            }
-            var queryCloud = new MenuFlyoutItem { Text = "查询云端日志" };
-            queryCloud.Click += (_, _) => ShowCloudLogs(task);
-            menu.Items.Add(queryCloud);
-            if (transfer.NeedsDecode || transfer.NeedsExtract) AddClientDeleteMenu(menu, task);
-            PresentMenu();
-            return;
-        }
-        var cloud = new MenuFlyoutItem { Text = "查询云端日志" };
-        AutomationProperties.SetAutomationId(cloud, "QueryCloudLogs");
-        cloud.Click += (_, _) => ShowCloudLogs(task);
-        menu.Items.Add(cloud);
-        if (task.IsClientExtract)
-        {
-            var action = new MenuFlyoutItem { Text = task.ActionText, IsEnabled = task.ActionText.Length > 0 };
-            action.Click += async (_, _) => {
-                if (task.ActionText == "打开目录") OpenTaskFolder(task);
-                else if (task.ActionText == "重试解压") QueuePreview(task);
-                else if (task.ActionText == "取消") { try { await CoreRequestAsync("client_cancel", new { task_ids = new[] { task.Id } }); } catch (Exception ex) { TaskFeedback(task, "取消未完成", ex.Message); } }
+                "取消" when task.IsClientExtract => "取消解压",
+                "取消" when task.Cloud?.Stage == CloudTransferStage.Querying => "取消查询",
+                "取消" when task.Cloud?.Stage is CloudTransferStage.Waiting or CloudTransferStage.Downloading => "取消下载",
+                "取消" => "取消处理",
+                "打开目录" => task.Cloud is { NeedsDecode: false } ? "打开下载目录" : "打开日志目录",
+                "重试" => "重试分析",
+                _ => originalAction
             };
+            var icon = originalAction switch { "取消" => Symbol.Cancel, "打开报告" => Symbol.Document, "打开目录" => Symbol.Folder, _ => Symbol.Refresh };
+            var action = new MenuFlyoutItem { Text = label, Icon = new SymbolIcon(icon) };
+            action.Click += async (_, _) => { if (task.ActionText == originalAction) await PerformTaskActionAsync(task); };
             menu.Items.Add(action);
-            if (task.CanRemove) { var remove = new MenuFlyoutItem { Text = "移除任务" }; remove.Click += (_, _) => RemovePreview([task]); menu.Items.Add(remove); }
-            AddClientDeleteMenu(menu, task);
-            PresentMenu();
-            return;
         }
-        if (task.State == TaskState.Failed)
+        if (firmware && task.State == TaskState.Succeeded && !unavailable)
         {
-            var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete), IsEnabled = task.CanDelete };
-            delete.Click += async (_, _) => { if (task.CanDelete) await DeletePreview([task], 2); };
-            menu.Items.Add(delete);
-            PresentMenu();
-            return;
+            void Reanalyze() => menu.Items.Add(TaskMenuItem("重新分析", Symbol.Refresh, () => QueuePreview(task)));
+            if (originalAction.Length == 0) Reanalyze();
+            if (task.OutputState != "missing" && task.Output.Length > 0)
+                menu.Items.Add(TaskMenuItem("打开解压目录", Symbol.Folder, () => OpenTaskFolder(task)));
+            if (originalAction == "打开报告") Reanalyze();
         }
-        var archive = new MenuFlyoutItem { Text = task.ArchiveText, IsEnabled = task.CanArchive };
-        ToolTipService.SetToolTip(archive, task.ArchiveHint);
-        archive.Click += async (_, _) => await ArchiveTasksAsync([task]);
-        menu.Items.Add(archive);
-        var folder = new MenuFlyoutItem { Text = "打开解压目录", Icon = Visuals.Image("open-folder") is { } icon ? new ImageIcon { Source = icon } : new SymbolIcon(Symbol.Folder) };
-        folder.Click += (_, _) => OpenTaskFolder(task);
-        menu.Items.Add(folder);
-        if (task.CanRemove)
+        var queryFirst = task.Cloud is { Stage: CloudTransferStage.Done } query && (query.Log == null || query.Status == "暂无新固件日志");
+        AddTaskInfoMenu(menu, task, reasonFirst, queryFirst);
+        var infoCount = menu.Items.Count;
+        if (firmware && !failed && task.State is not (TaskState.Waiting or TaskState.Running) && (task.CoreCanArchive || task.ArchiveState is "completed" or "copying"))
         {
-            var analyze = new MenuFlyoutItem { Text = task.State == TaskState.Interrupted ? "重试" : "重新分析", Icon = new SymbolIcon(Symbol.Refresh) };
-            analyze.Click += (_, _) => QueuePreview(task);
-            menu.Items.Add(analyze);
-            menu.Items.Add(new MenuFlyoutSeparator());
-            var remove = new MenuFlyoutItem { Text = "移除任务" };
-            remove.Click += (_, _) => RemovePreview([task]);
+            var archive = new MenuFlyoutItem { Text = task.ArchiveText == "归档…" ? "归档原包…" : task.ArchiveText, IsEnabled = task.CanArchive, Icon = new SymbolIcon(Symbol.Save) };
+            ToolTipService.SetToolTip(archive, task.ArchiveHint);
+            archive.Click += async (_, _) => { if (task.CanArchive) await ArchiveTasksAsync([task]); };
+            menu.Items.Add(archive);
+        }
+        if (task.CanRemove && !failed)
+        {
+            var remove = TaskMenuItem("从列表移除", Symbol.Remove, () => RemovePreview([task]));
+            ToolTipService.SetToolTip(remove, "保留源文件、解压目录和报告");
             menu.Items.Add(remove);
-            if (task.CanDelete)
+        }
+        if (task.IsClientExtract || task.Cloud is { NeedsDecode: true } or { NeedsExtract: true }) AddClientDeleteMenu(menu, task);
+        else if (firmware && task.CanDelete)
+        {
+            if (failed)
             {
-                var cleanup = new MenuFlyoutSubItem { Text = "删除文件…", Icon = new SymbolIcon(Symbol.Delete) };
+                var delete = new MenuFlyoutItem { Text = "删除…", Icon = new SymbolIcon(Symbol.Delete) };
+                delete.Click += async (_, _) => { if (task.CanDelete) await DeletePreview([task], 2); };
+                menu.Items.Add(delete);
+            }
+            else
+            {
+                var cleanup = new MenuFlyoutSubItem { Text = "删除文件", Icon = new SymbolIcon(Symbol.Delete) };
                 var ranges = new[] { "仅源日志包", "仅解压文件夹（含报告）", "源日志包和解压文件夹" };
                 for (var i = 0; i < ranges.Length; i++)
                 {
@@ -658,7 +648,8 @@ public sealed partial class MainWindow : Window
                 menu.Items.Add(cleanup);
             }
         }
-        PresentMenu();
+        if (menu.Items.Count > infoCount) menu.Items.Insert(infoCount, new MenuFlyoutSeparator());
+        if (e.TryGetPosition(container, out var point)) menu.ShowAt(container, point); else menu.ShowAt(container);
     }
     private void TaskList_KeyDown(object sender, KeyRoutedEventArgs e)
     {

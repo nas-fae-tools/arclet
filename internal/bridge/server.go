@@ -687,7 +687,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			}(r)
 			continue
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" || r.Method == "task_log_directory" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -697,9 +697,12 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				defer stop()
 				var data any
 				var err error
-				if r.Method == "task_device" {
+				switch r.Method {
+				case "task_device":
 					data, err = s.taskDevice(scanCtx, r.TaskIDs)
-				} else {
+				case "task_log_directory":
+					data, err = s.taskLogDirectory(scanCtx, r.TaskIDs)
+				default:
 					data, err = s.scanInputs(scanCtx, r)
 				}
 				reply := message{ID: r.ID, Data: data}

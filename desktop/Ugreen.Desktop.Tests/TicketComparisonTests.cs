@@ -50,5 +50,38 @@ internal static class TicketComparisonTests
         check(Compare("same_shift").Names.SequenceEqual(new[] { "同班" }), "跨月凌晨使用前一天真实班次，不混入今晚排班");
         now = now.AddHours(5); data = data with { UpdatedAt = now };
         check(!Compare("same_shift").Available, "班次结束边界停止比较");
+        VerifyResumeAcrossSnapshots(check);
+    }
+
+    private static void VerifyResumeAcrossSnapshots(Action<bool, string> check)
+    {
+        var now = DateTimeOffset.Parse("2026-12-03T12:00:00+08:00");
+        TicketUser[] users = [new("self", "本人", "engineer"), new("first", "一号", "engineer"), new("second", "二号", "engineer"), new("third", "三号", "engineer")];
+        TicketSchedule[] schedules = users.Select(user => new TicketSchedule(user.Id, now, "A")).ToArray();
+        TicketShiftDefinition[] definitions = [new("A", "A班", "08:30", "16:30", null, null)];
+        TicketDisplay Refresh(params TicketEngineer[] others)
+        {
+            now = now.AddSeconds(10);
+            var snapshot = new TicketRealtime(true, now, new([new("本人", 6, false), .. others]));
+            var comparison = TicketStatus.Compare(snapshot, users, schedules, definitions, "self", "本人", "same_shift", [], now);
+            return new(TicketStatus.Reception(snapshot, "本人", 2, now, true, comparison), TicketStatus.Shift(schedules, definitions, "self", now));
+        }
+        var tracker = new TicketNoticeTracker();
+        var below = Refresh(new("一号", 9, true), new("二号", 6, true), new("三号", 5, false));
+        check(below.Reception is { OtherOnlineMinimum: 6, ResumeMinimum: 5, Reminder: TicketReminder.None } && tracker.Observe(below, now) == null,
+            "本人 6、在线最低 6、同班离线同事 5 时，差值阈值 2 不允许提前提醒上线");
+        var equal = Refresh(new("一号", 9, true), new("二号", 7, true), new("三号", 6, false));
+        var notice = tracker.Observe(equal, now);
+        check(equal.Reception is { OtherOnlineMinimum: 7, ResumeMinimum: 6 } && notice?.Kind == TicketNoticeKind.Resume &&
+            equal.Reception.NotificationText.Contains("范围最低 6 个"), "范围内同班离线同事也达到 6 后才提醒上线，通知写入实际比较值");
+        var pending = new TicketSystemNotice();
+        pending.Offer(notice!, now);
+        var changed = Refresh(new("一号", 9, true), new("二号", 7, true), new("三号", 5, true));
+        check(changed.Reception.Reminder == TicketReminder.None && tracker.Observe(changed, now) == null &&
+            pending.Take(changed, now, false) == "" && !pending.HasPending,
+            "下一轮在线人员变化后重新取全范围最低，撤掉失效的持平提示");
+        var equalAgain = Refresh(new("一号", 9, true), new("二号", 7, false), new("三号", 6, true));
+        check(equalAgain.Reception is { OtherOnlineMinimum: 6, Reminder: TicketReminder.Resume } && tracker.Observe(equalAgain, now) == null,
+            "最低对象更换且再次持平时恢复当前事实，连续离线不重复弹通知");
     }
 }

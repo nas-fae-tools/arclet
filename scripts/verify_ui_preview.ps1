@@ -19,16 +19,18 @@ using System.Runtime.InteropServices;
 public static class PreviewWindowNative {
     private delegate bool EnumProc(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr data);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder text, int size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder text, int size);
-    public static IntPtr FindTopWindow(uint process, string prefix) {
+    public static IntPtr FindTopWindow(uint process, string prefix) { return FindTopWindow(process,prefix,"WinUIDesktopWin32WindowClass"); }
+    public static IntPtr FindTopWindow(uint process, string prefix, string classPrefix) {
         IntPtr found=IntPtr.Zero;
         EnumWindows((window,data)=>{
             uint owner; GetWindowThreadProcessId(window,out owner);
             if(owner!=process)return true;
             var windowClass=new System.Text.StringBuilder(256); GetClassNameW(window,windowClass,256);
-            if(windowClass.ToString()!="WinUIDesktopWin32WindowClass")return true;
+            if(!windowClass.ToString().StartsWith(classPrefix,StringComparison.Ordinal))return true;
             var title=new System.Text.StringBuilder(512); GetWindowTextW(window,title,512);
             if(!title.ToString().StartsWith(prefix,StringComparison.Ordinal))return true;
             found=window;return false;
@@ -685,7 +687,7 @@ function Verify-TaskNames {
     Start-Sleep -Milliseconds 200
     Verify-Tooltip (Find-TaskPart $extendedTask 'TaskName') $extendedName 'filename-hover'
     Show-TaskMenu $extendedTask
-    (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 200
     Invoke-Element (Find-Id 'DeleteBoth')
     Assert-Preview ((Find-Id 'DeleteName').GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1) -eq $extendedName) '删除确认仍显示真实完整文件名'
@@ -879,7 +881,7 @@ try {
     Start-Sleep -Milliseconds 200
     Assert-Preview ((Find-Id 'TaskList').Current.BoundingRectangle.Height -eq $height) '选中任务不展开详情或改变列表高度'
     Show-TaskMenu (Find-Task 'NAS_001.tgz')
-    Assert-Preview ([bool](Find-Name '打开解压目录') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '移除任务') -and [bool](Find-Name '删除文件…')) '成功任务的次要操作可通过原生键盘菜单访问'
+    Assert-Preview ([bool](Find-Name '打开解压目录') -and [bool](Find-Name '重新分析') -and [bool](Find-Name '从列表移除') -and [bool](Find-Name '删除文件') -and [bool](Find-Name '同设备日志') -and [bool](Find-Name '复制')) '成功任务可通过原生键盘菜单访问结果、设备、复制与文件操作'
     Save-Preview 'task-menu'
     Send-PreviewKey 0x1B
     $completed = Find-Task 'NAS_001.tgz'
@@ -1047,7 +1049,7 @@ try {
     Verify-Tooltip (Find-TaskPart $failed 'DeleteTask') '删除源日志包、解压文件夹及报告' 'icon-delete-tooltip'
     Assert-Preview (!(Find-Name '删除 NAS_002.tgz')) '正在处理的任务不显示删除操作'
     Show-TaskMenu $failed
-    Assert-Preview ([bool](Find-Name '删除…') -and !(Find-Name '归档…') -and !(Find-Name '移除任务') -and !(Find-Name '重试') -and !(Find-Name '删除文件…')) '失败任务菜单只提供普通删除'
+    Assert-Preview ([bool](Find-Name '复制失败原因') -and [bool](Find-Name '删除…') -and !(Find-Name '归档原包…') -and !(Find-Name '从列表移除') -and !(Find-Name '重试分析') -and !(Find-Name '删除文件')) '失败任务可复制原因，文件操作只提供普通删除'
     Send-PreviewKey 0x1B
     (Find-Name '删除 NAS_003.tgz').SetFocus()
     Send-PreviewKey 0x0D
@@ -1066,7 +1068,7 @@ try {
         @{Id='DeleteSource'; Text='仅删除源日志包。'; Paths='D:\诊断包\NAS_001.tgz'; Shot='delete-source'}
     )) {
         Show-TaskMenu (Find-Task 'NAS_001.tgz')
-        (Find-Name '删除文件…').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        (Find-Name '删除文件').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Start-Sleep -Milliseconds 250
         Assert-Preview ([bool](Find-Id 'DeleteSource') -and [bool](Find-Id 'DeleteOutput') -and [bool](Find-Id 'DeleteBoth')) '成功任务的删除子菜单提供三种文件范围'
         Assert-Preview ((Find-Id 'DeleteOutput').Current.BoundingRectangle.Right -le (Find-Id 'Close').Current.BoundingRectangle.Right -and !(Find-Id 'DeleteOutput').Current.IsOffscreen) '删除范围菜单完整显示在窗口内'
