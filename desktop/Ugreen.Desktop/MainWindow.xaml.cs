@@ -38,7 +38,6 @@ public sealed partial class MainWindow : Window
     private const string NameWidthExample = "diag_EC661JJ36230BF38_2609141322.tgz";
     private const int MinimumWindowHeight = 360;
     private readonly DispatcherTimer _durationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private bool _showAllRecords;
     private bool _taskRefreshPending;
     private readonly TaskPresentation _taskPresentation = new();
 
@@ -59,7 +58,7 @@ public sealed partial class MainWindow : Window
             LogAutoScrollBar.Visibility = RunLogPanel.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
             RequestLogScroll();
         });
-        foreach (var element in new FrameworkElement[] { Workbench, TaskToolbar, DeviceFilterBar, HistoryToggle })
+        foreach (var element in new FrameworkElement[] { Workbench, TaskToolbar, DeviceFilterBar })
             element.SizeChanged += (_, _) => FitRunLog();
         // 观察已由原生文本控件处理的指针事件，不接管其拖选和滚动。
         RunLog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
@@ -88,6 +87,8 @@ public sealed partial class MainWindow : Window
         };
         Settings.PropertyChanged += Settings_Changed;
         Tasks.CollectionChanged += (_, _) => RequestTaskRefresh();
+        TaskList.Loaded += TaskList_Loaded;
+        Closed += (_, _) => { if (_taskScroll != null) _taskScroll.ViewChanged -= TaskScroll_ViewChanged; };
         Activated += (_, args) =>
         {
             if (!IsPreview && args.WindowActivationState != WindowActivationState.Deactivated) _ = RefreshRuntimeHistoryAsync();
@@ -140,7 +141,16 @@ public sealed partial class MainWindow : Window
         if (!_ready) return;
         if (e.PropertyName == nameof(PreviewSettings.MonitorEnabled)) UpdateMonitorStatus();
         if (e.PropertyName == nameof(PreviewSettings.CompletionMode)) UpdateCompletionOptions();
-        if (e.PropertyName is nameof(PreviewSettings.SortOrder) or nameof(PreviewSettings.RecentCount)) SortTasks();
+        if (e.PropertyName == nameof(PreviewSettings.SortOrder))
+        {
+            BeginTaskScrollRestore();
+            _unfilteredOffset = 0;
+            _unfilteredAnchor = null;
+            SortTasks();
+            TaskList.UpdateLayout();
+            FindScroll(TaskList)?.ChangeView(null, 0, null, true);
+            EndTaskScrollRestore();
+        }
         if (e.PropertyName is nameof(PreviewSettings.FloatingBallEnabled) or nameof(PreviewSettings.FloatingBallPosition)) UpdateFloatingBall();
         if (IsPreview && e.PropertyName == nameof(PreviewSettings.TicketResumeReminderEnabled)) UpdateTickets();
         if (!IsPreview) RuntimeSettingChanged(e.PropertyName);
@@ -177,7 +187,19 @@ public sealed partial class MainWindow : Window
             if (row.FindName("TaskTypeSegment") is StackPanel type && type.Visibility == Visibility.Visible)
             { type.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity)); typeWidth = type.DesiredSize.Width; }
             // 时间和耗时使用自然宽度；窄窗口只截断阶段，保留图标、分隔符和右侧操作。
-            var width = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width -
+            var relatedWidth = 0d;
+            if (row.FindName("TaskRelatedSegment") is StackPanel related && related.Visibility == Visibility.Visible)
+            {
+                related.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                var naturalWidth = related.DesiredSize.Width - related.Margin.Left - related.Margin.Right + 8;
+                var wrap = row.ColumnDefinitions[1].ActualWidth < typeWidth + time.DesiredSize.Width + duration.DesiredSize.Width + naturalWidth + 40;
+                Grid.SetRow(related, wrap ? 1 : 0);
+                Grid.SetColumn(related, wrap ? 0 : 3);
+                Grid.SetColumnSpan(related, wrap ? 5 : 1);
+                related.Margin = wrap ? new Thickness(0, 2, 0, 0) : new Thickness(8, 0, 0, 0);
+                if (!wrap) relatedWidth = related.DesiredSize.Width;
+            }
+            var width = Math.Max(0, row.ColumnDefinitions[1].ActualWidth - time.DesiredSize.Width - relatedWidth -
                 (task.DurationVisibility == Visibility.Visible ? duration.DesiredSize.Width : 0) - typeWidth - 40);
             stage.MaxWidth = width;
             if (row.FindName("TaskPlainStageText") is TextBlock plain) plain.MaxWidth = width;
@@ -341,14 +363,6 @@ public sealed partial class MainWindow : Window
     {
         if (!_ready) return;
         var cloudViews = CloudTaskViews().ToArray();
-        var selected = TaskList.SelectedItems.Cast<TaskItem>().ToArray();
-        string Key(TaskItem task) => task.Cloud is { } cloud
-            ? Tasks.FirstOrDefault(t => t.Id == cloud.CoreTaskId) is { } core ? TaskPresentation.OutputKey(core.Output, core.Id) : "cloud:" + cloud.ViewId
-            : TaskPresentation.OutputKey(task.Output, task.Id);
-        var selectedOutputs = selected.Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var focused = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) as DependencyObject;
-        while (focused != null && focused is not ListViewItem) focused = VisualTreeHelper.GetParent(focused);
-        var focusedTask = (focused as ListViewItem)?.Content as TaskItem;
         // 完整任务仍参与日志、恢复和安全保护；数量与选择只计算按输出目录聚合后的代表项。
         var ids = TaskPresentation.Select(Tasks.Select(t => new TaskPresentation.Entry(t.Id, t.Output, t.State, t.Historical, t.Time, t.PresentationOrder)))
             .Select(entry => entry.Id).ToHashSet();
@@ -360,35 +374,11 @@ public sealed partial class MainWindow : Window
             if (!task.DownloadSerials.SequenceEqual(serials, StringComparer.OrdinalIgnoreCase))
             { task.DownloadSerials = serials; task.Refresh(); }
         }
-        var results = allRows.Where(t => t.IsHistoryResult).OrderByDescending(t => t.SortTime).ThenBy(t => t.Output, StringComparer.OrdinalIgnoreCase).ToArray();
-        var rows = allRows.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
-        var ordered = TaskPresentation.Visible(allRows.Select(t => new TaskPresentation.Entry(Key(t), t.Output, t.State,
-            t.IsHistoryResult, t.SortTime, t.PresentationOrder, t.AssociationSerial)), _deviceFilterSerial,
-            Settings.RecentCount, IsPreview || _showAllRecords, Settings.SortOrder == 1).Select(e => rows[e.Id]).ToArray();
-        _updatingSelection = true;
-        var byOutput = ordered.ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
-        var scroll = FindScroll(TaskList);
-        var offset = scroll?.VerticalOffset;
-        var replaced = TaskPresentation.UpdateVisible(VisibleTasks, ordered, Key);
-        if (_selectionMode)
-        {
-            var existingSelection = TaskList.SelectedItems.Cast<TaskItem>().ToHashSet();
-            foreach (var task in ordered.Where(t => selectedOutputs.Contains(Key(t))))
-                if (existingSelection.Add(task)) TaskList.SelectedItems.Add(task);
-        }
-        else TaskList.SelectedItem = ordered.FirstOrDefault(t => selectedOutputs.Contains(Key(t)));
-        _updatingSelection = false;
-        HistoryToggle.Visibility = _deviceFilterSerial.Length == 0 && !IsPreview && (results.Length > Settings.RecentCount || _showAllRecords) ? Visibility.Visible : Visibility.Collapsed;
-        HistoryToggle.Content = _showAllRecords ? $"只显示最近 {Settings.RecentCount} 条" : $"查看全部记录（共 {results.Length} 条）";
-        if (replaced)
-        {
-            TaskList.UpdateLayout();
-            if (focusedTask != null && byOutput.TryGetValue(Key(focusedTask), out var replacement) && focusedTask != replacement)
-                (TaskList.ContainerFromItem(replacement) as ListViewItem)?.Focus(FocusState.Programmatic);
-            if (offset.HasValue) scroll?.ChangeView(null, offset.Value, null, true);
-        }
-        RefreshEmptyState();
-
+        _projectedTasks = allRows.ToDictionary(TaskKey, StringComparer.OrdinalIgnoreCase);
+        _historyView.Update(allRows.Select(t => new TaskPresentation.Entry(TaskKey(t), t.Output, t.State,
+            t.Historical, t.SortTime, t.PresentationOrder, t.AssociationSerial, t.LogTypeLabel)), _deviceFilterSerial, Settings.SortOrder == 1,
+            ProtectedHistoryRows());
+        ApplyHistoryRows();
     }
 
     /// <summary>
@@ -405,17 +395,11 @@ public sealed partial class MainWindow : Window
             SortTasks(); UpdateDurationTimer(); UpdateFloatingBall();
         });
     }
-    private void HistoryToggle_Click(object sender, RoutedEventArgs e)
-    {
-        _showAllRecords = !_showAllRecords;
-        SortTasks();
-        if (!IsPreview) _ = RefreshRuntimeHistoryAsync();
-    }
     private void RefreshEmptyState()
     {
         var filtered = _deviceFilterSerial.Length > 0;
         DeviceFilterBar.Visibility = filtered ? Visibility.Visible : Visibility.Collapsed;
-        DeviceFilterText.Text = $"{_deviceFilterSerial} · {VisibleTasks.Count} 份";
+        DeviceFilterText.Text = $"{_deviceFilterSerial} · {_historyView.TotalCount} 份";
         EmptyState.Visibility = !filtered && VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         DeviceEmptyState.Visibility = filtered && VisibleTasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         TaskList.Visibility = VisibleTasks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;

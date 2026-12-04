@@ -131,3 +131,15 @@ func (s *Server) scanInputs(ctx context.Context, r request) (any, error) {
 	}
 	return s.engine.EnqueueUnprocessed(paths)
 }
+
+// 手动清理与扫描共享日志包识别和后台超时；失败不返回部分可删除清单。
+func (s *Server) manualCleanupPlan(ctx context.Context, root string) (monitor.CleanupPlan, error) {
+	if root == "" || !contains(s.store.Config().WatchDirs, root) {
+		return monitor.CleanupPlan{}, fmt.Errorf("文件夹不在监控清单中：%s", root)
+	}
+	paths, err := archiveInputs(ctx, []string{root}, s.engine.IsClientArtifactPath)
+	if err != nil {
+		return monitor.CleanupPlan{}, err
+	}
+	return s.engine.ManualCleanupPlan(ctx, root, paths)
+}

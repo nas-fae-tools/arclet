@@ -232,6 +232,71 @@ function Toggle-Element($Element) {
     }
     Start-Sleep -Milliseconds 250
 }
+# 只读检查清理确认窗，不按“清理”；核心脚本也复用同一组可见性断言。
+function Verify-CleanupLayout([string]$Scenario, [bool]$CheckLongList = $false) {
+    $details = Find-Id 'CleanupDetails'
+    $expand = $details.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        $expand.Collapse()
+        Start-Sleep -Milliseconds 300
+    }
+    $body = Find-Id 'CleanupDialogBody'
+    $bodyScroll = $null
+    [void]$body.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$bodyScroll)
+    if ($bodyScroll -and $bodyScroll.Current.VerticallyScrollable) { $bodyScroll.SetScrollPercent(-1,100) }
+    $beforeBody = $body.Current.BoundingRectangle
+    $beforeConfirm = (Find-Id 'CleanupConfirm').Current.BoundingRectangle
+    $beforeCancel = (Find-Id 'CleanupCancel').Current.BoundingRectangle
+    $beforeWindow = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$beforeWindow)
+    $expand.Expand()
+    # 等展开动画及正文定位完成，不能把零高度或离屏列表当作“未超过高度上限”。
+    $deadline = (Get-Date).AddSeconds(3)
+    do {
+        Start-Sleep -Milliseconds 100
+        $list = Find-Id 'CleanupDetailList'
+        $viewport = $body.Current.BoundingRectangle
+        $listBounds = if ($list) { $list.Current.BoundingRectangle } else { [System.Windows.Rect]::Empty }
+    } while ((!$list -or $list.Current.IsOffscreen -or $listBounds.Height -le 0 -or $listBounds.Top -lt $viewport.Top-1 -or $listBounds.Bottom -gt $viewport.Bottom+1) -and (Get-Date) -lt $deadline)
+    $scale = [PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle)/96.0
+    Assert-Preview ($list -and !$list.Current.IsOffscreen -and $listBounds.Height -gt 0 -and $listBounds.Height -le 200*$scale+1 -and $listBounds.Top -ge $viewport.Top-1 -and $listBounds.Bottom -le $viewport.Bottom+1) "明细有真实可见视口且位于正文内：$Scenario"
+    $itemCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::ListItem)
+    $first = $list.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$itemCondition)
+    Assert-Preview ($first -and !$first.Current.IsOffscreen -and $first.Current.BoundingRectangle.Height -gt 0 -and $first.Current.BoundingRectangle.Top -ge $viewport.Top-1 -and $first.Current.BoundingRectangle.Top -lt $viewport.Bottom) "展开后首行进入正文视口：$Scenario"
+    $confirm = Find-Id 'CleanupConfirm'
+    $cancel = Find-Id 'CleanupCancel'
+    $confirmBounds = $confirm.Current.BoundingRectangle
+    $cancelBounds = $cancel.Current.BoundingRectangle
+    $afterWindow = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$afterWindow)
+    Assert-Preview (!$confirm.Current.IsOffscreen -and !$cancel.Current.IsOffscreen -and $confirmBounds.Height -gt 0 -and $cancelBounds.Height -gt 0 -and $viewport.Bottom -le $confirmBounds.Top+1 -and $confirmBounds.Bottom -le $afterWindow.Bottom -and $cancelBounds.Bottom -le $afterWindow.Bottom) "按钮区完整可见且不与正文重叠：$Scenario"
+    Assert-Preview ([Math]::Abs($viewport.Left-$beforeBody.Left) -le 1 -and [Math]::Abs($viewport.Width-$beforeBody.Width) -le 1 -and [Math]::Abs($confirmBounds.Left-$beforeConfirm.Left) -le 1 -and [Math]::Abs($cancelBounds.Right-$beforeCancel.Right) -le 1) "收起和展开的正文宽度及按钮左右边缘稳定：$Scenario"
+    Assert-Preview ($afterWindow.Left -eq $beforeWindow.Left -and $afterWindow.Top -eq $beforeWindow.Top -and $afterWindow.Right -eq $beforeWindow.Right -and $afterWindow.Bottom -eq $beforeWindow.Bottom) "展开明细不调整设置窗口外框：$Scenario"
+    $identity = $list.GetRuntimeId() -join ','
+    $listScroll = $null
+    [void]$list.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern,[ref]$listScroll)
+    if ($CheckLongList) {
+        Assert-Preview ($listScroll -and $listScroll.Current.VerticallyScrollable) "数百条明细保持独立列表滚动：$Scenario"
+        $listScroll.SetScrollPercent(-1,100)
+        Start-Sleep -Milliseconds 250
+        Assert-Preview ($listScroll.Current.VerticalScrollPercent -ge 99) "明细可以滚动到末尾：$Scenario"
+        $lastCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),'解压结果'
+        $lastLabels = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants,$lastCondition)
+        $lastVisible = @($lastLabels | Where-Object { !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Height -gt 0 })
+        Assert-Preview ($lastVisible.Count -gt 0) "末尾的解压结果明细确实可见：$Scenario"
+    }
+    $savedPercent = if ($listScroll) { $listScroll.Current.VerticalScrollPercent } else { -1 }
+    # 回到标题再收起；再次展开必须复用列表并保留其内部滚动位置。
+    if ($bodyScroll -and $bodyScroll.Current.VerticallyScrollable) { $bodyScroll.SetScrollPercent(-1,0) }
+    $expand.Collapse()
+    Start-Sleep -Milliseconds 300
+    Assert-Preview (!$details.Current.IsOffscreen -and $details.Current.BoundingRectangle.Height -gt 0) "收起后展开按钮仍可见：$Scenario"
+    $expand.Expand()
+    Start-Sleep -Milliseconds 350
+    Assert-Preview (((Find-Id 'CleanupDetailList').GetRuntimeId() -join ',') -eq $identity -and (!$listScroll -or [Math]::Abs($listScroll.Current.VerticalScrollPercent-$savedPercent) -le 1)) "重复展开复用明细集合并保留列表滚动位置：$Scenario"
+    if ($listScroll -and $listScroll.Current.VerticallyScrollable) { $listScroll.SetScrollPercent(-1,0) }
+}
+
 function Assert-SettingsFit([string]$Section) {
     $scroll = Find-Id 'SettingsScroll'
     $viewport = $scroll.Current.BoundingRectangle
@@ -240,7 +305,7 @@ function Assert-SettingsFit([string]$Section) {
     if ($Section -eq '常规') {
         $scale = [PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle) / 96.0
         $previousCenter = $null
-        foreach ($name in @('开机启动','悬浮球','关闭窗口时','完成后','列表顺序','最近记录数量')) {
+        foreach ($name in @('开机启动','悬浮球','关闭窗口时','完成后','列表顺序')) {
             $control = Find-Name $name
             $bounds = $control.Current.BoundingRectangle
             $center = $bounds.Top + $bounds.Height / 2
@@ -248,8 +313,7 @@ function Assert-SettingsFit([string]$Section) {
             Assert-Preview (!$control.Current.IsOffscreen -and $bounds.Top -ge $viewport.Top -and $bounds.Bottom -le $viewport.Bottom -and $compact) "常规设置完整显示，相邻项中心间距40：$name"
             $previousCenter = $center
         }
-        $inputBounds = (Find-Id 'RecentCount').Current.BoundingRectangle
-        Assert-Preview ([Math]::Abs($inputBounds.Width-72*$scale) -le 1 -and $inputBounds.Height -ge 32*$scale-1 -and $inputBounds.Top -ge $viewport.Top -and $inputBounds.Bottom -le $viewport.Bottom) '最近记录数量输入框宽72、保留原生高度并完整显示'
+        Assert-Preview (!(Find-Id 'RecentCount')) '常规设置不再显示最近记录数量'
     }
     if ($Section -eq '关于与更新') {
         $pattern = $scroll.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
@@ -1015,6 +1079,26 @@ try {
     Save-Preview 'settings-cleanup'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '目录结果和对应源包清理默认焦点为取消'
+    Assert-Preview (!(Find-Name '同时删除源日志包')) 'WinUI 不再展示旧源包清理设置'
+    Assert-Preview ((Find-Id 'CleanupPackages').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On -and (Find-Id 'CleanupResults').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '两个非空类别默认勾选'
+    Assert-Preview (!(Find-Id 'CleanupDetailList')) '清理明细默认收起且不创建列表'
+    Toggle-Element (Find-Id 'CleanupPackages')
+    Toggle-Element (Find-Id 'CleanupResults')
+    Assert-Preview (!(Find-Name '清理 0 项').Current.IsEnabled) '取消两个类别后不能提交'
+    Toggle-Element (Find-Id 'CleanupResults')
+    Assert-Preview ((Find-Name '清理 1 项').Current.IsEnabled) '只选结果可独立提交'
+    Verify-CleanupLayout '默认窗口、长路径和471条明细' $true
+    $cleanupWindow = New-Object PreviewWindowNative+Rect
+    [void][PreviewWindowNative]::GetWindowRect($script:PreviewHandle,[ref]$cleanupWindow)
+    $cleanupScale = [PreviewWindowNative]::GetDpiForWindow($script:PreviewHandle)/96.0
+    foreach ($size in @(@{Width=480;Height=350;Name='最小窗口'},@{Width=840;Height=720;Name='较大窗口'})) {
+        [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr]::Zero,0,0,[int]($size.Width*$cleanupScale),[int]($size.Height*$cleanupScale),0x16)
+        Start-Sleep -Milliseconds 350
+        Verify-CleanupLayout $size.Name $true
+        Assert-Preview ((Find-Name '清理 1 项').Current.IsEnabled) '调整窗口不改变清理类别和确认数量'
+    }
+    [void][PreviewWindowNative]::SetWindowPos($script:PreviewHandle,[IntPtr]::Zero,$cleanupWindow.Left,$cleanupWindow.Top,($cleanupWindow.Right-$cleanupWindow.Left),($cleanupWindow.Bottom-$cleanupWindow.Top),0x14)
+    Start-Sleep -Milliseconds 350
     Save-Preview 'cleanup-confirm'
     Invoke-Element (Find-Name '取消')
     Select-Section '关于与更新'

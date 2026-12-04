@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -125,12 +126,16 @@ func (e *Engine) CleanupCandidates() ([]string, error) {
 
 // CleanupCandidatesIn 将预览严格限定到当前监控清单中的根目录，全部模式仅供手动清理。
 func (e *Engine) CleanupCandidatesIn(root string, all bool) ([]string, error) {
+	return e.cleanupCandidatesIn(e.ctx, root, all)
+}
+
+func (e *Engine) cleanupCandidatesIn(ctx context.Context, root string, all bool) ([]string, error) {
 	c := e.store.Config()
 	roots, err := e.cleanupRoots(root)
 	if err != nil {
 		return nil, err
 	}
-	paths, err := findOutputs(e.ctx, roots, c.CleanDays, all)
+	paths, err := findOutputs(ctx, roots, c.CleanDays, all)
 	if err != nil {
 		return nil, err
 	}
@@ -206,12 +211,13 @@ func (e *Engine) CleanSelectedIn(root string, all bool, selected []string) (bool
 	}), nil
 }
 
-// CleanupPlan 分别列出文件与文件夹。已清理解压结果的源包仍可单独确认，不扩大到未分析包。
+// CleanupPlan 分别列出文件与文件夹，具体候选范围由清理模式决定。
 type CleanupPlan struct {
 	Outputs []string `json:"outputs"`
 	Sources []string `json:"sources"`
 }
 
+// CleanupPlan 保留旧入口语义：源包须有处理记录确认，不扩大到未分析包。
 func (e *Engine) CleanupPlan(root string) (CleanupPlan, error) {
 	outputs, err := e.CleanupCandidatesIn(root, true)
 	if err != nil {

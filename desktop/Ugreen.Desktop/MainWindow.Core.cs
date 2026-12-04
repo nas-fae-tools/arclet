@@ -481,6 +481,7 @@ public sealed partial class MainWindow
     }
     private JsonObject CandidateConfig(bool shortcut)
     {
+        // 已移除的 WinUI 选项 recent_count、clean_sources 沿用旧值，不以界面默认值覆盖。
         var next = (JsonObject)_savedConfig.DeepClone();
         next["watch_dirs"] = JsonSerializer.SerializeToNode(WatchFolders.ToArray());
         next["monitor_enabled"] = Settings.MonitorEnabled;
@@ -488,7 +489,6 @@ public sealed partial class MainWindow
         next["autostart"] = Settings.Autostart; next["close_to_tray"] = Settings.CloseMode == 0;
         next["open_mode"] = new[] { "none", "report", "folder", "both" }[Settings.CompletionMode];
         next["recent_sort"] = Settings.SortOrder == 1 ? "old" : "new";
-        next["recent_count"] = Settings.RecentCount;
         next["cloud_query_days"] = Settings.CloudQueryDays;
         next["cloud_list_type"] = Settings.CloudListType;
         next["cloud_expand_list"] = Settings.CloudExpandList;
@@ -498,7 +498,6 @@ public sealed partial class MainWindow
         next["ticket_comparison_mode"] = Settings.TicketComparisonMode;
         next["ticket_excluded_shifts"] = JsonSerializer.SerializeToNode(Settings.TicketExcludedShifts);
         next["clean_enabled"] = Settings.CleanupEnabled; next["clean_days"] = (int)Settings.RetentionDays;
-        next["clean_sources"] = Settings.CleanSources;
         next["update_check"] = Settings.UpdateCheck;
         next["ui_theme"] = Settings.ThemeId; next["ui_background"] = Settings.Background;
         next["ui_background_transparency"] = Settings.BackgroundTransparency;
@@ -618,8 +617,6 @@ public sealed partial class MainWindow
             Settings.CompletionMode = Array.IndexOf(new[] { "none", "report", "folder", "both" }, c["open_mode"]?.GetValue<string>() ?? "report");
             if (Settings.CompletionMode < 0) Settings.CompletionMode = 1;
             Settings.SortOrder = c["recent_sort"]?.GetValue<string>() == "old" ? 1 : 0;
-            var recentCount = c["recent_count"]?.GetValue<int>() ?? 5;
-            Settings.RecentCount = recentCount is >= 1 and <= 20 ? recentCount : 5;
             var cloudDays = c["cloud_query_days"]?.GetValue<int>() ?? 1;
             Settings.CloudQueryDays = CloudLogDefaults.ValidDays(cloudDays) ? cloudDays : 1;
             var cloudType = c["cloud_list_type"]?.GetValue<string>() ?? "firmware";
@@ -632,7 +629,6 @@ public sealed partial class MainWindow
             Settings.TicketComparisonMode = c["ticket_comparison_mode"]?.GetValue<string>() ?? "same_shift";
             Settings.TicketExcludedShifts = c["ticket_excluded_shifts"]?.Deserialize<string[]>() ?? [];
             Settings.CleanupEnabled = Flag("clean_enabled"); Settings.RetentionDays = Math.Clamp(c["clean_days"]?.GetValue<int>() ?? 3, 1, 90);
-            Settings.CleanSources = Flag("clean_sources");
             Settings.UpdateCheck = c["update_check"]?.GetValue<bool>() ?? true;
             // 默认地址由核心配置层提供；显式空值表示停用更新服务。
             Settings.ToolStoreURL = c["tool_store_url"]?.GetValue<string>()?.Trim() ?? "";

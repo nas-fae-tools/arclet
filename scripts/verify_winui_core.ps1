@@ -39,7 +39,7 @@ $watch = Join-Path $testRoot '监控 目录\较长的诊断日志包文件夹名
 [void][IO.Directory]::CreateDirectory($data)
 [void][IO.Directory]::CreateDirectory($watch)
 $configPath = Join-Path $data 'config.json'
-$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;clean_sources=$true;update_check=$false} | ConvertTo-Json
+$initialConfig = @{watch_dirs=@($watch);open_mode='none';close_to_tray=$false;autostart=$false;hotkey_enabled=$false;clean_enabled=$false;clean_sources=$false;update_check=$false} | ConvertTo-Json
 [IO.File]::WriteAllText($configPath,$initialConfig,(New-Object Text.UTF8Encoding $false))
 $fixture = @'
 import io, tarfile, os, sys
@@ -447,7 +447,7 @@ try {
     Assert-Preview ((Test-Path $writing) -and (Test-Path $sessionReport)) '恢复任务的删除不影响其它任务源文件和报告'
     Toggle-Monitor
     Wait-Core { !(Read-Config).monitor_enabled } '手动目录管理前暂停监控'
-    Assert-Preview ((Read-Config).clean_sources) '隔离清理验收显式开启同时删除源日志包'
+    Assert-Preview (!(Read-Config).clean_sources) 'WinUI 保存其它设置保留旧 clean_sources=false'
     $unprocessed = Join-Path $watch 'diag_unprocessed.tgz'
     Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
     [void](Open-Settings)
@@ -455,13 +455,18 @@ try {
     Assert-Preview ((Find-Id 'ScanWatchFolder').Current.IsEnabled -and (Find-Id 'CleanupWatchFolder').Current.IsEnabled -and (Find-Id 'RemoveWatchFolder').Current.IsEnabled) '暂停后目录扫描、清理和移除仍可使用'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '取消') '真实目录清理默认取消'
+    Verify-CleanupLayout '真实核心隔离清理确认'
     Save-Preview '14-folder-cleanup-confirm'
     Invoke-Element (Find-Name '取消')
     Assert-Preview ((Test-Path $existing) -and (Test-Path $sessionReport)) '取消目录清理保留源包和报告'
     Invoke-Element (Find-Id 'CleanupWatchFolder')
-    Invoke-Element (Find-Name '清理')
+    $packageCount = [int]([regex]::Match((Find-Id 'CleanupPackages').Current.Name,'\d+').Value)
+    $resultCount = [int]([regex]::Match((Find-Id 'CleanupResults').Current.Name,'\d+').Value)
+    Invoke-Element (Find-Name "清理 $($packageCount+$resultCount) 项")
     Wait-Core { !(Test-Path $existing) -and !(Test-Path $writing) -and !(Test-Path $sessionReport) } '手动清理忽略保留天数，删除解压结果、报告及对应源包'
-    Assert-Preview ((Test-Path $unprocessed) -and (Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动清理保留从未分析过的日志包'
+    Assert-Preview (!(Test-Path $unprocessed) -and !(Test-Path (Join-Path $watch 'diag_downtime.tgz'))) '手动按类别确认包含从未分析过的日志包'
+    Assert-Preview (!(Read-Config).clean_sources) '新手动清理不覆盖旧配置开关'
+    Copy-Item -LiteralPath (Join-Path $testRoot 'fixture.tgz') -Destination $unprocessed
     Close-Settings
     Wait-Core { (Task-Count) -eq 0 } '目录清理后移除所有相关终态，旧中断记录不重新出现'
     [void](Open-Settings)

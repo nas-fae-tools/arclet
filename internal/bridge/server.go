@@ -533,6 +533,9 @@ func (s *Server) handle(r request) (any, error) {
 		}
 		return s.engine.CleanupCandidatesIn(r.Root, false)
 	case "cleanup":
+		if r.Mode == "manual" {
+			return s.engine.CleanManual(r.Root, r.Paths)
+		}
 		if r.Mode != "" && r.Mode != "all" && r.Mode != "expired" {
 			return nil, fmt.Errorf("清理模式无效")
 		}
@@ -687,7 +690,7 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 			}(r)
 			continue
 		}
-		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" || r.Method == "task_log_directory" {
+		if r.Method == "archive_inputs" || r.Method == "scan_folder" || r.Method == "scan_candidates" || r.Method == "task_device" || r.Method == "task_log_directory" || r.Method == "cleanup_list" && r.Mode == "manual" {
 			// 目录遍历只读，可独立回复，不能阻塞监控、设置或 shutdown 的请求处理。
 			// 前端请求 30 秒超时，扫描先在 25 秒结束；超时批次没有入队副作用。
 			scans.Add(1)
@@ -698,6 +701,8 @@ func Run(dir string, input io.Reader, output io.Writer) error {
 				var data any
 				var err error
 				switch r.Method {
+				case "cleanup_list":
+					data, err = s.manualCleanupPlan(scanCtx, r.Root)
 				case "task_device":
 					data, err = s.taskDevice(scanCtx, r.TaskIDs)
 				case "task_log_directory":

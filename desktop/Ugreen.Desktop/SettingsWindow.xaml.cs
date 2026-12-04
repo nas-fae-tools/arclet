@@ -28,7 +28,7 @@ public sealed partial class SettingsWindow : Window
     private bool _updatingAppearanceFields;
     private bool _closed, _scanning;
     private bool _updateSourceDraftDirty, _syncUpdateSourceText;
-    private ContentDialog? _scanDialog;
+    private ContentDialog? _scanDialog, _cleanupDialog;
     internal bool HasBusinessPopup => _scanning || SettingsRoot.XamlRoot == null ||
         Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(SettingsRoot.XamlRoot).Count > 0;
 
@@ -62,7 +62,7 @@ public sealed partial class SettingsWindow : Window
         Settings.PropertyChanged += Settings_Changed;
         AppWindow.Closing += (_, _) => { CommitCloudSerialLimit(); _ = FlushTicketGapAsync(); };
         WatchFolders.CollectionChanged += Folders_Changed;
-        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.CloseCloudLogin(this); _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
+        Closed += (_, _) => { CloseTicketSettings(); _closed = true; _owner.CloseCloudLogin(this); _owner.Tickets?.CancelLogin(); TicketPassword.Password = ""; _scanDialog?.Hide(); _cleanupDialog?.Hide(); _themeReplaceDialog?.Hide(); _themeDeleteDialog?.Hide(); AiThemeHelp.Hide(); Settings.PropertyChanged -= Settings_Changed; WatchFolders.CollectionChanged -= Folders_Changed; _appearance.Changed -= UpdateAppearanceFields; owner.Themes.Changed -= RebuildImportedThemes; owner.Visuals.Changed -= UpdateThemedLogo; };
         AiThemeHelp.Closed += (_, _) => { if (!_closed) AiThemeButton.Focus(FocusState.Programmatic); };
         _ready = true;
         UpdateFields();
@@ -230,17 +230,6 @@ public sealed partial class SettingsWindow : Window
     private void MonitorEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void ShortcutEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
     private void CleanupEnabled_Toggled(object sender, RoutedEventArgs e) { if (_ready) UpdateFields(); }
-    private void RecentCount_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
-    {
-        if (!_ready) return;
-        if (!double.IsFinite(sender.Value) || sender.Value < 1 || sender.Value > 20 || sender.Value != Math.Truncate(sender.Value))
-        {
-            sender.Value = Settings.RecentCount;
-            Feedback("最近记录数量需为 1–20 的整数");
-            return;
-        }
-        Settings.RecentCount = (int)sender.Value;
-    }
     private void RetentionDays_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (!_ready) return;
@@ -308,42 +297,6 @@ public sealed partial class SettingsWindow : Window
         if (sender is not Button { Tag: WatchFolderItem row } || !_owner.FileOperationsReady || row.Busy) return;
         WatchFolders.Remove(row.Path);
         Feedback(_owner.IsPreview ? "已停止预览监控，未删除文件" : "已移除监控文件夹，文件保留");
-    }
-    private async void CleanupFolder_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: WatchFolderItem row } || row.Busy) return;
-        row.Busy = row.Cleaning = true; UpdateFields();
-        var acceptedCleanup = false;
-        try
-        {
-            if (!_owner.IsPreview)
-            {
-                var result = await _owner.CoreRequestAsync("cleanup_list", new { root = row.Path, mode = "all" });
-                var outputs = result.GetProperty("outputs").EnumerateArray().Select(p => p.GetString()!).ToArray();
-                var sources = result.GetProperty("sources").EnumerateArray().Select(p => p.GetString()!).ToArray();
-                if (outputs.Length + sources.Length == 0)
-                {
-                    Feedback(Settings.CleanSources ? "没有可清理的结果目录或已确认日志包；未分析或已变化的源包会保留。" : "没有可清理的结果目录；清理已确认日志包需开启“同时删除源日志包”。");
-                    return;
-                }
-                var sections = new List<string>();
-                if (outputs.Length > 0) sections.Add("结果目录：\n" + string.Join("\n", outputs));
-                if (sources.Length > 0) sections.Add("日志包：\n" + string.Join("\n", sources));
-                var message = string.Join("\n\n", sections) + "\n\n删除后无法恢复，请确认保留了所需日志。";
-                if (await ShowDialog($"清理 {outputs.Length} 个结果目录、{sources.Length} 个日志包？", message, "清理") == ContentDialogResult.Primary)
-                {
-                    Feedback("正在清理…");
-                    var accepted = await _owner.CoreRequestAsync("cleanup", new { root = row.Path, mode = "all", paths = outputs.Concat(sources).ToArray() });
-                    acceptedCleanup = accepted.GetBoolean();
-                    if (!acceptedCleanup) Feedback("清理正在进行或服务已停止，请稍后重试。");
-                }
-                return;
-            }
-            if (await ShowDialog("清理文件夹？", $"示例文件夹：\n{row.Path}\\NAS_000\n\n对应源包：\n{row.Path}\\NAS_000.tgz\n\n仅演示，不删除文件。", "清理") == ContentDialogResult.Primary)
-                Feedback("已演示清理，实际文件未删除");
-        }
-        catch (Exception ex) { Feedback(ex.Message); }
-        finally { if (!acceptedCleanup) row.Busy = row.Cleaning = false; UpdateFields(); }
     }
     private async Task<ContentDialogResult> ShowDialog(string title, string message, string primary)
     {

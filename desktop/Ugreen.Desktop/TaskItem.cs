@@ -31,6 +31,20 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string DisplayTrailing => DisplayName.Trailing;
     internal string SourceTypeLabel { get; set; } = "";
     public string LogTypeLabel => Cloud?.Log?.TypeLabel ?? SourceTypeLabel;
+    private TaskHistoryView.Decoration _related;
+    public string RelatedText => $"共 {_related.Count} 份" + (_related.CanExpand ? _related.Expanded ? " ▾" : " ▸" : "");
+    public string RelatedHint => $"{AssociationSerial} · {LogTypeLabel}，共 {_related.Count} 份" +
+        (_related.CanExpand ? _related.Expanded ? "，收起历史日志" : "，展开历史日志" : "，活动和本次异常任务已单独显示");
+    public bool CanExpandRelated => _related.CanExpand;
+    public Visibility RelatedVisibility => _related.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    public Thickness RelatedIndent => new(_related.Indented ? 12 : 0, 0, 0, 0);
+    internal void UpdateRelated(TaskHistoryView.Decoration value)
+    {
+        if (_related == value) return;
+        _related = value;
+        foreach (var property in new[] { nameof(RelatedText), nameof(RelatedHint), nameof(CanExpandRelated), nameof(RelatedVisibility), nameof(RelatedIndent) })
+            Changed(property);
+    }
     public Visibility LogTypeVisibility => LogTypeLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public ImageSource InputIcon => ShellIcons.ForLogType(LogTypeLabel, IsDirectoryInput);
     public string Output { get; set; } = "";
@@ -153,7 +167,7 @@ public sealed class TaskItem : INotifyPropertyChanged
     {
         RefreshTiming();
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
-        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(DisplayLeading), nameof(DisplayTrailing), nameof(AssociationSerial), nameof(CanArchive), nameof(ArchiveVisibility), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
+        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(DisplayLeading), nameof(DisplayTrailing), nameof(AssociationSerial), nameof(RelatedHint), nameof(CanArchive), nameof(ArchiveVisibility), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
             nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StatusHint), nameof(StateGlyph),
             nameof(TimeText), nameof(TimeDetail), nameof(OutputState), nameof(LogTypeLabel), nameof(LogTypeVisibility), nameof(InputIcon),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),

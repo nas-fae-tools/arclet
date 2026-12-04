@@ -48,6 +48,7 @@
     <Compile Include="../Ugreen.Desktop/TaskTiming.cs" Link="TaskTiming.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskName.cs" Link="TaskName.cs"/>
     <Compile Include="../Ugreen.Desktop/TaskPresentation.cs" Link="TaskPresentation.cs"/>
+    <Compile Include="../Ugreen.Desktop/TaskHistoryView.cs" Link="TaskHistoryView.cs"/>
     <Compile Include="../Ugreen.Desktop/CoreTaskJson.cs" Link="CoreTaskJson.cs"/>
     <Compile Include="../Ugreen.Desktop/CloudTransferQueue.cs" Link="CloudTransferQueue.cs"/>
     <Compile Include="../Ugreen.Desktop/MobileLogDecoder.cs" Link="MobileLogDecoder.cs"/>

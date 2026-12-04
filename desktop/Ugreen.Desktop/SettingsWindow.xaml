@@ -52,6 +52,12 @@
                     <TextBlock Text="{x:Bind Metadata}" Style="{StaticResource Description}" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
             </DataTemplate>
+            <DataTemplate x:Key="CleanupDetailTemplate" x:DataType="local:CleanupDetailItem">
+                <StackPanel Padding="0,4" Spacing="2" AutomationProperties.Name="{x:Bind Description}">
+                    <TextBlock Text="{x:Bind Kind}" Style="{StaticResource Description}"/>
+                    <TextBlock Text="{x:Bind Path}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                </StackPanel>
+            </DataTemplate>
             <!-- 设置行透出窗口背景，以间距对齐区分内容；交互边界由原生控件呈现。 -->
             <Style x:Key="CompactSettingRow" TargetType="Grid" BasedOn="{StaticResource SettingRow}">
                 <Setter Property="Background" Value="Transparent"/>
@@ -285,11 +291,6 @@
                                 </DropDownButton.Flyout>
                             </DropDownButton>
                         </Grid>
-                        <Grid Style="{StaticResource CompactSettingRow}">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="最近记录数量" Style="{StaticResource SettingLabel}"/>
-                            <NumberBox x:Name="RecentCount" Grid.Column="1" Width="72" VerticalAlignment="Center" Value="{x:Bind Settings.RecentCount, Mode=OneWay}" ValueChanged="RecentCount_Changed" SmallChange="1" SpinButtonPlacementMode="Compact" ToolTipService.ToolTip="1–20 条，可在主窗口查看全部记录" AutomationProperties.Name="最近记录数量" AutomationProperties.AutomationId="RecentCount"/>
-                        </Grid>
                     </StackPanel>
                     </ContentControl>
                     <ContentControl x:Name="CloudPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
@@ -497,7 +498,7 @@
                                                     <Button Style="{StaticResource FolderActionButton}" Click="ScanFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind ScanEnabled, Mode=OneWay}" ToolTipService.ToolTip="扫描此文件夹中的已有日志包…" AutomationProperties.Name="扫描监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="ScanWatchFolder">
                                                         <local:ThemeSlot Key="scan-folder" Width="16" Height="16"><FontIcon Glyph="&#xE72C;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                                     </Button>
-                                                    <Button Style="{StaticResource FolderActionButton}" Click="CleanupFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" ToolTipService.ToolTip="清理此文件夹…" AutomationProperties.Name="清理监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="CleanupWatchFolder">
+                                                    <Button Style="{StaticResource FolderActionButton}" Click="CleanupFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" ToolTipService.ToolTip="清理此文件夹的日志包和解压结果…" AutomationProperties.Name="清理监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="CleanupWatchFolder">
                                                         <local:ThemeSlot Key="remove" Width="16" Height="16"><FontIcon Glyph="&#xE74D;" Style="{StaticResource FolderActionIcon}"/></local:ThemeSlot>
                                                     </Button>
                                                     <Button Style="{StaticResource FolderActionButton}" Click="RemoveFolder_Click" Tag="{x:Bind}" IsEnabled="{x:Bind Enabled, Mode=OneWay}" ToolTipService.ToolTip="移除监控文件夹（保留文件）" AutomationProperties.Name="移除监控文件夹" AutomationProperties.HelpText="{x:Bind Path}" AutomationProperties.AutomationId="RemoveWatchFolder">
@@ -565,14 +566,6 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="保留天数" Style="{StaticResource SettingLabel}"/>
                             <NumberBox x:Name="RetentionDays" Grid.Column="1" Width="72" VerticalAlignment="Center" Minimum="1" Maximum="90" Value="{x:Bind Settings.RetentionDays, Mode=TwoWay}" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="RetentionDays_Changed" AutomationProperties.Name="保留天数"/>
-                        </Grid>
-                        <Grid Style="{StaticResource CompactSettingRow}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="同时删除源日志包" Style="{StaticResource SettingLabel}" ToolTipService.ToolTip="仅用于手动清理：开启后列出身份可确认的日志包，包括客户端原包和解密结果 ZIP、结果目录已清理的包；默认保留。"/>
-                            <ToggleSwitch x:Name="CleanSources" Grid.Column="1" IsOn="{x:Bind Settings.CleanSources, Mode=TwoWay}" OnContent="" OffContent="" Width="40" MinWidth="0" AutomationProperties.Name="同时删除源日志包"/>
                         </Grid>
                     </StackPanel>
                     </ContentControl>

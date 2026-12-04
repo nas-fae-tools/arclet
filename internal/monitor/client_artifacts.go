@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"archive/zip"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,8 +49,15 @@ func readCleanupIdentity(path string) (cleanupIdentity, error) {
 }
 
 func (e *Engine) rememberCleanupPreview(root string, paths []string) error {
+	return e.rememberCleanupPreviewContext(e.ctx, root, paths)
+}
+
+func (e *Engine) rememberCleanupPreviewContext(ctx context.Context, root string, paths []string) error {
 	preview := map[string]cleanupIdentity{}
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		identity, err := readCleanupIdentity(path)
 		if err != nil {
 			return fmt.Errorf("清理范围已变化，请重新确认清单")
@@ -58,6 +66,9 @@ func (e *Engine) rememberCleanupPreview(root string, paths []string) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if e.cleanupPreviews == nil {
 		e.cleanupPreviews = map[string]map[string]cleanupIdentity{}
 	}
