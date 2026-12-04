@@ -4,10 +4,10 @@ using System.Text.Json.Serialization;
 namespace Ugreen.Desktop;
 
 internal sealed record TicketIdentity(string Id, string Username);
-internal sealed record TicketUser(string Id, string Username, string Role);
+internal sealed record TicketUser(string Id, string Username, string Role, string? Name = null);
 internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "", string[]? ResumeNames = null);
 internal sealed record TicketSession(string Token, TicketIdentity User);
-internal sealed record TicketEngineer(string Name, int? Recep, bool? Online);
+internal sealed record TicketEngineer(string Name, int? Recep, bool? Online, string? RealName = null);
 internal sealed record TicketTeam(TicketEngineer[]? Rows);
 internal sealed record TicketRealtime(bool Success, DateTimeOffset? UpdatedAt, TicketTeam? Engineers);
 internal sealed record TicketSchedule(
@@ -29,25 +29,26 @@ internal sealed record TicketReception(bool Available, int OnlineCount = 0, int?
     int? ResumeMinimum = null)
 {
     public string Badge => Available ? $"在线 {OnlineCount} · 接待 {Count?.ToString() ?? "—"}" : "在线 — · 接待 —";
-    public string Text => Available ? $"在线 {OnlineCount} 人" + (Count is { } count ? $" · 今日接待 {count} 个" : " · 未匹配本人") : "工单数据暂不可用";
-    // 气泡上一行已有本人接待量；系统通知单独出现，才补足接待量上下文。
+    // 球旁标记已有本人接待量；系统通知单独出现，仍需补齐比较范围与数量上下文。
     public string NotificationText => Reminder == TicketReminder.Resume
         ? $"今日接待 {Count} 个，{ComparisonLabel}范围最低 {ResumeMinimum} 个，可上线接待。"
         : Reminder == TicketReminder.Gap && Count is { } count ? $"今日接待 {count} 个，{ComparisonLabel}范围最低 {OtherOnlineMinimum} 个，多 {count - OtherOnlineMinimum} 个。" : Fact;
 }
-internal sealed record TicketShiftView(string Title, string Countdown = "", string Encouragement = "", DateTimeOffset? ActiveEnd = null);
+internal sealed record TicketShiftView(string Title, string Countdown = "", DateTimeOffset? ActiveEnd = null);
 internal sealed record TicketDisplay(TicketReception Reception, TicketShiftView Shift)
 {
-    // 保留业务气泡的四行限制：先保留原有异常/任务，再放班次、倒计时、人数，最后才是鼓励。
-    public string Compose(string business, bool hasPriority)
+    // 工单与业务共用气泡、按悬停区域切换；这里始终只陈述值班事实，不重复常驻统计。
+    public string Tooltip
     {
-        var lines = hasPriority ? business.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList() : new List<string>();
-        lines.Add(Shift.Title);
-        if (Shift.Countdown.Length > 0) lines.Add(Shift.Countdown);
-        lines.Add(Reception.Text);
-        var last = Reception.Fact.Length > 0 ? Reception.Fact : Shift.Encouragement;
-        if (last.Length > 0) lines.Add(last);
-        return string.Join('\n', lines.Where(x => x.Length > 0).Take(4));
+        get
+        {
+            if (Shift.ActiveEnd == null) return "";
+            var state = !Reception.Available ? "状态未知" : Reception.SelfOnline ? "在线" : Reception.SelfOffline ? "离线" : "状态未知";
+            var lines = new List<string> { $"{Shift.Title} · {state}" };
+            if (Shift.Countdown.Length > 0) lines.Add(Shift.Countdown);
+            if (Reception.Available && Reception.Reminder != TicketReminder.None && Reception.Fact.Length > 0) lines.Add(Reception.Fact);
+            return string.Join('\n', lines);
+        }
     }
 }
 
@@ -62,6 +63,28 @@ internal static class TicketStatus
 {
     public static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     public static DateOnly Date(DateTimeOffset time) => DateOnly.FromDateTime(time.ToOffset(BeijingOffset).DateTime);
+
+    // 统计昵称与登录用户名可能不同。只在两端真实姓名及目标身份均唯一时补充关联，
+    // 精确用户名始终优先；生成会话视图而不改原始快照，不能更新数据时间或掩盖重复统计行。
+    internal static TicketRealtime? MatchStatistics(TicketRealtime? data, TicketUser[]? users)
+    {
+        if (data?.Engineers?.Rows is not { } rows || users == null ||
+            rows.Any(x => x == null || string.IsNullOrWhiteSpace(x.Name)) ||
+            rows.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != rows.Length) return data;
+        var matched = rows.Select(row =>
+        {
+            if (users.Any(x => x.Username == row.Name) || string.IsNullOrWhiteSpace(row.RealName) ||
+                rows.Count(x => x.RealName == row.RealName) != 1) return row;
+            var candidates = users.Where(x => x.Name == row.RealName).ToArray();
+            if (candidates.Length != 1) return row;
+            var user = candidates[0];
+            if (string.IsNullOrWhiteSpace(user.Id) || string.IsNullOrWhiteSpace(user.Username) ||
+                users.Count(x => x.Id == user.Id) != 1 || users.Count(x => x.Username == user.Username) != 1 ||
+                rows.Any(x => x.Name == user.Username)) return row;
+            return row with { Name = user.Username };
+        }).ToArray();
+        return data with { Engineers = new(matched) };
+    }
 
     // 值班名单由排班确定，不能用在线统计代替：当班离线的人也必须保留。
     // 复用提醒的区间与唯一映射规则，但不套用接待比较范围或本人是否在线的限制。
@@ -114,7 +137,7 @@ internal static class TicketStatus
         if (online.Length == 1) return new(true, 1, self.Recep, true, TicketReminder.Alone, "当前仅你在线");
         var difference = self.Recep!.Value - otherMinimum;
         return gap > 0 && difference >= gap
-            ? new(true, online.Length, self.Recep, true, TicketReminder.Gap, $"比比较范围最低多 {difference} 个", OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label)
+            ? new(true, online.Length, self.Recep, true, TicketReminder.Gap, $"比最低多 {difference} 个", OtherOnlineMinimum: otherMinimum, ComparisonAvailable: available, ComparisonLabel: label)
             : new(true, online.Length, self.Recep, true, ComparisonAvailable: available, ComparisonLabel: label);
     }
 
@@ -175,11 +198,11 @@ internal static class TicketStatus
         if (current.Length == 0) return new("今日未排班");
         if (current.Length != 1) return new("班次信息暂不可用");
         var row = current[0];
-        if (row.ShiftCode is "休" or "假") return new(row.ShiftCode == "休" ? "今日休息" : "今日请假", Encouragement: "今天留点时间给自己。");
+        if (row.ShiftCode is "休" or "假") return new(row.ShiftCode == "休" ? "今日休息" : "今日请假");
         var interval = Interval(row, definitions);
         if (interval == null) return new("班次信息暂不可用");
-        if (now < interval.Start) return new($"今日 {row.ShiftCode} 班 · {interval.Definition.Start} 开始");
-        if (now >= interval.End) return new($"今日班次已结束 · {interval.Definition.End} 结束", Encouragement: "今日班次已结束，辛苦了。");
+        if (now < interval.Start) return new($"今日 {row.ShiftCode} · {interval.Definition.Start} 开始");
+        if (now >= interval.End) return new($"今日班次已结束 · {interval.Definition.End} 结束");
         return Working(row, interval, now);
     }
 
@@ -197,20 +220,8 @@ internal static class TicketStatus
         var remaining = shift.End - now;
         var minutes = (int)Math.Floor(remaining.TotalMinutes);
         var countdown = minutes < 1 ? "距下班不足 1 分钟" : minutes >= 60 ? $"距下班 {minutes / 60} 小时 {minutes % 60} 分钟" : $"距下班 {minutes} 分钟";
-        var state = "当班";
-        var definition = shift.Definition;
-        if (Minutes(definition.BreakStart, out var bs) && Minutes(definition.BreakEnd, out var be))
-        {
-            var midnight = new DateTimeOffset(Date(row.ScheduleDate).ToDateTime(TimeOnly.MinValue), BeijingOffset);
-            var startMinute = (int)(shift.Start - midnight).TotalMinutes;
-            if (bs < startMinute) bs += 1440;
-            if (be < startMinute) be += 1440;
-            if (be <= bs) be += 1440;
-            if (now >= midnight.AddMinutes(bs) && now < midnight.AddMinutes(be)) state = "班内休息";
-        }
-        var encouragement = remaining < TimeSpan.FromMinutes(15) ? "快到下班时间了，今天也辛苦了。" :
-            remaining < TimeSpan.FromHours(1) ? "今天的班次接近尾声，辛苦啦。" : "辛苦了，按自己的节奏来。";
-        return new($"{row.ShiftCode} 班 · {definition.Start}–{definition.End} · {state}", countdown, encouragement, shift.End);
+        var end = (shift.End.Date > shift.Start.Date ? "次日" : "") + shift.End.ToString("HH:mm", CultureInfo.InvariantCulture);
+        return new($"{row.ShiftCode} · {shift.Start:HH:mm}–{end}", countdown, shift.End);
     }
     private static bool Minutes(string? text, out int minutes)
     {

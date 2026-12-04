@@ -45,6 +45,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     public event Action? Open, Disable, StatusOpening, UpdateRequested, CloudLogsRequested;
     public event Action<FloatingBallPosition>? PositionChanged;
     public event Action<string[]>? Dropped;
+    public bool OwnsWindow(nint window) => window != 0 && (window == _window || window == _ticketWindow || window == _statusWindow || window == _tooltip);
 
     public FloatingBallWindow(Action<string> report, Func<string[], bool> acceptPaths)
     {
@@ -108,7 +109,6 @@ internal sealed partial class FloatingBallWindow : IDisposable
             RestorePosition(); Render();
             ShowWindow(_window, 4); // SW_SHOWNOACTIVATE
             SetWindowPos(_window, -1, 0, 0, 0, 0, 0x13);
-            ResumeStatus();
         }
         else
         {
@@ -121,24 +121,25 @@ internal sealed partial class FloatingBallWindow : IDisposable
         }
         UpdateAnimation();
         PaintTicketBadge();
+        if (visible) ResumeStatus();
     }
-    public void SetState(FloatingBallState state, string description, string statusText, bool hasWork, bool darkTheme, double? downloadProgress = null)
+    public void SetState(FloatingBallState state, string description, string statusText, string ticketText, bool hasWork, bool autoReport, bool darkTheme, double? downloadProgress = null)
     {
         var changed = state != _state;
-        var workChanged = hasWork != _hasWork;
         var progressChanged = downloadProgress != _downloadProgress;
         _downloadProgress = downloadProgress;
         _hasWork = hasWork;
+        _autoReport = autoReport;
         _state = state; _description = description;
-        CancelTicketNoticeForWork();
+        CancelObsoleteTicketNotice();
         UpdateCaption();
         if (_visible && (changed || progressChanged)) Render();
         if (changed) _statusDirty = true;
-        SetStatus(statusText, darkTheme);
+        SetStatus(statusText, ticketText, darkTheme);
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
         if (changed) UpdateAnimation();
-        if (workChanged) ResumeStatus();
         PaintTicketBadge();
+        ResumeStatus();
     }
     /// <summary>可见的悬浮球接收六秒通知；交互期间暂存，返回值用于决定是否回退系统通知。</summary>
     public bool ShowNotice(string text)

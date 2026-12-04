@@ -19,6 +19,34 @@ internal sealed class ProAdminDownload : IDisposable
         return uri;
     }
 
+    internal static string RequireDirectory(string selected, IEnumerable<string> monitorRoots, bool checkWrite = false)
+    {
+        try
+        {
+            if (selected.Length == 0) throw new IOException("请先在设置 → 日志平台选择默认下载位置。");
+            if (!Path.IsPathFullyQualified(selected)) throw new IOException("下载目录无效，请在设置 → 日志平台重新选择。");
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(selected));
+            if (!monitorRoots.Any(path => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), root, StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("下载目录已从监控清单移除，请在设置 → 日志平台重新选择。");
+            if (!Directory.Exists(root)) throw new IOException("下载目录不可用，请检查磁盘连接、路径和目录权限，或在设置 → 日志平台重新选择。");
+            RejectLinks(root);
+            if (checkWrite)
+            {
+                // 交接前核对真实写入权限，避免隐藏窗口后才发现无法落盘；探测文件不参与监控。
+                try
+                {
+                    using var probe = new FileStream(Path.Combine(root, $".{Guid.NewGuid():N}.part"), FileMode.CreateNew,
+                        FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { throw new IOException("下载目录无法写入，请检查目录权限和磁盘状态，或在设置 → 日志平台重新选择。", ex); }
+            }
+            return root;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or UnauthorizedAccessException)
+        { throw new IOException("下载目录无法访问，请检查路径和目录权限，或在设置 → 日志平台重新选择。", ex); }
+    }
+
     public async Task<string> DownloadAsync(Uri url, ProAdminLog log, string monitorRoot, IProgress<ProAdminProgress>? progress, CancellationToken cancellation)
     {
         ValidateUrl(url.AbsoluteUri);

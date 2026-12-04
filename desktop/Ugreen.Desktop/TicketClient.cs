@@ -136,16 +136,18 @@ internal sealed class TicketClient : IAsyncDisposable
         if (!ReferenceEquals(scope, _sessionLifetime)) throw new OperationCanceledException();
         scope.Token.ThrowIfCancellationRequested();
     }
+    private TicketRealtime? MatchedStatistics => TicketStatus.MatchStatistics(_realtime, _users);
+
     public TicketComparison Comparison(string mode = "same_shift", string[]? excluded = null, DateTimeOffset? now = null) =>
-        TicketStatus.Compare(_realtime, _users, _schedules, _definitions, _session?.User.Id ?? "", Username, mode, excluded ?? [], now ?? _now());
+        TicketStatus.Compare(MatchedStatistics, _users, _schedules, _definitions, _session?.User.Id ?? "", Username, mode, excluded ?? [], now ?? _now());
 
     public TicketDutyRoster DutyRoster(DateTimeOffset? now = null) =>
-        TicketStatus.DutyRoster(_realtime, _users, _schedules, _definitions, _session?.User.Id ?? "", now ?? _now());
+        TicketStatus.DutyRoster(MatchedStatistics, _users, _schedules, _definitions, _session?.User.Id ?? "", now ?? _now());
 
     public TicketDisplay Display(int gap, DateTimeOffset? now = null, bool resumeReminderEnabled = false, string comparisonMode = "same_shift", string[]? excluded = null)
     {
         var time = now ?? _now();
-        return new(TicketStatus.Reception(_realtime, Username, gap, time, resumeReminderEnabled, Comparison(comparisonMode, excluded, time)),
+        return new(TicketStatus.Reception(MatchedStatistics, Username, gap, time, resumeReminderEnabled, Comparison(comparisonMode, excluded, time)),
             TicketStatus.Shift(_schedules, _definitions, _session?.User.Id ?? "", time));
     }
 

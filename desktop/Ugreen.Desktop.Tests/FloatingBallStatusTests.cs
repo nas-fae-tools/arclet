@@ -7,6 +7,8 @@ internal static class FloatingBallStatusTests
 {
     public static void Run(Action<bool, string> check)
     {
+        FloatingBallStatusInteractionTests.Run(check);
+        FloatingBallForegroundTests.Run(check);
         string Format(string status = "", string? name = null, string stage = "", string duration = "", int queued = 0, bool paused = false)
             => FloatingBallStatus.Format(status, name, stage, duration, queued, paused);
         check(Format(" \r\n就绪 · 监控中\t ") == "就绪 · 监控中", "状态气泡保留状态原文并清理首尾空白");
@@ -35,6 +37,10 @@ internal static class FloatingBallStatusTests
                 $"{dpi / 96d:P0} 缩放负坐标边缘气泡完整可见且避开球体");
             check(layout.TailOnRight == (point.X > -960), "气泡朝工作区内侧展开，尾巴指向球体");
             var roster = TicketBadgeLayout.Create(ball, work, TicketBadgeArtwork.MeasureHeader("在线 3 · 接待 7", dpi), 12, true, dpi);
+            var badge = TicketBadgeLayout.Create(ball, work, TicketBadgeArtwork.MeasureHeader("在线 3 · 接待 7", dpi), 12, false, dpi);
+            var besideBadge = FloatingBallStatus.Layout("A1 · 09:00–18:00 · 在线\n距下班 2 小时 18 分钟\n比最低多 3 个", ball, work, dpi, badge.Bounds);
+            check(!besideBadge.Bounds.IsEmpty && work.Contains(besideBadge.Bounds) && !besideBadge.Bounds.IntersectsWith(badge.Bounds) &&
+                !besideBadge.Bounds.IntersectsWith(ball), $"{dpi / 96d:P0} 直接悬停折叠标记时，工单气泡避开标记本身与球体");
             var besideRoster = FloatingBallStatus.Layout(combined, ball, work, dpi, roster.Bounds);
             check(!besideRoster.Bounds.IsEmpty && work.Contains(besideRoster.Bounds) && !besideRoster.Bounds.IntersectsWith(roster.Bounds) &&
                 !besideRoster.Bounds.IntersectsWith(ball) && besideRoster.Bounds.Size == layout.Bounds.Size,

@@ -125,20 +125,30 @@ public sealed partial class MainWindow
             if (job.CoreTaskId.Length == 0) yield return view;
         }
     }
-    internal string CloudDownloadRoot()
+    internal string CloudDownloadRoot(bool checkWrite = true)
     {
-        var root = WatchFolders.FirstOrDefault();
-        if (root == null) throw new IOException("请先在设置中添加监控目录。");
-        if (!Directory.Exists(root)) throw new IOException("第一个监控目录不可用，请检查路径或目录权限。");
-        return root;
+        if (IsPreview) return Settings.CloudDownloadDirectory;
+        return ProAdminDownload.RequireDirectory(Settings.CloudDownloadDirectory, WatchFolders, checkWrite);
     }
-    internal void BeginCloudDownload(string serial, ProAdminLog[]? selected)
+    internal async Task SetCloudDownloadDirectoryAsync(string path)
+    {
+        if (IsPreview)
+        {
+            if (!WatchFolders.Contains(path, StringComparer.OrdinalIgnoreCase)) WatchFolders.Add(path);
+            Settings.CloudDownloadDirectory = path;
+            _cloudWindow?.RefreshLocation(recheck: true);
+            return;
+        }
+        path = ProAdminDownload.RequireDirectory(path, [path], checkWrite: true);
+        await SaveSettingsAsync(cloudDirectory: path);
+        _cloudWindow?.RefreshLocation(recheck: true);
+    }
+    internal void BeginCloudDownload(string serial, ProAdminLog[]? selected, string root)
     {
         if (!CloudOperationsReady || CloudDownloadBusy) throw new IOException("当前无法开始下载，请完成现有操作后重试。");
         if (IsPreview) Feedback("已模拟交接云端日志下载任务");
         else
         {
-            var root = CloudDownloadRoot();
             if (selected == null) CloudTransfers.Latest(serial, Settings.CloudQueryDays, root);
             else CloudTransfers.Selected(selected, root);
         }
@@ -272,14 +282,13 @@ public sealed partial class MainWindow
         if (_starting)
         {
             const string starting = "分析服务正在启动，请稍后打开云端日志。";
-            if (_floatingBall != null && !AppWindow.IsVisible) _floatingBall.ShowNotice(starting); else Feedback(starting);
+            if (MainWindowForeground || _floatingBall?.ShowNotice(starting) != true) Feedback(starting);
             return;
         }
         if (!CloudOperationsReady)
         {
             const string reason = "正在准备更新或退出，请稍后打开云端日志。";
-            if (_floatingBall != null && !AppWindow.IsVisible) _floatingBall.ShowNotice(reason);
-            else Feedback(reason);
+            if (MainWindowForeground || _floatingBall?.ShowNotice(reason) != true) Feedback(reason);
             return;
         }
         if (_cloudWindow != null) { _cloudWindow.Present(task); return; }
@@ -288,7 +297,7 @@ public sealed partial class MainWindow
         window.Closed += (_, _) => { if (ReferenceEquals(_cloudWindow, window)) _cloudWindow = null; NotifyCloudAccount(); };
         window.Present(task);
     }
-    internal void ManageCloudFolders() { ShowSettings(); _settingsWindow?.ShowSection("monitor"); }
+    internal void ManageCloudFolders() { ShowSettings("cloud"); _settingsWindow?.FocusCloudDownloadDirectory(); }
     internal async Task EnqueueCloudLogAsync(string path, bool batch)
     {
         if (!FileOperationsReady || _exiting) throw new IOException("下载完成，分析服务暂不可用或正在准备更新；文件已保留，请恢复后重试分析。");

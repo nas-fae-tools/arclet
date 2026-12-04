@@ -31,6 +31,24 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string DisplayTrailing => DisplayName.Trailing;
     internal string SourceTypeLabel { get; set; } = "";
     public string LogTypeLabel => Cloud?.Log?.TypeLabel ?? SourceTypeLabel;
+    private TaskHistoryView.Decoration _related;
+    public string RelatedText => $"共 {_related.Count} 份";
+    public string RelatedChevron => _related.Expanded ? "\uE70D" : "\uE76C";
+    public string RelatedHint => $"{AssociationSerial} · {LogTypeLabel}，共 {_related.Count} 份" +
+        (_related.CanExpand ? _related.Expanded ? "，收起历史日志" : "，展开历史日志" : "，活动和本次异常任务已单独显示");
+    public bool CanExpandRelated => _related.CanExpand;
+    public Visibility RelatedVisibility => _related.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility RelatedToggleVisibility => CanExpandRelated ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility RelatedStaticVisibility => !CanExpandRelated && _related.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    internal string RelatedGroupKey => _related.GroupKey ?? "";
+    internal bool RelatedGroupExpanded => _related.GroupExpanded;
+    internal void UpdateRelated(TaskHistoryView.Decoration value)
+    {
+        if (_related == value) return;
+        _related = value;
+        foreach (var property in new[] { nameof(RelatedText), nameof(RelatedHint), nameof(CanExpandRelated), nameof(RelatedVisibility), nameof(RelatedChevron), nameof(RelatedToggleVisibility), nameof(RelatedStaticVisibility) })
+            Changed(property);
+    }
     public Visibility LogTypeVisibility => LogTypeLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public ImageSource InputIcon => ShellIcons.ForLogType(LogTypeLabel, IsDirectoryInput);
     public string Output { get; set; } = "";
@@ -66,19 +84,8 @@ public sealed class TaskItem : INotifyPropertyChanged
     public string ArchiveState { get; set; } = "";
     public string ArchiveHint { get; set; } = "仅归档原包，解压目录和报告保留原位置";
     public bool CanArchive => Cloud == null && State != TaskState.Failed && !ArchiveBusy && CoreCanArchive;
-    public Visibility ArchiveVisibility => Cloud != null || IsClientExtract || State == TaskState.Failed ? Visibility.Collapsed : Visibility.Visible;
     public string ArchiveText => ArchiveState switch { "completed" => "已归档", "copying" => "归档中…", _ => "归档…" };
-    public string ArchiveName => $"{ArchiveText} {Name}";
-    public string ArchiveToolTip => $"{(ArchiveState is "copying" or "completed" ? ArchiveText : "归档原包…")}\n{ArchiveHint}";
-    // ArchiveBusy 是全局互斥状态；仅本任务进入 copying 时显示进度，避免其它任务也显示正在归档。
-    public bool IsArchiving => ArchiveState == "copying";
-    public Visibility ArchiveIconVisibility => ArchiveState is "copying" or "completed" ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility ArchivedVisibility => ArchiveState == "completed" ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ArchivingVisibility => IsArchiving ? Visibility.Visible : Visibility.Collapsed;
     public bool CanDelete => Cloud == null && (CoreCanDelete ?? !IsDirectoryInput) && State is not (TaskState.Waiting or TaskState.Running);
-    public Visibility DeleteVisibility => State == TaskState.Failed && CanDelete ? Visibility.Visible : Visibility.Collapsed;
-    public string DeleteName => $"删除 {Name}";
-    public string DeleteHint => IsDirectoryInput ? CanDelete ? "删除解压文件夹及报告" : "日志文件夹输入保留" : !CanDelete ? "任务结束后可删除" : "删除源日志包、解压文件夹及报告";
     // 历史记录只有失败状态，不能把本次运行日志冒充上次的失败原因；当前失败保留核心原文。
     public string StatusHint => TaskFeedback.Join(StatusText, Notice, Feedback.Detail);
     public string DetailReason => TaskFeedback.Reason(StatusText, Notice, Feedback.Detail);
@@ -130,11 +137,24 @@ public sealed class TaskItem : INotifyPropertyChanged
         TaskState.Succeeded when ReportState != ReportState.Updated => "重新分析",
         TaskState.Interrupted => "重试", _ => ""
     });
-    public Visibility ActionVisibility => ActionText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    internal TaskSourceLocation.Input SourceLocationInput => new(Cloud?.LocalPath ?? Source, Cloud == null && IsDirectoryInput, Cloud?.Directory ?? "");
+    // 云端仅打开下载父目录的旧操作由“定位日志包”承接，避免两个相同目录入口。
+    internal bool OpensDownloadDirectory => Cloud is { NeedsDecode: false, Stage: CloudTransferStage.Done };
+    public Visibility ActionVisibility => ActionText.Length == 0 || OpensDownloadDirectory ? Visibility.Collapsed : Visibility.Visible;
+    public string ActionLabel => ActionText switch
+    {
+        "取消" when IsClientExtract => "取消解压",
+        "取消" when Cloud?.Stage == CloudTransferStage.Querying => "取消查询",
+        "取消" when Cloud?.Stage is CloudTransferStage.Waiting or CloudTransferStage.Downloading => "取消下载",
+        "取消" => "取消处理",
+        "打开目录" => Cloud is { NeedsDecode: false } ? "打开下载目录" : "打开结果目录",
+        "重试" => "重试分析",
+        _ => ActionText
+    };
     // 行内只展示图标，操作文字继续用于提示、读屏及现有点击分派，不改变任务操作资格。
     public string ActionGlyph => ActionText == "取消" ? "\uE711" : ActionText == "打开目录" ? "\uE8B7" : ActionText == "打开报告" ? "\uE9F9" : "\uE72C";
     public string ActionIconKey => ActionText == "取消" ? "cancel" : ActionText == "打开目录" ? "open-folder" : ActionText == "打开报告" ? "open-report" : "retry";
-    public string ActionName => $"{ActionText} {Name}";
+    public string ActionName => $"{ActionLabel} {Name}";
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public void UpdateTiming(long elapsed, int attempt)
@@ -153,13 +173,13 @@ public sealed class TaskItem : INotifyPropertyChanged
     {
         RefreshTiming();
         // 阶段变更同时刷新相关字段，列表沿用原对象，保留选择和滚动位置。
-        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(DisplayLeading), nameof(DisplayTrailing), nameof(AssociationSerial), nameof(CanArchive), nameof(ArchiveVisibility), nameof(ArchiveText), nameof(ArchiveHint), nameof(ArchiveName),
-            nameof(ArchiveToolTip), nameof(IsArchiving), nameof(ArchiveIconVisibility), nameof(ArchivedVisibility), nameof(ArchivingVisibility), nameof(State), nameof(StatusText), nameof(StatusHint), nameof(StateGlyph),
+        foreach (var property in new[] { nameof(Source), nameof(Name), nameof(DisplayLeading), nameof(DisplayTrailing), nameof(AssociationSerial), nameof(RelatedHint), nameof(CanArchive), nameof(ArchiveText), nameof(ArchiveHint),
+            nameof(State), nameof(StatusText), nameof(StatusHint), nameof(StateGlyph),
             nameof(TimeText), nameof(TimeDetail), nameof(OutputState), nameof(LogTypeLabel), nameof(LogTypeVisibility), nameof(InputIcon),
             nameof(IsRunning), nameof(RunningVisibility), nameof(WarningVisibility), nameof(BadgeVisibility), nameof(StatusVisibility),
-            nameof(FailureVisibility), nameof(ActionText), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionIconKey), nameof(ActionName),
+            nameof(FailureVisibility), nameof(ActionText), nameof(ActionLabel), nameof(ActionVisibility), nameof(ActionGlyph), nameof(ActionIconKey), nameof(ActionName),
             nameof(Error), nameof(Log), nameof(Summary), nameof(ReportState), nameof(Notice),
-            nameof(DetailReason), nameof(HasReason), nameof(ReasonVisibility), nameof(PlainStatusVisibility), nameof(CanRemove), nameof(CanDelete), nameof(DeleteVisibility), nameof(DeleteHint), nameof(DeleteName) })
+            nameof(DetailReason), nameof(HasReason), nameof(ReasonVisibility), nameof(PlainStatusVisibility), nameof(CanRemove), nameof(CanDelete) })
             Changed(property);
     }
     private void Changed([CallerMemberName] string? property = null) =>

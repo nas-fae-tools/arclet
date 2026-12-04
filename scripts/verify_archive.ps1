@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/winui/archive"
 )
@@ -44,23 +44,29 @@ function Wait-ArchiveConfirm {
     Wait-Archive { $button = Find-Name '归档'; $button -and $button.Current.IsEnabled } '归档确认未出现'
 }
 function Wait-Archived([string]$Name) {
-    Wait-Archive { (Find-TaskPart (Find-Task $Name) 'ArchiveTask').Current.Name.StartsWith('已归档') } "任务未显示已归档：$Name"
+    Wait-Archive {
+        if (Find-Id 'SelectAllTasks') {
+            $stored = Get-Content -LiteralPath (Join-Path $data 'processed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            return [bool]($stored.PSObject.Properties.Value | Where-Object { $_.archive.completed -and (Split-Path $_.archive.original -Leaf) -eq $Name })
+        }
+        return (Find-ArchiveAction (Find-Task $Name)).Current.Name.StartsWith('已归档')
+    } "任务未显示已归档：$Name"
 }
 $sourceLock = $null
 try {
     Start-Preview "--data-dir `"$data`""
     Shell-Input '--shell-analyze' (Join-Path $packages 'diag_DEVICE123_1700000000.tgz')
-    Wait-Archive { (Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask').Current.IsEnabled } '成功任务未启用行内归档按钮'
+    Wait-Archive { (Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')).Current.IsEnabled } '成功任务未启用菜单归档操作'
     $source = Join-Path $packages 'diag_DEVICE123_1700000000.tgz'
     $report = Join-Path $packages 'diag_DEVICE123_1700000000/report/report.html'
     $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($report))
     [void][PreviewWindowNative]::SetWindowPos($script:MainHandle,[IntPtr]::Zero,60,60,560,400,0x0040)
     Start-Sleep -Milliseconds 300
-    $button = Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask'
+    $button = Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')
     $listRect = (Find-Id 'TaskList').Current.BoundingRectangle
     $buttonRect = $button.Current.BoundingRectangle
-    Assert-IconButton $button '归档… diag_DEVICE123_1700000000.tgz'
-    Assert-Preview ($buttonRect.Left -ge $listRect.Left -and $buttonRect.Right -le $listRect.Right) '最小窗口完整显示行内归档按钮'
+    Assert-Preview ($button.Current.Name -eq '归档原包…' -and $button.Current.IsEnabled) '菜单归档具有明确文案且可执行'
+    Assert-Preview (!$button.Current.IsOffscreen -and $buttonRect.Width -gt 0) '最小窗口可以访问更多中的归档菜单'
     Save-Preview '01-archive-row-minimum'
     Invoke-Element $button
     Wait-ArchiveConfirm
@@ -83,18 +89,18 @@ try {
     Wait-ArchiveConfirm
     Assert-Preview (Test-Path -LiteralPath $source) '任务右键使用同一确认并保留原包'
     Invoke-Element (Find-Name '取消')
-    $button = Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask'
+    $button = Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')
     $button.SetFocus(); Send-PreviewKey 0x20
     Wait-ArchiveConfirm
     # 只锁定本脚本原包，真实触发删除失败；完整副本落盘后由同一行内入口继续清理。
     $sourceLock = New-Object IO.FileStream $source,([IO.FileMode]::Open),([IO.FileAccess]::Read),([IO.FileShare]::Read)
     Invoke-Element (Find-Name '归档')
-    Wait-Archive { (Find-Id 'PreviewFeedback').Current.Name.Contains('删除原包失败') -and (Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask').Current.IsEnabled } '删除失败未反馈原因或未恢复继续归档按钮'
+    Wait-Archive { (Find-Id 'PreviewFeedback').Current.Name.Contains('删除原包失败') -and (Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')).Current.IsEnabled } '删除失败未反馈原因或未恢复继续归档按钮'
     $pending = (Get-Content -LiteralPath (Join-Path $data 'processed.json') -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties.Value | Where-Object { $_.archive.original -eq $source }
     Assert-Preview (!$pending.archive.completed -and (Test-Path -LiteralPath $source) -and (Test-Path -LiteralPath $pending.archive.path)) '删除失败保留原包、完整副本和未完成记录'
     Save-Preview '03-archive-pending'
     $sourceLock.Dispose(); $sourceLock = $null
-    Invoke-Element (Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask')
+    Invoke-Element (Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz'))
     Wait-ArchiveConfirm
     Invoke-Element (Find-Name '归档')
     Wait-Archived 'diag_DEVICE123_1700000000.tgz'
@@ -104,12 +110,13 @@ try {
     Assert-Preview ($record.archive.completed -and (Test-Path -LiteralPath $record.archive.path)) '完整副本与完成记录已保存'
     Assert-Preview ($record.archive.path -eq $pending.archive.path) '继续归档复用完整副本，不重复复制'
     Assert-Preview ((Split-Path (Split-Path $record.archive.path) -Leaf) -match '^DEVICE123_\d{8}_\d{6}$') '子目录采用设备序列号与归档时间'
-    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask').Current.IsEnabled) '已归档按钮禁用并显示完成状态'
-    $archivedButton = Find-TaskPart (Find-Task 'diag_DEVICE123_1700000000.tgz') 'ArchiveTask'
-    Assert-IconButton $archivedButton '已归档 diag_DEVICE123_1700000000.tgz'
+    Assert-Preview (!(Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')).Current.IsEnabled) '已归档按钮禁用并显示完成状态'
+    $archivedButton = Find-ArchiveAction (Find-Task 'diag_DEVICE123_1700000000.tgz')
+    Assert-Preview ($archivedButton.Current.Name -eq '已归档' -and $archivedButton.Current.HelpText.Contains('归档位置')) '已归档菜单保留完成状态及实际位置'
     Verify-Tooltip $archivedButton $archivedButton.Current.HelpText 'icon-archived-tooltip'
     Save-Preview '03-archived'
 
+    Send-PreviewKey 0x1B
     Shell-Input '--shell-archive' (Join-Path $packages '改名 原包.tar.gz')
     Wait-ArchiveConfirm
     Save-Preview '04-shell-archive'
@@ -119,11 +126,12 @@ try {
     Assert-Preview ((Task-Count) -eq 1) '未分析包归档不生成分析任务'
 
     foreach ($name in @('diag_BATCH_1700000001.tgz','diag_BATCH_1700000002.tgz','diag_RETRY_1700000000.tgz','diag_BROKEN_1700000000.tgz')) { Shell-Input '--shell-analyze' (Join-Path $packages $name) }
-    Wait-Archive { (Find-TaskPart (Find-Task 'diag_BATCH_1700000002.tgz') 'ArchiveTask').Current.IsEnabled } '批量任务未完成'
+    Wait-Archive { (Find-ArchiveAction (Find-Task 'diag_BATCH_1700000002.tgz')).Current.IsEnabled } '批量任务未完成'
     Wait-Archive { (Find-Task 'diag_RETRY_1700000000.tgz').Current.Name.Length -gt 0 } '失败任务未出现'
-    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_RETRY_1700000000.tgz') 'ArchiveTask')) '等待重试的失败任务不显示归档'
-    Wait-Archive { Find-Name '删除 diag_BROKEN_1700000000.tgz' } '损坏包未显示删除按钮'
-    Assert-Preview (!(Find-TaskPart (Find-Task 'diag_BROKEN_1700000000.tgz') 'ArchiveTask')) '损坏包只显示删除，不显示归档'
+    Assert-Preview (!(Find-ArchiveAction (Find-Task 'diag_RETRY_1700000000.tgz'))) '等待重试的失败任务不显示归档'
+    Wait-Archive { (Find-TaskPart (Find-Task 'diag_BROKEN_1700000000.tgz') 'TaskStatus').Current.Name -eq '分析失败' } '损坏包未显示失败状态'
+    Assert-Preview (!(Find-ArchiveAction (Find-Task 'diag_BROKEN_1700000000.tgz'))) '损坏包只显示删除，不显示归档'
+    Send-PreviewKey 0x1B
     Toggle-Element (Find-Id 'SelectionMode')
     (Find-Task 'diag_BROKEN_1700000000.tgz').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Assert-Preview (!(Find-Id 'ArchiveSelection').Current.IsEnabled) '只选择失败包时批量归档禁用'
@@ -148,6 +156,7 @@ try {
     Start-Preview "--data-dir `"$data`""
     Wait-Archived 'diag_DEVICE123_1700000000.tgz'
     Assert-Preview (Test-Path -LiteralPath $report) '重启后保留原结果与已归档状态'
+    Send-PreviewKey 0x1B
     Open-Settings
     Select-Section '目录管理'
     Wait-Archive { (Find-Id 'ArchiveDirectory').Current.Name.Contains($archive) } '归档目录设置未恢复'

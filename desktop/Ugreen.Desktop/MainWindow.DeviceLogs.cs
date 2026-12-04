@@ -6,24 +6,32 @@ namespace Ugreen.Desktop;
 
 public sealed partial class MainWindow
 {
-    // 设备筛选只投影当前集合；不更改最近/全部偏好、不暂停其他设备任务，也不持久化。
+    // 设备筛选只投影当前集合；保留全部列表的加载范围，不暂停其他设备任务，也不持久化。
     private string _deviceFilterSerial = "";
     private double _unfilteredOffset;
+    private (string Key, double Top)? _unfilteredAnchor;
 
     private void ShowDeviceLogs(TaskItem task)
     {
         var serial = task.AssociationSerial;
         if (serial.Length == 0) return;
-        if (_deviceFilterSerial.Length == 0) _unfilteredOffset = FindScroll(TaskList)?.VerticalOffset ?? 0;
+        if (_deviceFilterSerial.Length == 0)
+        {
+            _unfilteredOffset = FindScroll(TaskList)?.VerticalOffset ?? 0;
+            _unfilteredAnchor = _unfilteredOffset > 0 ? CaptureTaskAnchor() : null;
+        }
+        BeginTaskScrollRestore();
         ClearDeviceSelection();
         _deviceFilterSerial = serial;
         SortTasks();
         TaskList.UpdateLayout();
         FindScroll(TaskList)?.ChangeView(null, 0, null, true);
+        EndTaskScrollRestore();
     }
 
     private void ReturnAllLogs_Click(object sender, RoutedEventArgs e)
     {
+        BeginTaskScrollRestore();
         ClearDeviceSelection();
         _deviceFilterSerial = "";
         SortTasks();
@@ -32,12 +40,15 @@ public sealed partial class MainWindow
         {
             if (_deviceFilterSerial.Length > 0) return;
             TaskList.UpdateLayout();
-            FindScroll(TaskList)?.ChangeView(null, _unfilteredOffset, null, true);
+            RestoreTaskAnchor(_unfilteredAnchor, _unfilteredOffset);
+            EndTaskScrollRestore();
         });
     }
 
     private void ClearDeviceSelection()
     {
+        _taskMenu?.Hide(); _taskPointerRow = null; _taskFocusRow = null;
+        UpdateTaskRowVisuals();
         if (_selectionMode) TaskList.SelectedItems.Clear();
         SetSelectionMode(false);
         TaskList.SelectedItem = null;

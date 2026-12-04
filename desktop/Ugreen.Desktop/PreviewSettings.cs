@@ -11,14 +11,13 @@ namespace Ugreen.Desktop;
 /// </summary>
 public sealed class PreviewSettings : INotifyPropertyChanged
 {
-    private bool _monitorEnabled = true, _autostart, _shortcutEnabled, _cleanupEnabled, _cleanSources;
+    private bool _monitorEnabled = true, _autostart, _shortcutEnabled, _cleanupEnabled;
     private bool _updateCheck = true;
     private bool _floatingBallEnabled = true;
     private FloatingBallPosition? _floatingBallPosition;
     private bool _ctrl = true, _alt = true, _shift, _win;
     private int _closeMode, _sortOrder, _shortcutAction;
     private int _completionMode = 1;
-    private int _recentCount = 5;
     private int _ticketReminderGap = 2;
     private bool _ticketResumeReminderEnabled;
     private double _days = 3;
@@ -33,17 +32,17 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private string _cloudListType = "firmware";
     private bool _cloudExpandList;
     private int _cloudSerialHistoryLimit = 5;
+    private string _cloudDownloadDirectory = "";
     public int CloudQueryDays { get => _cloudQueryDays; set => Set(ref _cloudQueryDays, value); }
     public string CloudListType { get => _cloudListType; set => Set(ref _cloudListType, value); }
     public bool CloudExpandList { get => _cloudExpandList; set => Set(ref _cloudExpandList, value); }
     public int CloudSerialHistoryLimit { get => _cloudSerialHistoryLimit; set => Set(ref _cloudSerialHistoryLimit, value); }
+    public string CloudDownloadDirectory { get => _cloudDownloadDirectory; set => Set(ref _cloudDownloadDirectory, value); }
 
     public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }
     public bool ShortcutEnabled { get => _shortcutEnabled; set => Set(ref _shortcutEnabled, value); }
     public bool CleanupEnabled { get => _cleanupEnabled; set => Set(ref _cleanupEnabled, value); }
-    // 手动清理是否连源日志包一起删。默认关闭：源包是原始证据，删掉只能重新采集。
-    public bool CleanSources { get => _cleanSources; set => Set(ref _cleanSources, value); }
     public bool UpdateCheck { get => _updateCheck; set => Set(ref _updateCheck, value); }
     public bool FloatingBallEnabled { get => _floatingBallEnabled; set => Set(ref _floatingBallEnabled, value); }
     public FloatingBallPosition? FloatingBallPosition { get => _floatingBallPosition; set => Set(ref _floatingBallPosition, value); }
@@ -54,7 +53,6 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     public int CloseMode { get => _closeMode; set => Set(ref _closeMode, value); }
     public int CompletionMode { get => _completionMode; set => Set(ref _completionMode, value); }
     public int SortOrder { get => _sortOrder; set => Set(ref _sortOrder, value); }
-    public int RecentCount { get => _recentCount; set => Set(ref _recentCount, value); }
     private string _ticketComparisonMode = "same_shift";
     private string[] _ticketExcludedShifts = [];
     public string TicketComparisonMode { get => _ticketComparisonMode; set => Set(ref _ticketComparisonMode, value); }

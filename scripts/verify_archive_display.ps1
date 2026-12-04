@@ -1,9 +1,9 @@
-﻿param(
+param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/winui/archive-display"
 )
 
-# 复用真实显示接口，验收长名称、最小窗口和两个行内按钮；无分析或正式配置写入。
+# 复用真实显示接口，验收长名称、最小窗口和叠放操作条；无分析或正式配置写入。
 # 缩放在异常及正常结束时均恢复，单屏缩放不计为跨显示器验收。
 $displaySource = [IO.File]::ReadAllText("$PSScriptRoot/verify_winui_display.ps1")
 $boundary = $displaySource.IndexOf("`ntry {")
@@ -20,6 +20,7 @@ function Assert-ArchiveButtons([string]$Context) {
     foreach ($name in @('diag_EC661JJ36230BF38_2609141322.tgz','客户资料_2026-10-06_DXP4800_完整系统诊断日志包.tgz')) {
         $task = Find-Task $name
         $task.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+        $task.SetFocus()
         # 缩放切换后，虚拟化容器的 UIA 可见性可能晚于画面更新；重新取行并等布局稳定。
         $deadline = (Get-Date).AddSeconds(3)
         do {
@@ -27,7 +28,7 @@ function Assert-ArchiveButtons([string]$Context) {
             $task = Find-Task $name
             $buttons = @($task.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonType) | Where-Object { !$_.Current.IsOffscreen })
         } while ($buttons.Count -ne 2 -and (Get-Date) -lt $deadline)
-        $archiveButton = Find-TaskPart $task 'ArchiveTask'
+        $moreButton = Find-TaskPart $task 'TaskMore'
         if ($buttons.Count -ne 2) {
             $task.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonType) | ForEach-Object {
                 Write-Output "$Context 按钮：$($_.Current.Name)，Offscreen=$($_.Current.IsOffscreen)，Bounds=$($_.Current.BoundingRectangle)"
@@ -40,14 +41,13 @@ function Assert-ArchiveButtons([string]$Context) {
             Assert-Preview ($bounds.Left -ge $viewport.Left-1 -and $bounds.Right -le $viewport.Right+1 -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Context 行内图标按钮完整：$($button.Current.Name)"
         }
         $action = (Find-TaskPart $task 'TaskAction').Current.BoundingRectangle
-        $archive = $archiveButton.Current.BoundingRectangle
-        if ([Math]::Abs($archive.Left-$analyze.Left) -gt 1 -or [Math]::Abs($action.Right-$select.Right) -gt 1) {
-            Write-Output "$Context 对齐坐标：分析=$analyze；选择=$select；任务=$action；归档=$archive"
-        }
-        Assert-Preview ([Math]::Abs($archive.Left-$analyze.Left) -le 1 -and [Math]::Abs($archive.Right-$analyze.Right) -le 1 -and [Math]::Abs($action.Left-$select.Left) -le 1 -and [Math]::Abs($action.Right-$select.Right) -le 1 -and [Math]::Abs($action.Top-$archive.Top) -le 1 -and [Math]::Abs($action.Left-$archive.Right-8*$scale) -le 1) "$Context 归档在前、报告在后，与顶部两列边界对齐：$name"
+        $more = $moreButton.Current.BoundingRectangle
+        Assert-Preview ([Math]::Abs($more.Left-$action.Right-4*$scale) -le 1 -and [Math]::Abs($more.Top-$action.Top) -le 1) "$Context 主操作与更多同排，无空槽且间距4 DIP：$name"
         $title = (Find-TaskPart $task 'TaskName').Current.BoundingRectangle
-        Assert-Preview ($title.Right -lt ($buttons.Current.BoundingRectangle.Left | Measure-Object -Minimum).Minimum) "$Context 长名称不覆盖操作按钮：$name"
-        Assert-Preview ($archiveButton.Current.IsEnabled) "$Context 成功任务支持归档"
+        Assert-Preview ($title.Right -le $task.Current.BoundingRectangle.Right+1 -and !(Find-TaskPart $task 'ArchiveTask')) "$Context 标题使用全宽，归档不占固定列：$name"
+        $archiveItem = Find-ArchiveAction $task
+        Assert-Preview ($archiveItem -and $archiveItem.Current.IsEnabled) "$Context 成功任务从更多支持归档"
+        Send-PreviewKey 0x1B
     }
     Toggle-Element (Find-Id 'SelectionMode')
     Assert-Preview (!(Find-Id 'ArchiveSelection').Current.IsOffscreen) "$Context 批量归档完整可访问"

@@ -7,6 +7,11 @@ if (args is ["--desktop-layout"])
     DesktopLayoutTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
     return;
 }
+if (args is ["--floating-status"])
+{
+    FloatingBallStatusTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });
+    return;
+}
 if (args is ["--task-list"])
 {
     TaskListTests.Run((condition, message) => { if (!condition) throw new Exception(message); Console.WriteLine(message); });

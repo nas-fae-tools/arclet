@@ -11,7 +11,7 @@ public enum TaskState { Waiting, Running, Succeeded, Failed, Interrupted }
 /// </summary>
 internal sealed class TaskPresentation
 {
-    internal readonly record struct Entry(string Id, string Output, TaskState State, bool Historical, DateTime Time, long Order, string Serial = "");
+    internal readonly record struct Entry(string Id, string Output, TaskState State, bool Historical, DateTime Time, long Order, string Serial = "", string LogType = "");
     private readonly Dictionary<string, (TaskState State, long Order)> _observed = [];
     private long _sequence;
 
@@ -50,23 +50,6 @@ internal sealed class TaskPresentation
         return known.Length == 1 ? known[0] : "";
     }
 
-    // 先按输出目录核定代表行，再做设备筛选；设备不会替代核心任务或去重主键。
-    public static Entry[] Visible(IEnumerable<Entry> entries, string serial, int recentCount, bool showAll, bool oldestFirst)
-    {
-        var rows = entries.ToArray();
-        serial = serial.Trim();
-        if (serial.Length > 0) rows = rows.Where(e => e.Serial.Trim().Equals(serial, StringComparison.OrdinalIgnoreCase)).ToArray();
-        else if (!showAll)
-        {
-            var recent = rows.Where(Result).OrderByDescending(e => e.Time).ThenBy(e => e.Output, StringComparer.OrdinalIgnoreCase)
-                .Take(recentCount).Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            rows = rows.Where(e => !Result(e) || recent.Contains(e.Id)).ToArray();
-        }
-        return rows.OrderBy(e => e.State == TaskState.Running ? 0 : e.State == TaskState.Waiting ? 1 : 2)
-            .ThenBy(e => oldestFirst ? e.Time.Ticks : -e.Time.Ticks).ThenBy(e => e.Output, StringComparer.OrdinalIgnoreCase).ToArray();
-        static bool Result(Entry e) => e.Historical || e.State == TaskState.Succeeded;
-    }
-
     // 核心事件可能先于下载绑定到达，两行此时已同时存在。不能直接 SetItem 替换下载行：
     // 那会把同一核心对象放入两次，WinUI 的自动化兄弟节点遍历可能因此循环并卡住 UI。
     // 先移除失效行，再移动或插入目标项；包括 CollectionChanged 回调期间也不能出现重复对象。
@@ -80,6 +63,7 @@ internal sealed class TaskPresentation
             if (!desired.Contains(visible[i]) || !seen.Add(visible[i])) visible.RemoveAt(i--);
         for (var i = 0; i < ordered.Length; i++)
         {
+            if (i < visible.Count && ReferenceEquals(visible[i], ordered[i])) continue;
             var existing = visible.IndexOf(ordered[i]);
             if (existing < 0) visible.Insert(i, ordered[i]);
             else if (existing != i) visible.Move(existing, i);

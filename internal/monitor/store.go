@@ -56,6 +56,8 @@ type Config struct {
 	CloudListType           string `json:"cloud_list_type"`
 	CloudExpandList         bool   `json:"cloud_expand_list"`
 	CloudSerialHistoryLimit int    `json:"cloud_serial_history_limit"`
+	// 保存实际监控根，不随监控清单排序变化；根失效时保留路径，由前端提示重新选择。
+	CloudDownloadDir string `json:"cloud_download_dir"`
 }
 
 // FloatingBallPosition 的坐标表示球体左上角在可移动范围中的比例，不保存绝对屏幕像素。
@@ -144,6 +146,10 @@ func NewStore(dir string) (*Store, error) {
 	}
 	if s.cfg.CloudListType != "firmware" && s.cfg.CloudListType != "" && s.cfg.CloudListType != "client" && s.cfg.CloudListType != "player" {
 		s.cfg.CloudListType = "firmware"
+	}
+	if s.cfg.CloudDownloadDir == "" && len(s.cfg.WatchDirs) > 0 {
+		// 旧配置沿用原位置，下一次配置保存时一并落盘；不探测或切换其它可用目录。
+		s.cfg.CloudDownloadDir = s.cfg.WatchDirs[0]
 	}
 	if s.records == nil {
 		s.records = map[string]Record{}

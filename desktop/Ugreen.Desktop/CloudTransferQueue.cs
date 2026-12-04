@@ -10,7 +10,8 @@ internal sealed class CloudTransfer
 {
     public string ViewId { get; } = Guid.NewGuid().ToString("N");
     public required string Serial { get; init; }
-    public required string Directory { get; init; }
+    // 新下载取交接时的位置，已有完整文件取历史位置；开始本地工作后不再跟随默认设置变化。
+    public required string Directory { get; set; }
     public int QueryDays { get; init; } = 1;
     public ProAdminLog? Log { get; set; }
     public string LocalPath { get; set; } = "";
@@ -171,11 +172,18 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
         {
             var job = jobs[index];
             if (job.Log is { } log && Jobs.FirstOrDefault(j => j != job && j.Log?.Id == log.Id && j.Serial.Equals(log.Sn, StringComparison.OrdinalIgnoreCase)) is { } existing)
-            { jobs[index] = job = existing; job.Log = log; }
+            {
+                if (File.Exists(existing.LocalPath) || File.Exists(existing.DecodedArchive) || System.IO.Directory.Exists(existing.DecodedDirectory) ||
+                    string.Equals(existing.Directory, job.Directory, StringComparison.OrdinalIgnoreCase))
+                { jobs[index] = job = existing; job.Log = log; }
+                else Jobs.Remove(existing); // 无完整文件的新下载使用当前位置；点击历史任务重试仍直接使用原任务。
+            }
             if (job.Log is { } selected && job.LocalPath.Length == 0 && _history.Find(selected) is { } saved)
             {
                 job.LocalPath = saved.LocalPath; job.DecodeId = saved.DecodeId;
                 job.DecodedArchive = saved.DecodedArchive; job.DecodedDirectory = saved.DecodedDirectory;
+                if (File.Exists(saved.LocalPath) || File.Exists(saved.DecodedArchive) || System.IO.Directory.Exists(saved.DecodedDirectory))
+                    job.Directory = saved.Directory.Length > 0 ? saved.Directory : Path.GetDirectoryName(saved.LocalPath)!;
             }
             job.CancelRequested = false; job.Error = ""; job.ArtifactsReady = false; job.Attempt++;
             job.ResetProgress();
@@ -200,10 +208,10 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 _active = job;
                 using var current = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 _current = current;
-                var protectedRoot = false;
+                string? protectedRoot = null;
                 try
                 {
-                    if (_activity != null) { await _activity(job.Directory, true); protectedRoot = true; }
+                    if (_activity != null) { await _activity(job.Directory, true); protectedRoot = job.Directory; }
                     current.Token.ThrowIfCancellationRequested();
                     if (job.Log == null)
                     {
@@ -217,6 +225,8 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                         {
                             // 查询反馈也会落盘，必须保留已下载的真实路径，不能用空路径覆盖去重记录。
                             job.LocalPath = existingPath ?? "";
+                            if (existingPath != null)
+                                job.Directory = _history.Find(job.Log!) is { Directory.Length: > 0 } saved ? saved.Directory : Path.GetDirectoryName(existingPath)!;
                             job.Status = job.Log == null ? $"近 {job.QueryDays} 天无固件日志" : "暂无新固件日志";
                             job.Stage = CloudTransferStage.Done; Changed?.Invoke(); continue;
                         }
@@ -243,7 +253,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 }
                 finally
                 {
-                    if (protectedRoot || job.ArtifactsReady)
+                    if (protectedRoot != null || job.ArtifactsReady)
                     {
                         try
                         {
@@ -263,7 +273,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                         }
                         finally
                         {
-                            try { if (_activity != null) await _activity(job.Directory, false); }
+                            try { if (_activity != null && protectedRoot != null) await _activity(protectedRoot, false); }
                             catch (Exception ex) { AddWarning(job, "活动保护释放未完成：" + ex.Message); }
                         }
                     }

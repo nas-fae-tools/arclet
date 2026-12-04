@@ -6,7 +6,7 @@ internal readonly record struct WindowSizeRange(int MinWidth, int MinHeight, int
     public static readonly WindowSizeRange Settings = new(480, 350, 840, 720);
     public static readonly WindowSizeRange Login = new(720, 520, 1280, 900);
     public static readonly WindowSizeRange Update = new(400, 300, 720, 640);
-    public static readonly WindowSizeRange Cloud = new(480, 80, 560, 600);
+    public static readonly WindowSizeRange Cloud = new(480, 120, 560, 600);
 
     internal (int Width, int Height) Proportional(int startWidth, int startHeight, int width, int height)
     {

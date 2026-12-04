@@ -30,23 +30,23 @@ internal static class TaskListTests
         records.Add(new("firmware", "firmware", TaskState.Running, false, time, 2, sn));
         records.Add(new("other", "other", TaskState.Running, false, time, 3, "OTHER"));
         records.Add(new("unknown", "unknown", TaskState.Failed, false, time, 4));
-        var recent = TaskPresentation.Visible(records, "", 5, false, false);
-        check(recent.Length == 8 && recent.Count(e => e.Historical || e.State == TaskState.Succeeded) == 5,
-            "普通列表仍限制最近成功结果，所有活动与失败任务可见");
-        var filtered = TaskPresentation.Visible(records, " " + sn + " ", 5, false, false);
+        var view = new TaskHistoryView();
+        var recent = view.Update(records, "", false);
+        check(recent.Length == records.Count, "首批不足50条时默认显示全部结果及活动、失败任务");
+        var filtered = view.Update(records, " " + sn + " ", false);
         check(filtered.Length == 10 && filtered[0].Id == "firmware" && filtered.Any(e => e.Id == "pc") &&
             filtered.All(e => e.Serial.Equals(sn, StringComparison.OrdinalIgnoreCase)),
             "同设备筛选覆盖多类型及超过最近数量的历史，未知与其他设备不混入");
         var next = new TaskPresentation.Entry("new", "new", TaskState.Waiting, false, time.AddMinutes(1), 5, sn);
         records.Add(next);
-        check(TaskPresentation.Visible(records, sn, 5, false, false).Any(e => e.Id == "new") && records.Any(e => e.Id == "other"),
+        check(view.Update(records, sn, false).Any(e => e.Id == "new") && records.Any(e => e.Id == "other"),
             "新匹配任务自动进入筛选，其他设备仍保留在底层集合运行");
         records.RemoveAll(e => e.Id == "pc");
-        check(TaskPresentation.Visible(records, sn, 5, true, true).All(e => e.Id != "pc") &&
-            TaskPresentation.Visible(records, "absent", 5, true, false).Length == 0,
+        check(view.Update(records, sn, true).All(e => e.Id != "pc") &&
+            view.Update(records, "absent", false).Length == 0,
             "移除或清理的记录不会因筛选复活，空设备返回空集合");
-        check(TaskPresentation.Visible(records, "", 5, true, false).Length == records.Count &&
-            TaskPresentation.Visible(records, "", 5, false, false).Length == 9,
-            "返回全部沿用原先的全部或最近状态，筛选不修改底层记录");
+        check(view.Update(records, "", false).Length == records.Count, "返回全部不修改底层记录");
+        TaskHistoryTests.Run(check);
+        TaskSourceLocationTests.Run(check);
     }
 }

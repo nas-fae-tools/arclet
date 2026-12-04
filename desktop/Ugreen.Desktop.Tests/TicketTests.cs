@@ -14,6 +14,7 @@ internal static class TicketTests
         TicketRealtime Data(params TicketEngineer[] rows) => new(true, now, new(rows));
         TicketComparisonTests.Run(Check);
         TicketDutyTests.Run(Check);
+        TicketMatchingTests.Run(Check);
         UpdatePromptTests.Run(Check);
         var normal = Data(new("本人", 4, true), new("同事", 3, true), new("离线", 0, false));
         Check(TicketStatus.Reception(normal, "本人", 2, now) is { OnlineCount: 2, Reminder: TicketReminder.None }, "在线人数排除离线账号，差值不足阈值不提醒");
@@ -45,15 +46,18 @@ internal static class TicketTests
         Check(Shift(now.AddHours(-3)).Title.Contains("16:00 开始"), "上班前显示实际开始时间");
         Check(Shift(now.AddHours(6)) is { ActiveEnd: null, Countdown: "" }, "下班边界不出现负数倒计时");
         Check(Shift(now.AddHours(5).AddMinutes(59).AddSeconds(30)).Countdown == "距下班不足 1 分钟", "最后一分钟保持准确文字");
-        Check(Shift(now.AddHours(5).AddMinutes(50)).Encouragement.StartsWith("快到下班"), "鼓励文案只随阶段切换");
-        Check(Shift(now.AddHours(-5), [Row("2026-11-29T16:00:00Z", "C")]).Title.Contains("班内休息"), "实际班次定义决定休息时段");
-        Check(Shift(DateTimeOffset.Parse("2026-12-01T00:45:00+08:00"), [Row("2026-11-29T16:00:00Z", "夜"), Row("2026-11-30T16:00:00Z", "休")]).Title.Contains("班内休息"), "跨月前一日夜班及跨午夜休息优先于今日休息");
+        Check(Shift(now.AddHours(5).AddMinutes(50)).Countdown == "距下班 10 分钟", "不足一小时的倒计时保持简短准确");
+        Check(Shift(now.AddHours(-5), [Row("2026-11-29T16:00:00Z", "C")]) is { Title: "C · 09:00–18:30", ActiveEnd: not null }, "班内休息仍展示实际值班时段，班次不添加班字");
+        Check(Shift(DateTimeOffset.Parse("2026-12-01T00:45:00+08:00"), [Row("2026-11-29T16:00:00Z", "夜"), Row("2026-11-30T16:00:00Z", "休")]) is { Title: "夜 · 22:00–次日06:00", ActiveEnd: not null }, "跨月前一日夜班及跨午夜休息优先于今日休息，时段标明次日");
         Check(Shift(now, [Row("2026-11-29T16:00:00Z", "假")]).Title == "今日请假" && Shift(now, []).Title == "今日未排班" &&
             TicketStatus.Shift(null, definitions, "id", now).Title == "班次信息暂不可用", "请假、未排班和读取失败分别表达");
 
         var display = new TicketDisplay(gap, active);
-        Check(display.Compose("就绪", false).Split('\n').Length == 4 && display.Compose("就绪", false).Contains(gap.Fact), "事实提醒替换鼓励，空闲气泡仍为四行");
-        Check(display.Compose("异常\n分析：日志.tgz\n解压中\n监控已暂停", true).StartsWith("异常\n分析："), "四行任务信息优先于工单补充信息");
+        Check(display.Tooltip == "B · 16:00–次日00:00 · 在线\n距下班 6 小时 0 分钟\n比最低多 2 个", "工单详情合并班次、跨夜时段和本人状态，差值提醒使用三行精简文案");
+        Check((display with { Reception = TicketStatus.Reception(normal, "本人", 2, now) }).Tooltip == "B · 16:00–次日00:00 · 在线\n距下班 6 小时 0 分钟", "没有提醒时只有两行，不重复人数、接待量或鼓励语");
+        foreach (var unavailable in new[] { new TicketReception(false), TicketStatus.Reception(normal, "未匹配", 2, now) })
+            Check((display with { Reception = unavailable }).Tooltip == "B · 16:00–次日00:00 · 状态未知\n距下班 6 小时 0 分钟", "统计失效或未匹配本人明确显示未知，仍保留有效值班时间");
+        Check((display with { Shift = new("今日休息") }).Tooltip == "", "没有当前有效值班区间时不展示工单详情");
         var tracker = new TicketNoticeTracker();
         Check(tracker.Observe(display, now) is { Kind: TicketNoticeKind.Gap, Text: var fact } && fact == gap.Fact && tracker.Observe(display, now) == null, "相同条件持续时只提示一次");
         tracker.Observe(display with { Reception = new(false) }, now);
@@ -101,7 +105,7 @@ internal static class TicketTests
         foreach (var dpi in new[] { 96u, 144u, 192u })
         {
             var size = (int)(64 * dpi / 96);
-            var layout = FloatingBallStatus.Layout(display.Compose("", false), new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
+            var layout = FloatingBallStatus.Layout(display.Tooltip, new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
             using var bitmap = new Bitmap(1, 1);
             using var graphics = Graphics.FromImage(bitmap);
             using var font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -113,8 +117,56 @@ internal static class TicketTests
 
         var directory = Path.Combine(Path.GetTempPath(), "ugreen-ticket-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        try { await VerifyClientAsync(directory, now, Check); }
+        try
+        {
+            await VerifyIdentityMatchingAsync(directory, now, Check);
+            await VerifyClientAsync(directory, now, Check);
+        }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private static async Task VerifyIdentityMatchingAsync(string directory, DateTimeOffset now, Action<bool, string> check)
+    {
+        var selfOnline = true;
+        var colleagueCount = 5;
+        var calls = new List<string>();
+        Task<HttpResponseMessage> Respond(HttpRequestMessage request)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            calls.Add(path);
+            object body = path switch
+            {
+                "/api/auth/login" => new { token = "isolated-token", user = new { id = "self", username = "本人账号" } },
+                "/api/users" => new[] { new { id = "self", username = "本人账号", name = "测试本人", role = "engineer" },
+                    new { id = "other", username = "同事账号", name = "测试同事", role = "engineer" } },
+                "/api/statistics/engineer-realtime" => new { success = true, updatedAt = now, engineers = new { rows = new[] {
+                    new { name = "本人统计名", realName = "测试本人", recep = 8, online = selfOnline },
+                    new { name = "同事统计名", realName = "测试同事", recep = colleagueCount, online = true } } } },
+                "/api/shifts/definitions" => new[] { new { shift_code = "B", shift_name = "B班", start_time = "16:00", end_time = "24:00" } },
+                _ => new[] { new { engineer_id = "self", schedule_date = now, shift_code = "B" },
+                    new { engineer_id = "other", schedule_date = now, shift_code = "B" } }
+            };
+            return Task.FromResult(Response(body));
+        }
+        await using var client = new TicketClient(directory, new Handler(Respond), () => now);
+        await client.LoginAsync("本人账号", "test-only", false);
+        check(client.DutyRoster().People is [{ Name: "本人账号", Count: 8, Online: true, IsSelf: true }, { Name: "同事账号", Count: 5, Online: true }],
+            "名称不一致时按唯一真实姓名关联，名单显示接待量、在线状态并正确排序");
+        check(client.Display(2).Reception is { Count: 8, SelfOnline: true, OtherOnlineMinimum: 5, Reminder: TicketReminder.Gap } &&
+            client.Comparison().Names.SequenceEqual(new[] { "同事账号" }), "本人统计、同事比较和差值提醒共用姓名关联结果");
+        var tracker = new TicketNoticeTracker();
+        check(tracker.Observe(client.Display(2), now)?.Kind == TicketNoticeKind.Gap && tracker.Observe(client.Display(2), now) == null,
+            "姓名兼容匹配不重复发送持续成立的差值提醒");
+        selfOnline = false;
+        await client.RefreshAsync();
+        check(client.Display(2, resumeReminderEnabled: true).Reception is { SelfOffline: true, Count: 8, ResumeMinimum: 5, Reminder: TicketReminder.None },
+            "别名本人离线后仍等待比较范围内同事追上");
+        colleagueCount = 8;
+        await client.RefreshAsync();
+        check(client.Display(2, resumeReminderEnabled: true).Reception.Reminder == TicketReminder.Resume,
+            "唯一真实姓名关联后的接待量持平触发上线提醒");
+        check(calls.Count(x => x == "/api/users") == 1 && calls.Count(x => x.StartsWith("/api/shifts/", StringComparison.Ordinal)) == 2,
+            "姓名关联复用会话数据，不新增人员或排班请求");
     }
 
     private static void VerifyResume(DateTimeOffset now, TicketShiftView shift, Action<bool, string> check)
@@ -162,7 +214,8 @@ internal static class TicketTests
             system.Offer(notice!, now);
             check(system.Take(invalid, now, false) == "" && !system.HasPending, "退出、离岗、数据失效、条件失效、关闭开关及本人上线取消待发上线通知");
         }
-        check(display.Compose("", false).Split('\n').Length == 4 && display.Compose("", false).EndsWith(equal.Fact), "上线事实替换鼓励，空闲详情仍为四行");
+        check(display.Tooltip.Split('\n').Length == 3 && display.Tooltip.EndsWith(equal.Fact) && display.Tooltip.Split('\n')[0].EndsWith(" · 离线"), "上线提醒不改变本人离线事实，工单详情保持三行");
+        check((display with { Reception = offline }).Tooltip.Split('\n').Length == 2, "离线但没有上线提醒时只显示状态与倒计时，不重复离线说明");
         foreach (var dpi in new[] { 96u, 144u, 192u })
         {
             var size = (int)(64 * dpi / 96);
@@ -171,7 +224,7 @@ internal static class TicketTests
             using var format = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
             foreach (var text in new[] { offline.Fact, equal.Fact, lower.Fact })
             {
-                var layout = FloatingBallStatus.Layout(new TicketDisplay(equal with { Fact = text }, shift).Compose("", false), new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
+                var layout = FloatingBallStatus.Layout(new TicketDisplay(equal with { Fact = text }, shift).Tooltip, new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
                 check(g.MeasureString(text, font, int.MaxValue, format).Width <= layout.Bounds.Width / (dpi / 96f) - 38, $"{dpi} DPI 离线与上线提示完整单行显示：{text}");
             }
         }

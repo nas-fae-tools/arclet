@@ -46,6 +46,11 @@ internal static class ProAdminTests
         Directory.CreateDirectory(root);
         try
         {
+            Check(ProAdminDownload.RequireDirectory(root + Path.DirectorySeparatorChar, [root.ToUpperInvariant()], checkWrite: true) == root && !Directory.GetFiles(root).Any(),
+                "交接前核对真实下载目录和写入权限，兼容大小写及末尾分隔符，不残留探测文件");
+            foreach (var invalid in new[] { "", "relative", Path.Combine(root, "missing"), root + "\0" })
+                await Fails(() => Task.FromResult(ProAdminDownload.RequireDirectory(invalid, [invalid])), invalid.Length == 0 ? "选择默认下载位置" : "下载目录");
+            await Fails(() => Task.FromResult(ProAdminDownload.RequireDirectory(root, [])), "已从监控清单移除");
             Check((Firmware with { LogType = "client", ClientType = "android" }).TypeLabel == "安卓" &&
                 (Firmware with { LogType = "client", ClientType = "iOS" }).TypeLabel == "iOS",
                 "客户端类型使用平台细分，不附带客户端后缀");
