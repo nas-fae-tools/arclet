@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         _ticketDisplay = display?.Shift.ActiveEnd != null ? display : null;
         _ticketDutyRoster = IsPreview ? TicketStatus.SortDutyPeople(Enumerable.Range(1, 9).Select(i => new TicketDutyPerson(
             i == 1 ? "示例本人" : $"示例同事 {i}", display?.Reception.Available == true ? i == 1 ? display.Reception.Count : i + 1 : null,
-            display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1, i % 2 == 0 ? "A1" : "C")))
+            display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1, i == 1 || i % 2 == 0 ? "A1" : "C")))
             : _tickets?.SignedIn == true ? _tickets.DutyRoster(now) : new([]);
         if (display != null)
         {
@@ -86,25 +86,27 @@ public sealed partial class MainWindow
     }
     private TicketDisplay? PreviewTicketDisplay() => Argument("preview-ticket") switch
     {
-        "reception" => new(new(true, 6, 2, true), new("示例班 · 当班", "距下班 2 小时 18 分钟", "辛苦了，按自己的节奏来。", _previewTicketEnd)),
-        "information" => new(new(true, 6, 8, true, TicketReminder.Gap, "比比较范围最低多 3 个", OtherOnlineMinimum: 5, ComparisonLabel: "同班次"), new("示例班 · 当班", "距下班 2 小时 18 分钟", ActiveEnd: _previewTicketEnd)),
-        "unavailable" => new(new(false), new("示例班 · 当班", "距下班 2 小时 18 分钟", "辛苦了，按自己的节奏来。", _previewTicketEnd)),
+        "reception" => new(new(true, 6, 2, true), new("A1 · 09:00–18:00", "距下班 2 小时 18 分钟", _previewTicketEnd)),
+        "information" => new(new(true, 6, 8, true, TicketReminder.Gap, "比最低多 3 个", OtherOnlineMinimum: 5, ComparisonLabel: "同班次"), new("A1 · 09:00–18:00", "距下班 2 小时 18 分钟", _previewTicketEnd)),
+        "unavailable" => new(new(false), new("A1 · 09:00–18:00", "距下班 2 小时 18 分钟", _previewTicketEnd)),
         "off-duty" => new(new(true, 6, 2, true), new("今日休息")),
         "offline" or "resume" or "resume-lower" => new(TicketStatus.Reception(new(true, DateTimeOffset.UtcNow,
             new([new("示例本人", Argument("preview-ticket") == "offline" ? 8 : Argument("preview-ticket") == "resume-lower" ? 4 : 5, false),
                 new("示例同事", 5, true), new("示例离线同事", 5, false)])), "示例本人", Settings.TicketReminderGap, DateTimeOffset.UtcNow, Settings.TicketResumeReminderEnabled),
-            new("示例班 · 当班", "距下班 2 小时 18 分钟", ActiveEnd: _previewTicketEnd)),
+            new("A1 · 09:00–18:00", "距下班 2 小时 18 分钟", _previewTicketEnd)),
         _ => null
     };
     private void TryShowTicketNotice()
     {
         if (_pendingTicketNotice == null) return;
+        // 前台只保留系统通知与按需悬停，不因球体现在可见而新增自动工单气泡。
+        if (MainWindowForeground) { _pendingTicketNotice = null; return; }
         // 工作期间只走独立系统通知，不在队列结束后补弹球旁提醒打断空闲悬停模式。
-        if (Tasks.Any(t => t.State is TaskState.Running or TaskState.Waiting)) { _pendingTicketNotice = null; return; }
+        if (Tasks.Any(t => t.State is TaskState.Running or TaskState.Waiting) || _cloudTransfers?.Jobs.Any(j => j.Active) == true) { _pendingTicketNotice = null; return; }
         // 业务任务/异常优先，过期的工单通知不在任务结束后补播；事实仍可在悬停时查看。
         if (DateTimeOffset.UtcNow >= _ticketNoticeUntil) { _pendingTicketNotice = null; return; }
         if (_floatingBall?.ShowTicketNotice(_pendingTicketNotice.Text) == true) _pendingTicketNotice = null;
-        // 主窗口显示或球体关闭时不积压通知，避免回到球体后重放旧状态。
-        else if (AppWindow.IsVisible || !Settings.FloatingBallEnabled) _pendingTicketNotice = null;
+        // 球体关闭时不积压通知，避免重新启用后重放旧状态。
+        else if (!Settings.FloatingBallEnabled) _pendingTicketNotice = null;
     }
 }

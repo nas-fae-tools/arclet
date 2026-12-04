@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$PreviewExe = "$PSScriptRoot/../dev-data/winui-preview/app/UGREEN-NasDiag.exe",
     [string]$OutputDirectory = "$PSScriptRoot/../dev-data/winui-preview/screenshots",
     [switch]$NamesOnly,
@@ -531,6 +531,11 @@ function Show-TaskMenu($Task) {
     [PreviewWindowNative]::keybd_event(0x10,0,2,[UIntPtr]::Zero)
     Start-Sleep -Milliseconds 250
 }
+function Find-ArchiveAction($Task) {
+    Send-PreviewKey 0x1B
+    Show-TaskMenu $Task
+    return Find-Id 'ArchiveTask'
+}
 function Find-Task([string]$Name) {
     $condition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty),$Name
     $items = (Find-Id 'TaskList').FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition)
@@ -597,9 +602,9 @@ function Verify-FailureTooltip([string]$ErrorText, [string]$Screenshot, [bool]$M
     $name = Find-TaskPart $failed 'TaskName'
     $status = Find-TaskPart $failed 'TaskStatus'
     $indicator = Find-TaskPart $failed 'TaskStateIndicator'
-    $action = Find-Name '删除 NAS_003.tgz'
-    $archive = Find-TaskPart $failed 'ArchiveTask'
-    Assert-Preview (!$archive -or $archive.Current.IsOffscreen) '失败任务不显示归档按钮'
+    $failed.SetFocus()
+    $action = Find-TaskPart $failed 'TaskMore'
+    Assert-Preview (!(Find-TaskPart $failed 'ArchiveTask')) '归档不再占据固定操作槽'
     (Find-Id 'SelectionMode').SetFocus()
     Assert-Preview ($status.Current.HelpText -eq $ErrorText -and $indicator.Current.HelpText -eq $ErrorText) '失败状态文字及图标向读屏提供相同的完整原因'
     Assert-Preview ([Math]::Abs($failed.Current.BoundingRectangle.Height - (Find-Task 'NAS_001.tgz').Current.BoundingRectangle.Height) -le 1) '失败任务与普通任务等高，不另占错误行'
@@ -625,7 +630,7 @@ function Verify-FailureTooltip([string]$ErrorText, [string]$Screenshot, [bool]$M
                 [Math]::Abs($rowBounds.Width-$origin.Width) -le 1 -and [Math]::Abs($rowBounds.Height-$origin.Height) -le 1 -and
                 $name.Current.BoundingRectangle -eq $nameBounds -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled
             if (!$stable) { Write-Output "失败行：前=$origin，后=$($failed.Current.BoundingRectangle)；名称：前=$nameBounds，后=$($name.Current.BoundingRectangle)；删除：离屏=$($action.Current.IsOffscreen)，可用=$($action.Current.IsEnabled)" }
-            Assert-Preview $stable '显示原因不改变任务布局，删除按钮保持可用'
+            Assert-Preview $stable '显示原因不改变任务布局，更多操作保持可用'
         }
         $tip = Find-Id 'TaskStatusToolTip'
         Assert-Preview (!$tip -or $tip.Current.IsOffscreen) '移出失败状态后原生提示自动关闭'
@@ -701,29 +706,25 @@ function Assert-FullTaskName([string]$Expected, [string]$Scenario) {
     Assert-Preview ($title.Current.Name -eq $Expected) "$Scenario 读屏保留完整原名：$Expected"
     $bounds = $title.Current.BoundingRectangle
     $viewport = (Find-Id 'TaskList').Current.BoundingRectangle
-    $archive = Find-TaskPart $task 'ArchiveTask'
-    Assert-Preview ($archive -and !$archive.Current.IsOffscreen -and (Find-TaskPart $task 'TaskTime') -and !(Find-TaskPart $task 'TaskTime').Current.IsOffscreen -and (Find-TaskPart $task 'TaskDuration') -and !(Find-TaskPart $task 'TaskDuration').Current.IsOffscreen) "$Scenario 归档槽、时间与耗时完整可见：$Expected"
-    Assert-Preview (!$title.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -lt $archive.Current.BoundingRectangle.Left -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Scenario 单行名称位于视口内且不覆盖操作：$Expected"
-    if ((Find-TaskPart $task 'TaskInputIcon').Current.Name -in @('已完成','未命中规则')) {
-        $action = Find-TaskPart $task 'TaskAction'
-        Assert-Preview ($action -and !$action.Current.IsOffscreen -and $action.Current.IsEnabled) "$Scenario 报告按钮仍完整可用：$Expected"
-    }
+    Assert-Preview ((Find-TaskPart $task 'TaskTime') -and !(Find-TaskPart $task 'TaskTime').Current.IsOffscreen -and (Find-TaskPart $task 'TaskDuration') -and !(Find-TaskPart $task 'TaskDuration').Current.IsOffscreen) "$Scenario 时间与耗时完整可见：$Expected"
+    Assert-Preview (!$title.Current.IsOffscreen -and $bounds.Width -gt 0 -and $bounds.Left -ge $viewport.Left-1 -and $bounds.Right -le $viewport.Right+1 -and $bounds.Top -ge $viewport.Top-1 -and $bounds.Bottom -le $viewport.Bottom+1) "$Scenario 单行名称使用正文全宽：$Expected"
+    if (!(Find-Id 'SelectAllTasks')) { $task.SetFocus(); Start-Sleep -Milliseconds 100 }
     $scale = [PreviewWindowNative]::GetDpiForWindow($script:MainHandle) / 96.0
     # 标题允许省略，不再要求每个字符有可见边界；完整原名由名称提示和复制入口提供。
     Assert-Preview ($bounds.Height -gt 0 -and $bounds.Height -le 28*$scale) "$Scenario 名称保持一行：$Expected"
     $lineTops = New-Object 'System.Collections.Generic.HashSet[double]'
     [void]$lineTops.Add([Math]::Round($bounds.Top,1))
-    foreach ($id in @('ArchiveTask','TaskAction','DeleteTask')) {
+    foreach ($id in @('TaskAction','LocateTaskSource','TaskMore')) {
         $button = Find-TaskPart $task $id
         if (!$button -or $button.Current.IsOffscreen) { continue }
         $buttonBounds = $button.Current.BoundingRectangle
         Assert-IconButton $button $button.Current.Name
-        Assert-Preview ($buttonBounds.Left -ge $bounds.Right -and $buttonBounds.Right -le $task.Current.BoundingRectangle.Right+1 -and $buttonBounds.Top -ge $viewport.Top-1 -and $buttonBounds.Bottom -le $viewport.Bottom+1) "$Scenario 按钮未被名称遮挡且完整可见：$id / $Expected"
+        Assert-Preview ($buttonBounds.Right -le $task.Current.BoundingRectangle.Right+1 -and $buttonBounds.Top -ge $viewport.Top-1 -and $buttonBounds.Bottom -le $viewport.Bottom+1) "$Scenario 浮动按钮覆盖在正文右侧且完整可见：$id / $Expected"
     }
     foreach ($id in @('TaskTime','TaskDuration','TaskStatus')) {
         $metadata = Find-TaskPart $task $id
         if (!$metadata -or $metadata.Current.IsOffscreen) { continue }
-        Assert-Preview ($metadata.Current.BoundingRectangle.Top -ge $bounds.Bottom -and $metadata.Current.BoundingRectangle.Right -lt $archive.Current.BoundingRectangle.Left) "$Scenario 状态时间保留辅助行与操作空间：$id / $Expected"
+        Assert-Preview ($metadata.Current.BoundingRectangle.Top -ge $bounds.Bottom -and $metadata.Current.BoundingRectangle.Right -le $task.Current.BoundingRectangle.Right) "$Scenario 状态时间保持在辅助行及行宽范围内：$id / $Expected"
     }
     $script:NameEvidence.Add([ordered]@{
         scenario=$Scenario; name=$Expected; text=$title.Current.Name; characters=$Expected.Length
@@ -778,8 +779,7 @@ function Verify-TaskNames {
     Assert-Preview (!(Find-TaskPart $generatingTask 'TaskStatus').Current.IsOffscreen) '名称单行省略后真实处理阶段仍可见'
     $narrowDuration = Find-TaskPart $generatingTask 'TaskDuration'
     $narrowTime = Find-TaskPart $generatingTask 'TaskTime'
-    $narrowArchive = Find-TaskPart $generatingTask 'ArchiveTask'
-    Assert-Preview (!$narrowDuration.Current.IsOffscreen -and $narrowDuration.Current.BoundingRectangle.Left -gt $narrowTime.Current.BoundingRectangle.Right -and $narrowDuration.Current.BoundingRectangle.Right -lt $narrowArchive.Current.BoundingRectangle.Left) '窄窗口多选优先省略阶段，保留耗时与操作空间'
+    Assert-Preview (!$narrowDuration.Current.IsOffscreen -and $narrowDuration.Current.BoundingRectangle.Left -gt $narrowTime.Current.BoundingRectangle.Right -and $narrowDuration.Current.BoundingRectangle.Right -le $generatingTask.Current.BoundingRectangle.Right) '窄窗口多选优先省略阶段，保留耗时且不预留固定操作列'
     Save-Preview 'filenames-small'
     $nameBounds = $generatingTitle.Current.BoundingRectangle
     Start-Sleep -Milliseconds 800
@@ -950,18 +950,21 @@ try {
     Send-PreviewKey 0x1B
     $completed = Find-Task 'NAS_001.tgz'
     $buttonCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Button)
-    $buttons = $completed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
-    Assert-Preview ($buttons.Count -eq 2 -and @($buttons | Where-Object { $_.Current.Name -eq '打开报告 NAS_001.tgz' }).Count -eq 1 -and (Find-TaskPart $completed 'ArchiveTask').Current.IsEnabled) '成功任务并列显示打开报告和归档操作'
+    $completed.SetFocus()
+    Start-Sleep -Milliseconds 100
     Assert-IconButton (Find-TaskPart $completed 'TaskAction') '打开报告 NAS_001.tgz'
-    Assert-IconButton (Find-TaskPart $completed 'ArchiveTask') '归档… NAS_001.tgz'
-    $archiveBounds = (Find-TaskPart $completed 'ArchiveTask').Current.BoundingRectangle
+    Assert-IconButton (Find-TaskPart $completed 'TaskMore') '更多'
+    Assert-Preview (!(Find-TaskPart $completed 'ArchiveTask') -and !(Find-TaskPart $completed 'DeleteTask')) '归档与删除不占固定列'
+    $moreBounds = (Find-TaskPart $completed 'TaskMore').Current.BoundingRectangle
     $reportBounds = (Find-TaskPart $completed 'TaskAction').Current.BoundingRectangle
-    Assert-Preview ([Math]::Abs($reportBounds.Left-$archiveBounds.Right-8) -le 1) '归档位于打开报告之前，图标间距为 8'
+    Assert-Preview ([Math]::Abs($moreBounds.Left-$reportBounds.Right-4) -le 1) '没有完整原包时操作收拢，主操作与更多间距为4'
     Verify-Tooltip (Find-TaskPart $completed 'TaskAction') '打开报告' 'icon-report-tooltip'
-    Verify-Tooltip (Find-TaskPart $completed 'ArchiveTask') "归档原包…`n仅归档原包，解压目录和报告保留原位置" 'icon-archive-tooltip'
-    $busyArchive = Find-TaskPart (Find-Task 'NAS_002.tgz') 'ArchiveTask'
-    Assert-Preview (!$busyArchive.Current.IsEnabled -and $busyArchive.Current.HelpText.Contains('任务结束后才能归档原包。')) '活动任务的归档图标禁用并保留原因'
-    Verify-Tooltip $busyArchive "归档原包…`n任务结束后才能归档原包。" 'icon-disabled-archive-tooltip'
+    Invoke-Element (Find-TaskPart $completed 'TaskMore')
+    Assert-Preview ([bool](Find-Name '归档原包…') -and [bool](Find-Name '打开解压目录')) '更多和右键共用结果及文件操作菜单'
+    Send-PreviewKey 0x1B
+    Show-TaskMenu (Find-Task 'NAS_002.tgz')
+    Assert-Preview (!(Find-Name '归档原包…') -and !(Find-Name '取消')) '运行中的固件不新增归档或取消'
+    Send-PreviewKey 0x1B
     Assert-Preview ((Find-Id 'RunLogPanel').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) '统一日志默认收起'
     $logOrigin = New-Object PreviewWindowNative+Rect
     [void][PreviewWindowNative]::GetWindowRect($script:MainHandle,[ref]$logOrigin)
@@ -1121,23 +1124,14 @@ try {
     Assert-Preview ((Find-Id 'AutostartSwitch').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) '重开设置保留本次编辑'
     Close-Settings
     $failed = Find-Task 'NAS_003.tgz'
-    $buttonCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::Button)
-    $buttons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttonCondition)
-    $splitCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::ControlTypeProperty),([System.Windows.Automation.ControlType]::SplitButton)
-    $deleteButtons = $failed.FindAll([System.Windows.Automation.TreeScope]::Descendants,$splitCondition)
-    Assert-Preview ($buttons.Count -eq 1 -and [bool](Find-Name '删除 NAS_003.tgz') -and !(Find-TaskPart $failed 'ArchiveTask') -and $deleteButtons.Count -eq 0) '损坏日志包只提供普通删除按钮，没有归档或删除下拉'
-    $reportButton = Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskAction'
-    Assert-Preview ($buttons[0].Current.BoundingRectangle.Height -eq 32 -and $reportButton.Current.BoundingRectangle.Height -eq 32 -and $buttons[0].Current.BoundingRectangle.Width -eq 32 -and $reportButton.Current.BoundingRectangle.Width -eq 32 -and [Math]::Abs($buttons[0].Current.BoundingRectangle.Right - $reportButton.Current.BoundingRectangle.Right) -le 1) '删除与打开报告使用统一的尺寸与右侧对齐'
-    Assert-IconButton (Find-TaskPart $failed 'DeleteTask') '删除 NAS_003.tgz'
-    Assert-Preview ((Find-TaskPart $failed 'DeleteTask').Current.HelpText -eq '删除源日志包、解压文件夹及报告') '删除图标说明实际删除范围'
-    Verify-Tooltip (Find-TaskPart $failed 'DeleteTask') '删除源日志包、解压文件夹及报告' 'icon-delete-tooltip'
-    Assert-Preview (!(Find-Name '删除 NAS_002.tgz')) '正在处理的任务不显示删除操作'
+    $failed.SetFocus()
+    Start-Sleep -Milliseconds 100
+    Assert-IconButton (Find-TaskPart $failed 'TaskMore') '更多'
+    Assert-Preview (!(Find-TaskPart $failed 'TaskAction') -and !(Find-TaskPart $failed 'DeleteTask')) '失败固件没有重试主操作，删除收进更多'
     Show-TaskMenu $failed
     Assert-Preview ([bool](Find-Name '复制失败原因') -and [bool](Find-Name '删除…') -and !(Find-Name '归档原包…') -and !(Find-Name '从列表移除') -and !(Find-Name '重试分析') -and !(Find-Name '删除文件')) '失败任务可复制原因，文件操作只提供普通删除'
-    Send-PreviewKey 0x1B
-    (Find-Name '删除 NAS_003.tgz').SetFocus()
-    Send-PreviewKey 0x0D
-    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '删除主按钮默认同时删除源日志包和解压文件夹'
+    Invoke-Element (Find-Name '删除…')
+    Assert-Preview ((Find-Id 'DeleteScope').Current.Name -eq '删除源日志包、解压文件夹及报告。') '失败项删除菜单沿用源日志包和解压文件夹范围'
     Assert-Preview ((Find-Id 'DeleteName').Current.Name -eq 'NAS_003.tgz' -and [bool](Find-Name '删除文件？')) '单项删除直接显示真实文件名与简洁标题'
     Assert-Preview ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -eq '删除') '单项删除默认焦点为删除'
     Save-Preview 'delete-failed'
@@ -1256,6 +1250,7 @@ try {
         if ($scenario.Status) { Assert-TaskIcon (Find-Task 'NAS_001.tgz') $scenario.Status }
         Save-Preview $scenario.Shot
         if ($scenario.State -eq 'missing') {
+            (Find-Task 'NAS_001.tgz').SetFocus()
             Assert-IconButton (Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskAction') '重新分析 NAS_001.tgz'
             Verify-Tooltip (Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskAction') '重新分析' 'icon-reanalyze-tooltip'
             Invoke-Element (Find-TaskPart (Find-Task 'NAS_001.tgz') 'TaskAction')
@@ -1286,10 +1281,11 @@ try {
                 $interruptedTask.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
                 Start-Sleep -Milliseconds 200
                 Assert-TaskIcon $interruptedTask '已中断'
-                Assert-IconButton (Find-TaskPart $interruptedTask 'TaskAction') "重试 $taskName"
+                $interruptedTask.SetFocus()
+                Assert-IconButton (Find-TaskPart $interruptedTask 'TaskAction') "重试分析 $taskName"
             }
             $retry = Find-TaskPart (Find-Task 'NAS_004.tar.gz') 'TaskAction'
-            Verify-Tooltip $retry '重试' 'icon-retry-tooltip'
+            Verify-Tooltip $retry '重试分析' 'icon-retry-tooltip'
             $retry.SetFocus()
             Send-PreviewKey 0x20
             Assert-Preview ((Find-TaskPart (Find-Task 'NAS_004.tar.gz') 'TaskStatus').Current.Name -eq '等待分析') '重试图标支持空格操作并刷新任务状态'
@@ -1310,20 +1306,17 @@ try {
         $archiveTail = Find-Task 'diag_EC661JJ36230BF38_2609141322.tgz'
         $archiveTail.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
         Start-Sleep -Milliseconds 150
-        $copying = Find-TaskPart (Find-Task 'NAS_004.tar.gz') 'ArchiveTask'
-        $archived = Find-TaskPart (Find-Task 'NAS_001.tgz') 'ArchiveTask'
-        $other = Find-TaskPart $archiveTail 'ArchiveTask'
-        foreach ($button in @($copying,$archived,$other)) { Assert-IconButton $button $button.Current.Name }
-        Assert-Preview (!$copying.Current.IsEnabled -and !$archived.Current.IsEnabled -and !$other.Current.IsEnabled) "$theme 归档复制、完成及全局忙碌均禁用按钮"
-        $ring = Find-RawPart $copying 'ArchiveProgress'
-        Assert-Preview ($ring -and !$ring.Current.IsOffscreen -and $ring.Current.BoundingRectangle.Width -eq 16 -and $ring.Current.BoundingRectangle.Height -eq 16) "$theme 仅复制任务显示 16 像素进度环"
-        Assert-Preview ($archived.Current.Name.StartsWith('已归档') -and $other.Current.Name.StartsWith('归档…')) "$theme 完成与待归档的操作名称正确"
-        $otherRing = Find-RawPart $other 'ArchiveProgress'
-        Assert-Preview (!$otherRing -or $otherRing.Current.IsOffscreen) "$theme 全局忙碌不会给其他任务显示进度环"
-        Assert-Preview ($archived.Current.HelpText.Contains('归档位置：') -and $other.Current.HelpText.Contains('其他原包正在归档')) "$theme 归档图标保留目标位置和禁用原因"
-        Save-Preview "archive-icons-$theme"
-        Verify-Tooltip $archived $archived.Current.HelpText "icon-archived-$theme-tooltip"
-        Verify-Tooltip $copying $copying.Current.HelpText "icon-copying-$theme-tooltip"
+        foreach ($case in @(
+            @{Name='NAS_004.tar.gz';Label='归档中…';Hint=''},
+            @{Name='NAS_001.tgz';Label='已归档';Hint='归档位置：'},
+            @{Name='diag_EC661JJ36230BF38_2609141322.tgz';Label='归档原包…';Hint='其他原包正在归档'}
+        )) {
+            $item = Find-ArchiveAction (Find-Task $case.Name)
+            Assert-Preview ($item -and !$item.Current.IsEnabled -and $item.Current.Name -eq $case.Label) "$theme 归档菜单准确显示复制、完成及全局忙碌资格：$($case.Name)"
+            if ($case.Hint) { Assert-Preview ($item.Current.HelpText.Contains($case.Hint)) "$theme 归档菜单保留目标位置和禁用原因" }
+            Save-Preview "archive-menu-$theme-$($case.Label)"
+            Send-PreviewKey 0x1B
+        }
     }
     Start-Preview '--preview-theme dark --preview-state error'
     Assert-TaskIcon (Find-Task 'NAS_003.tgz') '分析失败'
@@ -1365,7 +1358,7 @@ try {
     $nameCondition = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::AutomationIdProperty),'TaskName'
     $name = $long.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
     $status = $long.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$statusCondition)
-    Assert-Preview (!$status.Current.IsOffscreen -and $status.Current.Name -eq '未命中规则' -and $status.Current.BoundingRectangle.Top -ge $name.Current.BoundingRectangle.Bottom -and [Math]::Abs($status.Current.BoundingRectangle.Left - $name.Current.BoundingRectangle.Left) -le 1 -and $status.Current.BoundingRectangle.Right -lt (Find-TaskPart $long 'ArchiveTask').Current.BoundingRectangle.Left) '长名称与未命中规则分行，状态与操作仍完整可见'
+    Assert-Preview (!$status.Current.IsOffscreen -and $status.Current.Name -eq '未命中规则' -and $status.Current.BoundingRectangle.Top -ge $name.Current.BoundingRectangle.Bottom -and [Math]::Abs($status.Current.BoundingRectangle.Left - $name.Current.BoundingRectangle.Left) -le 1 -and $status.Current.BoundingRectangle.Right -le $long.Current.BoundingRectangle.Right) '长名称与未命中规则分行，状态与操作仍完整可见'
     Assert-Preview ([Math]::Abs($status.Current.BoundingRectangle.Width - $longStatusWidth) -le 1) '窄窗口的状态文字保持完整宽度，避免控件边界被裁剪后误判通过'
     $offset = $long.Current.BoundingRectangle.Top - (Find-Id 'TaskList').Current.BoundingRectangle.Top
     $long.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()

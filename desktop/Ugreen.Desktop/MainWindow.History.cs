@@ -24,14 +24,16 @@ public sealed partial class MainWindow
     private string[] ProtectedHistoryRows() => TaskList.SelectedItems.Cast<TaskItem>()
         .Concat(FocusedHistoryTask() is { } focused ? [focused] : []).Select(TaskKey).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private void ApplyHistoryRows()
+    private void ApplyHistoryRows(bool animate = false)
     {
         var focused = FocusedHistoryTask();
         var retiringLink = FocusManager.GetFocusedElement(ShellRoot.XamlRoot) is Button { Name: "TaskRelatedButton" } &&
             focused != null && _historyView.Details(TaskKey(focused)).Count <= 1;
         var ordered = _historyView.Visible.Select(row => _projectedTasks[row.Id]).ToArray();
         foreach (var task in ordered) task.UpdateRelated(_historyView.Details(TaskKey(task)));
+        if (!VisibleTasks.SequenceEqual(ordered)) UpdateTaskTransitions(animate);
         ApplyTaskRows(ordered);
+        UpdateTaskRowVisuals();
         // 最新代表更换或只剩一份时原份数按钮会隐藏，焦点留在原输出行，不能落到新日志。
         if (retiringLink && focused != null && VisibleTasks.Contains(focused))
             (TaskList.ContainerFromItem(focused) as ListViewItem)?.Focus(FocusState.Programmatic);
@@ -40,7 +42,7 @@ public sealed partial class MainWindow
     private void RelatedHistory_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: TaskItem task } button || !_historyView.Toggle(TaskKey(task))) return;
-        ApplyHistoryRows();
+        ApplyHistoryRows(animate: true);
         if (!_historyView.Details(TaskKey(task)).Expanded) button.Focus(FocusState.Programmatic);
     }
 

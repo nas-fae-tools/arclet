@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Windows.Storage.Pickers;
 
 namespace Ugreen.Desktop;
 
@@ -9,6 +10,7 @@ public sealed partial class SettingsWindow
 {
     private bool _syncCloudAccount;
     private bool _cloudSerialDirty;
+    private bool _cloudDirectoryBusy;
 
     internal void UpdateCloudAccount()
     {
@@ -31,11 +33,64 @@ public sealed partial class SettingsWindow
             if (!_cloudSerialDirty) CloudSerialLimit.Text = Settings.CloudSerialHistoryLimit.ToString(CultureInfo.CurrentCulture);
             CloudDays.IsEnabled = CloudDefaultType.IsEnabled = CloudSerialLimit.IsEnabled = _owner.RuntimeReady;
             UpdateCloudSerialButtons();
+            CloudDirectoryText.Text = Settings.CloudDownloadDirectory.Length == 0 ? "尚未设置" : Settings.CloudDownloadDirectory;
+            ToolTipService.SetToolTip(CloudDirectoryText, CloudDirectoryText.Text);
+            ChooseCloudDirectory.IsEnabled = !_cloudDirectoryBusy && _owner.FileOperationsReady;
+            OpenCloudDirectory.IsEnabled = Settings.CloudDownloadDirectory.Length > 0 && Directory.Exists(Settings.CloudDownloadDirectory);
         }
         finally { _syncCloudAccount = false; }
     }
 
     private void CloudLogin_Click(object sender, RoutedEventArgs e) => _owner.LoginCloudAccount(this, SettingsShell.RequestedTheme);
+    internal void FocusCloudDownloadDirectory() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (_closed) return;
+        CloudDownloadRow.StartBringIntoView();
+        ChooseCloudDirectory.Focus(FocusState.Programmatic);
+    });
+    private void CloudDirectoryMenu_Opening(object sender, object e)
+    {
+        CloudDirectoryMenu.Items.Clear();
+        foreach (var path in WatchFolders)
+        {
+            var item = new RadioMenuFlyoutItem { Text = path, Tag = path, IsChecked = string.Equals(path, Settings.CloudDownloadDirectory, StringComparison.OrdinalIgnoreCase) };
+            item.Click += CloudDirectory_Click;
+            CloudDirectoryMenu.Items.Add(item);
+        }
+        if (CloudDirectoryMenu.Items.Count > 0) CloudDirectoryMenu.Items.Add(new MenuFlyoutSeparator());
+        var add = new MenuFlyoutItem { Text = "添加下载与监控目录…" };
+        add.Click += AddCloudDirectory_Click;
+        CloudDirectoryMenu.Items.Add(add);
+    }
+    private async void CloudDirectory_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: string path }) await SaveCloudDirectoryAsync(path);
+    }
+    private async void AddCloudDirectory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_cloudDirectoryBusy || !_owner.FileOperationsReady) return;
+        try
+        {
+            var picker = new FolderPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            picker.FileTypeFilter.Add("*");
+            if (await picker.PickSingleFolderAsync() is { } folder && !_closed) await SaveCloudDirectoryAsync(folder.Path);
+        }
+        catch (Exception ex) { Feedback($"无法选择下载目录：{ex.Message}"); }
+    }
+    private async Task SaveCloudDirectoryAsync(string path)
+    {
+        if (_cloudDirectoryBusy || !_owner.FileOperationsReady) return;
+        _cloudDirectoryBusy = true; UpdateCloudAccount();
+        try { await _owner.SetCloudDownloadDirectoryAsync(path); Feedback(_owner.IsPreview ? "下载位置仅用于预览" : "默认下载位置已保存，后续新下载使用此目录"); }
+        catch (Exception ex) { Feedback($"下载位置未保存：{ex.Message}"); }
+        finally { _cloudDirectoryBusy = false; UpdateCloudAccount(); }
+    }
+    private void OpenCloudDirectory_Click(object sender, RoutedEventArgs e)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Settings.CloudDownloadDirectory) { UseShellExecute = true }); }
+        catch (Exception ex) { Feedback($"打开下载目录失败：{ex.Message}"); }
+    }
     private void CloudDefaults_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_ready || _syncCloudAccount) return;

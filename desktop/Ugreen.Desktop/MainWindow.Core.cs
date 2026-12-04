@@ -56,12 +56,12 @@ public sealed partial class MainWindow
     }
     public void ShowRuntimeWindow()
     {
-        _floatingBall?.SetVisible(false);
         AppWindow.Show();
         _system?.ClearAlert();
         foreach (var task in Tasks.Where(t => t.State == TaskState.Running)) task.RefreshTiming();
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Restore();
         Activate(); WindowsIntegration.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        UpdateFloatingBall();
         RequestLogScroll();
         _ = RefreshRuntimeHistoryAsync();
     }
@@ -196,7 +196,7 @@ public sealed partial class MainWindow
             case "archive_done": ApplyArchiveDone(data); break;
             case "archive_batch_done": SetArchiveBusy(false); break;
             case "alert":
-                if (AppWindow.IsVisible) break; // 前台由对应任务状态承接；后台才使用球体或系统通知。
+                if (MainWindowForeground) break; // 前台由任务状态承接；后台即使窗口仍可见，也使用球体或系统通知。
                 // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
                 var alertSource = data.GetProperty("source").GetString() ?? "";
                 if (_shellTaskSources.Contains(alertSource)) break;
@@ -493,6 +493,7 @@ public sealed partial class MainWindow
         next["cloud_list_type"] = Settings.CloudListType;
         next["cloud_expand_list"] = Settings.CloudExpandList;
         next["cloud_serial_history_limit"] = Settings.CloudSerialHistoryLimit;
+        next["cloud_download_dir"] = Settings.CloudDownloadDirectory;
         next["ticket_reminder_gap"] = Settings.TicketReminderGap;
         next["ticket_resume_reminder_enabled"] = Settings.TicketResumeReminderEnabled;
         next["ticket_comparison_mode"] = Settings.TicketComparisonMode;
@@ -508,7 +509,7 @@ public sealed partial class MainWindow
         { next["hotkey_ctrl"] = Settings.Ctrl; next["hotkey_alt"] = Settings.Alt; next["hotkey_shift"] = Settings.Shift; next["hotkey_win"] = Settings.Win; next["hotkey_key"] = Settings.Key; }
         return next;
     }
-    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null, int? ticketGap = null, bool? ticketResume = null, string? ticketMode = null, string[]? ticketExcluded = null)
+    public async Task SaveSettingsAsync(bool shortcut = false, string? background = null, string? theme = null, string? updateSource = null, int? ticketGap = null, bool? ticketResume = null, string? ticketMode = null, string[]? ticketExcluded = null, string? cloudDirectory = null)
     {
         if (_syncSettings) return;
         if (!RuntimeReady) throw new IOException("分析服务尚未就绪，请稍后修改设置。");
@@ -525,9 +526,24 @@ public sealed partial class MainWindow
             if (ticketResume != null) next["ticket_resume_reminder_enabled"] = ticketResume.Value;
             if (ticketMode != null) next["ticket_comparison_mode"] = ticketMode;
             if (ticketExcluded != null) next["ticket_excluded_shifts"] = JsonSerializer.SerializeToNode(ticketExcluded);
+            if (cloudDirectory != null)
+            {
+                // 新目录与默认位置一次提交，保存失败不能留下只加监控或只改下载位置的半次操作。
+                next["cloud_download_dir"] = cloudDirectory;
+                var roots = next["watch_dirs"]!.Deserialize<string[]>()!;
+                if (!roots.Contains(cloudDirectory, StringComparer.OrdinalIgnoreCase))
+                    next["watch_dirs"] = JsonSerializer.SerializeToNode(roots.Append(cloudDirectory).ToArray());
+            }
             ApplySystemConfig(next, previous);
             var saved = await CoreRequestAsync("config", new { config = next });
             _savedConfig = JsonNode.Parse(saved.GetRawText())!.AsObject();
+            _syncSettings = true;
+            try
+            {
+                if (cloudDirectory != null && !WatchFolders.Contains(cloudDirectory, StringComparer.OrdinalIgnoreCase)) WatchFolders.Add(cloudDirectory);
+                Settings.CloudDownloadDirectory = _savedConfig["cloud_download_dir"]?.GetValue<string>() ?? "";
+            }
+            finally { _syncSettings = false; }
             // 保存成功后才裁剪本地历史，落盘失败回滚设置时不能提前丢掉记录。
             if (previous["cloud_serial_history_limit"]?.GetValue<int>() != _savedConfig["cloud_serial_history_limit"]?.GetValue<int>())
                 TrimCloudSerials(_savedConfig["cloud_serial_history_limit"]?.GetValue<int>() ?? 5);
@@ -624,6 +640,7 @@ public sealed partial class MainWindow
             Settings.CloudExpandList = Flag("cloud_expand_list");
             var serialLimit = c["cloud_serial_history_limit"]?.GetValue<int>() ?? 5;
             Settings.CloudSerialHistoryLimit = ProAdminRecentSerials.ValidLimit(serialLimit) ? serialLimit : 5;
+            Settings.CloudDownloadDirectory = c["cloud_download_dir"]?.GetValue<string>() ?? "";
             Settings.TicketReminderGap = Math.Clamp(c["ticket_reminder_gap"]?.GetValue<int>() ?? 2, 0, 100);
             Settings.TicketResumeReminderEnabled = Flag("ticket_resume_reminder_enabled");
             Settings.TicketComparisonMode = c["ticket_comparison_mode"]?.GetValue<string>() ?? "same_shift";

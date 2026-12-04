@@ -32,6 +32,7 @@ internal sealed partial class FloatingBallWindow
         _ticketRoster = roster; _ticketVersion++;
         if (text.Length == 0) { CloseTicketRoster(); ResumeStatus(); }
         PaintTicketBadge();
+        ResumeStatus();
     }
 
     private nint ProcessTicketMessage(nint window, uint message, nuint wParam, nint lParam)
@@ -40,7 +41,7 @@ internal sealed partial class FloatingBallWindow
         {
             case 0x21: return 3; // 标记可点击，但仍然不激活窗口或夺走编辑焦点。
             case 0x200:
-                if (_ticketInteraction.Expanded && !_ticketPressed) ScheduleStatus();
+                if (!_ticketPressed) ScheduleStatus();
                 return 0;
             case 0x2A3: ResumeStatus(); return 0;
             case 0x201: _ticketPressed = true; SetCapture(window); return 0;
@@ -81,15 +82,15 @@ internal sealed partial class FloatingBallWindow
     // 球旁工单提示低于原有错误/通知，不覆盖六秒坏包提醒；系统通知由主窗口独立提交。
     public bool ShowTicketNotice(string text)
     {
-        if (_notice || !CanShowStatus || _hasWork || _ticketInteraction.Expanded || _ticketFading ||
+        if (_notice || !CanShowStatus || !_autoReport || _hasWork || _ticketInteraction.Expanded || _ticketFading ||
             _state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return false;
         var shown = ShowNotice(text);
         _ticketNotice = shown;
         return shown;
     }
-    private void CancelTicketNoticeForWork()
+    private void CancelObsoleteTicketNotice()
     {
-        if (!_ticketNotice || !_hasWork && _state is (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return;
+        if (!_ticketNotice || _autoReport && !_hasWork && _state is (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return;
         _ticketNotice = _notice = false;
         KillTimer(_window, 2);
         _statusDirty = true;
@@ -138,7 +139,7 @@ internal sealed partial class FloatingBallWindow
             var image = TicketBadgeArtwork.Render(_ticketLayout, _ticketBadge, _ticketRoster, _ticketInteraction.Offset, _dpi, _darkTheme, expanded);
             _ticketImage?.Dispose(); _ticketImage = image; _ticketPaintKey = key;
             var detail = !expanded ? "点击查看值班人员" : _ticketRoster.Error.Length > 0 ? _ticketRoster.Error :
-                string.Join("；", _ticketRoster.People.Select(p => $"{p.Name}，{p.ShiftCode} 班{(p.Online == false ? "，离线" : "")}，今日接待 {p.Count?.ToString() ?? "—"}"));
+                string.Join("；", _ticketRoster.People.Select(p => $"{p.Name}，{p.ShiftCode}{(p.Online == false ? "，离线" : "")}，今日接待 {p.Count?.ToString() ?? "—"}"));
             SetWindowTextW(_ticketWindow, "NAS诊断助手 · 工单人数 — " + _ticketBadge + " · " + detail);
         }
         var point = _ticketLayout.Bounds.Location;
@@ -151,7 +152,7 @@ internal sealed partial class FloatingBallWindow
             _ticketPoint = point; _ticketDrawnKey = drawnKey;
         }
         ShowWindow(_ticketWindow, 4);
-        SetStatusTicketBounds(_ticketLayout.VisibleRows > 0 ? _ticketLayout.Bounds : Rectangle.Empty);
+        SetStatusTicketBounds(_ticketLayout.Bounds);
     }
     private string _ticketDrawnKey = "";
     private void DisposeTicketBadge()

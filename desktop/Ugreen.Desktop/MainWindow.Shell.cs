@@ -74,7 +74,7 @@ public sealed partial class MainWindow
     internal void ReportShellFailure(string message, string title = "右键分析未执行")
     {
         Feedback(message, error: true); AppendLog(message);
-        if (AppWindow.IsVisible) return;
+        if (MainWindowForeground) return;
         if (_floatingBall?.ShowNotice(message) == true) AppendLog("已交由悬浮球显示提示：" + title);
         else if (_system != null) _system.NotifyInfo(title, message);
         else WindowsError.Show(message);
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
 
     private void ReportShellTaskFailure(string source, string reason)
     {
-        if (_shellTaskSources.Contains(source) && !AppWindow.IsVisible)
+        if (_shellTaskSources.Contains(source) && !MainWindowForeground)
         {
             var message = $"日志包分析失败：{reason}\n所选路径：{source}";
             if (_floatingBall?.ShowNotice(message) != true) _system?.NotifyInfo("日志包分析失败", message);

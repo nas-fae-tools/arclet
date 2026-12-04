@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -48,7 +49,7 @@ internal sealed partial class ProAdminWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private Task? _operation, _closeTask;
     private bool _closed, _closing, _starting = true, _started, _sizePending, _presented;
-    private (bool Expanded, int Count, string Status, bool Folder, bool Login, uint Dpi, int WorkWidth, int WorkHeight, double FilterWidth)? _layoutKey;
+    private (bool Expanded, int Count, string Status, bool Login, uint Dpi, int WorkWidth, int WorkHeight, double FilterWidth)? _layoutKey;
     private bool _sync = true; // 初始化绑定和 ItemsSource 时不把空控件反写到保留的查询条件。
     private double? _manualWidth, _manualHeight;
     private string _serialText = "";
@@ -56,6 +57,9 @@ internal sealed partial class ProAdminWindow : Window
     private CancellationTokenSource? _queryCancellation;
     private int _pasteSequence;
     private bool _handedOff;
+    private bool _directoryAvailable;
+    private string _directoryPath = "";
+    private string _directoryFailure = "";
     private enum Pending { None, Query, Latest, Selected }
     private Pending _pending;
     private Pending _queuedInput;
@@ -71,11 +75,11 @@ internal sealed partial class ProAdminWindow : Window
         Title = "云端日志 · NAS诊断助手";
         if (owner.IsPreview) { Title += " · 界面预览"; CloudTitle.Title += " · 界面预览"; }
         ExtendsContentIntoTitleBar = true; SetTitleBar(CloudTitle);
-        WindowLayout.Initialize(this, CloudPickerLayout.Width, 80, CloudTitle, owner, WindowSizeRange.Cloud, (width, height) =>
+        WindowLayout.Initialize(this, CloudPickerLayout.Width, CloudPickerLayout.Height, CloudTitle, owner, WindowSizeRange.Cloud, (width, height) =>
         {
             _manualWidth = width; _manualHeight = height; _layoutKey = null; ScheduleSize();
         });
-        WindowLayout.ScaleContent(this, BodyZoom, CloudPickerLayout.Width, 80, cloud: true);
+        WindowLayout.ScaleContent(this, BodyZoom, CloudPickerLayout.Width, CloudPickerLayout.Height, cloud: true);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         { presenter.IsResizable = true; presenter.IsMaximizable = false; presenter.IsMinimizable = false; }
         _appearance = new(this, CloudShell, Wallpaper, WallpaperTint, owner.Settings, owner.Backgrounds, owner.Themes, SetStatus);
@@ -102,8 +106,9 @@ internal sealed partial class ProAdminWindow : Window
         LogType.SelectionChanged += (_, _) => FilterChanged();
         _serialText = SerialInput.Text;
         owner.WatchFolders.CollectionChanged += FoldersChanged;
+        owner.Settings.PropertyChanged += DownloadSettingsChanged;
         AppWindow.Closing += (sender, args) => { if (!_closed) { args.Cancel = true; _ = CloseAsync(); } };
-        Closed += (_, _) => { owner.WatchFolders.CollectionChanged -= FoldersChanged; };
+        Closed += (_, _) => { owner.WatchFolders.CollectionChanged -= FoldersChanged; owner.Settings.PropertyChanged -= DownloadSettingsChanged; };
         Refresh();
         SetStatus(_owner.CloudHistory.ReadError.Length > 0 ? _owner.CloudHistory.ReadError : _owner.CloudSerials.ReadError);
     }
@@ -214,6 +219,10 @@ internal sealed partial class ProAdminWindow : Window
         if (serial.Length > 0 && !_closing) { _sync = true; ResetDefaults(); _sync = false; SetExpanded(true); await QueryAsync(); }
     }
     private void FoldersChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => Refresh();
+    private void DownloadSettingsChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PreviewSettings.CloudDownloadDirectory)) Refresh();
+    }
     private void SetStatus(string text)
     {
         if (_closed) return;
@@ -224,7 +233,6 @@ internal sealed partial class ProAdminWindow : Window
     {
         var feedback = StatusText.Text.Length > 0;
         LoginPrompt.Visibility = _pending != Pending.None && !Client.SignedIn ? Visibility.Visible : Visibility.Collapsed;
-        FolderSettings.Visibility = feedback && (_owner.WatchFolders.Count == 0 || !Directory.Exists(_owner.WatchFolders[0])) ? Visibility.Visible : Visibility.Collapsed;
         FeedbackPanel.Visibility = feedback ? Visibility.Visible : Visibility.Collapsed;
     }
     private void Refresh()
@@ -232,7 +240,7 @@ internal sealed partial class ProAdminWindow : Window
         if (_closed) return;
         var busy = Busy || _owner.CloudAccountBusy;
         UpdateFeedback();
-        FolderSettings.IsEnabled = !busy;
+        RefreshLocation();
         DownloadButton.IsEnabled = !busy && !_owner.CloudDownloadBusy && LogList.SelectedItems.Count > 0;
         SerialInput.IsEnabled = !busy || _queryCancellation != null;
         FromDate.IsEnabled = ToDate.IsEnabled = LogType.IsEnabled = LogList.IsEnabled = !busy;
@@ -242,6 +250,39 @@ internal sealed partial class ProAdminWindow : Window
         SelectAllLogs.IsEnabled = !busy && _rows.Count > 0;
         SelectAllLogs.IsChecked = LogList.SelectedItems.Count == 0 ? false : LogList.SelectedItems.Count == _rows.Count ? true : null;
         ScheduleSize();
+    }
+    internal void RefreshLocation(bool recheck = false)
+    {
+        if (recheck || _directoryPath != _owner.Settings.CloudDownloadDirectory) _directoryFailure = "";
+        _directoryPath = _owner.Settings.CloudDownloadDirectory;
+        var reason = _directoryFailure;
+        _directoryAvailable = false;
+        // 写入失败持续显示到用户修复设置或再次提交，普通选中/查询刷新不能把它伪装为可用。
+        if (_directoryFailure.Length == 0)
+        {
+            try { _ = _owner.CloudDownloadRoot(checkWrite: false); _directoryAvailable = _directoryPath.Length > 0; }
+            catch (IOException ex) { reason = ex.Message; }
+        }
+        DownloadLocationIcon.Glyph = _directoryPath.Length > 0 && !_directoryAvailable ? "\uE7BA" : "\uE8B7";
+        FolderSettings.Content = _directoryAvailable ? new FontIcon { Glyph = "\uE713", FontSize = 14 } :
+            _directoryPath.Length == 0 ? new FontIcon { Glyph = "\uE76C", FontSize = 12 } : "去设置";
+        ToolTipService.SetToolTip(DownloadLocation, _directoryAvailable ? $"打开下载目录：{_directoryPath}" : reason);
+        AutomationProperties.SetName(DownloadLocation, _directoryAvailable ? $"打开下载目录：{_directoryPath}" : _directoryPath.Length == 0 ? "设置下载位置" : "下载目录不可用，去设置");
+        AutomationProperties.SetHelpText(DownloadLocation, reason);
+        UpdateLocationPath();
+    }
+    private void UpdateLocationPath()
+    {
+        if (!_directoryAvailable) { DownloadLocationText.Text = _directoryPath.Length == 0 ? "设置下载位置" : "下载目录不可用"; return; }
+        var width = DownloadLocation.ActualWidth;
+        DownloadLocationText.Text = width <= 0 ? _directoryPath : CloudPickerLayout.FitPath(_directoryPath, text => MeasureText(text, DownloadLocation) <= width);
+    }
+    private void DownloadLocation_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateLocationPath();
+    private void DownloadLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_directoryAvailable) { _owner.ManageCloudFolders(); return; }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_directoryPath) { UseShellExecute = true }); }
+        catch (Exception ex) { SetStatus($"打开下载目录失败：{ex.Message}"); }
     }
     internal void RefreshAccount()
     {
@@ -310,7 +351,7 @@ internal sealed partial class ProAdminWindow : Window
         var frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
         MeasureControls();
         var filterWidth = FromDate.MinWidth + ToDate.MinWidth + LogType.Width + 24 + MeasureText("至", FromDate) + 24;
-        var key = (expanded, expanded ? _rows.Count : 0, StatusText.Text, FolderSettings.Visibility == Visibility.Visible, LoginPrompt.Visibility == Visibility.Visible, dpi, area.Width, area.Height, filterWidth);
+        var key = (expanded, expanded ? _rows.Count : 0, StatusText.Text, LoginPrompt.Visibility == Visibility.Visible, dpi, area.Width, area.Height, filterWidth);
         // 隐藏时也计入完整筛选行，收起和展开同宽。
         var contentWidth = CloudPickerLayout.ContentWidth(_manualWidth ?? filterWidth);
         var width = Math.Max(1, (CloudPickerLayout.OuterWidth(scale, area.Width, contentWidth, frameWidth) - frameWidth) / scale);
@@ -334,15 +375,19 @@ internal sealed partial class ProAdminWindow : Window
         LogType.HorizontalAlignment = wrap ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
         LogList.Height = expanded ? CloudLogDefaults.ListHeight(_rows.Count) : 0;
         CloudContent.Measure(new Windows.Foundation.Size(layoutWidth, double.PositiveInfinity));
+        DownloadLocationBar.Measure(new Windows.Foundation.Size(layoutWidth, double.PositiveInfinity));
+        var locationHeight = DownloadLocationBar.DesiredSize.Height;
         var heightBudget = _manualHeight is { } manualHeight ? Math.Min(area.Height, (int)Math.Round(manualHeight * scale) + frameHeight) : area.Height;
-        var fit = CloudPickerLayout.Fit(Math.Max(_manualHeight ?? 0, CloudTitle.Height + CloudContent.DesiredSize.Height * zoom), LogList.Height * zoom, scale, frameHeight, area.Width, heightBudget, contentWidth, frameWidth);
+        var fit = CloudPickerLayout.Fit(Math.Max(_manualHeight ?? 0, CloudTitle.Height + (CloudContent.DesiredSize.Height + locationHeight) * zoom), LogList.Height * zoom, scale, frameHeight, area.Width, heightBudget, contentWidth, frameWidth);
         if (fit.ListHeight / zoom != LogList.Height)
         {
             LogList.Height = fit.ListHeight / zoom;
             CloudContent.Measure(new Windows.Foundation.Size(layoutWidth, double.PositiveInfinity));
         }
         // 在激活之前也安排一次布局，使首次显示使用最终内容和尺寸。
-        CloudContent.Arrange(new Windows.Foundation.Rect(0, 0, layoutWidth, Math.Max(CloudContent.DesiredSize.Height, ((fit.Height - frameHeight) / scale - CloudTitle.Height) / zoom)));
+        var bodyHeight = Math.Max(0, ((fit.Height - frameHeight) / scale - CloudTitle.Height) / zoom);
+        CloudBody.Measure(new Windows.Foundation.Size(layoutWidth, bodyHeight));
+        CloudBody.Arrange(new Windows.Foundation.Rect(0, 0, layoutWidth, bodyHeight));
         var size = new Windows.Graphics.SizeInt32(fit.Width, fit.Height);
         if (size.Width != AppWindow.Size.Width || size.Height != AppWindow.Size.Height) AppWindow.Resize(size);
         WindowLayout.Constrain(this);
@@ -517,13 +562,16 @@ internal sealed partial class ProAdminWindow : Window
         if (SerialInput.Text.Trim().Length == 0) { SetStatus("请输入完整设备序列号。"); return; }
         if (logs is { Length: 0 }) { SetStatus("请先勾选要下载的日志。"); return; }
         if (!RequireLogin(logs == null ? Pending.Latest : Pending.Selected)) return;
+        string root;
+        try { root = _owner.CloudDownloadRoot(); _directoryFailure = ""; }
+        catch (IOException ex) { _directoryFailure = ex.Message; RefreshLocation(); SetStatus(""); return; }
         try
         {
-            _owner.BeginCloudDownload(SerialInput.Text.Trim(), logs);
+            _owner.BeginCloudDownload(SerialInput.Text.Trim(), logs, root);
             _handedOff = true;
             await CloseAsync();
         }
-        catch (IOException ex) { SetStatus(ex.Message); }
+        catch (IOException ex) { RefreshLocation(); SetStatus(ex.Message); }
     }
     private void Selection_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -549,6 +597,7 @@ internal sealed partial class ProAdminWindow : Window
         _owner.CloseCloudLogin(this);
         if (_operation != null) { try { await _operation; } catch (Exception) { } }
         _closed = true; _lifetime.Dispose();
-        _owner.WatchFolders.CollectionChanged -= FoldersChanged; Close();
+        _owner.WatchFolders.CollectionChanged -= FoldersChanged;
+        _owner.Settings.PropertyChanged -= DownloadSettingsChanged; Close();
     }
 }

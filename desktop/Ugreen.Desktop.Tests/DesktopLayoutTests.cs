@@ -15,7 +15,7 @@ internal static class DesktopLayoutTests
             check(range.Pixels(scale, 320, 200) == new WindowSizeRange(320, 200, 320, 200), "小工作区优先于固定上下限");
         }
         check(WindowSizeRange.Main.Proportional(600, 360, 900, 400) == (900, 540), "斜向拖动保持起始窗口比例");
-        check(WindowSizeRange.Cloud.Proportional(480, 80, 900, 100) == (560, 93), "云端等比放大止于客户区上限");
+        check(WindowSizeRange.Cloud.Proportional(480, 120, 900, 100) == (560, 140), "云端等比放大止于客户区上限，保留下载位置底栏");
         check(WindowSizeRange.Main.Proportional(900, 540, 300, 200) == (600, 360), "等比缩小时先碰到的高度下限同时约束宽度");
         var interaction = new TicketBadgeInteraction();
         check(!interaction.Expanded && interaction.Toggle(), "点击展开并保留名单");

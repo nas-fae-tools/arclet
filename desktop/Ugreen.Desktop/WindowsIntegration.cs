@@ -152,6 +152,21 @@ internal sealed class WindowsIntegration : IDisposable
         var link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "ugreen-TGZ-Monitor.lnk");
         StartupEntry.Set(enabled, Environment.ProcessPath!, @"Software\Microsoft\Windows\CurrentVersion\Run", "ugreen-TGZ-Monitor", link);
     }
+    /// <summary>使用完整 PIDL 定位单个原包，避免 explorer 命令行的逗号、引号和空格解析差异。</summary>
+    internal static void RevealFile(string path)
+    {
+        if (!Path.IsPathFullyQualified(path)) throw new IOException("日志包路径无效，请重新确认原包位置。");
+        nint item = 0;
+        try
+        {
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(path, 0, out item, 0, out _));
+            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(item, 0, 0, 0));
+        }
+        finally { if (item != 0) Marshal.FreeCoTaskMem(item); }
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHParseDisplayName(string name, nint bindContext, out nint item, uint attributes, out uint actualAttributes);
+    [DllImport("shell32.dll")] private static extern int SHOpenFolderAndSelectItems(nint item, uint count, nint children, uint flags);
+
     public void Dispose()
     {
         ClearAlert();

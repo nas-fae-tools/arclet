@@ -5,6 +5,8 @@
         <Border x:Name="WallpaperTint" Grid.RowSpan="2" IsHitTestVisible="False"/>
         <TitleBar x:Name="CloudTitle" Title="云端日志" Height="32"/>
         <local:WindowContentZoom x:Name="BodyZoom" Grid.Row="1">
+        <Grid x:Name="CloudBody">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><Grid x:Name="CloudContent">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <StackPanel Margin="12,8,12,8" Spacing="6">
@@ -14,7 +16,6 @@
                 </Grid>
                 <StackPanel x:Name="FeedbackPanel" Visibility="Collapsed" Spacing="4">
                     <TextBlock x:Name="StatusText" Visibility="Collapsed" MaxLines="3" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="CloudStatus"/>
-                    <HyperlinkButton x:Name="FolderSettings" Content="设置监控目录" Padding="0,4" HorizontalAlignment="Right" Click="ManageFolders_Click" Visibility="Collapsed"/>
                 </StackPanel>
             </StackPanel>
             <Grid x:Name="ListPanel" Grid.Row="1" Visibility="Collapsed" Margin="12,0,12,8">
@@ -57,6 +58,15 @@
                 </Grid>
             </Grid>
         </Grid></ScrollViewer>
+        <Grid x:Name="DownloadLocationBar" Grid.Row="1" Margin="12,0,12,8" ColumnSpacing="8" MinHeight="28">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <FontIcon x:Name="DownloadLocationIcon" Glyph="&#xE8B7;" FontSize="14" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <HyperlinkButton x:Name="DownloadLocation" Grid.Column="1" Padding="0" MinWidth="0" FontSize="12" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="DownloadLocation_Click" SizeChanged="DownloadLocation_SizeChanged" AutomationProperties.AutomationId="CloudDownloadLocation">
+                <TextBlock x:Name="DownloadLocationText" FontSize="12" TextTrimming="CharacterEllipsis"/>
+            </HyperlinkButton>
+            <Button x:Name="FolderSettings" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" MinWidth="28" Padding="4" Click="ManageFolders_Click" ToolTipService.ToolTip="设置默认下载位置" AutomationProperties.Name="设置默认下载位置" AutomationProperties.AutomationId="CloudDownloadSettings"/>
+        </Grid>
+        </Grid>
         </local:WindowContentZoom>
     </Grid>
 </Window>

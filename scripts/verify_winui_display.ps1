@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/winui/installation/display",
     [switch]$ReadOnly
@@ -97,7 +97,7 @@ function Assert-DurationFit([string]$Context) {
         $time = Find-TaskPart $task 'TaskTime'
         $stage = Find-TaskPart $task 'TaskStatus'
         Assert-Preview (!$duration.Current.IsOffscreen -and $duration.Current.BoundingRectangle.Left -gt $time.Current.BoundingRectangle.Right -and
-            $duration.Current.BoundingRectangle.Right -le (Find-TaskPart $task 'ArchiveTask').Current.BoundingRectangle.Left -and
+            $duration.Current.BoundingRectangle.Right -le $task.Current.BoundingRectangle.Right -and
             (!$stage -or $stage.Current.IsOffscreen -or $stage.Current.BoundingRectangle.Right -lt $time.Current.BoundingRectangle.Left)) "$Context 时间、阶段及耗时不重叠：$name"
     }
 }

@@ -34,7 +34,7 @@ internal static class CloudTransferTests
         string Scenario(string name) { var path = Path.Combine(root, name); Directory.CreateDirectory(path); return path; }
         try { await LifecycleAsync(Scenario("lifecycle")); await CancelAsync(Scenario("cancel")); await LatestAsync(Scenario("latest"));
             await ShutdownAsync(Scenario("shutdown")); await RefreshLatestAsync(Scenario("refresh"));
-            await PcHandoffAsync(Scenario("pc")); }
+            await PcHandoffAsync(Scenario("pc")); await DownloadDirectoriesAsync(Scenario("directories")); }
         finally { Directory.Delete(root, true); }
     }
     private static async Task<ProAdminClient> ClientAsync(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? action = null)
@@ -162,11 +162,64 @@ internal static class CloudTransferTests
             var id = requests == 1 ? "already" : "later";
             return Task.FromResult(Json(new { code = 200, data = new { data = new[] { new { id, sn = "SN001", filePath = "logs/already.tgz", logType = "firmware", createTime = "2026-12-01 11:00:00" } } } }));
         });
-        await using var queue = new CloudTransferQueue(client, Downloader(() => downloads++), history, _ => true, (_, _) => { enqueued++; return Task.CompletedTask; });
-        queue.Latest("SN001", 1, root); await queue.Completion;
+        var selectedRoot = Path.Combine(root, "new-default"); Directory.CreateDirectory(selectedRoot);
+        var protection = new List<(string Root, bool Enabled)>();
+        await using var queue = new CloudTransferQueue(client, Downloader(() => downloads++), history, _ => true, (_, _) => { enqueued++; return Task.CompletedTask; },
+            activity: (path, enabled) => { protection.Add((path, enabled)); return Task.CompletedTask; });
+        queue.Latest("SN001", 1, selectedRoot); await queue.Completion;
         Check(queue.Jobs[0].Status == "暂无新固件日志" && downloads == 0 && enqueued == 0, "最新已下载时在主列表反馈，无重复传输或分析");
+        Check(history.Find(log)!.Directory == root && protection.SequenceEqual(new[] { (selectedRoot, true), (selectedRoot, false) }),
+            "修改默认位置后查询已下载日志仍记录原目录，并准确释放查询时登记的活动保护");
         Check(new ProAdminDownloadHistory(root).ExistingPath(log) == existing, "暂无新日志反馈落盘后仍保留原包路径，重启不会丢失下载去重");
         queue.Latest("SN001", 1, root); await queue.Completion;
         Check(requests == 2 && downloads == 1 && enqueued == 1 && queue.Jobs[1].Stage == CloudTransferStage.Submitted, "再次下载实时查询，后来上传的新记录可正常下载并提交分析");
+    }
+
+    private static async Task DownloadDirectoriesAsync(string root)
+    {
+        var first = Path.Combine(root, "first"); var second = Path.Combine(root, "second");
+        Directory.CreateDirectory(first); Directory.CreateDirectory(second);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = 0; var downloads = 0; var retrySubmissions = 0;
+        using var client = await ClientAsync(async (_, cancellation) => {
+            if (++requests == 1) { started.TrySetResult(); await resume.Task.WaitAsync(cancellation); }
+            return Json(new { code = 200, data = "https://storage.example/diag.tgz" });
+        });
+        var protection = new List<string>();
+        var history = new ProAdminDownloadHistory(root);
+        await using var queue = new CloudTransferQueue(client, Downloader(() => downloads++), history,
+            path => path == first || path == second, (path, _) => {
+                if (Path.GetFileName(path) == "retry.tgz" && retrySubmissions++ == 0) throw new IOException("隔离分析提交失败");
+                return Task.CompletedTask;
+            }, activity: (path, enabled) => { if (enabled) protection.Add(path); return Task.CompletedTask; });
+        var one = Firmware with { Id = "dir-one", FilePath = "one.tgz" };
+        var two = Firmware with { Id = "dir-two", FilePath = "two.tgz" };
+        var selectedRoot = first;
+        queue.Selected([one, two], selectedRoot);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        selectedRoot = second;
+        resume.TrySetResult(); await queue.Completion;
+        Check(queue.Jobs.All(job => job.Directory == first && Path.GetDirectoryName(job.LocalPath) == first),
+            "批次交接后固定下载目录，默认位置改变不拆散当前及等待项");
+        var third = Firmware with { Id = "dir-three", FilePath = "three.tgz" };
+        queue.Selected([third], selectedRoot); await queue.Completion;
+        Check(queue.Jobs.Last().Directory == second && Path.GetDirectoryName(queue.Jobs.Last().LocalPath) == second,
+            "后续新下载使用更改后的默认位置");
+        var before = downloads;
+        queue.Selected([one], selectedRoot); await queue.Completion;
+        Check(downloads == before && queue.Jobs.Single(job => job.Log?.Id == one.Id).Directory == first && protection.Last() == first,
+            "再次选择已下载日志复用原文件，活动保护仍覆盖原目录");
+        var retry = Firmware with { Id = "dir-retry", FilePath = "retry.tgz" };
+        queue.Selected([retry], first); await queue.Completion;
+        var failed = queue.Jobs.Last(); before = downloads;
+        Check(failed.Stage == CloudTransferStage.Failed && File.Exists(failed.LocalPath), "分析交接失败保留原目录中的完整日志");
+        queue.Retry(failed); await queue.Completion;
+        Check(downloads == before && failed.Directory == first && failed.Stage == CloudTransferStage.Submitted,
+            "历史任务重试继续使用原目录和完整文件，不跟随默认位置变化");
+        File.Delete(failed.LocalPath);
+        queue.Selected([retry], second); await queue.Completion;
+        Check(queue.Jobs.Single(job => job.Log?.Id == retry.Id).Directory == second && Path.GetDirectoryName(history.Find(retry)!.LocalPath) == second,
+            "原包已缺失时明确发起新下载使用当前位置，不被旧任务的目录锁住");
     }
 }

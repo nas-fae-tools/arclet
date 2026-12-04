@@ -32,10 +32,12 @@ public sealed class PreviewSettings : INotifyPropertyChanged
     private string _cloudListType = "firmware";
     private bool _cloudExpandList;
     private int _cloudSerialHistoryLimit = 5;
+    private string _cloudDownloadDirectory = "";
     public int CloudQueryDays { get => _cloudQueryDays; set => Set(ref _cloudQueryDays, value); }
     public string CloudListType { get => _cloudListType; set => Set(ref _cloudListType, value); }
     public bool CloudExpandList { get => _cloudExpandList; set => Set(ref _cloudExpandList, value); }
     public int CloudSerialHistoryLimit { get => _cloudSerialHistoryLimit; set => Set(ref _cloudSerialHistoryLimit, value); }
+    public string CloudDownloadDirectory { get => _cloudDownloadDirectory; set => Set(ref _cloudDownloadDirectory, value); }
 
     public bool MonitorEnabled { get => _monitorEnabled; set => Set(ref _monitorEnabled, value); }
     public bool Autostart { get => _autostart; set => Set(ref _autostart, value); }

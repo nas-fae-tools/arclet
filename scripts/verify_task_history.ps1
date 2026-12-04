@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Executable = "$PSScriptRoot/../dev-data/winui/app/UGREEN-NasDiag.exe",
     [string]$Output = "$PSScriptRoot/../dev-data/winui/history"
 )
@@ -90,6 +90,7 @@ try {
     $expectedTitle = 'NAS诊断助手 v' + $version
     Assert-Preview ($script:Root.Current.Name -eq $expectedTitle -and (Find-Id 'MainTitleBar').Current.Name -eq $expectedTitle) '原生窗口标题与可见标题显示实际程序版本'
     Assert-HistoryOrder @('diag_history_08.tgz','diag_history_07.tgz','diag_history_06.tgz','diag_history_05.tgz','diag_history_04','diag_history_03.tgz','diag_history_02.tgz','diag_history_01.tgz','diag_history_offline.tgz') '先核验去重，再按解压时间排序全部有效结果'
+    (Find-Task 'diag_history_08.tgz').SetFocus()
     Assert-Preview ((Find-TaskPart (Find-Task 'diag_history_08.tgz') 'TaskAction').Current.Name -eq '打开报告 diag_history_08.tgz') '旧记录的最新成功报告按现有归属规则恢复可用'
     Assert-Preview ((Find-TaskPart (Find-Task 'diag_history_07.tgz') 'TaskStatus').Current.Name -eq '报告不存在') '报告缺失仍保留存在的解压目录'
     Save-Preview '01-first-batch'
@@ -259,7 +260,7 @@ with tarfile.open(sys.argv[1], 'w:gz') as archive:
     Wait-History { (Task-Count) -eq 51 } '点击份数首次只展开50份旧日志'
     Assert-Preview (($script:Root.Current.BoundingRectangle.Width -eq $bounds.Width) -and ($script:Root.Current.BoundingRectangle.Height -eq $bounds.Height)) '展开历史不放大主窗口'
     Assert-Preview (((Find-Task 'diag_batch_101.tgz').GetRuntimeId() -join ',') -eq $anchorId) '展开不重建最新行容器'
-    Assert-Preview ((Find-TaskPart (Find-Task 'diag_batch_100.tgz') 'TaskName').Current.BoundingRectangle.Left -gt (Find-TaskPart (Find-Task 'diag_batch_101.tgz') 'TaskName').Current.BoundingRectangle.Left) '旧日志原位展开并轻微缩进'
+    Assert-Preview ((Find-TaskPart (Find-Task 'diag_batch_100.tgz') 'TaskName').Current.BoundingRectangle.Left -eq (Find-TaskPart (Find-Task 'diag_batch_101.tgz') 'TaskName').Current.BoundingRectangle.Left) '旧日志与代表行同级平铺，名称左边缘对齐'
     Toggle-Element (Find-Id 'SelectionMode')
     $child = Find-Task 'diag_batch_100.tgz'
     $child.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()

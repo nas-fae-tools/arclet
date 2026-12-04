@@ -356,6 +356,14 @@ func validate(c, previous monitor.Config) error {
 	if c.CloudListType != "firmware" && c.CloudListType != "" && c.CloudListType != "client" && c.CloudListType != "player" {
 		return fmt.Errorf("云端默认日志类型无效，请重新选择")
 	}
+	if c.CloudDownloadDir != previous.CloudDownloadDir {
+		if !filepath.IsAbs(c.CloudDownloadDir) || !contains(c.WatchDirs, c.CloudDownloadDir) {
+			return fmt.Errorf("默认下载位置必须是监控目录，请重新选择或添加下载与监控目录")
+		}
+		if fi, err := os.Stat(c.CloudDownloadDir); err != nil || !fi.IsDir() {
+			return fmt.Errorf("下载目录不可用，请检查路径或重新选择")
+		}
+	}
 	if c.TicketReminderGap < 0 || c.TicketReminderGap > 100 {
 		return fmt.Errorf("工单接待差值阈值需为 0–100 的整数，0 表示关闭")
 	}
@@ -475,11 +483,16 @@ func (s *Server) handle(r request) (any, error) {
 	case "restore":
 		return s.restoreTask(r.Task)
 	case "config":
+		previous := s.store.Config()
 		next := s.store.Config()
 		if err := json.Unmarshal(r.Config, &next); err != nil {
 			return nil, fmt.Errorf("设置格式无效：%w", err)
 		}
-		if err := validate(next, s.store.Config()); err != nil {
+		if previous.CloudDownloadDir == "" && next.CloudDownloadDir == "" && len(next.WatchDirs) > 0 {
+			// 首次添加监控目录即固定默认位置；已有失效位置不会因移除目录而被替换。
+			next.CloudDownloadDir = next.WatchDirs[0]
+		}
+		if err := validate(next, previous); err != nil {
 			return nil, err
 		}
 		if err := s.store.Update(func(c *monitor.Config) { *c = next }); err != nil {

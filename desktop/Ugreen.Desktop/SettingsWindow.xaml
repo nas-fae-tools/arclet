@@ -310,6 +310,17 @@
                                 <TextBlock Text="记住登录" Style="{StaticResource SettingLabel}"/>
                                 <ToggleSwitch x:Name="CloudRemember" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="False" Toggled="CloudRemember_Changed" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.Name="记住登录" AutomationProperties.AutomationId="CloudRemember"/>
                             </Grid>
+                            <StackPanel x:Name="CloudDownloadRow" Spacing="4">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="默认下载位置" VerticalAlignment="Center"/>
+                                    <Button x:Name="ChooseCloudDirectory" Grid.Column="1" Content="更改" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="选择监控目录，或添加下载与监控目录" AutomationProperties.Name="更改默认下载位置" AutomationProperties.AutomationId="ChooseCloudDirectory">
+                                        <Button.Flyout><MenuFlyout x:Name="CloudDirectoryMenu" Opening="CloudDirectoryMenu_Opening"/></Button.Flyout>
+                                    </Button>
+                                    <Button x:Name="OpenCloudDirectory" Grid.Column="2" Content="打开目录" Style="{StaticResource SubtleButtonStyle}" Click="OpenCloudDirectory_Click" AutomationProperties.AutomationId="OpenCloudDirectory"/>
+                                </Grid>
+                                <TextBlock x:Name="CloudDirectoryText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="CloudDownloadDirectory"/>
+                            </StackPanel>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <TextBlock Text="默认查询范围" Style="{StaticResource SettingLabel}"/>

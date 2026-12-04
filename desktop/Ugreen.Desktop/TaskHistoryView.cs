@@ -7,7 +7,7 @@ namespace Ugreen.Desktop;
 internal sealed class TaskHistoryView
 {
     private const int BatchSize = 50;
-    internal readonly record struct Decoration(int Count, bool CanExpand, bool Expanded, bool Indented);
+    internal readonly record struct Decoration(int Count, bool CanExpand, bool Expanded, string GroupKey, bool GroupExpanded);
     private sealed record Row(TaskPresentation.Entry Entry, string Key);
     private sealed record Related(string Key, Row Anchor, Row[] Members, Row[] Children);
     private sealed class Fold
@@ -147,31 +147,32 @@ internal sealed class TaskHistoryView
         var visible = new List<TaskPresentation.Entry>();
         _decorations = new(StringComparer.OrdinalIgnoreCase);
         _tails.Clear();
-        void Add(Row row, Related group, bool indented)
+        void Add(Row row, Related group)
         {
             visible.Add(row.Entry);
             var anchor = row == group.Anchor;
             _decorations[row.Entry.Id] = new(anchor ? group.Members.Length : 0, anchor && group.Children.Length > 0,
-                anchor && _scope!.Folds.TryGetValue(group.Key, out var fold) && fold.Expanded, indented);
+                anchor && _scope!.Folds.TryGetValue(group.Key, out var fold) && fold.Expanded, group.Key,
+                _scope!.Folds.TryGetValue(group.Key, out var expanded) && expanded.Expanded);
         }
         void Children(Related group)
         {
             if (!_scope!.Folds.TryGetValue(group.Key, out var fold) || !fold.Expanded) return;
             var loaded = 0;
             foreach (var row in group.Children)
-                if (fold.Loaded.Contains(row.Key)) { Add(row, group, true); loaded++; }
+                if (fold.Loaded.Contains(row.Key)) { Add(row, group); loaded++; }
             if (loaded < group.Children.Length) _tails[visible[^1].Id] = group;
         }
         // 活动及本次异常任务独立常驻；即使不属于最新代表，也不能被历史折叠隐藏。
         foreach (var row in _pinned)
         {
             var group = _byId[row.Entry.Id];
-            Add(row, group, false);
+            Add(row, group);
             if (row == group.Anchor) Children(group);
         }
         foreach (var group in _ordered.Where(g => Result(g.Anchor.Entry) && _scope!.Loaded.Contains(g.Key)))
         {
-            Add(group.Anchor, group, false);
+            Add(group.Anchor, group);
             Children(group);
         }
         Visible = visible.ToArray();

@@ -29,6 +29,7 @@ internal static class TaskRelatedHistoryTests
             var loaded = view.Visible.Select(e => e.Id).ToArray();
             view.Toggle(anchor.Id);
             check(view.Visible.Length == 1 && !view.HasMore, "收起不会自动加载隐藏历史");
+            check(!view.Details(anchor.Id).GroupExpanded, "收起后清除同组展开呼应资格");
             view.Toggle(anchor.Id);
             check(view.Visible.Select(e => e.Id).SequenceEqual(loaded), "再次展开保留已加载范围及顺序");
             while (view.Visible.Any(e => view.IsExpandableTail(e.Id)))
@@ -39,7 +40,7 @@ internal static class TaskRelatedHistoryTests
             check(view.Visible.Length == count && view.Visible.Select(e => e.Id).Distinct().Count() == count && !view.HasMore,
                 "连续追加到末尾无遗漏、重复或额外加载");
             check(view.Visible.Skip(1).SequenceEqual(oldest ? logs[..^1] : logs[..^1].Reverse()), "旧记录遵守当前排序方向");
-            check(view.Visible.Skip(1).All(e => view.Details(e.Id).Indented && view.Details(e.Id).Count == 0), "仅代表行显示份数，其余历史轻微缩进");
+            check(view.Visible.Skip(1).All(e => view.Details(e.Id).GroupKey == view.Details(anchor.Id).GroupKey && view.Details(e.Id).GroupExpanded && view.Details(e.Id).Count == 0), "仅代表行显示份数，平铺历史保留共同关联和展开状态");
         }
 
         var two = Logs(2);
@@ -47,6 +48,8 @@ internal static class TaskRelatedHistoryTests
             .Concat(Logs(2, "", "固件", 30)).Concat(Logs(2, "DEVICE-A", "", 40)).ToArray();
         var typed = new TaskHistoryView();
         check(typed.Update(mixed, "", false).Length == 7, "不同SN、不同类型、身份或类型未知不折叠混入");
+        check(typed.Details(two[1].Id).GroupKey != typed.Details(mixed[2].Id).GroupKey &&
+            typed.Details(two[1].Id).GroupKey != typed.Details(mixed[3].Id).GroupKey, "同组呼应不能跨类型或串到其他设备");
         var alias = new TaskHistoryView();
         alias.Update([two[0], two[1] with { Serial = " device-a ", LogType = "固件" }], "", false);
         check(alias.Visible.Length == 1 && alias.Details(two[1].Id).Count == 2, "可靠SN忽略大小写和首尾空白");

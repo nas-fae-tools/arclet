@@ -3,18 +3,36 @@ using Microsoft.UI.Xaml;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 悬浮球只是同一工作台的轻量入口：主窗口可见时收起，隐藏后复用真实任务和监控状态。
+/// 悬浮球复用同一工作台的真实状态；前台保留值班入口，后台允许任务气泡自动常驻。
 /// 拖入不激活主窗口，不改变完成后选项；所有入队和配置写入继续走已有核心请求。
 /// </summary>
 public sealed partial class MainWindow
 {
     private FloatingBallWindow? _floatingBall;
+    private FloatingBallForeground? _floatingForeground;
     private bool _floatingConfigLoaded, _floatingUnavailable;
+    private bool MainWindowForeground => _floatingForeground?.IsForeground ?? AppWindow.IsVisible;
+
+    private void InitializeFloatingForeground()
+    {
+        try
+        {
+            _floatingForeground = new(WinRT.Interop.WindowNative.GetWindowHandle(this),
+                window => _floatingBall?.OwnsWindow(window) == true,
+                () => DispatcherQueue.TryEnqueue(() => { if (!_exiting && _floatingForeground != null) UpdateFloatingBall(); }));
+        }
+        catch (Exception ex)
+        {
+            // 原生监听失败时保留原来的可见性判断，不影响托盘与日志分析。
+            AppendLog($"无法跟随前台窗口切换，悬浮窗暂按主窗口可见性显示，请重启程序后重试：{ex.Message}");
+        }
+    }
 
     private void UpdateFloatingBall()
     {
         if (_syncSettings || !IsPreview && !_floatingConfigLoaded) return;
-        var visible = !_exiting && Settings.FloatingBallEnabled && !AppWindow.IsVisible;
+        var foreground = MainWindowForeground;
+        var visible = !_exiting && Settings.FloatingBallEnabled && (!foreground || _ticketDisplay != null);
         if (visible && _floatingBall == null && !_floatingUnavailable)
         {
             try
@@ -79,12 +97,11 @@ public sealed partial class MainWindow
                 cloud != null ? cloud.Status : shown.Error,
                 _cloudTransfers!.Jobs.Count(j => j != cloud && j.Active), analysis);
         }
-        // 按任务资格独占气泡，不能按机器人形态判断：警戒等形态也可能仍有运行或排队任务。
+        // 内容按悬停入口区分，前后台只改变自动展开资格，不伪造任务为空或重建球体。
         if (state == FloatingBallState.UpdateReady)
             statusText = $"发现新版本 {AvailableUpdate!.Version}\n点击立即更新";
-        else if (_ticketDisplay != null && !hasWork && cloudFailure == null)
-            statusText = _ticketDisplay.Compose(statusText, state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline));
-        _floatingBall.SetState(state, description, statusText, hasWork, ShellRoot.ActualTheme == ElementTheme.Dark, cloud?.DownloadProgress);
+        _floatingBall.SetState(state, description, statusText, _ticketDisplay?.Tooltip ?? "", hasWork, !foreground,
+            ShellRoot.ActualTheme == ElementTheme.Dark, cloud?.DownloadProgress);
         _floatingBall.SetTicketBadge(_ticketDisplay?.Reception.Badge ?? "", _ticketDutyRoster);
         _floatingBall.SetVisible(visible);
         TryShowTicketNotice();

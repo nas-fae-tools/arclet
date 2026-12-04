@@ -47,6 +47,8 @@ public sealed partial class MainWindow
 
     private void ClearDeviceSelection()
     {
+        _taskMenu?.Hide(); _taskPointerRow = null; _taskFocusRow = null;
+        UpdateTaskRowVisuals();
         if (_selectionMode) TaskList.SelectedItems.Clear();
         SetSelectionMode(false);
         TaskList.SelectedItem = null;

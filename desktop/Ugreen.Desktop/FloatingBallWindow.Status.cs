@@ -5,7 +5,7 @@ namespace Ugreen.Desktop;
 
 /// <summary>
 /// 状态气泡与球体共用 UI 线程和绘图管线，独立的只读 HWND 完全鼠标穿透，不覆盖拖放目标。
-/// 有运行或等待任务时自动常驻，空闲时才使用悬停延迟；任务资格独立于机器人的告警形态。
+/// 机器人汇报业务，标记与名单汇报工单；仅后台有任务时自动常驻，真实任务资格始终保留。
 /// 通知复用同一个气泡，暂时覆盖工作状态；拖入（包括无效内容）、拖动和菜单期间一起收起。
 /// 通知结束后按任务或真实鼠标命中恢复，不重复发送系统通知或重播内容更新动画。
 /// </summary>
@@ -13,8 +13,10 @@ internal sealed partial class FloatingBallWindow
 {
     private readonly string _statusClassName = "NasDiagStatusBubble_" + Environment.ProcessId;
     private nint _statusWindow;
-    private bool _statusRegistered, _statusPending, _statusDirty = true, _darkTheme, _dropInside, _menuOpen, _hasWork;
-    private string _statusText = "服务初始化中";
+    private bool _statusRegistered, _statusDirty = true, _darkTheme, _dropInside, _menuOpen, _hasWork, _autoReport;
+    private string _statusText = "服务初始化中", _ticketStatusText = "";
+    private readonly FloatingBallStatusInteraction _statusInteraction = new();
+    private FloatingBallStatusSource _statusContentSource;
     private Bitmap? _statusImage;
     private FloatingBallStatusLayout _statusLayout;
     private Rectangle _statusTicketBounds;
@@ -36,10 +38,10 @@ internal sealed partial class FloatingBallWindow
         if (_statusWindow == 0) throw Error("无法创建悬浮球状态气泡");
     }
 
-    private void SetStatus(string text, bool dark)
+    private void SetStatus(string text, string ticketText, bool dark)
     {
-        if (_statusText == text && _darkTheme == dark) return;
-        _statusText = text; _darkTheme = dark; _statusDirty = true;
+        if (_statusText == text && _ticketStatusText == ticketText && _darkTheme == dark) return;
+        _statusText = text; _ticketStatusText = ticketText; _darkTheme = dark; _statusDirty = true;
         // 仅重画内容，不重置悬停延迟或入场进度；一秒耗时刷新不会让气泡反复闪现。
         if (_statusOpacity > 0) PaintStatus();
     }
@@ -48,36 +50,25 @@ internal sealed partial class FloatingBallWindow
     {
         if (!GetCursorPos(out var point)) return 0;
         var hit = WindowFromPoint(point);
-        return hit == _window || hit == _ticketWindow && _ticketInteraction.Expanded && !TicketObscured ? hit : 0;
+        return hit == _window || hit == _ticketWindow && _ticketStatusText.Length > 0 && !TicketObscured ? hit : 0;
     }
-    private void ScheduleStatus()
-    {
-        if (!CanShowStatus || _statusWindow == 0) return;
-        var anchor = StatusHoverWindow();
-        if (anchor == 0) return;
-        var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = anchor };
-        TrackMouseEvent(ref track);
-        if (_hasWork || _notice) { ShowStatus(); return; }
-        if (_statusTarget > 0 || _statusPending) return;
-        if (_statusOpacity > 0) { ShowStatus(); return; }
-        _statusPending = true; SetTimer(_window, 3, 300, 0);
-    }
+    private void ScheduleStatus() => ResumeStatus();
 
     private void ShowStatus()
     {
-        if (!CanShowStatus || _statusWindow == 0 || _statusTarget > 0) return;
-        _statusPending = false; KillTimer(_window, 3);
+        if (!CanShowStatus || _statusWindow == 0) return;
+        if (_statusTarget > 0) { if (_statusDirty) PaintStatus(); return; }
         // 先标记展开目标再取得当前耗时：回调会更新任务资格，不能递归展开或先画出旧秒数。
         _statusTarget = 1;
         StatusOpening?.Invoke();
-        if (!CanShowStatus || !_notice && !_hasWork && StatusHoverWindow() == 0) { HideStatus(); return; }
+        if (!CanShowStatus || !_notice && _statusInteraction.Source == FloatingBallStatusSource.None) { HideStatus(); return; }
         _statusDirty = true;
         FadeStatus(1);
     }
 
     private void HideStatus(bool immediate = true)
     {
-        _statusPending = false; KillTimer(_window, 3);
+        _statusInteraction.Reset(); KillTimer(_window, 3);
         if (immediate || !AnimateStatus)
         {
             KillTimer(_window, 4); _statusOpacity = _statusTarget = 0;
@@ -101,10 +92,7 @@ internal sealed partial class FloatingBallWindow
         if (id == 3)
         {
             KillTimer(_window, 3);
-            if (!_statusPending) return;
-            _statusPending = false;
-            if (!CanShowStatus || StatusHoverWindow() == 0) return;
-            ShowStatus();
+            if (_statusInteraction.Pending) ResumeStatus();
         }
         else if (id == 4)
         {
@@ -124,7 +112,7 @@ internal sealed partial class FloatingBallWindow
         if (_statusDirty || _statusImage == null)
         {
             GetWindowRect(_window, out var ball);
-            var text = _notice ? _noticeText : _statusText;
+            var text = _notice ? _noticeText : _statusContentSource == FloatingBallStatusSource.Ticket && _ticketStatusText.Length > 0 ? _ticketStatusText : _statusText;
             var layout = FloatingBallStatus.Layout(text, ball.Rectangle, MonitorInfoFor(MonitorFromWindow(_window, 2)).Work.Rectangle, _dpi, _statusTicketBounds);
             if (layout.Bounds.IsEmpty) { HideStatus(); return; }
             var image = FloatingBallStatus.Render(text, layout, _dpi, _darkTheme, _state == FloatingBallState.Warning);
@@ -146,13 +134,31 @@ internal sealed partial class FloatingBallWindow
 
     private void ResumeStatus()
     {
-        if (!CanShowStatus) return;
-        // 有任务时不依赖鼠标再次移动；空闲仍核对真实命中，避免恢复旧悬停标记。
-        if (_hasWork || _notice) { ShowStatus(); return; }
+        if (!CanShowStatus || _statusWindow == 0) return;
+        if (_notice) { ShowStatus(); return; }
         var anchor = StatusHoverWindow();
-        if (anchor == 0) { HideStatus(false); return; }
+        if (anchor != 0)
+        {
+            var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = anchor };
+            TrackMouseEvent(ref track);
+        }
+        var hovered = anchor == 0 ? FloatingBallStatusSource.None : anchor == _window ? FloatingBallStatusSource.Business : FloatingBallStatusSource.Ticket;
+        var now = Environment.TickCount64;
+        _statusInteraction.Update(hovered, _hasWork, _autoReport, _statusOpacity > 0, now);
+        if (_statusInteraction.Pending) SetTimer(_window, 3, _statusInteraction.RemainingDelay(now), 0);
+        else KillTimer(_window, 3);
+        if (_statusInteraction.Source == FloatingBallStatusSource.None)
+        {
+            if (!_statusInteraction.Pending) HideStatus(false);
+            return;
+        }
+        if (_statusContentSource != _statusInteraction.Source)
+        {
+            _statusContentSource = _statusInteraction.Source;
+            _statusDirty = true;
+        }
         if (anchor == _window) _hovering = true;
-        ScheduleStatus();
+        ShowStatus();
     }
 
     private void SetStatusTicketBounds(Rectangle bounds)

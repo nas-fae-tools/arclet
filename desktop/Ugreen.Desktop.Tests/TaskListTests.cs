@@ -47,5 +47,6 @@ internal static class TaskListTests
             "移除或清理的记录不会因筛选复活，空设备返回空集合");
         check(view.Update(records, "", false).Length == records.Count, "返回全部不修改底层记录");
         TaskHistoryTests.Run(check);
+        TaskSourceLocationTests.Run(check);
     }
 }

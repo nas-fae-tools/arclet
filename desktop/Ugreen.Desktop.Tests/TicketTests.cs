@@ -46,15 +46,18 @@ internal static class TicketTests
         Check(Shift(now.AddHours(-3)).Title.Contains("16:00 开始"), "上班前显示实际开始时间");
         Check(Shift(now.AddHours(6)) is { ActiveEnd: null, Countdown: "" }, "下班边界不出现负数倒计时");
         Check(Shift(now.AddHours(5).AddMinutes(59).AddSeconds(30)).Countdown == "距下班不足 1 分钟", "最后一分钟保持准确文字");
-        Check(Shift(now.AddHours(5).AddMinutes(50)).Encouragement.StartsWith("快到下班"), "鼓励文案只随阶段切换");
-        Check(Shift(now.AddHours(-5), [Row("2026-11-29T16:00:00Z", "C")]).Title.Contains("班内休息"), "实际班次定义决定休息时段");
-        Check(Shift(DateTimeOffset.Parse("2026-12-01T00:45:00+08:00"), [Row("2026-11-29T16:00:00Z", "夜"), Row("2026-11-30T16:00:00Z", "休")]).Title.Contains("班内休息"), "跨月前一日夜班及跨午夜休息优先于今日休息");
+        Check(Shift(now.AddHours(5).AddMinutes(50)).Countdown == "距下班 10 分钟", "不足一小时的倒计时保持简短准确");
+        Check(Shift(now.AddHours(-5), [Row("2026-11-29T16:00:00Z", "C")]) is { Title: "C · 09:00–18:30", ActiveEnd: not null }, "班内休息仍展示实际值班时段，班次不添加班字");
+        Check(Shift(DateTimeOffset.Parse("2026-12-01T00:45:00+08:00"), [Row("2026-11-29T16:00:00Z", "夜"), Row("2026-11-30T16:00:00Z", "休")]) is { Title: "夜 · 22:00–次日06:00", ActiveEnd: not null }, "跨月前一日夜班及跨午夜休息优先于今日休息，时段标明次日");
         Check(Shift(now, [Row("2026-11-29T16:00:00Z", "假")]).Title == "今日请假" && Shift(now, []).Title == "今日未排班" &&
             TicketStatus.Shift(null, definitions, "id", now).Title == "班次信息暂不可用", "请假、未排班和读取失败分别表达");
 
         var display = new TicketDisplay(gap, active);
-        Check(display.Compose("就绪", false).Split('\n').Length == 4 && display.Compose("就绪", false).Contains(gap.Fact), "事实提醒替换鼓励，空闲气泡仍为四行");
-        Check(display.Compose("异常\n分析：日志.tgz\n解压中\n监控已暂停", true).StartsWith("异常\n分析："), "四行任务信息优先于工单补充信息");
+        Check(display.Tooltip == "B · 16:00–次日00:00 · 在线\n距下班 6 小时 0 分钟\n比最低多 2 个", "工单详情合并班次、跨夜时段和本人状态，差值提醒使用三行精简文案");
+        Check((display with { Reception = TicketStatus.Reception(normal, "本人", 2, now) }).Tooltip == "B · 16:00–次日00:00 · 在线\n距下班 6 小时 0 分钟", "没有提醒时只有两行，不重复人数、接待量或鼓励语");
+        foreach (var unavailable in new[] { new TicketReception(false), TicketStatus.Reception(normal, "未匹配", 2, now) })
+            Check((display with { Reception = unavailable }).Tooltip == "B · 16:00–次日00:00 · 状态未知\n距下班 6 小时 0 分钟", "统计失效或未匹配本人明确显示未知，仍保留有效值班时间");
+        Check((display with { Shift = new("今日休息") }).Tooltip == "", "没有当前有效值班区间时不展示工单详情");
         var tracker = new TicketNoticeTracker();
         Check(tracker.Observe(display, now) is { Kind: TicketNoticeKind.Gap, Text: var fact } && fact == gap.Fact && tracker.Observe(display, now) == null, "相同条件持续时只提示一次");
         tracker.Observe(display with { Reception = new(false) }, now);
@@ -102,7 +105,7 @@ internal static class TicketTests
         foreach (var dpi in new[] { 96u, 144u, 192u })
         {
             var size = (int)(64 * dpi / 96);
-            var layout = FloatingBallStatus.Layout(display.Compose("", false), new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
+            var layout = FloatingBallStatus.Layout(display.Tooltip, new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
             using var bitmap = new Bitmap(1, 1);
             using var graphics = Graphics.FromImage(bitmap);
             using var font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -211,7 +214,8 @@ internal static class TicketTests
             system.Offer(notice!, now);
             check(system.Take(invalid, now, false) == "" && !system.HasPending, "退出、离岗、数据失效、条件失效、关闭开关及本人上线取消待发上线通知");
         }
-        check(display.Compose("", false).Split('\n').Length == 4 && display.Compose("", false).EndsWith(equal.Fact), "上线事实替换鼓励，空闲详情仍为四行");
+        check(display.Tooltip.Split('\n').Length == 3 && display.Tooltip.EndsWith(equal.Fact) && display.Tooltip.Split('\n')[0].EndsWith(" · 离线"), "上线提醒不改变本人离线事实，工单详情保持三行");
+        check((display with { Reception = offline }).Tooltip.Split('\n').Length == 2, "离线但没有上线提醒时只显示状态与倒计时，不重复离线说明");
         foreach (var dpi in new[] { 96u, 144u, 192u })
         {
             var size = (int)(64 * dpi / 96);
@@ -220,7 +224,7 @@ internal static class TicketTests
             using var format = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces };
             foreach (var text in new[] { offline.Fact, equal.Fact, lower.Fact })
             {
-                var layout = FloatingBallStatus.Layout(new TicketDisplay(equal with { Fact = text }, shift).Compose("", false), new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
+                var layout = FloatingBallStatus.Layout(new TicketDisplay(equal with { Fact = text }, shift).Tooltip, new Rectangle(900, 400, size, size), new Rectangle(0, 0, 1920, 1080), dpi);
                 check(g.MeasureString(text, font, int.MaxValue, format).Width <= layout.Bounds.Width / (dpi / 96f) - 38, $"{dpi} DPI 离线与上线提示完整单行显示：{text}");
             }
         }

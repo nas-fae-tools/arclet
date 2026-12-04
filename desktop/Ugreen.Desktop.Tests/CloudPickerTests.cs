@@ -6,7 +6,8 @@ internal static class CloudPickerTests
     {
         foreach (var scale in new[] { 1.0, 1.25, 1.5, 2.0 })
         {
-            var collapsed = CloudPickerLayout.Fit(80, 0, scale, 8, 1920, 1080);
+            var collapsed = CloudPickerLayout.Fit(CloudPickerLayout.Height, 0, scale, 8, 1920, 1080);
+            check(collapsed.Height == (int)Math.Ceiling(120 * scale) + 8, $"{scale:P0} 收起窗口仍为输入框与固定下载位置底栏保留高度");
             var capped = CloudPickerLayout.Fit(740, 336, scale, 8, 4000, 3000, CloudPickerLayout.ContentWidth(700), 16);
             check(capped.Width == 560 * scale + 16 && capped.Height == 600 * scale + 8 && capped.ListHeight == 196, $"{scale:P0} 云端客户区封顶后保留滚动结果");
             foreach (var count in new[] { 0, 1, 6, 12 })
@@ -42,6 +43,12 @@ internal static class CloudPickerTests
             "类型选择统一用于查询、会话恢复及默认设置；全部类型保留空筛选，不回退成固件");
         check(ProAdminRecentSerials.ValidLimit(0) && ProAdminRecentSerials.ValidLimit(10) &&
             !ProAdminRecentSerials.ValidLimit(-1) && !ProAdminRecentSerials.ValidLimit(11), "历史数量接受 0–10，0 是有效的停用值");
+        var longPath = @"D:\售后日志\客户设备\完整日志与解密结果";
+        var compact = CloudPickerLayout.FitPath(longPath, text => text.Length <= 16);
+        check(compact.Length <= 16 && compact.StartsWith(@"D:\") && compact.EndsWith("解密结果") && compact.Contains('…'), "下载路径按可用宽度中间省略，同时保留盘符和末级目录");
+        check(CloudPickerLayout.FitPath(longPath, _ => true) == longPath && CloudPickerLayout.FitPath(longPath, _ => false) == "…", "完整路径可容纳时不省略，极窄底栏保持在一行");
+        var unicode = CloudPickerLayout.FitPath(@"D:\设备🔧\é日志\结果", text => System.Globalization.StringInfo.ParseCombiningCharacters(text).Length <= 9);
+        check(!unicode.Any(char.IsSurrogate) || unicode.Contains("🔧"), "路径省略不截断 emoji 或组合字符");
 
         var root = Path.Combine(Path.GetTempPath(), "ugreen-cloud-picker-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

@@ -99,7 +99,7 @@ internal static class TicketBadgeArtwork
                 var person = roster.People[offset + row];
                 var y = layout.ListTop + row * layout.RowHeight;
                 var nameWidth = Math.Max(0, width - edge - countWidth - 16 * scale);
-                var detail = $" · {person.ShiftCode} 班" + (person.Online == false ? " · 离线" : "");
+                var detail = $" · {person.ShiftCode}" + (person.Online == false ? " · 离线" : "");
                 var detailWidth = Math.Min(nameWidth, (float)Math.Ceiling(graphics.MeasureString(detail, font).Width));
                 var nameFont = person.IsSelf ? bold : font;
                 var textWidth = Math.Min(nameWidth - detailWidth, (float)Math.Ceiling(graphics.MeasureString(person.Name, nameFont).Width));

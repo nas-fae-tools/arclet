@@ -14,10 +14,6 @@ public sealed partial class MainWindow
     private ContentDialog? _archiveDialog;
     private TextBlock? _archiveProgressText;
 
-    private async void ArchiveTask_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: TaskItem task } && task.CanArchive) await ArchiveTasksAsync([task]);
-    }
     private async void ArchiveSelection_Click(object sender, RoutedEventArgs e) =>
         await ArchiveTasksAsync(TaskList.SelectedItems.Cast<TaskItem>().ToArray());
 
