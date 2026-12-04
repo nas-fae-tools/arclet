@@ -4,10 +4,10 @@ using System.Text.Json.Serialization;
 namespace Ugreen.Desktop;
 
 internal sealed record TicketIdentity(string Id, string Username);
-internal sealed record TicketUser(string Id, string Username, string Role);
+internal sealed record TicketUser(string Id, string Username, string Role, string? Name = null);
 internal sealed record TicketComparison(bool Available, string[] Names, string Label, string Error = "", string[]? ResumeNames = null);
 internal sealed record TicketSession(string Token, TicketIdentity User);
-internal sealed record TicketEngineer(string Name, int? Recep, bool? Online);
+internal sealed record TicketEngineer(string Name, int? Recep, bool? Online, string? RealName = null);
 internal sealed record TicketTeam(TicketEngineer[]? Rows);
 internal sealed record TicketRealtime(bool Success, DateTimeOffset? UpdatedAt, TicketTeam? Engineers);
 internal sealed record TicketSchedule(
@@ -62,6 +62,28 @@ internal static class TicketStatus
 {
     public static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     public static DateOnly Date(DateTimeOffset time) => DateOnly.FromDateTime(time.ToOffset(BeijingOffset).DateTime);
+
+    // 统计昵称与登录用户名可能不同。只在两端真实姓名及目标身份均唯一时补充关联，
+    // 精确用户名始终优先；生成会话视图而不改原始快照，不能更新数据时间或掩盖重复统计行。
+    internal static TicketRealtime? MatchStatistics(TicketRealtime? data, TicketUser[]? users)
+    {
+        if (data?.Engineers?.Rows is not { } rows || users == null ||
+            rows.Any(x => x == null || string.IsNullOrWhiteSpace(x.Name)) ||
+            rows.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != rows.Length) return data;
+        var matched = rows.Select(row =>
+        {
+            if (users.Any(x => x.Username == row.Name) || string.IsNullOrWhiteSpace(row.RealName) ||
+                rows.Count(x => x.RealName == row.RealName) != 1) return row;
+            var candidates = users.Where(x => x.Name == row.RealName).ToArray();
+            if (candidates.Length != 1) return row;
+            var user = candidates[0];
+            if (string.IsNullOrWhiteSpace(user.Id) || string.IsNullOrWhiteSpace(user.Username) ||
+                users.Count(x => x.Id == user.Id) != 1 || users.Count(x => x.Username == user.Username) != 1 ||
+                rows.Any(x => x.Name == user.Username)) return row;
+            return row with { Name = user.Username };
+        }).ToArray();
+        return data with { Engineers = new(matched) };
+    }
 
     // 值班名单由排班确定，不能用在线统计代替：当班离线的人也必须保留。
     // 复用提醒的区间与唯一映射规则，但不套用接待比较范围或本人是否在线的限制。
