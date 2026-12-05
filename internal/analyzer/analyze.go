@@ -296,7 +296,11 @@ collect:
 	}
 	reportPath := filepath.Join(reportDir, "report.html")
 	absRoot, _ := filepath.Abs(root)
-	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, ReportFolderLink: opts.ReportFolderLink, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
+	var reportSource string
+	if opts.ReportFolderLink && !fi.IsDir() && filepath.IsAbs(target) {
+		reportSource = target
+	}
+	err = generateReport(reportPath, reportHTMLInput{Version: "v" + buildinfo.Version, BuildDate: buildinfo.BuildDate, Input: target, Root: absRoot, ReportFolderLink: opts.ReportFolderLink, ReportSource: reportSource, Files: files, Elapsed: time.Since(started), Cats: cats, Disks: disks, SysInfo: si, RAIDs: raids, NASModel: model, DeviceInfo: device, Boots: boots, Ignored: atomic.LoadInt64(&task.ignoredTotal), BasicInfo: basic, AfterSalesInfo: afterSales, MemoryInfo: buildMemoryInfo(memory, model, cfg.diagnostics.Memory, cfg.diagnostics.MemoryCompatibility), AppVerRows: appRows, AppVerDesc: appDesc, AppVerCount: appMain, DiskDiag: diskDiag, DevMap: devMap}, task)
 	if err != nil {
 		return result, fmt.Errorf("生成报告失败：%w", err)
 	}

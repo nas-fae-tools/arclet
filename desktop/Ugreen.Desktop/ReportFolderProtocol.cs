@@ -7,11 +7,12 @@ internal static class ReportFolderProtocol
 {
     internal const string Scheme = "ugreen-nasdiag-report";
     internal const string Option = "--open-report-folder";
-    internal const string Error = "日志目录链接无效，请从本机的分析报告中重试。";
+    internal const string Error = "报告链接无效，请从本机的分析报告中重试。";
 
     // Windows 将外部 URI 放进启动参数。先核对参数数量，避免把额外参数交给其它启动入口。
     internal static bool HasSingleUri(string[] arguments) =>
-        arguments.Length == 2 && arguments[1].StartsWith(Scheme + "://open-folder/", StringComparison.Ordinal);
+        arguments.Length == 2 && (arguments[1].StartsWith(Scheme + "://open-folder/", StringComparison.Ordinal) ||
+                                  arguments[1].StartsWith(Scheme + "://locate-source/", StringComparison.Ordinal));
 
     internal static string Set(bool enabled, string executable, string classesRoot)
     {

@@ -10,6 +10,7 @@ import (
 )
 
 const ReportFolderURLPrefix = "ugreen-nasdiag-report://open-folder/"
+const ReportSourceURLPrefix = "ugreen-nasdiag-report://locate-source/"
 
 // deviceInfo 是概览和两份模板共用的设备身份，不依赖磁盘结构能否完整解析。
 type deviceInfo struct {
@@ -60,14 +61,22 @@ func writeReportHeader(b *strings.Builder, in reportHTMLInput, totalRules, total
 </div><div class="scan-meta">扫描 ` + fmt.Sprint(in.Files) + ` 个文件 · 耗时 ` + in.Elapsed.String() + `</div></div><div class="report-secondary">`)
 	writeReportAttention(b, in)
 	folderURL, folderTitle := "../", "在浏览器中打开当前日志解包后的文件夹"
+	sourceAction := ""
 	if in.ReportFolderLink && in.Root != "" {
-		folderURL = ReportFolderURLPrefix + base64.RawURLEncoding.EncodeToString([]byte(in.Root))
+		encodedRoot := base64.RawURLEncoding.EncodeToString([]byte(in.Root))
+		folderURL = ReportFolderURLPrefix + encodedRoot
 		folderTitle = "在 Windows 文件资源管理器中打开日志目录，浏览器可能提示确认"
+		if in.ReportSource != "" {
+			sourceURL := ReportSourceURLPrefix + encodedRoot + "/" + base64.RawURLEncoding.EncodeToString([]byte(in.ReportSource))
+			sourceAction = `<a href="` + sourceURL + `" title="在 Windows 文件资源管理器中选中原始日志包，浏览器可能提示确认">定位日志包</a>`
+		}
+	} else if !in.ReportFolderLink {
+		sourceAction = `<button type="button" onclick="copyText('folderPath')">复制路径</button>`
 	}
 	b.WriteString(`<div class="report-actions">
 <button type="button" aria-controls="report-details" aria-expanded="false" onclick="toggleReportDetails(this)">查看详情</button>
 <a href="` + folderURL + `" title="` + folderTitle + `">打开日志目录</a>
-<button type="button" onclick="copyText('folderPath')">复制路径</button>
+` + sourceAction + `
 </div></div></div></header>`)
 }
 

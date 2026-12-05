@@ -25,7 +25,7 @@ internal static class CliRunner
         }
         catch (Exception ex)
         {
-            if (reportError != null) reportError($"无法启动日志目录入口，请检查安装文件后重试：{ex.Message}");
+            if (reportError != null) reportError($"无法启动报告操作，请检查安装文件后重试：{ex.Message}");
             else Console.Error.WriteLine($"启动分析失败：{ex.Message}");
             return 1;
         }
