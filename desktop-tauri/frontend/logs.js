@@ -1,0 +1,30 @@
+'use strict';
+const { invoke } = window.__TAURI__.core;
+const $ = selector => document.querySelector(selector);
+const lines = [];
+function render() {
+  if (!window.getSelection()?.isCollapsed) return;
+  const content = lines.join('\n');
+  if ($('#text').textContent !== content) $('#text').textContent = content;
+  if ($('#follow').checked) $('#text').scrollTop = $('#text').scrollHeight;
+}
+$('#close').onclick = () => window.__TAURI__.window.getCurrentWindow().close();
+$('#follow').onchange = render;
+document.addEventListener('selectionchange', () => { if (window.getSelection()?.isCollapsed) render(); });
+$('#copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(lines.join('\n')); $('#notice').textContent = '已复制全部运行日志。'; }
+  catch { $('#notice').textContent = '复制失败，请选中文字后按 Ctrl+C。'; }
+};
+(async () => {
+  // 日志快照与事件之间按单线程前端合并；初始化时暂存新事件，避免遗漏。
+  const pending = []; let loading = true;
+  await window.__TAURI__.event.listen('core-event', ({ payload }) => {
+    if (payload.event !== 'log') return;
+    if (loading) pending.push(payload.data.text);
+    else { lines.push(payload.data.text); while (lines.length > 2000) lines.shift(); render(); }
+  });
+  lines.push(...await invoke('runtime_logs'));
+  // 快照已包含读取前的事件；这里只补足尚未出现在尾部的记录。
+  for (const text of pending) if (lines.at(-1) !== text) lines.push(text);
+  loading = false; render();
+})().catch(error => { $('#notice').textContent = error; });

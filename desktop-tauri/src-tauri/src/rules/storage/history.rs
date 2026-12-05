@@ -1,0 +1,650 @@
+//! 磁盘历史身份规则。采集快照只提供候选，不倒填历史盘位/SN；生命周期按已观察证据划分。
+use super::{database::Database, time::Times};
+use crate::{
+    analyzer,
+    structured::{Disk, Logs},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Identity {
+    pub block: String,
+    pub slot: String,
+    pub serial: String,
+    pub pci: String,
+    pub transport: String,
+    pub epoch: i128,
+    pub pools: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Candidate {
+    pub slot: String,
+    pub serial: String,
+    pub model: String,
+    pub source: String,
+    pub pools: Vec<String>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Event<T> {
+    at: i128,
+    value: T,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Slot {
+    slot: String,
+    serial: String,
+}
+#[derive(Default)]
+pub(in crate::rules) struct History {
+    pub findings: Vec<super::findings::Finding>,
+    boots: Vec<i128>,
+    hosts: BTreeMap<u64, Vec<Event<String>>>,
+    bindings: BTreeMap<u64, Vec<Event<String>>>,
+    ata: BTreeMap<u64, Vec<Event<u64>>>,
+    lives: BTreeMap<String, Vec<Event<u64>>>,
+    slots: BTreeMap<String, Vec<Event<Slot>>>,
+    pci: BTreeMap<String, Vec<Event<String>>>,
+    pub candidates: BTreeMap<String, Vec<Candidate>>,
+    pool_by_serial: BTreeMap<String, Vec<String>>,
+    volume_by_dev: BTreeMap<String, Vec<Event<Vec<String>>>>,
+}
+fn latest<T>(events: &[Event<T>], at: i128) -> Option<&Event<T>> {
+    events.get(events.partition_point(|e| e.at <= at).checked_sub(1)?)
+}
+fn sorted<T: Clone + PartialEq>(map: &mut BTreeMap<impl Ord, Vec<Event<T>>>) {
+    for events in map.values_mut() {
+        events.sort_by_key(|e| e.at);
+        events.dedup();
+    }
+}
+fn pool_refs(db: &Database, pool: &str) -> Vec<String> {
+    let Some(p) = db.pools.iter().find(|p| p.name == pool) else {
+        return vec![pool.into()];
+    };
+    let refs: Vec<_> = db
+        .volumes
+        .iter()
+        .filter(|v| v.pool_id == p.id)
+        .map(|v| {
+            format!("{} {} {} {}", pool, v.lv, v.mount, v.fs)
+                .trim()
+                .to_string()
+        })
+        .collect();
+    if refs.is_empty() {
+        vec![pool.into()]
+    } else {
+        refs
+    }
+}
+impl History {
+    pub fn snapshot_pci(&self, disk: &Disk) -> String {
+        // 采集快照的 PCI 展示沿用现版最新枚举；它不能反过来成为历史报错的身份。
+        let name = if disk.info.dev_name.is_empty() || disk.info.dev_name == "-" {
+            &disk.info.name
+        } else {
+            &disk.info.dev_name
+        };
+        let Some(unit) = crate::parser_regex!(r"^nvme\d+").find(name.trim_start_matches("/dev/"))
+        else {
+            return String::new();
+        };
+        let Some(events) = self.pci.get(unit.as_str()) else {
+            return String::new();
+        };
+        let Some(last) = events.last() else {
+            return String::new();
+        };
+        if events
+            .iter()
+            .any(|e| e.at == last.at && e.value != last.value)
+        {
+            return String::new();
+        }
+        last.value
+            .strip_prefix("0000:")
+            .unwrap_or(&last.value)
+            .to_string()
+    }
+    pub fn boot(&self, at: i128) -> i128 {
+        self.boots
+            .get(self.boots.partition_point(|t| *t <= at).wrapping_sub(1))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn binding(&self, host: u64, at: i128) -> Option<&Event<String>> {
+        let binding = latest(self.bindings.get(&host)?, at)?;
+        if binding.at < self.boot(at)
+            || self
+                .hosts
+                .get(&host)
+                .is_some_and(|v| v.iter().any(|e| e.at > binding.at && e.at <= at))
+        {
+            return None;
+        }
+        Some(binding)
+    }
+    fn active_before(&self, host: u64, dev: &str, at: i128) -> bool {
+        let Some(binding) = self.binding(host, at - 1) else {
+            return false;
+        };
+        binding.value == dev
+            && binding.at > 0
+            && !self.bindings.keys().any(|h| {
+                *h != host
+                    && self
+                        .binding(*h, at - 1)
+                        .is_some_and(|b| b.value == dev && b.at >= binding.at)
+            })
+    }
+    fn transport(&self, dev: &str, at: i128) -> String {
+        let mut found: Option<(i128, &str)> = None;
+        for host in self.bindings.keys() {
+            let Some(b) = self
+                .binding(*host, at)
+                .filter(|b| b.value == dev && b.at > 0)
+            else {
+                continue;
+            };
+            let Some(k) = self
+                .hosts
+                .get(host)
+                .and_then(|v| latest(v, at))
+                .filter(|k| k.at >= self.boot(at) && b.at >= k.at && k.at > 0)
+            else {
+                continue;
+            };
+            if found.is_some_and(|(t, kind)| t == b.at && kind != k.value) {
+                return String::new();
+            }
+            if found.is_none_or(|(t, _)| b.at > t) {
+                found = Some((b.at, &k.value));
+            }
+        }
+        found.map_or(String::new(), |(_, kind)| kind.to_string())
+    }
+    fn changed(&self, dev: &str, since: i128, until: i128) -> bool {
+        if until <= 0 {
+            return false;
+        }
+        if self.boot(until) > since {
+            return true;
+        }
+        for (host, kinds) in &self.hosts {
+            let bindings = self.bindings.get(host).map_or(&[][..], Vec::as_slice);
+            for (i, kind) in kinds
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| k.at > since && k.at <= until)
+            {
+                if self.active_before(*host, dev, kind.at) {
+                    return true;
+                }
+                let end = kinds.get(i + 1).map_or(until, |k| (k.at - 1).min(until));
+                if bindings
+                    .iter()
+                    .any(|b| b.at >= kind.at && b.at <= end && b.value == dev)
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(lives) = self.lives.get(dev) {
+            for (i, life) in lives
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.at > since && l.at <= until)
+            {
+                let registered = self
+                    .hosts
+                    .get(&life.value)
+                    .and_then(|v| latest(v, life.at))
+                    .map_or(0, |k| k.at);
+                if registered > 0 && registered <= since && (i == 0 || lives[i - 1].at < registered)
+                {
+                    continue;
+                }
+                return true;
+            }
+        }
+        let unit = crate::parser_regex!(r"^nvme\d+")
+            .find(dev)
+            .map(|m| m.as_str());
+        unit.and_then(|u| self.pci.get(u))
+            .is_some_and(|v| v.iter().any(|e| e.at > since && e.at <= until))
+    }
+    fn early(&self, dev: &str, at: i128, next: &Event<Slot>) -> bool {
+        let boot = self.boot(at);
+        if at <= 0
+            || next.at <= at
+            || next.value.slot.is_empty()
+            || boot <= 0
+            || boot != self.boot(next.at)
+        {
+            return false;
+        }
+        let Some(lives) = self.lives.get(dev) else {
+            return false;
+        };
+        let first = lives.partition_point(|l| l.at < boot);
+        let Some(life) = lives.get(first).filter(|l| l.at > 0 && l.at <= next.at) else {
+            return false;
+        };
+        let Some(kind) = self
+            .hosts
+            .get(&life.value)
+            .and_then(|v| latest(v, at))
+            .filter(|k| k.at >= boot && k.at > 0 && k.value == "sata")
+        else {
+            return false;
+        };
+        if life.at < kind.at || first > 0 && lives[first - 1].at >= kind.at {
+            return false;
+        }
+        if !self
+            .binding(life.value, at)
+            .is_some_and(|b| b.at >= kind.at && b.value == dev)
+            || self.changed(dev, at, next.at)
+        {
+            return false;
+        }
+        !self.bindings.iter().any(|(host, v)| {
+            v.iter().any(|b| {
+                b.at >= kind.at
+                    && b.at <= next.at
+                    && ((*host == life.value && b.value != dev)
+                        || (*host != life.value && b.value == dev))
+            })
+        })
+    }
+    fn slot<'a>(&'a self, dev: &'a str, at: i128) -> Option<(&'a str, &'a Slot)> {
+        if at <= 0 || self.transport(dev, at) == "usb" {
+            return None;
+        }
+        let Some(events) = self.slots.get(dev) else {
+            if crate::parser_regex!(r"^nvme\d+$").is_match(dev) {
+                let mut found: Option<(&str, &Slot)> = None;
+                for name in self.slots.keys().filter(|n| {
+                    n.starts_with(&format!("{dev}n"))
+                        && crate::parser_regex!(r"^nvme\d+n\d+$").is_match(n)
+                }) {
+                    let Some(current) = self.slot(name, at) else {
+                        continue;
+                    };
+                    if found.is_some_and(|(_, previous)| previous != current.1) {
+                        return None;
+                    }
+                    found = Some(if found.is_some() {
+                        (dev, current.1)
+                    } else {
+                        current
+                    });
+                }
+                return found;
+            }
+            return None;
+        };
+        let index = events.partition_point(|e| e.at <= at);
+        let chosen = if index > 0 && !self.changed(dev, events[index - 1].at, at) {
+            &events[index - 1]
+        } else {
+            let next = events.get(index)?;
+            if !self.early(dev, at, next) {
+                return None;
+            }
+            next
+        };
+        if chosen.at <= 0
+            || events
+                .iter()
+                .any(|e| e.at == chosen.at && e.value != chosen.value)
+        {
+            return None;
+        }
+        Some((dev, &chosen.value))
+    }
+    fn block(&self, token: &str, at: i128) -> String {
+        let token = super::parent_disk(token);
+        if let Some(m) = crate::parser_regex!(r"^ata(\d+)$").captures(&token)
+            && let Some(e) = m[1]
+                .parse::<u64>()
+                .ok()
+                .and_then(|n| self.ata.get(&n))
+                .and_then(|v| latest(v, at))
+                .filter(|e| e.at >= self.boot(at))
+            && let Some(b) = self.binding(e.value, at)
+        {
+            return b.value.clone();
+        }
+        if let Some(m) = crate::parser_regex!(r"^sdh(\d+)$").captures(&token) {
+            return m[1]
+                .parse()
+                .ok()
+                .and_then(|h| self.binding(h, at))
+                .map_or(token, |b| b.value.clone());
+        }
+        token
+    }
+    pub fn identity(&self, token: &str, at: i128) -> Identity {
+        let block = self.block(token, at);
+        let mut identity = Identity {
+            block: block.clone(),
+            epoch: self.boot(at),
+            ..Identity::default()
+        };
+        if at <= 0 {
+            return identity;
+        }
+        identity.transport = self.transport(&block, at);
+        if let Some((block, slot)) = self.slot(&block, at) {
+            identity.block = block.into();
+            identity.slot = slot.slot.to_uppercase();
+            identity.serial = slot.serial.clone();
+        }
+        if let Some(unit) = crate::parser_regex!(r"^nvme\d+").find(&block)
+            && let Some(pci) = self
+                .pci
+                .get(unit.as_str())
+                .and_then(|v| latest(v, at))
+                .filter(|e| e.at >= self.boot(at))
+        {
+            identity.pci = pci.value.clone();
+            identity.epoch = identity.epoch.max(pci.at);
+        }
+        if identity.serial.is_empty() {
+            if let Some(life) = self.lives.get(&block).and_then(|v| latest(v, at)) {
+                identity.epoch = identity.epoch.max(life.at);
+            }
+            let epoch = identity.epoch;
+            for (host, kinds) in &self.hosts {
+                for (i, kind) in kinds
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, k)| k.at <= at && k.at > epoch)
+                {
+                    let end = kinds.get(i + 1).map_or(at, |k| at.min(k.at - 1));
+                    if self.active_before(*host, &block, kind.at)
+                        || self.bindings.get(host).is_some_and(|v| {
+                            v.iter()
+                                .any(|b| b.at >= kind.at && b.at <= end && b.value == block)
+                        })
+                    {
+                        identity.epoch = identity.epoch.max(kind.at);
+                    }
+                }
+            }
+        } else {
+            identity.pools = self
+                .pool_by_serial
+                .get(&identity.serial)
+                .cloned()
+                .unwrap_or_default();
+            // 相同 SN 在换盘位后仍必须区分；纯轮转观察不会制造新代次。
+            identity.epoch = 0;
+        }
+        if let Some(volume) = self
+            .volume_by_dev
+            .get(&block)
+            .and_then(|v| latest(v, at))
+            .filter(|e| e.at == 0 || e.at >= self.boot(at))
+        {
+            identity.pools = volume.value.clone();
+        }
+        identity
+    }
+    pub(in crate::rules) fn collect(
+        logs: &Logs<'_>,
+        paths: &[PathBuf],
+        times: &Times,
+        disks: &[Disk],
+        db: &Database,
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, String> {
+        let mut result = Self::default();
+        for pool in &db.pools {
+            for disk in db
+                .disks
+                .iter()
+                .filter(|d| pool.disk_ids.contains(&d.id) && !d.serial.is_empty())
+            {
+                result
+                    .pool_by_serial
+                    .entry(disk.serial.clone())
+                    .or_default()
+                    .extend(pool_refs(db, &pool.name));
+            }
+        }
+        for disk in disks {
+            let block = super::parent_disk(disk.info.dev_name.trim_start_matches("/dev/"));
+            let block = if block.is_empty() {
+                super::parent_disk(&disk.info.name)
+            } else {
+                block
+            };
+            if block.is_empty() {
+                continue;
+            }
+            result.candidates.entry(block).or_default().push(Candidate {
+                slot: disk.info.slot.to_uppercase(),
+                serial: disk.info.serial.clone(),
+                model: disk.info.model.clone(),
+                source: "sysinfo.json（采集时快照）".into(),
+                pools: result
+                    .pool_by_serial
+                    .get(&disk.info.serial)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+        for path in paths {
+            let finder = super::findings::for_file(path);
+            let mut pending_hosts = VecDeque::new();
+            let mut last_dev = BTreeMap::new();
+            if let Err(e) = logs.lines(path, |n, line| {
+                if let Some(finder) = finder {
+                    finder.scan(logs, path, n, line, times, &mut result.findings);
+                }
+                if ![
+                    "slot[",
+                    "Linux version ",
+                    "scsi host",
+                    ": SATA max",
+                    "pci function",
+                    "sd ",
+                    "device label",
+                    "mounted filesystem",
+                    "dm device",
+                ]
+                .iter()
+                .any(|s| line.contains(s))
+                {
+                    return;
+                }
+                let at = times.nano(line);
+                if line.contains("slot[")
+                    && let Some(m) = crate::parser_regex!(
+                        r"slot\[([^\]]+)\](?:\s|#011)+disk\[[^\]]*\]([a-z0-9]+)"
+                    )
+                    .captures(line)
+                {
+                    let sn = crate::parser_regex!(r"sn\[([^\]]*)\]")
+                        .captures(line)
+                        .map_or(String::new(), |s| s[1].trim().into());
+                    let model = crate::parser_regex!(r"model\[([^\]]*)\]")
+                        .captures(line)
+                        .map_or(String::new(), |s| s[1].trim().into());
+                    result
+                        .candidates
+                        .entry(m[2].into())
+                        .or_default()
+                        .push(Candidate {
+                            slot: m[1].to_uppercase(),
+                            serial: sn.clone(),
+                            model,
+                            source: format!("{}:{n}（日志候选）", logs.relative(path)),
+                            pools: result.pool_by_serial.get(&sn).cloned().unwrap_or_default(),
+                        });
+                    if at > 0 {
+                        result.slots.entry(m[2].into()).or_default().push(Event {
+                            at,
+                            value: Slot {
+                                slot: m[1].to_lowercase(),
+                                serial: sn,
+                            },
+                        });
+                    }
+                }
+                if at <= 0 {
+                    return;
+                }
+                if line.contains("Linux version ") {
+                    result.boots.push(at);
+                    pending_hosts.clear();
+                    last_dev.clear();
+                }
+                if line.contains("scsi host")
+                    && let Some(m) = crate::parser_regex!(r"\bscsi host(\d+): (.*)").captures(line)
+                {
+                    let host = m[1].parse::<u64>().unwrap_or_default();
+                    let low = m[2].to_lowercase();
+                    let kind = if low.contains("usb-storage") || low.contains("uas") {
+                        "usb"
+                    } else if low.contains("ahci") || low.contains("sata") {
+                        "sata"
+                    } else {
+                        "unknown"
+                    };
+                    result.hosts.entry(host).or_default().push(Event {
+                        at,
+                        value: kind.into(),
+                    });
+                    last_dev.remove(&host);
+                    if kind == "sata" {
+                        pending_hosts.push_back(host);
+                    } else {
+                        pending_hosts.clear();
+                    }
+                } else if line.contains(": SATA max")
+                    && let Some(m) = crate::parser_regex!(r"\bata(\d+): SATA max\b").captures(line)
+                    && let Some(host) = pending_hosts.pop_front()
+                {
+                    result
+                        .ata
+                        .entry(m[1].parse().unwrap_or_default())
+                        .or_default()
+                        .push(Event { at, value: host });
+                }
+                if line.contains("pci function")
+                    && let Some(m) =
+                        crate::parser_regex!(r"\bnvme (nvme\d+): pci function ([0-9a-fA-F.:-]+)")
+                            .captures(line)
+                {
+                    result.pci.entry(m[1].into()).or_default().push(Event {
+                        at,
+                        value: m[2].to_lowercase(),
+                    });
+                }
+                if let Some(m) =
+                    crate::parser_regex!(r"\bsd (\d+):\d+:\d+:\d+: \[([a-z0-9]+)\]").captures(line)
+                {
+                    let host = m[1].parse::<u64>().unwrap_or_default();
+                    let dev = m[2].to_string();
+                    let attached = line.contains("Attached SCSI disk");
+                    if attached {
+                        result
+                            .lives
+                            .entry(dev.clone())
+                            .or_default()
+                            .push(Event { at, value: host });
+                    }
+                    if attached || last_dev.get(&host) != Some(&dev) {
+                        result.bindings.entry(host).or_default().push(Event {
+                            at,
+                            value: dev.clone(),
+                        });
+                        last_dev.insert(host, dev);
+                    }
+                }
+                if let Some(m) =
+                    crate::parser_regex!(r"device label\s+(pool\d+)\b.*?/dev/(dm-\d+)\b")
+                        .captures(line)
+                {
+                    result
+                        .volume_by_dev
+                        .entry(m[2].into())
+                        .or_default()
+                        .push(Event {
+                            at,
+                            value: pool_refs(db, &m[1]),
+                        });
+                }
+                if let Some(m) = crate::parser_regex!(
+                    r"EXT4-fs \((dm-\d+|bcache\d+)\): mounted filesystem ([0-9a-fA-F-]{36})"
+                )
+                .captures(line)
+                {
+                    let matches: Vec<_> = db
+                        .volumes
+                        .iter()
+                        .filter(|v| v.uuid.eq_ignore_ascii_case(&m[2]))
+                        .collect();
+                    if matches.len() == 1
+                        && let Some(pool) = db.pools.iter().find(|p| p.id == matches[0].pool_id)
+                    {
+                        let v = matches[0];
+                        result
+                            .volume_by_dev
+                            .entry(m[1].into())
+                            .or_default()
+                            .push(Event {
+                                at,
+                                value: vec![
+                                    format!("{} {} {} {}", pool.name, v.lv, v.mount, v.fs)
+                                        .trim()
+                                        .into(),
+                                ],
+                            });
+                    }
+                }
+                if let Some(m) = crate::parser_regex!(
+                    r"dm device\s+([A-Za-z0-9_]+?_(pool\d+))-([A-Za-z0-9_]+)\s*\((dm-\d+)\)"
+                )
+                .captures(line)
+                {
+                    result
+                        .volume_by_dev
+                        .entry(m[4].into())
+                        .or_default()
+                        .push(Event {
+                            at,
+                            value: pool_refs(db, &m[2]),
+                        });
+                }
+            }) {
+                warnings.push(e);
+            }
+            analyzer::check_cancel(logs.cancel)?;
+        }
+        result.boots.sort();
+        result.boots.dedup();
+        sorted(&mut result.hosts);
+        sorted(&mut result.bindings);
+        sorted(&mut result.ata);
+        sorted(&mut result.lives);
+        sorted(&mut result.slots);
+        sorted(&mut result.pci);
+        sorted(&mut result.volume_by_dev);
+        for values in result.pool_by_serial.values_mut() {
+            values.sort();
+            values.dedup();
+        }
+        for values in result.candidates.values_mut() {
+            let unique: BTreeSet<_> = values.drain(..).collect();
+            values.extend(unique);
+        }
+        Ok(result)
+    }
+}

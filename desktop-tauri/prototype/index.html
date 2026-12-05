@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NAS诊断助手 · 主窗口交互原型</title>
+  <link rel="icon" href="assets/normal.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="m10 3-.6 2.2-2 .9-2-.6-2 3.4L5 10.5v2.9L3.4 15l2 3.4 2-.6 2 .9L10 21h4l.6-2.3 2-.9 2 .6 2-3.4-1.6-1.6v-2.9l1.6-1.6-2-3.4-2 .6-2-.9L14 3Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="icon-cloud" viewBox="0 0 24 24"><path d="M7 17H6a4 4 0 0 1-.8-7.9 7 7 0 0 1 13.4 0A4 4 0 0 1 18 17h-1M12 12v9m-3-3 3 3 3-3"/></symbol>
+    <symbol id="icon-analyze" viewBox="0 0 24 24"><path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v2M12 3v6h6M7 8h2m-2 4h3m-3 4h2"/><circle cx="16" cy="16" r="4"/><path d="m19 19 3 3"/></symbol>
+    <symbol id="icon-select" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v11H3Zm0 3h18"/></symbol>
+    <symbol id="icon-report" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8ZM14 3v6h5M8 13h8m-8 4h6"/></symbol>
+    <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0 0 7M20 3v6h-6"/></symbol>
+  </defs></svg>
+
+  <header class="preview-bar">
+    <div><strong>主窗口原型</strong><span>仅演示交互 · 不读写日志，不连接 NAS</span></div>
+    <nav aria-label="原型状态切换">
+      <button data-scene="empty" aria-pressed="true">空首页</button>
+      <button data-scene="running" aria-pressed="false">分析中</button>
+      <button data-scene="results" aria-pressed="false">结果状态</button>
+      <button data-scene="error" aria-pressed="false">核心异常</button>
+    </nav>
+  </header>
+
+  <main class="stage">
+    <section class="app-window" aria-label="NAS诊断助手主窗口">
+      <header class="titlebar">
+        <img src="assets/normal.png" alt="" width="21" height="21">
+        <h1>NAS诊断助手</h1><span class="preview-tag">界面预览</span>
+        <div class="title-actions">
+          <button class="icon-button" id="settings" aria-label="设置" title="设置"><svg><use href="#icon-settings"/></svg></button>
+          <span class="caption-buttons" aria-hidden="true"><span>−</span><span>□</span><span>×</span></span>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <div class="toolbar">
+          <div class="monitor-wrap">
+            <button id="monitor" class="monitor" aria-expanded="false" aria-controls="monitor-menu"><i class="dot"></i><span id="monitor-label">监控中 · 2 个文件夹</span><svg><use href="#icon-chevron"/></svg></button>
+            <div id="monitor-menu" class="popover" hidden>
+              <button id="toggle-monitor">暂停监控</button>
+              <button id="scan">立即扫描</button>
+              <hr>
+              <label for="completion">完成后</label>
+              <select id="completion"><option>打开报告</option><option>打开文件夹</option><option>打开报告和文件夹</option><option>不自动打开</option></select>
+              <hr><button id="folders">管理文件夹…</button>
+            </div>
+          </div>
+          <div class="commands">
+            <button class="icon-button" id="cloud" title="云端日志：按序列号下载并分析" aria-label="云端日志"><svg><use href="#icon-cloud"/></svg></button>
+            <button id="analyze" class="icon-button" aria-label="分析日志包或文件夹" title="分析日志包或文件夹"><svg aria-hidden="true"><use href="#icon-analyze"/></svg></button>
+            <button class="icon-button" id="selection" aria-label="选择多个任务" aria-pressed="false" title="选择多个任务"><svg><use href="#icon-select"/></svg></button>
+          </div>
+        </div>
+
+        <div class="task-area" id="drop-area">
+          <div id="empty" class="empty">
+            <img src="assets/empty-analysis.png" width="80" height="80" alt="">
+            <h2>选择或拖入日志包</h2>
+            <div><button class="primary" id="empty-analyze">分析…</button><button id="manage">目录管理</button></div>
+          </div>
+          <div id="task-list" role="list" aria-label="任务记录" hidden></div>
+          <div class="drop-overlay" hidden>拖放交互预览 · 不会读取文件</div>
+        </div>
+
+        <div class="batch" id="batch" hidden><span>多选模式</span><button id="select-all">全选</button><span id="selection-count">已选择 0 项</span><button id="archive">归档</button><button id="delete">删除…</button></div>
+
+        <div id="feedback" class="feedback" role="status" hidden><span id="feedback-text"></span><button id="feedback-log" class="text-button" hidden>查看运行日志</button><button class="icon-button" id="dismiss-feedback" aria-label="关闭提示"><svg><use href="#icon-close"/></svg></button></div>
+      </div>
+    </section>
+    <p class="stage-note">沿用现版主窗口组织 · 任务与历史同列表 · 报告模板保持原样</p>
+  </main>
+
+  <dialog id="input-dialog" aria-labelledby="input-title">
+    <div class="dialog-header"><h2 id="input-title">分析日志包</h2><button class="icon-button" data-close aria-label="关闭"><svg><use href="#icon-close"/></svg></button></div>
+    <p>正式版本保留多选日志包、文件夹与拖放入口。</p>
+    <div class="demo-file"><svg><use href="#icon-folder"/></svg><div><strong>diag_示例设备_20261204.tgz</strong><span>交互示例，不对应真实文件</span></div><span class="tag">示例</span></div>
+    <p class="muted">本次仅演示入队、进度与完成后的操作入口，不执行诊断、不生成报告。</p>
+    <div class="dialog-actions"><button data-close>取消</button><button class="primary" id="start-demo">开始示例流程</button></div>
+  </dialog>
+
+  <dialog id="message-dialog" aria-labelledby="message-title">
+    <div class="dialog-header"><h2 id="message-title"></h2><button class="icon-button" data-close aria-label="关闭"><svg><use href="#icon-close"/></svg></button></div>
+    <p id="message-text"></p><div class="dialog-actions"><button class="primary" data-close>知道了</button></div>
+  </dialog>
+  <script src="app.js"></script>
+</body>
+</html>

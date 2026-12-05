@@ -1,0 +1,721 @@
+//! 现版结构化采集的 Rust 实现。所有来源只属于一次任务；缺少采集不能当作正常。
+use crate::analyzer::{self, Evidence, Scan};
+use flate2::read::MultiGzDecoder;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+pub fn re(pattern: &str) -> Regex {
+    crate::rules::re2_regex(pattern, false).expect("已测试的内置解析表达式")
+}
+pub fn model_key(s: &str) -> String {
+    s.trim()
+        .to_uppercase()
+        .replace([' ', '-'], "")
+        .trim_start_matches("UGREEN")
+        .replace("PLUS", "+")
+}
+pub fn normalize_model(s: &str) -> String {
+    let s = s.trim();
+    let upper = s.to_uppercase();
+    if upper.contains("TO BE FILLED")
+        || upper.contains("DEFAULT STRING")
+        || upper.contains("SYSTEM PRODUCT")
+        || upper == "NONE"
+    {
+        return String::new();
+    }
+    const MODELS: &[&str] = &[
+        "DXP4800",
+        "DXP2800",
+        "DXP480T Plus",
+        "DXP4800 Plus",
+        "DXP6800 Plus",
+        "DXP6800 Pro",
+        "DXP8800",
+        "DXP8800 Plus",
+        "DXP8800 Pro",
+        "DXP6800",
+        "DXP4800S",
+        "DXP4800 Pro",
+        "DXP6800 Ultra",
+        "DXP8800 Ultra",
+        "DXP4800 GT",
+        "DXP2800 GT",
+        "DH2600",
+        "DH2300",
+        "DH4300 Plus",
+        "iDX6011 Pro",
+        "DX4700",
+        "DX4700+",
+        "DX4600 Pro",
+        "DX4600+",
+        "DX4600",
+    ];
+    MODELS
+        .iter()
+        .find(|m| model_key(m) == model_key(s))
+        .copied()
+        .unwrap_or(s)
+        .to_owned()
+}
+pub fn timestamp(line: &str) -> String {
+    static STAMP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        re(r"20\d\d[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
+    });
+    STAMP
+        .find(line)
+        .map_or(String::new(), |m| m.as_str().replace('/', "-"))
+}
+// ISO 带偏移按实际时刻比较；无偏移快照按本机时区，与现版保持一致。
+pub fn time_key(s: &str) -> i128 {
+    let mut iso = s.replacen(' ', "T", 1);
+    if iso.len() >= 24
+        && matches!(iso.as_bytes()[iso.len() - 5], b'+' | b'-')
+        && !iso[iso.len() - 5..].contains(':')
+    {
+        iso.insert(iso.len() - 2, ':');
+    }
+    if let Ok(t) = time::OffsetDateTime::parse(&iso, &time::format_description::well_known::Rfc3339)
+    {
+        return t.unix_timestamp_nanos();
+    }
+    let naive = s.replace('T', " ");
+    // 应用中心事件与服务横幅常落在同一秒；丢弃小数秒会让旧版本错误地胜出。
+    for format in [
+        time::macros::format_description!(
+            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
+        ),
+        time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"),
+    ] {
+        if let Ok(t) = time::PrimitiveDateTime::parse(&naive, format) {
+            let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+            return t.assume_offset(offset).unix_timestamp_nanos();
+        }
+    }
+    0
+}
+pub fn compact_time(s: &str) -> String {
+    if s.len() != 14 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return String::new();
+    }
+    let result = format!(
+        "{}-{}-{}T{}:{}:{}",
+        &s[..4],
+        &s[4..6],
+        &s[6..8],
+        &s[8..10],
+        &s[10..12],
+        &s[12..14]
+    );
+    if time_key(&result) == 0 {
+        String::new()
+    } else {
+        result
+    }
+}
+
+pub struct Logs<'a> {
+    pub root: &'a Path,
+    // 解包暂存路径不能改变依赖目录片段的规则匹配语义。
+    pub(crate) match_root: &'a Path,
+    pub paths: Vec<PathBuf>,
+    path_set: HashSet<String>,
+    pub(crate) warnings: Vec<String>,
+    pub cancel: &'a AtomicBool,
+}
+impl<'a> Logs<'a> {
+    pub fn new(root: &'a Path, cancel: &'a AtomicBool) -> Result<Self, String> {
+        let mut paths = Vec::new();
+        let mut warnings = Vec::new();
+        // 外层包损坏仍使任务失败；内层轮转日志沿用现版的整文件跳过语义。
+        // 在任何规则读取前流式校验一次，避免 CRC 尾部失败后留下部分命中，
+        // 也避免设备、开关机等多次采集各自贡献不同的损坏前缀。源文件不改写。
+        for path in analyzer::files(root, cancel)? {
+            analyzer::check_cancel(cancel)?;
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+            {
+                let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+                let file = File::open(&path).map_err(|e| format!("读取 {relative} 失败：{e}"))?;
+                let mut decoder = MultiGzDecoder::new(file);
+                let mut buffer = [0; 64 * 1024];
+                let damaged = loop {
+                    analyzer::check_cancel(cancel)?;
+                    match decoder.read(&mut buffer) {
+                        Ok(0) => break None,
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::InvalidInput
+                                    | std::io::ErrorKind::InvalidData
+                                    | std::io::ErrorKind::UnexpectedEof
+                            ) =>
+                        {
+                            break Some(e);
+                        }
+                        Err(e) => return Err(format!("读取 {relative} 失败：{e}")),
+                    }
+                };
+                if let Some(error) = damaged {
+                    warnings.push(format!("已跳过损坏的压缩日志 {relative}：{error}。其余日志继续分析；如需补全该文件证据，请重新导出日志包。"));
+                    continue;
+                }
+            }
+            paths.push(path);
+        }
+        let path_set = paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .collect();
+        Ok(Self {
+            root,
+            match_root: root,
+            paths,
+            path_set,
+            warnings,
+            cancel,
+        })
+    }
+    pub fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+    pub fn lines(&self, path: &Path, mut action: impl FnMut(usize, &str)) -> Result<(), String> {
+        let file =
+            File::open(path).map_err(|e| format!("读取 {} 失败：{e}", self.relative(path)))?;
+        let reader: Box<dyn Read> = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+        {
+            Box::new(MultiGzDecoder::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut reader = BufReader::new(reader);
+        let mut bytes = Vec::new();
+        let mut n = 0;
+        loop {
+            analyzer::check_cancel(self.cancel)?;
+            bytes.clear();
+            let read = reader
+                .by_ref()
+                .take(10 * 1024 * 1024 + 1)
+                .read_until(b'\n', &mut bytes)
+                .map_err(|e| format!("读取 {} 失败：{e}", self.relative(path)))?;
+            if read == 0 {
+                break;
+            }
+            if read > 10 * 1024 * 1024 {
+                return Err(format!("日志单行超过 10 MiB：{}", self.relative(path)));
+            }
+            n += 1;
+            let text = String::from_utf8_lossy(&bytes);
+            action(n, text.trim_end_matches(['\r', '\n']));
+        }
+        Ok(())
+    }
+    pub fn text(&self, path: &Path) -> Result<String, String> {
+        let mut text = String::new();
+        self.lines(path, |_, line| {
+            text.push_str(line);
+            text.push('\n');
+        })?;
+        Ok(text)
+    }
+    pub fn evidence(&self, path: &Path, line_no: usize, line: &str) -> Evidence {
+        Evidence {
+            file: self.relative(path),
+            line_no,
+            line: line.into(),
+            context: Vec::new(),
+        }
+    }
+    pub fn primary_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        // 压缩原件优先于以前分析留下的明文副本，避免重复/陈旧证据。
+        self.paths.iter().filter(|p| {
+            !self
+                .path_set
+                .contains(&format!("{}.gz", p.to_string_lossy().to_lowercase()))
+        })
+    }
+}
+
+#[derive(Default, Debug, Clone, Serialize)]
+pub struct Device {
+    pub model: String,
+    pub sn: String,
+    pub system_version: String,
+    pub uglink_id: String,
+}
+fn device(logs: &Logs<'_>, warnings: &mut Vec<String>) -> Result<Device, String> {
+    let mut result = Device::default();
+    let (mut dmi, mut discovery, mut hwmon) = (String::new(), String::new(), String::new());
+    let (mut conflict, mut ugtime) = (false, String::new());
+    let dmi_re = crate::parser_regex!(r"\bDMI:[ \t]*([^\n,/]+)");
+    let disc_re = crate::parser_regex!(r#""type"\s*:\s*"((?:iDX|DXP|DH|DX)[^"]*)""#);
+    let hw_re = crate::parser_regex!(r"devmode:([^\r\n]+)");
+    let version_re = crate::parser_regex!(r#""systemVersion"\s*:\s*("(?:[^"\\]|\\.)+")"#);
+    let ug_re = crate::parser_regex!(r#""uglink":("(?:[^"\\]|\\.)+")"#);
+    for path in logs.primary_paths() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("sysinfo") {
+            match logs.text(path) {
+                Ok(text) => {
+                    if let Ok(value) = serde_json::from_str::<Value>(&text)
+                        && let Some(sn) = value["sn"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        conflict |= !result.sn.is_empty() && !result.sn.eq_ignore_ascii_case(sn);
+                        result.sn = sn.into();
+                    }
+                    if let Some(m) = version_re.captures(&text) {
+                        result.system_version = serde_json::from_str(&m[1]).unwrap_or_default();
+                    }
+                }
+                Err(e) => warnings.push(e),
+            }
+        } else if ["kern", "discovery_serv", "hwmon", "ctl_serv"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            let mut first_dmi = false;
+            if let Err(e) = logs.lines(path, |_, line| {
+                if name.starts_with("kern")
+                    && !first_dmi
+                    && let Some(m) = dmi_re.captures(line)
+                {
+                    dmi = m[1].trim().into();
+                    first_dmi = true;
+                }
+                if name.starts_with("discovery_serv")
+                    && let Some(m) = disc_re.captures(line)
+                {
+                    discovery = m[1].into();
+                }
+                if name.starts_with("hwmon")
+                    && let Some(m) = hw_re.captures(line)
+                {
+                    hwmon = m[1].into();
+                }
+                if name.starts_with("ctl_serv")
+                    && let Some(m) = ug_re.captures(line)
+                {
+                    let ts = timestamp(line).chars().take(19).collect::<String>();
+                    if ts >= ugtime
+                        && let Ok(value) = serde_json::from_str::<String>(&m[1])
+                    {
+                        ugtime = ts;
+                        result.uglink_id = value;
+                    }
+                }
+            }) {
+                warnings.push(e);
+            }
+        }
+        analyzer::check_cancel(logs.cancel)?;
+    }
+    result.model = [dmi, discovery, hwmon]
+        .iter()
+        .map(|s| normalize_model(s))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    if conflict {
+        result.sn.clear();
+        warnings.push(
+            "采集目录包含不同 NAS 的设备 SN，已省略设备 SN，不能将这些来源视作同一设备。".into(),
+        );
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiskInfo {
+    #[serde(deserialize_with = "null_default")]
+    pub model: String,
+    #[serde(deserialize_with = "null_default")]
+    pub serial: String,
+    #[serde(deserialize_with = "null_default")]
+    pub size: u64,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub dev_name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub slot: String,
+    #[serde(deserialize_with = "null_default")]
+    pub label: String,
+    #[serde(deserialize_with = "null_default")]
+    pub used_for: String,
+    #[serde(deserialize_with = "null_default")]
+    pub temperature: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub power_on_hours: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub status: i64,
+}
+// Go 的标量字段把 JSON null 保留为零值；Rust 明确保留这个兼容语义，不能丢掉整块盘。
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct SmartAttr {
+    #[serde(deserialize_with = "null_default")]
+    pub id: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    pub raw: Value,
+    #[serde(deserialize_with = "null_default")]
+    pub raw_string: String,
+    pub value: Value,
+    #[serde(deserialize_with = "null_default")]
+    pub status: i64,
+}
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Cell {
+    pub text: String,
+    pub bad: bool,
+}
+impl Cell {
+    fn missing() -> Self {
+        Self {
+            text: "-".into(),
+            bad: false,
+        }
+    }
+}
+pub fn smart_cell(attrs: &[SmartAttr], id: i64) -> Cell {
+    let Some(a) = attrs.iter().find(|a| a.id == id) else {
+        return Cell::missing();
+    };
+    let text = if a.raw.is_number() {
+        a.raw.to_string()
+    } else if !a.raw_string.trim().is_empty() {
+        a.raw_string.trim().into()
+    } else {
+        a.raw.as_str().unwrap_or("-").trim().to_owned()
+    };
+    let bad = a
+        .raw
+        .as_f64()
+        .or_else(|| {
+            text.split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+        })
+        .is_some_and(|v| v != 0.0);
+    Cell {
+        text: if text.is_empty() { "-".into() } else { text },
+        bad,
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Disk {
+    pub info: DiskInfo,
+    pub size: String,
+    pub nvme: bool,
+    pub smart: Vec<Cell>,
+    pub written: String,
+    pub raw_json: String,
+    pub health: super::storage::health::Snapshot,
+}
+pub fn disk_row(info: DiskInfo, attrs: &[SmartAttr]) -> Disk {
+    let nvme = info.name.starts_with("nvme") || info.dev_name.starts_with("nvme");
+    let size = if info.size >= 1 << 40 {
+        format!("{:.2} TB", info.size as f64 / (1_u64 << 40) as f64)
+    } else if info.size >= 1 << 30 {
+        format!("{:.1} GB", info.size as f64 / (1_u64 << 30) as f64)
+    } else {
+        format!("{} B", info.size)
+    };
+    let mut smart = Vec::new();
+    let val = |name: &str| {
+        attrs
+            .iter()
+            .find(|a| a.name == name)
+            .and_then(|a| a.value.as_f64())
+    };
+    let written;
+    if nvme {
+        let pct = val("percentage_used");
+        let spare = val("available_spare");
+        let unsafe_sd = val("unsafe_shutdowns");
+        smart.push(pct.map_or_else(Cell::missing, |v| Cell {
+            text: format!("{}%", v as i64),
+            bad: v >= 80.0,
+        }));
+        smart.push(spare.map_or_else(Cell::missing, |v| Cell {
+            text: format!("{}%", v as i64),
+            bad: v < val("available_spare_threshold").unwrap_or(10.0),
+        }));
+        smart.push(unsafe_sd.map_or_else(Cell::missing, |v| Cell {
+            text: format!("{}", (v + 0.5) as i64),
+            bad: v > 0.0,
+        }));
+        written = val("data_units_written").map_or("-".into(), |v| {
+            let bytes = v * 512000.0;
+            if bytes >= 1e12 {
+                format!("{:.1} TB", bytes / 1e12)
+            } else if bytes >= 1e9 {
+                format!("{:.0} GB", bytes / 1e9)
+            } else {
+                format!("{:.0} MB", bytes / 1e6)
+            }
+        });
+    } else {
+        smart = [5, 197, 198, 199]
+            .iter()
+            .map(|id| smart_cell(attrs, *id))
+            .collect();
+        written = String::new();
+    }
+    let quote = |s: &str| serde_json::to_string(s).unwrap();
+    let raw_json = format!(
+        "\"model\": {},\n\"serial\": {},\n\"size\": {},\n\"name\": {},\n\"dev_name\": {},\n\"slot\": {},",
+        quote(&info.model),
+        quote(&info.serial),
+        info.size,
+        quote(&info.name),
+        quote(&info.dev_name),
+        quote(&info.slot)
+    );
+    Disk {
+        health: super::storage::health::snapshot(attrs, nvme),
+        info,
+        size,
+        nvme,
+        smart,
+        written,
+        raw_json,
+    }
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct Raid {
+    pub name: String,
+    pub level: String,
+    pub members: Vec<(String, usize, bool)>,
+    pub total: usize,
+    pub online: usize,
+    pub status: String,
+}
+pub fn parse_mdstat(text: &str) -> Vec<Raid> {
+    let (head, member, progress, status) = (
+        crate::parser_regex!(r"^(md\d+)\s*:\s*active\s+(\S+)\s+(.+)$"),
+        crate::parser_regex!(r"(\S+?)\[(\d+)\](\(F\))?"),
+        crate::parser_regex!(r"\[\s*(\d+)/(\d+)\]"),
+        crate::parser_regex!(r"\[([U_]+)\]"),
+    );
+    let mut out = Vec::<Raid>::new();
+    for line in text.lines() {
+        if let Some(m) = head.captures(line) {
+            out.push(Raid {
+                name: m[1].into(),
+                level: m[2].to_uppercase(),
+                members: member
+                    .captures_iter(&m[3])
+                    .map(|m| (m[1].into(), m[2].parse().unwrap_or(0), m.get(3).is_some()))
+                    .collect(),
+                ..Raid::default()
+            });
+        } else if let Some(arr) = out.last_mut() {
+            if let Some(m) = progress.captures(line) {
+                arr.total = m[1].parse().unwrap_or(0);
+                arr.online = m[2].parse().unwrap_or(0);
+            }
+            if let Some(m) = status.captures(line) {
+                arr.status = m[1].into();
+            }
+        }
+    }
+    for arr in &mut out {
+        if arr.total == 0 {
+            arr.total = if arr.status.is_empty() {
+                arr.members.len()
+            } else {
+                arr.status.len()
+            };
+            if arr.online == 0 {
+                arr.online = arr.status.matches('U').count();
+            }
+        }
+    }
+    out.sort_by_key(|a| {
+        a.name
+            .trim_start_matches("md")
+            .parse::<usize>()
+            .unwrap_or(0)
+    });
+    out
+}
+
+pub struct Structured {
+    pub device: Device,
+    pub disks: Vec<Disk>,
+    pub raids: Vec<Raid>,
+    pub memory: Option<crate::memory::Memory>,
+    pub apps: Vec<crate::apps::App>,
+    pub boots: Vec<crate::boot::BootEvent>,
+    pub blocks: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+    pub storage: super::storage::Storage,
+}
+pub fn collect(root: &Path, scan: &mut Scan, cancel: &AtomicBool) -> Result<Structured, String> {
+    let logs = Logs::new(root, cancel)?;
+    collect_logs(&logs, scan)
+}
+pub(crate) fn collect_logs(logs: &Logs<'_>, scan: &mut Scan) -> Result<Structured, String> {
+    crate::rules::evaluate(logs, scan)
+}
+pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Structured, String> {
+    let cancel = logs.cancel;
+    let mut warnings = logs.warnings.clone();
+    let device = device(logs, &mut warnings)?;
+    let mut disks = Vec::new();
+    if let Some(path) = logs.paths.iter().find(|p| {
+        p.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("sysinfo.json"))
+    }) {
+        match logs.text(path).and_then(|text| {
+            serde_json::from_str::<Value>(&text).map_err(|e| {
+                format!("sysinfo.json 无法解析，已省略磁盘信息；请重新导出日志包：{e}")
+            })
+        }) {
+            Ok(v) => {
+                if let Some(devices) = v["disk"]["devices"].as_array() {
+                    for d in devices {
+                        match (
+                            serde_json::from_value::<DiskInfo>(d["disk_info"].clone()),
+                            serde_json::from_value::<Vec<SmartAttr>>(
+                                d["smart_info"]["report"].clone(),
+                            ),
+                        ) {
+                            (Ok(info), Ok(attrs)) => disks.push(disk_row(info, &attrs)),
+                            (Ok(info), Err(_)) if d["smart_info"]["report"].is_null() => {
+                                disks.push(disk_row(info, &[]))
+                            }
+                            _ => warnings.push(
+                                "磁盘快照中存在字段类型错误，已省略该设备，其他设备继续展示。"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+            }
+            Err(e) => warnings.push(e),
+        }
+    }
+    let raids = if let Some(path) = logs
+        .paths
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "mdstat.log"))
+    {
+        parse_mdstat(&logs.text(path)?)
+    } else {
+        Vec::new()
+    };
+    let mut blocks = Vec::new();
+    for path in &logs.paths {
+        if path
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("lsblk.log"))
+        {
+            blocks.push((logs.relative(path), logs.text(path)?));
+        }
+    }
+    if !blocks.is_empty() {
+        for rule in &mut scan.rules {
+            if rule.rule.category == "lsblk"
+                && rule.rule.keyword.term == "NAME"
+                && rule.rule.keyword.result == "块设备信息"
+            {
+                // 移入硬盘诊断只改变展示位置，不能从本次实际命中总数中扣掉它。
+                rule.grouped = true;
+            }
+        }
+    }
+    analyzer::check_cancel(cancel)?;
+    Ok(Structured {
+        device,
+        disks,
+        raids,
+        memory: None,
+        apps: Vec::new(),
+        boots: Vec::new(),
+        blocks,
+        warnings,
+        storage: super::storage::Storage::default(),
+    })
+}
+
+pub fn disk_label(label: &str) -> String {
+    let label = label.trim();
+    if let Some(m) = crate::parser_regex!(r"(?i)^(Hard Drive|M\.2 SSD)\s+([0-9]+)$").captures(label)
+    {
+        return format!(
+            "{}{}",
+            if m[1].eq_ignore_ascii_case("Hard Drive") {
+                "硬盘"
+            } else {
+                "M.2硬盘"
+            },
+            &m[2]
+        );
+    }
+    dash(label)
+}
+pub fn disk_usage(value: &str) -> String {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("Unused") {
+        return "未使用".into();
+    }
+    if let Some(m) =
+        crate::parser_regex!(r"(?i)^(Storage Pool|SSD Cache)\s+([0-9]+)$").captures(value)
+    {
+        return format!(
+            "{}{}",
+            if m[1].eq_ignore_ascii_case("Storage Pool") {
+                "存储池"
+            } else {
+                "SSD缓存"
+            },
+            &m[2]
+        );
+    }
+    dash(value)
+}
+pub fn dash(s: &str) -> String {
+    if s.trim().is_empty() {
+        "-".into()
+    } else {
+        s.into()
+    }
+}
+pub fn fields(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            l.trim()
+                .split_once(':')
+                .map(|(k, v)| (k.into(), v.trim().into()))
+        })
+        .collect()
+}

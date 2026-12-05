@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设置</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="runtime.css"></head>
+<body class="settings-page">
+<header class="log-header" data-tauri-drag-region><div data-tauri-drag-region><h1>设置</h1><span>NAS诊断助手 · 0.1.0</span></div><button id="close" class="icon-button" aria-label="关闭设置">×</button></header>
+<nav class="settings-tabs" aria-label="设置分类"><button data-tab="general">常规</button><button disabled title="待迁移">外观</button><button data-tab="folders">目录管理</button><button disabled title="待迁移">快捷键</button><button disabled title="待迁移">工单系统</button><button disabled title="待迁移">日志平台</button><button data-tab="about" aria-current="page">关于与更新</button></nav>
+<main class="settings-content">
+<section id="general" hidden><h2>完成后</h2><div class="setting-row"><h3>分析完成后的操作</h3><select id="open-mode" title="批量分析时不自动打开"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div></section>
+<section id="folders" hidden><div class="folder-heading"><h2>目录管理</h2><button id="add-folder">添加文件夹…</button></div>
+<label class="monitor-option"><input id="monitor-enabled" type="checkbox">自动分析新增日志包</label>
+<div id="watch-folders" class="watch-folders" role="list" aria-label="监控目录"></div>
+</section>
+<section id="about"><h2>诊断与反馈</h2><div class="setting-row"><h3>运行日志</h3><button id="view-logs">查看运行日志</button></div><div class="setting-row"><h3>诊断日志</h3><button disabled title="暂不可用">导出诊断日志</button></div></section>
+<p id="notice" class="settings-notice" role="status"></p></main>
+<dialog id="scan-dialog" class="scan-dialog"><div class="dialog-header"><h2>分析已有日志包</h2><button id="cancel-scan" class="icon-button" aria-label="关闭候选清单">×</button></div><p id="scan-description"></p><div class="scan-controls"><button id="scan-all">全选</button><button id="scan-none">取消全选</button></div><div id="candidate-list" class="candidate-list" role="list" aria-label="可分析的日志包"></div><div class="scan-footer"><button id="scan-cancel">取消</button><button id="scan-submit" class="primary" disabled>分析所选（0）</button></div></dialog>
+<script src="settings.js"></script></body></html>

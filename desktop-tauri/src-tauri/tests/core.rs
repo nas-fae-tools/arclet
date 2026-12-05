@@ -1,0 +1,465 @@
+use flate2::{Compression, write::GzEncoder};
+use nasdiag_tauri::{analyzer, engine::Engine, paths};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SAMPLE: &str = "2026-10-05 10:00:00 kernel: BUG: kernel NULL pointer dereference\n";
+
+fn write_archive(path: &Path, members: &[(&str, &[u8])]) {
+    let writer = GzEncoder::new(fs::File::create(path).unwrap(), Compression::default());
+    let mut archive = tar::Builder::new(writer);
+    for (name, bytes) in members {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        header.set_cksum();
+        archive.append_data(&mut header, name, *bytes).unwrap();
+    }
+    archive.into_inner().unwrap().finish().unwrap();
+}
+fn analyze(path: &Path) -> Result<analyzer::Analysis, String> {
+    analyzer::analyze(path, &AtomicBool::new(false), |_| {})
+}
+fn finish(engine: &Engine, count: usize) -> serde_json::Value {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snapshot = engine.snapshot();
+        let tasks = snapshot["tasks"].as_array().unwrap();
+        if tasks.len() == count
+            && tasks
+                .iter()
+                .all(|t| !["running", "waiting"].contains(&t["state"].as_str().unwrap()))
+        {
+            return snapshot;
+        }
+        assert!(Instant::now() < until, "真实 Rust 队列超时");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+fn string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn real_tgz_scan_uses_embedded_rules_and_original_report_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_中文.TAR.GZ");
+    write_archive(&archive, &[("./log/kern.log", SAMPLE.as_bytes())]);
+    let result = analyze(&archive).unwrap();
+    assert_eq!(result.files, 1);
+    assert!(result.issues > 0);
+    assert_eq!(result.output, dir.path().join("diag_中文"));
+    let report = fs::read_to_string(result.report).unwrap();
+    assert!(report.contains("空指针引用，内存或者程序bug"));
+    assert!(report.contains(SAMPLE.trim()));
+    assert!(report.contains("第 1 行"));
+    assert!(report.contains(analyzer::SCOPE));
+    let source = include_str!("../../../internal/analyzer/main.go").replace("\r\n", "\n");
+    let css = source
+        .split_once("<style>\n")
+        .unwrap()
+        .1
+        .split_once("` + reportInteractionsCSS + `")
+        .unwrap()
+        .0;
+    assert!(report.contains(css));
+    assert!(report.contains(include_str!(
+        "../../../internal/analyzer/report_interactions.css"
+    )));
+    assert!(report.contains(include_str!(
+        "../../../internal/analyzer/report_interactions.js"
+    )));
+}
+
+#[test]
+fn raw_evidence_is_escaped_and_distinct_devices_are_retained() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        "{SAMPLE}2026-10-05 10:00:01 kernel: BUG: kernel NULL pointer dereference <script>bad()</script> ata2\n"
+    );
+    fs::write(dir.path().join("kern.log"), body).unwrap();
+    let scan = analyzer::scan(dir.path(), &AtomicBool::new(false)).unwrap();
+    let rule = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term == "BUG: kernel NULL pointer dereference")
+        .unwrap();
+    assert_eq!(rule.count, 2);
+    assert_eq!(rule.matches.len(), 2);
+    let result = analyze(dir.path()).unwrap();
+    let report = fs::read_to_string(result.report).unwrap();
+    assert!(report.contains("&lt;script&gt;bad()&lt;/script&gt;"));
+    assert!(!report.contains("<script>bad()</script>"));
+}
+
+#[test]
+fn nested_gzip_scans_decompressed_line_numbers_without_writing_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let compressed = dir.path().join("kern.log.1.gz");
+    let mut writer = GzEncoder::new(
+        fs::File::create(&compressed).unwrap(),
+        Compression::default(),
+    );
+    write!(writer, "ordinary\n{SAMPLE}").unwrap();
+    writer.finish().unwrap();
+    let scan = analyzer::scan(dir.path(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(scan.files, 1);
+    assert!(
+        scan.rules
+            .iter()
+            .flat_map(|r| &r.matches)
+            .all(|m| m.line_no == 2)
+    );
+    assert!(!dir.path().join("kern.log.1").exists());
+}
+
+#[test]
+fn crc_corruption_fails_and_does_not_publish_partial_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_bad.tgz");
+    write_archive(&archive, &[("kern.log", SAMPLE.as_bytes())]);
+    let mut bytes = fs::read(&archive).unwrap();
+    let pos = bytes.len() - 8;
+    bytes[pos] ^= 0xff;
+    fs::write(&archive, bytes).unwrap();
+    assert!(analyze(&archive).is_err());
+    assert!(!dir.path().join("diag_bad").exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn corrupt_inner_gzip_is_skipped_with_warning_and_other_sources_are_analyzed() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_inner.tgz.temp");
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(SAMPLE.as_bytes()).unwrap();
+    let mut corrupt = gz.finish().unwrap();
+    let crc = corrupt.len() - 8;
+    corrupt[crc] ^= 0xff;
+    write_archive(
+        &archive,
+        &[
+            ("capture/log/kern.log", SAMPLE.as_bytes()),
+            ("capture/log/kern.log.1.gz", &corrupt),
+            ("capture/appLog/cloud_serv.slog.4.gz", &corrupt),
+        ],
+    );
+    let result = analyze(&archive).unwrap();
+    assert_eq!(result.files, 1, "损坏文件不能贡献部分证据");
+    let report = fs::read_to_string(&result.report).unwrap();
+    assert!(report.contains(SAMPLE.trim()));
+    assert!(report.contains("已跳过损坏的压缩日志"));
+    assert!(report.contains("cloud_serv.slog.4.gz"));
+    assert!(report.contains("kern.log.1.gz"));
+    assert!(result.output.join("capture/log/kern.log.1.gz").is_file());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn failures_and_cancellation_after_extraction_leave_no_retry_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_failure.tgz");
+    let existing = dir.path().join("diag_failure");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep.txt"), "existing result").unwrap();
+    // report 被同名普通文件占用，复现解包成功、写报告失败的生命周期。
+    write_archive(
+        &archive,
+        &[("report", b"occupied"), ("kern.log", SAMPLE.as_bytes())],
+    );
+    for _ in 0..3 {
+        assert!(analyze(&archive).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+    write_archive(&archive, &[("kern.log", SAMPLE.as_bytes())]);
+    for stop_at in [
+        "正在扫描日志",
+        "正在解析设备、磁盘与硬件诊断",
+        "正在生成诊断报告",
+    ] {
+        let cancel = AtomicBool::new(false);
+        assert!(
+            analyzer::analyze(&archive, &cancel, |stage| {
+                if stage == stop_at {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+    let result = analyze(&archive).unwrap();
+    assert_eq!(result.output, dir.path().join("diag_failure_rust2"));
+    let html = fs::read_to_string(&result.report).unwrap();
+    assert!(!html.contains(".nasdiag-rust-"));
+    assert!(html.contains(&result.output.to_string_lossy().to_string()));
+    assert_eq!(
+        fs::read_to_string(existing.join("keep.txt")).unwrap(),
+        "existing result"
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn output_created_during_analysis_is_preserved_and_own_staging_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_race.tgz");
+    let output = dir.path().join("diag_race");
+    write_archive(&archive, &[("kern.log", SAMPLE.as_bytes())]);
+    let result = analyzer::analyze(&archive, &AtomicBool::new(false), |stage| {
+        if stage == "正在扫描日志" {
+            fs::create_dir(&output).unwrap();
+            fs::write(output.join("keep"), "other process").unwrap();
+        }
+    });
+    assert!(result.err().unwrap().contains("已被占用"));
+    assert_eq!(
+        fs::read_to_string(output.join("keep")).unwrap(),
+        "other process"
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn malicious_windows_paths_are_rejected_and_archive_links_are_not_created() {
+    for path in [
+        "../outside",
+        "a/../../outside",
+        "/absolute",
+        r"C:\outside",
+        r"a\..\outside",
+        "a:stream",
+        "a./file",
+        "NUL.txt",
+        "com1",
+        "folder/aux",
+        "a/file ",
+        r"\\server\share\file",
+    ] {
+        assert!(paths::archive_member(path).is_err(), "{path}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_link.tgz");
+    let writer = GzEncoder::new(fs::File::create(&archive).unwrap(), Compression::default());
+    let mut tar = tar::Builder::new(writer);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o777);
+    header.set_size(0);
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_link_name("../outside").unwrap();
+    header.set_cksum();
+    tar.append_data(&mut header, "evil", &[][..]).unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let result = analyze(&archive).unwrap();
+    assert_eq!(result.files, 0);
+    assert!(!dir.path().join("diag_link/evil").exists());
+}
+
+#[test]
+fn ugos_leaf_trailing_dot_follows_windows_name_but_alias_collision_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_dot.tgz");
+    write_archive(
+        &archive,
+        &[
+            ("capture/samba/log.", b"ordinary samba log"),
+            ("capture/log/kern.log", SAMPLE.as_bytes()),
+        ],
+    );
+    let result = analyze(&archive).unwrap();
+    assert_eq!(
+        fs::read(result.output.join("capture/samba/log")).unwrap(),
+        b"ordinary samba log"
+    );
+    let collision = dir.path().join("diag_collision.tgz");
+    write_archive(
+        &collision,
+        &[
+            ("capture/samba/log.", b"first"),
+            ("capture/samba/log", b"second"),
+        ],
+    );
+    assert!(analyze(&collision).err().unwrap().contains("名称冲突"));
+    assert!(!dir.path().join("diag_collision").exists());
+}
+
+#[test]
+fn reanalysis_preserves_existing_output_and_go_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_existing.tgz");
+    write_archive(&archive, &[("kern.log", SAMPLE.as_bytes())]);
+    let old = dir.path().join("diag_existing");
+    fs::create_dir_all(old.join("report")).unwrap();
+    fs::write(old.join("report/report.html"), "旧版报告原样").unwrap();
+    let result = analyze(&archive).unwrap();
+    assert_eq!(result.output, dir.path().join("diag_existing_rust2"));
+    assert_eq!(
+        fs::read_to_string(old.join("report/report.html")).unwrap(),
+        "旧版报告原样"
+    );
+    analyze(&old).unwrap();
+    assert_eq!(
+        fs::read_to_string(old.join("report/report.html")).unwrap(),
+        "旧版报告原样"
+    );
+}
+
+#[test]
+fn queue_continues_after_bad_input_and_history_never_replays_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("diag_good.tgz");
+    let bad = dir.path().join("diag_bad.tgz");
+    write_archive(&good, &[("kern.log", SAMPLE.as_bytes())]);
+    fs::write(&bad, "broken").unwrap();
+    let data = dir.path().join("data");
+    let engine = Engine::start(&data, |_| {}).unwrap();
+    assert!(
+        Engine::start(&data, |_| {}).is_err(),
+        "同一数据目录不能并发写入"
+    );
+    engine.config("none").unwrap();
+    let ids = engine.enqueue(&[string(&bad), string(&good)]).unwrap();
+    assert_eq!(ids.len(), 2);
+    let snapshot = finish(&engine, 2);
+    assert_eq!(snapshot["tasks"][0]["state"], "failed");
+    assert_eq!(snapshot["tasks"][1]["state"], "succeeded");
+    assert!(
+        engine.remove(&[ids[0].clone()]).is_err(),
+        "失败项沿用现版只能删除的菜单资格"
+    );
+    assert!(engine.result_path(&ids[1], true).is_ok());
+    let report = engine.result_path(&ids[1], true).unwrap();
+    fs::write(&report, "外部替换报告").unwrap();
+    assert!(engine.result_path(&ids[1], true).is_err());
+    engine.shutdown();
+    let restored = Engine::start(&data, |_| {}).unwrap();
+    let snapshot = restored.snapshot();
+    assert_eq!(snapshot["tasks"].as_array().unwrap().len(), 2);
+    assert!(
+        snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["historical"] == true)
+    );
+    assert_eq!(snapshot["config"]["open_mode"], "none");
+    restored.remove(&[ids[1].clone()]).unwrap();
+    assert!(report.exists());
+    assert!(good.exists());
+    restored.shutdown();
+}
+
+#[test]
+fn path_fragment_rules_match_when_selecting_the_fragment_directory_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("xunlei");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("etm.xlog"), "2026-10-05 10:00:00 i/o timeout\n").unwrap();
+    let scan = analyzer::scan(&root, &AtomicBool::new(false)).unwrap();
+    assert!(
+        scan.rules
+            .iter()
+            .any(|r| r.rule.file == "xunlei/etm" && r.count == 1)
+    );
+    let archive_dir = dir.path().join("archives");
+    fs::create_dir(&archive_dir).unwrap();
+    let archive = archive_dir.join("xunlei.tgz");
+    write_archive(
+        &archive,
+        &[("etm.xlog", b"2026-10-05 10:00:00 i/o timeout\n")],
+    );
+    assert!(
+        analyze(&archive).unwrap().issues > 0,
+        "暂存路径不能改变规则归属"
+    );
+}
+
+#[test]
+fn invalid_batch_is_atomic_and_shutdown_waits_for_actual_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("diag_good.tgz");
+    write_archive(&good, &[("kern.log", SAMPLE.as_bytes())]);
+    let engine = Engine::start(&dir.path().join("data"), |_| {}).unwrap();
+    assert!(
+        engine
+            .enqueue(&[string(&good), string(&dir.path().join("missing.tgz"))])
+            .is_err()
+    );
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    engine.enqueue(&[string(&good)]).unwrap();
+    engine.shutdown();
+    let snapshot = engine.snapshot();
+    assert!(
+        snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| !["waiting", "running"].contains(&t["state"].as_str().unwrap()))
+    );
+    let cancel = AtomicBool::new(true);
+    assert!(analyzer::analyze(&good, &cancel, |_| {}).is_err());
+    cancel.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn explicit_file_and_directory_discovery_keep_different_semantics() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Temp")).unwrap();
+    for name in [
+        "renamed.tgz",
+        "diag_a.tar.gz",
+        "diag_B.tgz",
+        "Temp/diag_ignored.tgz",
+    ] {
+        fs::write(dir.path().join(name), "fixture").unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    assert_eq!(
+        analyzer::archive_inputs(&[string(dir.path())], &cancel)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        analyzer::archive_inputs(&[string(&dir.path().join("renamed.tgz"))], &cancel)
+            .unwrap()
+            .len(),
+        1
+    );
+    let renamed = dir.path().join("hash.tgz");
+    write_archive(&renamed, &[("diag_device/log/kern.log", SAMPLE.as_bytes())]);
+    assert_eq!(
+        analyzer::archive_inputs(&[string(dir.path())], &cancel)
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        analyzer::archive_output(&PathBuf::from("D:/diag_x.TAR.GZ")),
+        PathBuf::from("D:/diag_x")
+    );
+}
+
+#[test]
+fn cancellation_between_stages_stops_before_report_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("kern.log"), SAMPLE).unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = analyzer::analyze(dir.path(), &cancel, |stage| {
+        if stage == "正在扫描日志" {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(result.is_err());
+    assert!(!dir.path().join("report").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("kern.log")).unwrap(),
+        SAMPLE
+    );
+}

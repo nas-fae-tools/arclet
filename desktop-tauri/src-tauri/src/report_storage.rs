@@ -1,0 +1,398 @@
+//! 存储结果展示。保留现版 fold-disk / rec / smart-table / identity-candidates 的样式和交互。
+use crate::{
+    analyzer::Evidence,
+    report::escape as e,
+    rules::storage::{
+        Storage,
+        database::{self, Database, DiskHistory},
+    },
+};
+use std::fmt::Write;
+
+fn cell(html: &mut String, text: &str, warning: bool) {
+    let class = if warning {
+        r#" style="color:#b91c1c;font-weight:700;background:#fee2e2""#
+    } else {
+        ""
+    };
+    let _ = write!(
+        html,
+        "<td{class}>{}</td>",
+        e(if text.is_empty() { "-" } else { text })
+    );
+}
+fn badge(html: &mut String, warnings: &[String]) {
+    if !warnings.is_empty() {
+        let _ = write!(
+            html,
+            r#"<span class="dbad">⚠ {}</span>"#,
+            e(&warnings.join(" · "))
+        );
+    }
+}
+fn disk_summary(html: &mut String, disk: &DiskHistory, complete: bool) {
+    let _ = write!(
+        html,
+        r#"<details class="fold-disk" data-report-search><summary class="disk-info"><span>硬盘#{}：{}</span><span class="dsub">{}（{}）</span><span class="dsub">{} {} 条</span>"#,
+        disk.id,
+        e(&disk.model),
+        e(&disk.serial),
+        e(&disk.size_text()),
+        if complete {
+            "完整记录"
+        } else {
+            "SMART检测"
+        },
+        disk.records.len()
+    );
+    badge(html, &disk.warnings());
+    html.push_str(r#"</summary><div class="fold-body">"#);
+}
+pub fn database(html: &mut String, storage: &Storage) {
+    let db = &storage.database;
+    if !storage.notice.is_empty() {
+        let _ = write!(html, r#"<p class="hint">{}</p>"#, e(&storage.notice));
+        return;
+    }
+    // 现版 v2.2.1 / v2.2.2 已隐藏与 SMART 表重复的结论、CRC 面板；迁移不重新展示。
+    if !storage.timeline.is_empty() {
+        let _ = write!(
+            html,
+            r#"<details class="fold-disk" data-report-search><summary><span>诊断事件时间线</span><span class="cnt">{} 条</span></summary><div class="fold-body"><div class="disk-item"><div class="disk-head">诊断事件时间线（最新 → 最早，共 {} 条，展示最新 60 条）</div><p>包含需结合上下文核对的状态，不代表均为故障。</p>"#,
+            storage.timeline.len(),
+            storage.timeline.len()
+        );
+        for event in storage.timeline.iter().take(60) {
+            let color = match event.kind {
+                "state" => "#64748b",
+                "db" => "#c62828",
+                "slog" => "#ef6c00",
+                _ => "#1565c0",
+            };
+            let _ = write!(
+                html,
+                r#"<div style="margin:6px 0;padding:6px 10px;border-left:3px solid {color};background:#f9fafb;border-radius:4px;font-size:12.5px"><b style="color:#1565c0">{}</b> [{}] {}</div>"#,
+                e(&event.clock),
+                e(&event.source),
+                e(&event.text)
+            );
+        }
+        html.push_str("</div></div></details>");
+    }
+    for (title, state, service) in [
+        ("内核异常", false, false),
+        ("SATA 链路状态", true, false),
+        ("存储服务异常", false, true),
+        ("存储服务状态", true, true),
+    ] {
+        let mut findings: Vec<_> = storage
+            .findings
+            .iter()
+            .filter(|f| f.state == state && (f.source_kind == "slog") == service)
+            .collect();
+        findings.sort_by_key(|f| std::cmp::Reverse(f.at));
+        if findings.is_empty() {
+            continue;
+        }
+        let _ = write!(
+            html,
+            r#"<details class="fold-disk" data-report-search><summary><span>{}</span><span class="cnt">{} 条</span></summary><div class="fold-body">"#,
+            e(title),
+            findings.len()
+        );
+        let mut files = std::collections::BTreeMap::<&str, Vec<_>>::new();
+        for finding in findings {
+            files
+                .entry(&finding.evidence.file)
+                .or_default()
+                .push(finding);
+        }
+        let _ = write!(
+            html,
+            r#"<div class="disk-item"><div class="disk-head">{}（按文件折叠，证据行最新在前）</div>"#,
+            e(title)
+        );
+        if state {
+            html.push_str(
+                "<p>这些记录只表示状态，需结合设备和上下文核对，不能单独判定故障或阵列剔除。</p>",
+            );
+        }
+        let (border, background, text_color) = if state {
+            ("#64748b", "#f1f5f9", "#475569")
+        } else {
+            ("#ef4444", "#fef2f2", "#b91c1c")
+        };
+        html.push_str(r#"<div style="max-height:60vh;overflow-y:auto">"#);
+        let mut shown = 0;
+        for (source, mut findings) in files {
+            findings.sort_by_key(|f| std::cmp::Reverse(f.evidence.line_no));
+            let first = findings
+                .iter()
+                .map(|f| f.evidence.line_no)
+                .min()
+                .unwrap_or(0);
+            let last = findings
+                .iter()
+                .map(|f| f.evidence.line_no)
+                .max()
+                .unwrap_or(0);
+            let _ = write!(
+                html,
+                r#"<details class="fold-disk"><summary><span>{}</span><span class="dsub">行 {}–{}</span><span class="cnt">{} 条</span></summary><div class="fold-body">"#,
+                e(source),
+                first,
+                last,
+                findings.len()
+            );
+            for finding in findings {
+                if shown >= 300 {
+                    break;
+                }
+                shown += 1;
+                let clock = crate::structured::timestamp(&finding.evidence.line);
+                let _ = write!(
+                    html,
+                    r#"<div style="margin:6px 0;padding:6px 10px;border-left:3px solid {border};background:{background};border-radius:4px;font-size:12.5px"><b style="color:{text_color}">#{}</b> <span style="color:#6b7280">{} {}</span><br><span>{}</span></div>"#,
+                    finding.evidence.line_no,
+                    e(&clock),
+                    e(&finding.title),
+                    e(&finding.evidence.line.chars().take(300).collect::<String>())
+                );
+            }
+            html.push_str("</div></details>");
+        }
+        if shown >= 300 {
+            html.push_str(r#"<p class="hint">明细仅展示最新 300 条，其余记录已计入总数。</p>"#);
+        }
+        html.push_str("</div></div></div></details>");
+    }
+    if !db.disks.is_empty() {
+        html.push_str(r#"<details class="fold-disk" data-report-search><summary><span>数据库分析</span></summary><div class="fold-body"><div class="disk-item"><div class="disk-head">storage_db 数据库分析（按硬盘聚合，含每块盘全部 SMART 检测历史）</div>"#);
+        let _ = write!(
+            html,
+            "<p>SMART 检测失败记录（status=6）：{} 条</p>",
+            db.failures
+        );
+        for disk in &db.disks {
+            disk_summary(html, disk, false);
+            let _ = write!(
+                html,
+                r#"<div class="loc">注册 {} · 最后注册 {}</div>"#,
+                e(&database::human_time(&disk.created)),
+                e(&database::human_time(&disk.last_registered))
+            );
+            if !disk.records.is_empty() {
+                html.push_str(r#"<div class="table-scroll" style="max-height:320px;margin-top:6px"><table class="smart-table"><thead><tr><th>时间节点</th><th>类型</th><th>状态</th><th>Raw_Read_Error_Rate(id1)*</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线(id198)</th><th>CRC(id199)</th><th>温度℃</th><th>通电h</th><th>错误计数</th></tr></thead><tbody>"#);
+                for record in disk.records.iter().rev() {
+                    html.push_str("<tr>");
+                    let clock = database::human_time(&record.created);
+                    cell(html, clock.get(..16).unwrap_or(&clock), false);
+                    cell(html, &database::run_type(record.run_type), false);
+                    cell(
+                        html,
+                        &database::status_text(record.status),
+                        record.status == 6,
+                    );
+                    for key in ["rawread", "realloc", "pending", "offline", "crc"] {
+                        cell(
+                            html,
+                            &record.number(key),
+                            database::WARN_KEYS.iter().any(|(k, _)| *k == key)
+                                && record.warning(key),
+                        );
+                    }
+                    cell(html, &record.temperature, false);
+                    cell(html, &record.number("poh"), false);
+                    cell(html, &record.number("errors"), false);
+                    html.push_str("</tr>");
+                }
+                html.push_str("</tbody></table></div>");
+            } else {
+                html.push_str(r#"<div class="loc">该盘无 SMART 检测记录</div>"#);
+            }
+            html.push_str("</div></details>");
+        }
+        html.push_str("</div></div></details>");
+    }
+    html.push_str(r#"<details class="fold-disk" data-report-search><summary><span>完整SMART记录</span></summary><div class="fold-body"><div class="disk-item"><div class="disk-head">storage_db 完整 SMART 记录（每盘每次检测的全部属性明细）</div>"#);
+    if db.source.is_empty() {
+        html.push_str(
+            r#"<div class="loc">未找到 storage_db 数据库文件，无法读取 SMART 检测记录。</div>"#,
+        );
+    } else {
+        plans(html, db);
+        if db.disks.is_empty() {
+            html.push_str(r#"<div class="loc">storage_db 存在，但未找到硬盘注册记录或 SMART 检测记录。</div>"#);
+        }
+        for disk in &db.disks {
+            disk_summary(html, disk, true);
+            for record in disk.records.iter().rev() {
+                let _ = write!(
+                    html,
+                    r#"<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">{} · {} · {} · {} 项属性"#,
+                    e(&database::human_time(&record.created)),
+                    e(&database::run_type(record.run_type)),
+                    e(&database::status_text(record.status)),
+                    record.attrs.len()
+                );
+                badge(html, &database::warnings(&record.values));
+                html.push_str(r#"</summary><div class="table-scroll"><table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>"#);
+                for attr in &record.attrs {
+                    html.push_str("<tr>");
+                    for value in [
+                        attr.id.to_string(),
+                        attr.name.clone(),
+                        attr.value.to_string(),
+                        attr.worst.to_string(),
+                        attr.threshold.to_string(),
+                    ] {
+                        cell(html, &value, false);
+                    }
+                    cell(html, &attr.raw, attr.warning);
+                    html.push_str("</tr>");
+                }
+                html.push_str("</tbody></table></div></details>");
+            }
+            if disk.records.is_empty() {
+                html.push_str(r#"<div class="loc">该盘无 SMART 检测记录</div>"#);
+            }
+            html.push_str("</div></details>");
+        }
+    }
+    html.push_str("</div></div></details>");
+}
+fn plans(html: &mut String, db: &Database) {
+    if db.plans.is_empty() {
+        return;
+    }
+    html.push_str("<p><b>SMART 检测计划（disk_detection_plan）：</b></p>");
+    for plan in &db.plans {
+        let _ = write!(
+            html,
+            "<p>计划#{} {}{}：类型 {} · {} · 状态 {}</p>",
+            plan.id,
+            e(&plan.name),
+            if plan.default { "（默认）" } else { "" },
+            e(&plan
+                .types
+                .iter()
+                .copied()
+                .map(database::run_type)
+                .collect::<Vec<_>>()
+                .join("/")),
+            e(&plan.schedule_text()),
+            if plan.enabled { "启用" } else { "停用" }
+        );
+    }
+}
+fn evidence(html: &mut String, hit: &Evidence) {
+    let _ = write!(
+        html,
+        r#"<div class="match"><div class="evidence-heading"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
+        e(&hit.file),
+        hit.line_no,
+        e(&hit.line)
+    );
+    for line in &hit.context {
+        html.push('\n');
+        html.push_str(&e(line));
+    }
+    html.push_str("</pre></div>");
+}
+pub fn groups(
+    html: &mut String,
+    storage: &Storage,
+    category: &str,
+    category_index: usize,
+    scan: &crate::analyzer::Scan,
+) {
+    let mut keys = Vec::new();
+    for group in storage.groups.iter().filter(|g| g.category == category) {
+        if !keys.contains(&(&group.term, &group.title)) {
+            keys.push((&group.term, &group.title));
+        }
+    }
+    for (term, title) in keys {
+        let mut groups: Vec<_> = storage
+            .groups
+            .iter()
+            .filter(|g| g.category == category && &g.term == term && &g.title == title)
+            .collect();
+        groups.sort_by_key(|g| std::cmp::Reverse((g.at, g.count)));
+        let rule = groups[0];
+        let rule_index = scan
+            .rules
+            .iter()
+            .filter(|r| r.rule.category == category)
+            .position(|r| &r.rule.keyword.term == term && &r.rule.keyword.result == title)
+            .expect("分组对应本次已命中的规则");
+        let count: usize = groups.iter().map(|g| g.count).sum();
+        let _ = write!(
+            html,
+            r#"<details class="fold-disk{}" id="rule-{category_index}-{rule_index}" data-report-search><summary><span>{}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span>"#,
+            if rule.major { " fault" } else { "" },
+            if rule.major {
+                r#"<span class="fic">⚠</span> "#
+            } else {
+                ""
+            },
+            e(title),
+            e(term),
+            count
+        );
+        html.push_str(r#"</summary><div class="fold-body">"#);
+        if !rule.advice.is_empty() {
+            let _ = write!(html, r#"<p class="hint">{}</p>"#, e(&rule.advice));
+        }
+        for group in groups {
+            let _ = write!(
+                html,
+                r#"<div class="loc"><b>×{}</b> · {}</div>"#,
+                group.count,
+                e(&group.sources.join("、"))
+            );
+            for identity in &group.identities {
+                let label = [
+                    &identity.slot,
+                    &identity.block,
+                    &identity.serial,
+                    &identity.pci,
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" · ");
+                let _ = write!(
+                    html,
+                    r#"<span class="dsub" title="{}">{}</span>"#,
+                    e(&identity.pools.join("；")),
+                    e(&label)
+                );
+            }
+            if !group.candidates.is_empty() {
+                html.push_str(r#"<span class="identity-candidates">"#);
+                for candidate in &group.candidates {
+                    let _ = write!(
+                        html,
+                        r#"<span title="{}">{} SN {}（待确认）</span>"#,
+                        e(&format!(
+                            "{}；型号 {}；{}",
+                            candidate.source,
+                            candidate.model,
+                            candidate.pools.join("；")
+                        )),
+                        e(&candidate.slot),
+                        e(&candidate.serial)
+                    );
+                }
+                html.push_str("</span>");
+            }
+            evidence(html, &group.first);
+            if group.first.line != group.last.line || group.first.context != group.last.context {
+                evidence(html, &group.last);
+            }
+        }
+        html.push_str("</div></details>");
+    }
+}

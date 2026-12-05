@@ -1,0 +1,604 @@
+use super::*;
+use flate2::{Compression, write::GzEncoder};
+use std::{os::windows::fs::OpenOptionsExt, sync::atomic::AtomicUsize, time::Duration};
+
+fn sample(path: &Path, body: &str) {
+    let writer = GzEncoder::new(fs::File::create(path).unwrap(), Compression::default());
+    let mut archive = tar::Builder::new(writer);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(body.len() as u64);
+    header.set_cksum();
+    archive
+        .append_data(&mut header, "diag_synthetic/log/kern.log", body.as_bytes())
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap();
+}
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+// 缩短的测试时钟只存在于私有构造入口，产品的 2/6/60 秒及 30 分钟不开放为配置。
+fn timing() -> Timings {
+    Timings {
+        stable: Duration::from_millis(80),
+        temporary: Duration::from_millis(200),
+        readable_retry: Duration::from_millis(20),
+        retry: Duration::from_millis(30),
+        maintenance: Duration::from_millis(10),
+        reconcile: Duration::from_millis(200),
+        fallback: Duration::from_millis(30),
+        timeout: Duration::from_secs(10),
+        native: true,
+    }
+}
+fn engine(data: &Path) -> Arc<Engine> {
+    Engine::start_with(data, |_| {}, timing(), analyzer::analyze_job).unwrap()
+}
+struct Running(Arc<Engine>);
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+fn wait(engine: &Engine, condition: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let state = engine.snapshot();
+        if condition(&state) {
+            return state;
+        }
+        assert!(Instant::now() < until, "等待真实引擎状态超时：{state}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+fn ready(engine: &Engine) {
+    wait(engine, |s| {
+        s["monitor"]["folders"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty() && f.iter().all(|f| f["state"] == "ready"))
+    });
+}
+fn finish(engine: &Engine, count: usize) -> Value {
+    wait(engine, |s| {
+        s["tasks"].as_array().is_some_and(|tasks| {
+            tasks.len() == count
+                && tasks.iter().all(|t| {
+                    t["waiting_retry"] == false
+                        && !["waiting", "running", "deferred"]
+                            .contains(&t["state"].as_str().unwrap())
+                })
+        })
+    })
+}
+fn monitor(engine: &Engine, root: &Path, enabled: bool) {
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![text(root)]),
+            monitor_enabled: Some(enabled),
+            open_mode: Some("none".into()),
+        })
+        .unwrap();
+    ready(engine);
+}
+
+#[test]
+fn native_notifications_keep_startup_baseline_and_discover_new_renamed_subtree_and_temp() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    sample(&root.join("diag_existing.tgz"), "baseline");
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let record = trace.clone();
+    let owner = Running(
+        Engine::start_with(
+            &fixture.path().join("data"),
+            move |event| {
+                if event["event"] == "task"
+                    && event["data"]["error"]
+                        .as_str()
+                        .is_some_and(|e| !e.is_empty())
+                {
+                    record.lock().unwrap().push(event);
+                }
+            },
+            timing(),
+            analyzer::analyze_job,
+        )
+        .unwrap(),
+    );
+    let engine = &owner.0;
+    monitor(engine, &root, true);
+    assert_eq!(engine.snapshot()["monitor"]["folders"][0]["mode"], "events");
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    fs::create_dir(root.join("Temp")).unwrap();
+    sample(&root.join("Temp/diag_skip.tgz"), "skip");
+    fs::create_dir(root.join("diag_old_output")).unwrap();
+    sample(&root.join("diag_old_output/diag_inner.tgz"), "skip");
+    fs::write(root.join("firmware.tar.gz"), "not a diagnosis").unwrap();
+    let incoming = fixture.path().join("incoming");
+    fs::create_dir(&incoming).unwrap();
+    sample(&incoming.join("diag_moved.tar.gz"), "moved");
+    let moved = root.join("incoming");
+    assert!(incoming.starts_with(fixture.path()) && moved.starts_with(fixture.path()));
+    fs::rename(&incoming, &moved).unwrap();
+    let pending = root.join("download.part");
+    sample(&pending, "renamed");
+    fs::rename(&pending, root.join("hash.tgz")).unwrap();
+    sample(
+        &root.join("diag_new.TGZ"),
+        "2026-10-05 kernel: BUG: kernel NULL pointer dereference\n",
+    );
+    sample(&root.join("diag_download.tgz（1）.TEMP"), "temporary");
+    let snapshot = finish(engine, 4);
+    assert!(
+        snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["state"] == "succeeded" && (1..=4).contains(&t["runs"].as_u64().unwrap())),
+        "实际任务：{snapshot}；错误事件：{:?}",
+        trace.lock().unwrap()
+    );
+    let sources: std::collections::HashSet<_> = snapshot["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        sources.len(),
+        4,
+        "同一来源只允许一个任务，普通 I/O 重试保留同一 ID"
+    );
+    if !trace.lock().unwrap().is_empty() {
+        eprintln!("本次已恢复的 I/O 重试：{:?}", trace.lock().unwrap());
+    }
+    assert!(
+        snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["source"].as_str().unwrap().ends_with("hash.tgz"))
+    );
+    engine.scan_now();
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(engine.snapshot()["tasks"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn write_handle_waiting_continues_while_paused_and_root_removed() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    let owner = Running(engine(&fixture.path().join("data")));
+    let engine = &owner.0;
+    monitor(engine, &root, false);
+    let file = root.join("diag_locked.tgz");
+    sample(&file, "locked");
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(7)
+        .open(&file)
+        .unwrap();
+    assert!(!watch_windows::readable(&file));
+    thread::sleep(Duration::from_millis(100));
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    let id = engine.enqueue(&[text(&file)]).unwrap()[0].clone();
+    wait(engine, |s| s["tasks"][0]["state"] == "deferred");
+    assert!(engine.remove(std::slice::from_ref(&id)).is_err());
+    assert!(
+        engine.enqueue(&[text(&file)]).unwrap().is_empty(),
+        "等待写入仍是活动任务"
+    );
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(Vec::new()),
+            ..Default::default()
+        })
+        .unwrap();
+    wait(engine, |s| {
+        s["monitor"]["folders"].as_array().unwrap().is_empty()
+    });
+    drop(writer);
+    let snapshot = finish(engine, 1);
+    assert_eq!(snapshot["tasks"][0]["id"], id);
+    assert_eq!(snapshot["tasks"][0]["state"], "succeeded");
+    assert_eq!(snapshot["tasks"][0]["runs"], 1);
+    assert!(file.exists());
+}
+
+#[test]
+fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
+    static FAILS: AtomicUsize = AtomicUsize::new(0);
+    fn failing(
+        path: &Path,
+        cancel: &AtomicBool,
+        stage: &dyn Fn(&str),
+    ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
+        if path.file_name().unwrap() == "diag_failure.tgz" {
+            FAILS.fetch_add(1, Ordering::SeqCst);
+            Err(analyzer::AnalysisError::Failed(
+                "测试用临时 I/O 异常".into(),
+            ))
+        } else {
+            analyzer::analyze_job(path, cancel, stage)
+        }
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let failure = fixture.path().join("diag_failure.tgz");
+    let good = fixture.path().join("diag_good.tgz");
+    sample(&failure, "failure");
+    sample(&good, "good");
+    let owner = Running(
+        Engine::start_with(&fixture.path().join("data"), |_| {}, timing(), failing).unwrap(),
+    );
+    let engine = &owner.0;
+    let ids = engine.enqueue(&[text(&failure), text(&good)]).unwrap();
+    wait(engine, |s| s["tasks"][0]["waiting_retry"] == true);
+    assert!(engine.remove(&[ids[0].clone()]).is_err());
+    assert!(engine.enqueue(&[text(&failure)]).unwrap().is_empty());
+    let snapshot = finish(engine, 2);
+    assert_eq!(FAILS.load(Ordering::SeqCst), 4);
+    assert_eq!(snapshot["tasks"][0]["id"], ids[0]);
+    assert_eq!(snapshot["tasks"][0]["attempt"], 3);
+    assert_eq!(snapshot["tasks"][0]["runs"], 4);
+    assert_eq!(snapshot["tasks"][1]["state"], "succeeded");
+}
+
+#[test]
+fn changed_source_keeps_id_and_resets_budget_before_real_reanalysis() {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    fn changing(
+        path: &Path,
+        cancel: &AtomicBool,
+        stage: &dyn Fn(&str),
+    ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
+        if RUNS.fetch_add(1, Ordering::SeqCst) == 0 {
+            sample(path, "changed source with a different signature");
+            Err(analyzer::AnalysisError::Failed("正在写入".into()))
+        } else {
+            analyzer::analyze_job(path, cancel, stage)
+        }
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let file = fixture.path().join("diag_change.tgz");
+    sample(&file, "old");
+    let owner = Running(
+        Engine::start_with(&fixture.path().join("data"), |_| {}, timing(), changing).unwrap(),
+    );
+    let id = owner.0.enqueue(&[text(&file)]).unwrap()[0].clone();
+    let snapshot = finish(&owner.0, 1);
+    assert_eq!(snapshot["tasks"][0]["id"], id);
+    assert_eq!(snapshot["tasks"][0]["state"], "succeeded");
+    assert_eq!(snapshot["tasks"][0]["runs"], 2);
+    assert_eq!(snapshot["tasks"][0]["attempt"], 0);
+}
+
+#[test]
+fn corrupt_archive_is_terminal_without_automatic_retry() {
+    let fixture = tempfile::tempdir().unwrap();
+    let file = fixture.path().join("diag_crc.tgz");
+    sample(&file, "CRC fixture");
+    let mut bytes = fs::read(&file).unwrap();
+    let index = bytes.len() - 8;
+    bytes[index] ^= 0xff;
+    fs::write(&file, bytes).unwrap();
+    let owner = Running(engine(&fixture.path().join("data")));
+    owner.0.enqueue(&[text(&file)]).unwrap();
+    let snapshot = finish(&owner.0, 1);
+    assert_eq!(snapshot["tasks"][0]["state"], "failed");
+    assert_eq!(snapshot["tasks"][0]["attempt"], 0);
+    assert_eq!(snapshot["tasks"][0]["runs"], 1);
+    assert!(
+        snapshot["tasks"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("重新下载")
+    );
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(owner.0.snapshot()["tasks"][0]["runs"], 1);
+}
+
+#[test]
+fn real_analysis_retries_report_failure_without_publishing_extraction_directories() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("input");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("diag_report.tgz.temp");
+    let writer = GzEncoder::new(fs::File::create(&file).unwrap(), Compression::default());
+    let mut archive = tar::Builder::new(writer);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(8);
+    header.set_cksum();
+    archive
+        .append_data(&mut header, "report", &b"occupied"[..])
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap();
+    let owner = Running(engine(&fixture.path().join("data")));
+    let ids = owner.0.enqueue(&[text(&file)]).unwrap();
+    let snapshot = finish(&owner.0, 1);
+    assert_eq!(snapshot["tasks"][0]["id"], ids[0]);
+    assert_eq!(snapshot["tasks"][0]["state"], "failed");
+    assert_eq!(snapshot["tasks"][0]["attempt"], 3);
+    assert_eq!(snapshot["tasks"][0]["runs"], 4);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert!(file.is_file());
+}
+
+#[test]
+fn timeout_and_shutdown_wait_until_cooperative_work_has_finished() {
+    static FINISHED: AtomicUsize = AtomicUsize::new(0);
+    fn slow(
+        _: &Path,
+        cancel: &AtomicBool,
+        _: &dyn Fn(&str),
+    ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
+        while !cancel.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(25));
+        FINISHED.fetch_add(1, Ordering::SeqCst);
+        Err("测试内部工作已结束".into())
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let file = fixture.path().join("diag_timeout.tgz");
+    sample(&file, "timeout");
+    let mut timings = timing();
+    timings.timeout = Duration::from_millis(30);
+    let owner =
+        Running(Engine::start_with(&fixture.path().join("data"), |_| {}, timings, slow).unwrap());
+    owner.0.enqueue(&[text(&file)]).unwrap();
+    let snapshot = finish(&owner.0, 1);
+    assert_eq!(FINISHED.load(Ordering::SeqCst), 4);
+    assert_eq!(snapshot["tasks"][0]["runs"], 4);
+    assert!(
+        snapshot["tasks"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("30 分钟")
+    );
+    owner.0.enqueue(&[text(&file)]).unwrap();
+    wait(&owner.0, |s| s["tasks"][1]["state"] == "running");
+    owner.0.shutdown();
+    assert_eq!(FINISHED.load(Ordering::SeqCst), 5);
+    assert_eq!(owner.0.snapshot()["tasks"][1]["state"], "interrupted");
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(FINISHED.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn candidate_scan_is_read_only_and_submission_rechecks_scope_and_history() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    let first = root.join("diag_first.tgz");
+    let second = root.join("diag_second.tgz");
+    sample(&first, "first");
+    sample(&second, "second");
+    fs::create_dir(root.join("Temp")).unwrap();
+    let excluded = root.join("Temp/diag_skip.tgz");
+    sample(&excluded, "skip");
+    let owner = Running(engine(&fixture.path().join("data")));
+    let engine = &owner.0;
+    monitor(engine, &root, false);
+    let before: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let result = engine.scan_candidates(&text(&root)).unwrap();
+    assert_eq!(result["found"], 2);
+    assert_eq!(result["candidates"].as_array().unwrap().len(), 2);
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(before.len(), fs::read_dir(&root).unwrap().count());
+    assert!(engine.enqueue_selected(&text(&root), &[]).is_err());
+    assert!(
+        engine
+            .enqueue_selected(&text(&root), &[text(&first), text(&excluded)])
+            .is_err()
+    );
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    let result = engine
+        .enqueue_selected(&text(&root), &[text(&first), text(&second)])
+        .unwrap();
+    assert_eq!(result["queued"], 2);
+    let snapshot = finish(engine, 2);
+    assert!(
+        snapshot["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["suppress_auto_open"] == true)
+    );
+    assert_eq!(engine.scan_candidates(&text(&root)).unwrap()["skipped"], 2);
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        engine
+            .enqueue_selected(&text(&root), &[text(&first)])
+            .is_err()
+    );
+}
+
+#[test]
+fn processed_signatures_outlive_rows_outputs_and_restart_but_manual_reanalysis_is_allowed() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    let file = root.join("diag_done.tgz");
+    sample(&file, "success");
+    let data = fixture.path().join("data");
+    let owner = Running(engine(&data));
+    let engine = &owner.0;
+    monitor(engine, &root, false);
+    let id = engine.enqueue(&[text(&file)]).unwrap()[0].clone();
+    let snapshot = finish(engine, 1);
+    let output = PathBuf::from(snapshot["tasks"][0]["output"].as_str().unwrap());
+    assert!(output.starts_with(&root));
+    // 只删除此测试自身生成的叶子文件和空目录，不递归清理根或源包。
+    fs::remove_file(snapshot["tasks"][0]["report"].as_str().unwrap()).unwrap();
+    fs::remove_dir(output.join("report")).unwrap();
+    fs::remove_file(output.join("diag_synthetic/log/kern.log")).unwrap();
+    fs::remove_dir(output.join("diag_synthetic/log")).unwrap();
+    fs::remove_dir(output.join("diag_synthetic")).unwrap();
+    fs::remove_dir(&output).unwrap();
+    engine.remove(&[id]).unwrap();
+    assert_eq!(engine.scan_candidates(&text(&root)).unwrap()["skipped"], 1);
+    engine.shutdown();
+    let stopped = root.join("diag_added_while_stopped.tgz");
+    sample(&stopped, "stopped");
+    let restored =
+        Running(super::Engine::start_with(&data, |_| {}, timing(), analyzer::analyze_job).unwrap());
+    ready(&restored.0);
+    assert!(
+        restored.0.snapshot()["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let candidates = restored.0.scan_candidates(&text(&root)).unwrap();
+    assert_eq!(candidates["skipped"], 1);
+    assert_eq!(candidates["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(restored.0.enqueue(&[text(&file)]).unwrap().len(), 1);
+    assert_eq!(finish(&restored.0, 1)["tasks"][0]["state"], "succeeded");
+}
+
+#[test]
+fn polling_fallback_and_unavailable_root_recovery_keep_the_baseline() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    sample(&root.join("diag_old.tgz"), "old");
+    let mut timings = timing();
+    timings.native = false;
+    let owner = Running(
+        Engine::start_with(
+            &fixture.path().join("data"),
+            |_| {},
+            timings,
+            analyzer::analyze_job,
+        )
+        .unwrap(),
+    );
+    let engine = &owner.0;
+    monitor(engine, &root, true);
+    assert_eq!(
+        engine.snapshot()["monitor"]["folders"][0]["mode"],
+        "polling"
+    );
+    let parked = fixture.path().join("parked");
+    assert!(root.starts_with(fixture.path()) && parked.starts_with(fixture.path()));
+    fs::rename(&root, &parked).unwrap();
+    engine.scan_now();
+    wait(engine, |s| {
+        s["monitor"]["folders"][0]["state"] == "unavailable"
+    });
+    fs::rename(&parked, &root).unwrap();
+    engine.scan_now();
+    ready(engine);
+    assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
+    sample(&root.join("diag_new.tgz"), "new");
+    assert_eq!(finish(engine, 1)["tasks"][0]["state"], "succeeded");
+}
+
+#[test]
+fn real_directory_junction_is_neither_a_watch_root_nor_a_scan_subtree() {
+    use std::{os::windows::process::CommandExt, process::Command};
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    let target = fixture.path().join("target");
+    let link = root.join("junction");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&target).unwrap();
+    assert!(link.starts_with(fixture.path()) && target.starts_with(fixture.path()));
+    let created = Command::new("cmd.exe")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .creation_flags(0x08000000)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "无法创建测试自身的目录联接：{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    struct Junction(PathBuf);
+    impl Drop for Junction {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let _junction = Junction(link.clone());
+    let owner = Running(engine(&fixture.path().join("data")));
+    monitor(&owner.0, &root, true);
+    assert!(
+        owner
+            .0
+            .configure(ConfigPatch {
+                watch_dirs: Some(vec![text(&link)]),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    sample(&target.join("diag_outside.tgz"), "junction target");
+    owner.0.scan_now();
+    thread::sleep(Duration::from_millis(300));
+    assert!(owner.0.snapshot()["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(owner.0.scan_candidates(&text(&root)).unwrap()["found"], 0);
+    assert!(
+        owner
+            .0
+            .enqueue_selected(&text(&root), &[text(&link.join("diag_outside.tgz"))])
+            .is_err()
+    );
+    assert!(target.join("diag_outside.tgz").exists());
+}
+
+#[test]
+fn prior_rust_session_without_monitor_fields_still_restores_without_replaying_work() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("data");
+    let owner = Running(engine(&data));
+    owner.0.config("none").unwrap();
+    owner.0.shutdown();
+    let session = data.join("rust-session.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&session).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("processed");
+    old["config"].as_object_mut().unwrap().remove("watch_dirs");
+    old["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("monitor_enabled");
+    fs::write(&session, serde_json::to_vec(&old).unwrap()).unwrap();
+    let restored = Running(engine(&data));
+    let snapshot = restored.0.snapshot();
+    assert_eq!(snapshot["config"]["open_mode"], "none");
+    assert_eq!(snapshot["config"]["monitor_enabled"], true);
+    assert!(snapshot["tasks"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn shutdown_waits_for_registered_read_jobs_and_rejects_new_ones() {
+    let fixture = tempfile::tempdir().unwrap();
+    let owner = Running(engine(&fixture.path().join("data")));
+    let read = owner.0.read_job().unwrap();
+    let finished = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            owner.0.shutdown();
+            finished.store(true, Ordering::SeqCst);
+        });
+        while !owner.0.stopping.load(Ordering::SeqCst) {
+            thread::yield_now();
+        }
+        assert!(owner.0.read_job().is_err());
+        assert!(!finished.load(Ordering::SeqCst));
+        drop(read);
+    });
+    assert!(finished.load(Ordering::SeqCst));
+}

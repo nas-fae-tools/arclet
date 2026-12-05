@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设置 · NAS诊断助手原型</title>
+  <link rel="icon" href="assets/normal.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="settings-page">
+  <header class="log-header">
+    <div><h1>设置</h1><span>局部原型 · 仅展示诊断入口</span></div>
+    <button id="close-settings" class="icon-button" aria-label="关闭设置窗口" title="关闭设置窗口">×</button>
+  </header>
+  <nav class="settings-tabs" aria-label="设置分类">
+    <button disabled title="本轮未制作此分类">常规</button>
+    <button disabled title="本轮未制作此分类">外观</button>
+    <button disabled title="本轮未制作此分类">目录管理</button>
+    <button disabled title="本轮未制作此分类">快捷键</button>
+    <button disabled title="本轮未制作此分类">工单系统</button>
+    <button disabled title="本轮未制作此分类">日志平台</button>
+    <button aria-current="page">关于与更新</button>
+  </nav>
+  <main class="settings-content">
+    <h2>诊断与反馈</h2>
+    <p class="settings-description">遇到助手自身运行异常时，查看过程记录或导出日志用于反馈。</p>
+    <div class="setting-row">
+      <div><h3>运行日志</h3><p>在独立窗口查看，可选择复制和自动滚动。</p></div>
+      <button id="settings-view-log">查看运行日志</button>
+    </div>
+    <div class="setting-row">
+      <div><h3>诊断日志</h3><p>收集程序自身的排障信息，便于反馈问题。</p></div>
+      <button id="export-diagnostics">导出诊断日志</button>
+    </div>
+    <p id="settings-notice" class="settings-notice" role="status">导出仅为入口预览，不收集本机数据；其他设置分类待后续迁移。</p>
+  </main>
+  <script src="settings.js"></script>
+</body>
+</html>

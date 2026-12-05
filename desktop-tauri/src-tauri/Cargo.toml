@@ -1,0 +1,30 @@
+[package]
+name = "nasdiag-tauri"
+version = "0.1.0"
+description = "NAS诊断助手 Tauri 迁移首版"
+edition = "2024"
+rust-version = "1.97"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+serde_json = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+regex = "1.13.2"
+aho-corasick = "1.1.5"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+tempfile = "3.27.0"
+flate2 = "1.1.11"
+tar = "0.4.46"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_WindowsAndMessaging", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "local-offset"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+panic = "abort"
