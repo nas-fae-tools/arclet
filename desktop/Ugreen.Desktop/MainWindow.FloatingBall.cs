@@ -3,7 +3,7 @@ using Microsoft.UI.Xaml;
 namespace Ugreen.Desktop;
 
 /// <summary>
-/// 悬浮球复用同一工作台的真实状态；前台保留值班入口，后台允许任务气泡自动常驻。
+/// 悬浮球复用工作台的真实状态，按当前状态组织球体悬停内容。
 /// 拖入不激活主窗口，不改变完成后选项；所有入队和配置写入继续走已有核心请求。
 /// </summary>
 public sealed partial class MainWindow
@@ -46,6 +46,7 @@ public sealed partial class MainWindow
                 _floatingBall.Disable += () => Settings.FloatingBallEnabled = false;
                 _floatingBall.PositionChanged += position => Settings.FloatingBallPosition = position;
                 _floatingBall.Dropped += paths => DispatcherQueue.TryEnqueue(() => _ = AnalyzeFloatingInputsAsync(paths));
+                _floatingBall.OperationFailed += message => DispatcherQueue.TryEnqueue(() => ReportFloatingOperationFailure(message));
             }
             catch (Exception ex)
             {
@@ -61,7 +62,6 @@ public sealed partial class MainWindow
         var cloud = _cloudTransfers?.Jobs.FirstOrDefault(j => j.Active && j.Stage != CloudTransferStage.Waiting)
             ?? _cloudTransfers?.Jobs.FirstOrDefault(j => j.Active);
         var cloudFailure = _cloudTransfers?.Jobs.LastOrDefault(j => j.Stage == CloudTransferStage.Failed && j.CoreTaskId.Length == 0);
-        var hasWork = running != null || queued > 0 || cloud != null;
         var monitorEnabled = IsPreview ? Settings.MonitorEnabled : _monitorEnabled;
         var monitorFaulted = _monitorFolders.Any(f => f.State is "partial" or "unavailable");
         var state = FloatingBallTransformation.ResolveState(_serviceInterrupted || monitorFaulted || _system?.AlertActive == true || cloudFailure != null,
@@ -97,27 +97,33 @@ public sealed partial class MainWindow
                 cloud != null ? cloud.Status : shown.Error,
                 _cloudTransfers!.Jobs.Count(j => j != cloud && j.Active), analysis);
         }
-        // 内容按悬停入口区分，前后台只改变自动展开资格，不伪造任务为空或重建球体。
         if (state == FloatingBallState.UpdateReady)
             statusText = $"发现新版本 {AvailableUpdate!.Version}\n点击立即更新";
-        _floatingBall.SetState(state, description, statusText, _ticketDisplay?.Tooltip ?? "", hasWork, !foreground,
+        statusText = FloatingBallStatus.ForState(state, statusText, _ticketDisplay?.Tooltip, _updateWaiting);
+        _floatingBall.SetState(state, description, statusText,
             ShellRoot.ActualTheme == ElementTheme.Dark, cloud?.DownloadProgress);
         _floatingBall.SetTicketBadge(_ticketDisplay?.Reception.Badge ?? "", _ticketDutyRoster);
         _floatingBall.SetVisible(visible);
-        TryShowTicketNotice();
+    }
+
+    private void ReportFloatingOperationFailure(string message)
+    {
+        Feedback(message, error: true);
+        AppendLog(message);
+        if (!MainWindowForeground) _system?.NotifyInfo("悬浮球操作未完成", message);
     }
 
     private async Task AnalyzeFloatingInputsAsync(string[] paths)
     {
         if (!FileOperationsReady)
         {
-            _floatingBall?.ShowNotice(_updateWaiting ? "正在准备更新，请取消更新后再添加任务。" : "分析服务尚未就绪，请打开主窗口恢复服务后重试。");
+            ReportFloatingOperationFailure(_updateWaiting ? "正在准备更新，请取消更新后再添加任务。" : "分析服务尚未就绪，请打开主窗口恢复服务后重试。");
             return;
         }
         if (IsPreview)
         {
             AddPreviewInputs(paths);
-            _floatingBall?.ShowNotice("已加入预览任务，未执行实际分析。");
+            Feedback("已加入预览任务，未执行实际分析。");
             UpdateFloatingBall();
         }
         else await EnqueueInputsAsync(paths, true);

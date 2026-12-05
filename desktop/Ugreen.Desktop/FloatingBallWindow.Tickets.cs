@@ -12,7 +12,6 @@ internal sealed partial class FloatingBallWindow
     private Bitmap? _ticketImage;
     private string _ticketPaintKey = "";
     private Point _ticketPoint;
-    private bool _ticketNotice;
     private TicketDutyRoster _ticketRoster = new([]);
     private TicketBadgeLayout _ticketLayout;
     private readonly TicketBadgeInteraction _ticketInteraction = new();
@@ -23,14 +22,14 @@ internal sealed partial class FloatingBallWindow
     private byte _ticketOpacity, _ticketFadeFrom;
     private long _ticketFadeStart;
     private bool _ticketFading;
-    private bool TicketObscured => _pressed || _dropInside || _menuOpen || _notice;
+    private bool TicketObscured => _pressed || _dropInside || _menuOpen;
 
     public void SetTicketBadge(string text, TicketDutyRoster roster)
     {
         if (_ticketBadge == text && _ticketRoster.Error == roster.Error && _ticketRoster.People.SequenceEqual(roster.People)) return;
         _ticketBadge = text;
         _ticketRoster = roster; _ticketVersion++;
-        if (text.Length == 0) { CloseTicketRoster(); ResumeStatus(); }
+        if (text.Length == 0) CloseTicketRoster();
         PaintTicketBadge();
         ResumeStatus();
     }
@@ -40,10 +39,6 @@ internal sealed partial class FloatingBallWindow
         switch (message)
         {
             case 0x21: return 3; // 标记可点击，但仍然不激活窗口或夺走编辑焦点。
-            case 0x200:
-                if (!_ticketPressed) ScheduleStatus();
-                return 0;
-            case 0x2A3: ResumeStatus(); return 0;
             case 0x201: _ticketPressed = true; SetCapture(window); return 0;
             case 0x202:
                 var pressed = _ticketPressed; _ticketPressed = false; ReleaseCapture();
@@ -78,22 +73,6 @@ internal sealed partial class FloatingBallWindow
         var pressed = _ticketPressed; _ticketPressed = false;
         if (pressed) ReleaseCapture();
         _ticketInteraction.Close();
-    }
-    // 球旁工单提示低于原有错误/通知，不覆盖六秒坏包提醒；系统通知由主窗口独立提交。
-    public bool ShowTicketNotice(string text)
-    {
-        if (_notice || !CanShowStatus || !_autoReport || _hasWork || _ticketInteraction.Expanded || _ticketFading ||
-            _state is not (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return false;
-        var shown = ShowNotice(text);
-        _ticketNotice = shown;
-        return shown;
-    }
-    private void CancelObsoleteTicketNotice()
-    {
-        if (!_ticketNotice || _autoReport && !_hasWork && _state is (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)) return;
-        _ticketNotice = _notice = false;
-        KillTimer(_window, 2);
-        _statusDirty = true;
     }
     private void PaintTicketBadge()
     {

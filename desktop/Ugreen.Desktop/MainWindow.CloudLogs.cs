@@ -282,13 +282,13 @@ public sealed partial class MainWindow
         if (_starting)
         {
             const string starting = "分析服务正在启动，请稍后打开云端日志。";
-            if (MainWindowForeground || _floatingBall?.ShowNotice(starting) != true) Feedback(starting);
+            ReportFloatingOperationFailure(starting);
             return;
         }
         if (!CloudOperationsReady)
         {
             const string reason = "正在准备更新或退出，请稍后打开云端日志。";
-            if (MainWindowForeground || _floatingBall?.ShowNotice(reason) != true) Feedback(reason);
+            ReportFloatingOperationFailure(reason);
             return;
         }
         if (_cloudWindow != null) { _cloudWindow.Present(task); return; }

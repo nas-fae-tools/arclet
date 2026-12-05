@@ -20,6 +20,15 @@ internal static class FloatingBallStatusTests
         check(combined == "日志包处理异常\n分析：日志.tgz\n生成报告 · 已用 12 秒 · 排队 1\n监控已暂停", "异常与暂停不隐藏运行任务，组合汇报最多四行");
         check(Format(queued: 1, paused: true) == "等待分析 · 1 个任务\n监控已暂停", "监控暂停期间排队的手动任务继续汇报");
         check(Format(name: "日志.tgz", stage: "解析\r\n日志") == "分析：日志.tgz\n解析  日志", "阶段中的换行不破坏四行排版");
+        const string ready = "就绪 · 监控中";
+        const string duty = "A1 · 09:00–18:00 · 在线\n距下班 2 小时 18 分钟\n比最低多 3 个";
+        foreach (var state in Enum.GetValues<FloatingBallState>())
+        {
+            var idleDuty = state is FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline;
+            check(FloatingBallStatus.ForState(state, combined, duty) == (idleDuty ? duty : combined), $"{state} 按当前状态显示完整业务或值班内容");
+        }
+        check(FloatingBallStatus.ForState(FloatingBallState.Idle, ready, null) == ready, "不当班时空闲气泡显示就绪状态");
+        check(FloatingBallStatus.ForState(FloatingBallState.Idle, "准备更新 · 暂停接收", duty, true) == "准备更新 · 暂停接收", "准备更新不被值班详情覆盖");
         var longName = "分析：" + string.Concat(Enumerable.Repeat("超长中文日志👩‍💻", 15)) + ".tar.gz";
         var fitted = FloatingBallStatus.FitLine(longName, value => StringInfo.ParseCombiningCharacters(value).Length <= 24);
         check(fitted.StartsWith("分析：") && fitted.EndsWith(".tar.gz") && fitted.Contains('…') && StringInfo.ParseCombiningCharacters(fitted).Length <= 24 && !fitted.Contains('\uFFFD'), "长中文和 emoji 文件名中间省略，保留完整压缩包扩展名");
@@ -38,9 +47,9 @@ internal static class FloatingBallStatusTests
             check(layout.TailOnRight == (point.X > -960), "气泡朝工作区内侧展开，尾巴指向球体");
             var roster = TicketBadgeLayout.Create(ball, work, TicketBadgeArtwork.MeasureHeader("在线 3 · 接待 7", dpi), 12, true, dpi);
             var badge = TicketBadgeLayout.Create(ball, work, TicketBadgeArtwork.MeasureHeader("在线 3 · 接待 7", dpi), 12, false, dpi);
-            var besideBadge = FloatingBallStatus.Layout("A1 · 09:00–18:00 · 在线\n距下班 2 小时 18 分钟\n比最低多 3 个", ball, work, dpi, badge.Bounds);
+            var besideBadge = FloatingBallStatus.Layout(duty, ball, work, dpi, badge.Bounds);
             check(!besideBadge.Bounds.IsEmpty && work.Contains(besideBadge.Bounds) && !besideBadge.Bounds.IntersectsWith(badge.Bounds) &&
-                !besideBadge.Bounds.IntersectsWith(ball), $"{dpi / 96d:P0} 直接悬停折叠标记时，工单气泡避开标记本身与球体");
+                !besideBadge.Bounds.IntersectsWith(ball), $"{dpi / 96d:P0} 悬停球体时，值班气泡避开折叠标记与球体");
             var besideRoster = FloatingBallStatus.Layout(combined, ball, work, dpi, roster.Bounds);
             check(!besideRoster.Bounds.IsEmpty && work.Contains(besideRoster.Bounds) && !besideRoster.Bounds.IntersectsWith(roster.Bounds) &&
                 !besideRoster.Bounds.IntersectsWith(ball) && besideRoster.Bounds.Size == layout.Bounds.Size,

@@ -183,16 +183,18 @@ try {
             Assert-Preview ([TicketWindowNative]::Title($badge) -match '示例同事 3，C，离线') "$side $edge 显示离线人员实际班次"
             [void][PreviewWindowNative]::MovePointer($open.Left+$open.Width/2,$open.Top+$open.Height/2)
             Assert-Preview ([TicketWindowNative]::PointerHits($badge)) "$side $edge 直接进入名单行"
-            Wait-Ticket {$script:RosterBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_'); [TicketWindowNative]::IsWindowVisible($script:RosterBubble) -and [TicketWindowNative]::Title($script:RosterBubble).Contains('距下班')} "$side $edge 气泡隐藏后直接悬停名单显示工单详情"
+            $script:RosterBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
+            Start-Sleep -Milliseconds 450
+            Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:RosterBubble)) "$side $edge 直接悬停名单行时气泡保持隐藏"
+            [void][PreviewWindowNative]::MovePointer($ball.Left+$half,$ball.Top+$half)
+            Wait-Ticket {[TicketWindowNative]::IsWindowVisible($script:RosterBubble) -and [TicketWindowNative]::Title($script:RosterBubble).Contains('距下班')} "$side $edge 悬停球体显示值班详情"
             $bubble=Read-RosterRect $script:RosterBubble
             Assert-Preview ($work.Contains($bubble) -and !$bubble.IntersectsWith($open) -and !$bubble.IntersectsWith($ball)) "$side $edge 状态气泡避开已展开名单和球体"
             Capture-Ticket "roster-$side-$edge" @($script:TicketBall,$badge,$script:RosterBubble)
-            [void][PreviewWindowNative]::MovePointer($ball.Left+$half,$ball.Top+$half)
-            Wait-Ticket {[TicketWindowNative]::Title($script:RosterBubble).Contains('就绪') -and [TicketWindowNative]::Title($script:RosterBubble) -notmatch '距下班'} "$side $edge 移入机器人切换为业务详情"
-            [void][PreviewWindowNative]::MovePointer($work.Left+$work.Width/2,$work.Top+$work.Height/2)
-            Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:RosterBubble)} "$side $edge 标题悬停前气泡已隐藏"
             [void][PreviewWindowNative]::MovePointer($point.X,$point.Y)
-            Wait-Ticket {[TicketWindowNative]::IsWindowVisible($script:RosterBubble) -and [TicketWindowNative]::Title($script:RosterBubble).Contains('距下班')} "$side $edge 直接进入原标题仍可查看工单详情"
+            Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:RosterBubble)} "$side $edge 从球体移入标题时气泡收起"
+            Start-Sleep -Milliseconds 450
+            Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:RosterBubble)) "$side $edge 停留标题时气泡保持隐藏"
             [void][PreviewWindowNative]::MovePointer($work.Left+$work.Width/2,$work.Top+$work.Height/2)
             Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:RosterBubble)} "$side $edge 移开后只收起状态气泡"
             Assert-Preview ((Read-RosterRect $badge) -eq $open) "$side $edge 移开后名单保持展开"
@@ -260,7 +262,11 @@ try {
         [void][PreviewWindowNative]::GetWindowRect($script:BusyBall,[ref]$rect)
         [void][PreviewWindowNative]::MovePointer($rect.Right+60,$rect.Bottom+60)
         $expected=if($queued){'等待分析 · 1 个任务'}else{'分析：NAS_002.tgz'}
-        Wait-Ticket {$script:BusyBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_');[TicketWindowNative]::IsWindowVisible($script:BusyBubble) -and [TicketWindowNative]::Title($script:BusyBubble).Contains($expected)} "$case：鼠标远离仍自动汇报当前任务"
+        $script:BusyBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
+        Start-Sleep -Milliseconds 450
+        Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:BusyBubble)) "$case：鼠标远离时任务气泡保持隐藏"
+        [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+        Wait-Ticket {[TicketWindowNative]::IsWindowVisible($script:BusyBubble) -and [TicketWindowNative]::Title($script:BusyBubble).Contains($expected)} "$case：悬停球体显示当前任务"
         $text=[TicketWindowNative]::Title($script:BusyBubble)
         Assert-Preview ($text -notmatch '示例班|距下班|在线|接待|辛苦|其他在线最低') "$case：工作气泡不附加工单或鼓励文字"
         if($queued){Assert-Preview ($text.Contains('分析服务已停止')) '异常形态仍按任务资格独占气泡'}
@@ -270,15 +276,14 @@ try {
         Assert-Preview ([TicketWindowNative]::Title($script:BusyBadge).Contains($expectedBadge)) "$case：任务期间统计标记内容准确"
         $style=[TicketWindowNative]::GetWindowLongPtrW($script:BusyBadge,-20).ToInt64()
         Assert-Preview (($style-band 0x080800A8)-eq 0x08080088) "$case：任务期间标记接受点击并保持非激活"
-        [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
-        Start-Sleep -Milliseconds 500
-        Assert-Preview ([TicketWindowNative]::Title($script:BusyBubble).Contains($expected) -and [TicketWindowNative]::Title($script:BusyBubble) -notmatch '距下班|在线|接待|辛苦') "$case：悬停继续显示任务"
         $busyBadgeRect=New-Object PreviewWindowNative+Rect
         [void][PreviewWindowNative]::GetWindowRect($script:BusyBadge,[ref]$busyBadgeRect)
         [void][PreviewWindowNative]::MovePointer([int](($busyBadgeRect.Left+$busyBadgeRect.Right)/2),[int](($busyBadgeRect.Top+$busyBadgeRect.Bottom)/2))
-        Wait-Ticket {[TicketWindowNative]::Title($script:BusyBubble).Contains('距下班') -and [TicketWindowNative]::Title($script:BusyBubble) -notmatch '分析：|等待分析'} "$case：有任务或异常时悬停折叠标记仍查看工单"
+        Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:BusyBubble)} "$case：移入折叠标记收起任务气泡"
+        Start-Sleep -Milliseconds 450
+        Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:BusyBubble)) "$case：停留折叠标记时气泡保持隐藏"
         [void][PreviewWindowNative]::MovePointer($rect.Right+60,$rect.Bottom+60)
-        Wait-Ticket {[TicketWindowNative]::Title($script:BusyBubble).Contains($expected)} "$case：离开工单恢复最新业务汇报"
+        Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:BusyBubble)) "$case：离开工单后气泡继续隐藏"
         Capture-Ticket "ticket-business-$case" @($script:BusyBall,$script:BusyBubble,$script:BusyBadge)
         Stop-Preview
     }
@@ -306,13 +311,10 @@ try {
             $style=[TicketWindowNative]::GetWindowLongPtrW($badge,-20).ToInt64()
             Assert-Preview (($style-band 0x080800A8)-eq 0x08080088) "$case：标记接受点击并保持非激活"
         }
-        # 提醒会短暂显示六秒，等待结束后再验证真实悬停气泡。
-        if ($case-eq 'information') {Start-Sleep -Seconds 7}
         $rect=New-Object PreviewWindowNative+Rect
         [void][PreviewWindowNative]::GetWindowRect($script:TicketBall,[ref]$rect)
-        $hoverTarget=if($case-eq 'off-duty'){$script:TicketBall}else{$badge}
-        $hoverRect=New-Object PreviewWindowNative+Rect
-        [void][PreviewWindowNative]::GetWindowRect($hoverTarget,[ref]$hoverRect)
+        $hoverTarget=$script:TicketBall
+        $hoverRect=$rect
         [void][PreviewWindowNative]::MovePointer([int](($hoverRect.Left+$hoverRect.Right)/2),[int](($hoverRect.Top+$hoverRect.Bottom)/2))
         Start-Sleep -Milliseconds 900
         $bubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
@@ -324,7 +326,7 @@ try {
                     return $false
                 }
                 [TicketWindowNative]::IsWindowVisible($bubble) -and [TicketWindowNative]::Title($bubble).Contains('距下班')
-            } "$case：悬停工单标记显示值班倒计时"
+            } "$case：悬停球体显示值班倒计时"
             if($case-eq 'information') {Assert-Preview ([TicketWindowNative]::Title($bubble).Contains('多 3 个')) '事实提醒不输出挂起建议'}
             $lineCount=if($case-in @('information','resume','resume-lower')){3}else{2}
             Assert-Preview (([TicketWindowNative]::Title($bubble).Split("`n")).Count-eq $lineCount -and [TicketWindowNative]::Title($bubble).Contains('A1 · 09:00–18:00') -and [TicketWindowNative]::Title($bubble) -notmatch '辛苦|A1 班|在线 6|今日接待') "$case：实际时段与精简文案一致，没有重复统计或鼓励"

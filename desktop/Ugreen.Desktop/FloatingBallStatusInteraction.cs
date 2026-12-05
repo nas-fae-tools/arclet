@@ -1,46 +1,40 @@
 namespace Ugreen.Desktop;
 
-internal enum FloatingBallStatusSource { None, Business, Ticket }
-
 /// <summary>
-/// 只决定气泡的内容来源与悬停等待，不改变真实任务状态。已有画面时直接切换来源，
-/// 隐藏后的首次悬停才等待 300ms；后台任务可以在等待期间继续汇报。
+/// 悬停等待独立于内容刷新。隐藏后的首次悬停等待 300ms，淡出途中可直接恢复。
 /// </summary>
 internal sealed class FloatingBallStatusInteraction
 {
-    private FloatingBallStatusSource _pending;
     private long _pendingSince;
-    public FloatingBallStatusSource Source { get; private set; }
-    public bool Pending => _pending != FloatingBallStatusSource.None;
+    public bool Showing { get; private set; }
+    public bool Pending { get; private set; }
 
-    public void Update(FloatingBallStatusSource hovered, bool hasWork, bool automatic, bool displayed, long now)
+    public void Update(bool overBall, bool displayed, long now)
     {
-        if (hovered == FloatingBallStatusSource.None)
+        if (!overBall)
         {
-            _pending = FloatingBallStatusSource.None;
-            Source = hasWork && automatic ? FloatingBallStatusSource.Business : FloatingBallStatusSource.None;
+            Reset();
             return;
         }
         // 展开前的实时状态回调可能重入，此时首帧透明度仍为零，已提交的悬停不能重新等待。
-        if (displayed || Source == hovered && !Pending)
+        if (displayed || Showing)
         {
-            _pending = FloatingBallStatusSource.None;
-            Source = hovered;
+            Pending = false;
+            Showing = true;
             return;
         }
-        if (_pending != hovered) { _pending = hovered; _pendingSince = now; }
+        if (!Pending) { Pending = true; _pendingSince = now; }
         if (now - _pendingSince >= 300)
         {
-            Source = hovered;
-            _pending = FloatingBallStatusSource.None;
+            Showing = true;
+            Pending = false;
         }
-        else Source = hasWork && automatic ? FloatingBallStatusSource.Business : FloatingBallStatusSource.None;
     }
 
     public uint RemainingDelay(long now) => (uint)Math.Clamp(300 - (now - _pendingSince), 1, 300);
 
     public void Reset()
     {
-        Source = _pending = FloatingBallStatusSource.None;
+        Showing = Pending = false;
     }
 }

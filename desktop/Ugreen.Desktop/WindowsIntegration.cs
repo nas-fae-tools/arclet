@@ -82,27 +82,23 @@ internal sealed class WindowsIntegration : IDisposable
         return DefSubclassProc(window, message, wParam, lParam);
     }
     /// <summary>
-    /// 仅接收核心的坏包告警，不把普通失败升级为提醒。托盘颜色、任务栏闪烁及解除计时始终保留；
-    /// 悬浮球接收通知后不再提交系统气泡。回退系统时仍遵循 Windows 通知设置，不把提交视为显示。
+    /// 核心坏包告警同时更新托盘颜色、任务栏闪烁和解除计时。实际通知显示遵循 Windows 设置。
     /// </summary>
-    public void NotifyAlert(string path, string message, bool showNotification = true)
+    public void NotifyAlert(string path, string message)
     {
         _alertActive = true;
         AlertChanged?.Invoke();
         if (_alertIcon == 0) Log?.Invoke("加载橙色托盘图标失败，请检查程序的 Assets/alert.ico 文件。");
         var data = IconData();
-        if (showNotification)
-        {
-            data.Flags |= 0x10; // NIF_INFO：只有回退系统时才发送气泡。
-            data.Title = "NAS 日志包处理异常";
-            var text = Path.GetFileName(path) + "\n" + message;
-            var length = Math.Min(text.Length, 255);
-            if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
-            data.Info = text[..length];
-            data.InfoFlags = 2; // NIIF_WARNING
-        }
+        data.Flags |= 0x10; // NIF_INFO
+        data.Title = "NAS 日志包处理异常";
+        var text = Path.GetFileName(path) + "\n" + message;
+        var length = Math.Min(text.Length, 255);
+        if (length > 0 && char.IsHighSurrogate(text[length - 1])) length--;
+        data.Info = text[..length];
+        data.InfoFlags = 2; // NIIF_WARNING
         if (!Shell_NotifyIconW(1, ref data)) Log?.Invoke("更新异常托盘提醒失败，请检查 Windows 资源管理器。");
-        else Log?.Invoke((showNotification ? "已请求系统异常提醒：" : "已交由悬浮球显示异常提醒：") + Path.GetFileName(path));
+        else Log?.Invoke("已请求系统异常提醒：" + Path.GetFileName(path));
         // 返回值表示调用前窗口是否处于活动状态，并非成功标志；隐藏窗口不因此显示。
         var flash = new FlashWindowInfo { Size = (uint)Marshal.SizeOf<FlashWindowInfo>(), Window = _window, Flags = 2, Count = 6, Timeout = 600 };
         FlashWindowEx(ref flash);

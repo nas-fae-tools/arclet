@@ -10,8 +10,6 @@ public sealed partial class MainWindow
     private TicketNoticeTracker _ticketNotices = new();
     private TicketSystemNotice _ticketSystemNotice = new();
     private string _ticketUser = "";
-    private TicketNotice? _pendingTicketNotice;
-    private DateTimeOffset _ticketNoticeUntil;
     private readonly DateTimeOffset _previewTicketEnd = DateTimeOffset.UtcNow.AddMinutes(138);
     private readonly DispatcherTimer _ticketClock = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly DispatcherTimer _ticketNoticeClock = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -45,7 +43,7 @@ public sealed partial class MainWindow
         if (_ticketUser != (_tickets?.Username ?? ""))
         {
             _ticketUser = _tickets?.Username ?? "";
-            _ticketNotices = new(); _pendingTicketNotice = null;
+            _ticketNotices = new();
             _ticketSystemNotice = new(); _ticketNoticeClock.Stop();
         }
         var now = DateTimeOffset.UtcNow;
@@ -56,19 +54,9 @@ public sealed partial class MainWindow
             i == 1 ? "示例本人" : $"示例同事 {i}", display?.Reception.Available == true ? i == 1 ? display.Reception.Count : i + 1 : null,
             display?.Reception.Available == true ? i == 1 ? display.Reception.SelfOnline : i != 3 : null, i == 1, i == 1 || i % 2 == 0 ? "A1" : "C")))
             : _tickets?.SignedIn == true ? _tickets.DutyRoster(now) : new([]);
-        if (display != null)
-        {
-            var notice = _ticketNotices.Observe(display, now);
-            if (notice != null && (_ticketDisplay != null || notice.Kind == TicketNoticeKind.ShiftEnded))
-            {
-                _pendingTicketNotice = notice;
-                _ticketNoticeUntil = now.AddSeconds(15);
-                if (!IsPreview) _ticketSystemNotice.Offer(notice, now);
-            }
-            if (_ticketDisplay == null && notice?.Kind != TicketNoticeKind.ShiftEnded) _pendingTicketNotice = null;
-            if (_pendingTicketNotice is { IsReception: true } pending && pending.Text != display.Reception.Fact) _pendingTicketNotice = null;
-        }
-        else _pendingTicketNotice = null;
+        if (display != null && _ticketNotices.Observe(display, now) is { } notice &&
+            (_ticketDisplay != null || notice.Kind == TicketNoticeKind.ShiftEnded) && !IsPreview)
+            _ticketSystemNotice.Offer(notice, now);
         TrySendTicketSystemNotice();
         _settingsWindow?.UpdateTicketAccount();
         UpdateFloatingBall();
@@ -96,17 +84,4 @@ public sealed partial class MainWindow
             new("A1 · 09:00–18:00", "距下班 2 小时 18 分钟", _previewTicketEnd)),
         _ => null
     };
-    private void TryShowTicketNotice()
-    {
-        if (_pendingTicketNotice == null) return;
-        // 前台只保留系统通知与按需悬停，不因球体现在可见而新增自动工单气泡。
-        if (MainWindowForeground) { _pendingTicketNotice = null; return; }
-        // 工作期间只走独立系统通知，不在队列结束后补弹球旁提醒打断空闲悬停模式。
-        if (Tasks.Any(t => t.State is TaskState.Running or TaskState.Waiting) || _cloudTransfers?.Jobs.Any(j => j.Active) == true) { _pendingTicketNotice = null; return; }
-        // 业务任务/异常优先，过期的工单通知不在任务结束后补播；事实仍可在悬停时查看。
-        if (DateTimeOffset.UtcNow >= _ticketNoticeUntil) { _pendingTicketNotice = null; return; }
-        if (_floatingBall?.ShowTicketNotice(_pendingTicketNotice.Text) == true) _pendingTicketNotice = null;
-        // 球体关闭时不积压通知，避免重新启用后重放旧状态。
-        else if (!Settings.FloatingBallEnabled) _pendingTicketNotice = null;
-    }
 }

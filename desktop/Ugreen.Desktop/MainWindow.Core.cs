@@ -196,13 +196,12 @@ public sealed partial class MainWindow
             case "archive_done": ApplyArchiveDone(data); break;
             case "archive_batch_done": SetArchiveBusy(false); break;
             case "alert":
-                if (MainWindowForeground) break; // 前台由任务状态承接；后台即使窗口仍可见，也使用球体或系统通知。
+                if (MainWindowForeground) break; // 前台由任务状态承接；后台即使窗口仍可见，也使用系统通知。
                 // 右键任务的失败已随 task 事件发出普通提示，不再重复发送告警通知。
                 var alertSource = data.GetProperty("source").GetString() ?? "";
                 if (_shellTaskSources.Contains(alertSource)) break;
                 var alertMessage = data.GetProperty("error").GetString() ?? "";
-                var inFloatingBall = _floatingBall?.ShowNotice(Path.GetFileName(alertSource) + "\n" + alertMessage) == true;
-                _system?.NotifyAlert(alertSource, alertMessage, !inFloatingBall);
+                _system?.NotifyAlert(alertSource, alertMessage);
                 break;
             case "log":
                 var line = data.GetProperty("text").GetString() ?? "";
@@ -369,9 +368,9 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (owner != null) TaskFeedback(owner, "重试未开始", ex.Message);
+            if (floatingBall) ReportFloatingOperationFailure(ex.Message);
+            else if (owner != null) TaskFeedback(owner, "重试未开始", ex.Message);
             else { Feedback(ex.Message, error: true); AppendLog(ex.Message); }
-            if (floatingBall) _floatingBall?.ShowNotice(ex.Message);
         }
     }
     private async void OpenTaskReport(TaskItem task)
@@ -474,7 +473,8 @@ public sealed partial class MainWindow
         try { await SaveSettingsAsync(); return true; }
         catch (Exception ex)
         {
-            AppendLog($"设置未保存：{ex.Message}"); _floatingBall?.ShowNotice($"设置未保存：{ex.Message}");
+            AppendLog($"设置未保存：{ex.Message}");
+            if (!MainWindowForeground) _system?.NotifyInfo("设置未保存", ex.Message);
             _settingsWindow?.ShowRuntimeFeedback($"保存设置失败：{ex.Message}");
             return false;
         }
