@@ -7,25 +7,36 @@ namespace Ugreen.Desktop;
 
 internal sealed record MobileDecodeProgress(CloudTransferStage Stage, long Received = 0, long? Total = null);
 internal sealed class MobileDecodeExpiredException() : IOException("服务端解密结果已过期，需要重新上传原包。");
+internal sealed class MobileDecodeAccessException(string message) : IOException(message);
 
 /// <summary>
-/// 解密沿用 Edge 已有的同源网页会话，不增加账号设置，与云端平台凭据隔离。只请求固定来源，不跟随重定向。
+/// 解密只使用内嵌网页本次登录的会话，与云端平台凭据隔离。只请求固定来源，不跟随重定向。
 /// 结果先完整落地再解压；原包始终保留，取消必须等待流和解压工作结束。
 /// </summary>
 internal sealed class MobileLogDecoder : IDisposable
 {
     internal static readonly Uri Origin = new("http://192.168.74.30:8900/");
+    internal static readonly Uri Page = new(Origin, "decode/index.html");
     private const long MaxResultBytes = 4L * 1024 * 1024 * 1024;
     private const long MaxExtractedBytes = 8L * 1024 * 1024 * 1024;
     private readonly HttpClient _http;
-    private readonly Func<CancellationToken, Task<string?>> _session;
-    public MobileLogDecoder(HttpMessageHandler? handler = null, Func<CancellationToken, Task<string?>>? session = null)
+    private readonly CookieContainer _cookies = new();
+    private string? _authorizedSession;
+    public MobileLogDecoder(HttpMessageHandler? handler = null)
     {
-        _session = session ?? MobileDecodeSession.ReadAsync;
-        _http = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = true }) {
+        _http = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = _cookies }) {
             BaseAddress = Origin, Timeout = TimeSpan.FromMinutes(30)
         };
-        _http.DefaultRequestHeaders.Referrer = new Uri(Origin, "decode/index.html");
+        _http.DefaultRequestHeaders.Referrer = Page;
+    }
+
+    internal bool HasAuthorizedSession => _authorizedSession != null;
+
+    internal void SetAuthorizedSession(string? token)
+    {
+        _authorizedSession = token;
+        if (token == null)
+            foreach (Cookie cookie in _cookies.GetAllCookies()) cookie.Expired = true;
     }
 
     public async Task<string> UploadAsync(string source, ProAdminLog log, IProgress<MobileDecodeProgress> progress, CancellationToken cancellation)
@@ -47,13 +58,14 @@ internal sealed class MobileLogDecoder : IDisposable
             content.Headers.ContentType = new MediaTypeHeaderValue(type == 1 || extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ? "application/x-zip-compressed" : "application/octet-stream");
             form.Add(content, "file", ProAdminDownload.SafeName(log.Name));
             using var request = new HttpRequestMessage(HttpMethod.Post, "api/decodeFile") { Content = form };
-            var token = await _session(cancellation);
-            if (!string.IsNullOrEmpty(token)) request.Headers.Add("token", token);
+            var token = _authorizedSession;
+            var hasSession = !string.IsNullOrEmpty(token);
+            if (hasSession) request.Headers.Add("token", token);
             request.Headers.Add("Origin", Origin.GetLeftPart(UriPartial.Authority));
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
-            CheckHttp(response);
+            CheckHttp(response, "上传", hasSession);
             using var json = await ReadJsonAsync(response.Content, cancellation);
-            CheckBusiness(json.RootElement);
+            CheckBusiness(json.RootElement, hasSession);
             if (!json.RootElement.TryGetProperty("data", out var data)) throw new IOException("解密服务未返回结果编号，请重试解密。");
             if (data.ValueKind == JsonValueKind.Object)
             {
@@ -73,17 +85,18 @@ internal sealed class MobileLogDecoder : IDisposable
     {
         ProAdminDownload.RejectLinks(root);
         // 网页下载将 token 放在查询参数；不能只修复上传头，否则仍收不到解密包。
-        var token = await _session(cancellation);
+        var token = _authorizedSession;
+        var hasSession = !string.IsNullOrEmpty(token);
         using var request = new HttpRequestMessage(HttpMethod.Get, "api/downloadFileById?id=" + Uri.EscapeDataString(id) +
-            (string.IsNullOrEmpty(token) ? "" : "&token=" + Uri.EscapeDataString(token)));
+            (hasSession ? "&token=" + Uri.EscapeDataString(token!) : ""));
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) throw new MobileDecodeExpiredException();
-        CheckHttp(response);
+        CheckHttp(response, "获取结果", hasSession);
         var media = response.Content.Headers.ContentType?.MediaType ?? "";
         if (media.Contains("json", StringComparison.OrdinalIgnoreCase))
         {
             using var json = await ReadJsonAsync(response.Content, cancellation);
-            CheckBusiness(json.RootElement, resultDownload: true);
+            CheckBusiness(json.RootElement, hasSession, resultDownload: true);
             throw new IOException("解密服务没有返回结果文件，请重试获取结果。");
         }
         var total = response.Content.Headers.ContentLength;
@@ -254,22 +267,32 @@ internal sealed class MobileLogDecoder : IDisposable
         try { return JsonDocument.Parse(await content.ReadAsStringAsync(cancellation)); }
         catch (JsonException) { throw new IOException("解密服务响应格式异常，请稍后重试。"); }
     }
-    private static void CheckBusiness(JsonElement root, bool resultDownload = false)
+    private static void CheckBusiness(JsonElement root, bool hasSession, bool resultDownload = false)
     {
         var code = ProAdminClient.Text(root, "code");
         if (code == "0") return;
-        if (code is "1001" or "401" or "403") throw new IOException($"解密网页会话不可用（业务码 {code}），请在 Edge 打开解密网页确认可使用后重试；原包已保留。");
+        var action = resultDownload ? "获取结果" : "上传";
+        if (code is "1001" or "401" or "403") throw AccessRejected(action, hasSession, $"业务码 {code}");
         var message = ProAdminClient.Text(root, "msg");
         if (resultDownload && (code is "404" or "410" || message.Contains("不存在") || message.Contains("过期") || message.Contains("找不到")))
             throw new MobileDecodeExpiredException();
-        throw new IOException($"解密服务处理失败（业务码 {code}），请检查日志格式或稍后重试。");
+        var advice = resultDownload ? "请稍后重试获取结果" : "请检查日志格式或稍后重试";
+        throw new IOException($"解密服务{action}失败（业务码 {code}）。{advice}，原包已保留。");
     }
-    private static void CheckHttp(HttpResponseMessage response)
+    private static MobileDecodeAccessException AccessRejected(string action, bool hasSession, string code)
+    {
+        var reason = hasSession ? $"解密服务未接受当前会话，无法{action}" : $"解密服务拒绝匿名{action}";
+        return new MobileDecodeAccessException($"{reason}（{code}）。请在日志解密中登录后重试。原包已保留。");
+    }
+    private static void CheckHttp(HttpResponseMessage response, string action, bool hasSession)
     {
         if (response.IsSuccessStatusCode) return;
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden || (int)response.StatusCode is >= 300 and < 400)
-            throw new IOException($"解密服务会话校验失败或发生跳转（HTTP {(int)response.StatusCode}），请在 Edge 确认解密网页可使用后重试；原包已保留。");
-        throw new IOException($"解密服务请求失败（HTTP {(int)response.StatusCode}），请检查内网连接后重试。");
+        var status = (int)response.StatusCode;
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw AccessRejected(action, hasSession, $"HTTP {status}");
+        if (status is >= 300 and < 400)
+            throw new IOException($"解密服务{action}时返回了跳转（HTTP {status}）。请在解密网页确认能完成解密和下载。原包已保留。");
+        throw new IOException($"解密服务{action}失败（HTTP {status}）。请检查内网连接后重试，原包已保留。");
     }
     public void Dispose() => _http.Dispose();
 

@@ -1,7 +1,7 @@
 namespace Ugreen.Desktop;
 
 internal enum CloudTransferStage { Querying, Waiting, Downloading, Submitting, Submitted, Done, Failed, Cancelled,
-    WaitingDecode, Uploading, Decrypting, FetchingResult, Extracting, PendingResume, Missing, Registering }
+    WaitingDecode, Uploading, Decrypting, FetchingResult, Extracting, PendingResume, Missing, Registering, WaitingDecodeLogin }
 
 internal sealed record ClientArtifactBegin(bool ResetDecode, string ResultArchive, string Output);
 
@@ -51,7 +51,7 @@ internal sealed class CloudTransfer
         Status = Total is > 0 ? $"{label} {100d * DownloadProgress:F0}% · {Received / 1048576d:F1}/{Total / 1048576d:F1} MiB" : label;
     }
     public bool Active => Stage is CloudTransferStage.Querying or CloudTransferStage.Waiting or CloudTransferStage.Downloading or CloudTransferStage.Submitting
-        or CloudTransferStage.WaitingDecode or CloudTransferStage.Uploading or CloudTransferStage.Decrypting or CloudTransferStage.FetchingResult or CloudTransferStage.Extracting or CloudTransferStage.Registering;
+        or CloudTransferStage.WaitingDecode or CloudTransferStage.Uploading or CloudTransferStage.Decrypting or CloudTransferStage.FetchingResult or CloudTransferStage.Extracting or CloudTransferStage.Registering or CloudTransferStage.WaitingDecodeLogin;
     public bool CanCancel => Active && Stage is not (CloudTransferStage.Submitting or CloudTransferStage.Registering);
     public bool CanRetry => Stage is CloudTransferStage.Failed or CloudTransferStage.Cancelled or CloudTransferStage.PendingResume or CloudTransferStage.Missing;
     public string Name => Log?.Name ?? Serial;
@@ -97,6 +97,11 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
     private readonly Func<string, bool, Task>? _activity;
     private readonly Func<CloudTransfer, Task>? _register;
     private readonly Func<CloudTransfer, Task<ClientArtifactBegin>>? _prepare;
+    private readonly Func<CancellationToken, Task<string?>>? _decodeLogin;
+    private bool _decodeLoginDismissed;
+    internal bool DecodeSignedIn => _decoder.HasAuthorizedSession;
+    internal event Action? DecodeSessionChanged;
+    internal event Action? CloudSessionExpired;
     private CancellationTokenSource? _batch, _current;
     private CloudTransfer? _active;
     public List<CloudTransfer> Jobs { get; } = [];
@@ -106,9 +111,10 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
 
     public CloudTransferQueue(ProAdminClient client, ProAdminDownload downloads, ProAdminDownloadHistory history,
         Func<string, bool> validRoot, Func<string, bool, Task> enqueue, MobileLogDecoder? decoder = null, Func<string, bool, Task>? activity = null, Func<CloudTransfer, Task>? register = null,
-        Func<CloudTransfer, Task<ClientArtifactBegin>>? prepare = null)
+        Func<CloudTransfer, Task<ClientArtifactBegin>>? prepare = null, Func<CancellationToken, Task<string?>>? decodeLogin = null)
     {
         _client = client; _downloads = downloads; _history = history; _validRoot = validRoot; _enqueue = enqueue; _decoder = decoder ?? new(); _activity = activity; _register = register; _prepare = prepare;
+        _decodeLogin = decodeLogin;
         foreach (var entry in history.Visible)
         {
             // 固件仍由核心历史恢复；客户端下载记录只恢复展示，不在启动时重新上传。
@@ -168,6 +174,7 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
         if (Busy) throw new IOException("已有云端下载正在处理，请完成后重试。");
         if (jobs.Length == 0) throw new IOException("请先勾选要下载的日志。");
         _batch = new();
+        _decodeLoginDismissed = false;
         for (var index = 0; index < jobs.Length; index++)
         {
             var job = jobs[index];
@@ -245,11 +252,13 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                     job.Stage = CloudTransferStage.Failed;
                     job.Status = failedStage switch {
                         CloudTransferStage.WaitingDecode or CloudTransferStage.Registering => "登记失败",
+                        CloudTransferStage.WaitingDecodeLogin => "等待解密登录",
                         CloudTransferStage.Uploading => "上传失败", CloudTransferStage.Decrypting => "解密失败",
                         CloudTransferStage.FetchingResult => "获取结果失败", CloudTransferStage.Extracting => "解压失败",
                         CloudTransferStage.Downloading => "下载失败", CloudTransferStage.Querying => "查询失败",
                         _ => File.Exists(job.LocalPath) && job.Log?.CanAnalyze == true ? "已下载，待分析" : "云端操作失败" };
                     job.Error = ex is IOException ? ex.Message : "操作失败，请检查网络和目录权限后重试。";
+                    if (ex is ProAdminAuthenticationException) CloudSessionExpired?.Invoke();
                 }
                 finally
                 {
@@ -365,17 +374,17 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 if (job.DecodeId.Length == 0)
                 {
                     job.Stage = CloudTransferStage.Uploading; job.Status = "上传中"; job.ResetProgress(); Changed?.Invoke();
-                    job.DecodeId = await _decoder.UploadAsync(job.LocalPath, job.Log!, progress, cancellation); SaveJob(job);
+                    job.DecodeId = await UploadAsync(); SaveJob(job);
                 }
                 job.Stage = CloudTransferStage.FetchingResult; job.Status = "获取结果"; job.ResetProgress(); Changed?.Invoke();
-                try { job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, Path.GetFileName(job.LocalPath), progress, cancellation); }
+                try { job.DecodedArchive = await FetchAsync(); }
                 catch (MobileDecodeExpiredException)
                 {
                     job.DecodeId = ""; SaveJob(job);
                     job.Stage = CloudTransferStage.Uploading; job.Status = "结果已过期，重新上传"; Changed?.Invoke();
-                    job.DecodeId = await _decoder.UploadAsync(job.LocalPath, job.Log!, progress, cancellation); SaveJob(job);
+                    job.DecodeId = await UploadAsync(); SaveJob(job);
                     job.Stage = CloudTransferStage.FetchingResult; job.Status = "获取结果"; Changed?.Invoke();
-                    job.DecodedArchive = await _decoder.DownloadAsync(job.DecodeId, job.Directory, Path.GetFileName(job.LocalPath), progress, cancellation);
+                    job.DecodedArchive = await FetchAsync();
                 }
                 SaveJob(job);
             }
@@ -384,17 +393,69 @@ internal sealed class CloudTransferQueue : IAsyncDisposable
                 job.DecodedDirectory = await _decoder.ExtractAsync(job.DecodedArchive, job.Directory, cancellation, job.Log?.DecodeType == 1 ? job.LocalPath : null);
             job.Stage = CloudTransferStage.Done; job.Status = "已解密";
         }
-        catch (HttpRequestException) { throw new IOException("解密服务连接失败，请检查内网连接后重试；完整文件已保留。"); }
+        catch (HttpRequestException)
+        {
+            var phase = job.Stage == CloudTransferStage.FetchingResult ? "获取解密结果" : "上传解密日志";
+            throw new IOException($"{phase}时连接中断或不可用。请检查内网连接后重试，完整文件已保留。");
+        }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-        { throw new IOException("解密服务处理超时，请稍后重试；完整文件已保留。"); }
+        {
+            var phase = job.Stage == CloudTransferStage.FetchingResult ? "获取解密结果" : "上传或等待解密";
+            throw new IOException($"{phase}超时。请稍后重试，完整文件已保留。");
+        }
         finally { active = false; }
         Changed?.Invoke();
+
+        Task<string> UploadAsync() => WithDecodeLoginAsync(job,
+            () => _decoder.UploadAsync(job.LocalPath, job.Log!, progress, cancellation), cancellation);
+        Task<string> FetchAsync() => WithDecodeLoginAsync(job,
+            () => _decoder.DownloadAsync(job.DecodeId, job.Directory, Path.GetFileName(job.LocalPath), progress, cancellation), cancellation);
     }
+
+    private async Task<string> WithDecodeLoginAsync(CloudTransfer job, Func<Task<string>> request, CancellationToken cancellation)
+    {
+        var stage = job.Stage;
+        var status = job.Status;
+        try { return await request(); }
+        catch (MobileDecodeAccessException)
+        {
+            SetDecodeSession(null);
+            if (_decodeLogin == null || _decodeLoginDismissed) throw;
+            cancellation.ThrowIfCancellationRequested();
+            job.Stage = CloudTransferStage.WaitingDecodeLogin;
+            job.Status = "请登录解密服务";
+            job.ResetProgress(); Changed?.Invoke();
+            var token = await _decodeLogin(cancellation);
+            if (token == null) _decodeLoginDismissed = true;
+            cancellation.ThrowIfCancellationRequested();
+            if (token == null) throw new IOException("解密登录窗口已关闭，请重试解密。原包已保留。");
+            SetDecodeSession(token);
+            job.Stage = stage;
+            job.Status = status;
+            Changed?.Invoke();
+            try { return await request(); }
+            catch (MobileDecodeAccessException)
+            {
+                SetDecodeSession(null);
+                _decodeLoginDismissed = true;
+                throw;
+            }
+        }
+    }
+
+    internal void SetDecodeSession(string? token)
+    {
+        var wasSignedIn = DecodeSignedIn;
+        _decoder.SetAuthorizedSession(token);
+        if (wasSignedIn != DecodeSignedIn) DecodeSessionChanged?.Invoke();
+    }
+
     public async ValueTask DisposeAsync()
     {
         _batch?.Cancel();
         await Completion;
         _downloads.Dispose();
+        _decoder.SetAuthorizedSession(null);
         _decoder.Dispose();
     }
 }

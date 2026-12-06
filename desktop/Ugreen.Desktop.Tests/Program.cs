@@ -34,7 +34,8 @@ if (args is ["--mobile-decode-live", var mobileSerial, var mobileOutput])
     await MobileLogTests.LiveAsync(mobileSerial, mobileOutput);
     return;
 }
-if (args is ["--mobile-recovery-live", var originalMobile, var recoveryCore, var recoveryDirectory])
+if (args is ["--mobile-recovery-live", var originalMobile, var recoveryCore, var recoveryDirectory, .. var recoveryOptions] &&
+    recoveryOptions is [] or ["--anonymous"])
 {
     await MobileRecoveryLiveTests.RunAsync(originalMobile, recoveryCore, recoveryDirectory);
     return;

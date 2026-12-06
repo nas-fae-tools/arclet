@@ -16,12 +16,16 @@ public sealed partial class SettingsWindow
     {
         if (_closed) return;
         var client = _owner.CloudClient;
-        CloudAccountHeader.Visibility = client.SignedIn ? Visibility.Visible : Visibility.Collapsed;
-        CloudLoginFields.Visibility = client.SignedIn ? Visibility.Collapsed : Visibility.Visible;
-        CloudAccountStatus.Text = client.Session is { } session ? $"{session.Username} · 已登录" : "";
+        CloudLogin.Visibility = client.SignedIn ? Visibility.Collapsed : Visibility.Visible;
+        CloudLogout.Visibility = client.SignedIn ? Visibility.Visible : Visibility.Collapsed;
+        CloudAccountStatus.Text = client.Session is { } session ? $"{session.Username} · 已登录" : _owner.CloudAccountBusy ? "登录中…" : "未登录";
         ToolTipService.SetToolTip(CloudAccountStatus, CloudAccountStatus.Text);
         CloudLogin.IsEnabled = CloudLogout.IsEnabled = CloudRemember.IsEnabled = _owner.CloudAccountEditable;
-        CloudLogin.Content = _owner.CloudAccountBusy ? "登录中…" : "登录";
+        DecodeLogin.Visibility = _owner.DecodeSignedIn ? Visibility.Collapsed : Visibility.Visible;
+        DecodeLogout.Visibility = _owner.DecodeSignedIn ? Visibility.Visible : Visibility.Collapsed;
+        DecodeAccountStatus.Text = _owner.DecodeLoginOpen ? "登录中…" : _owner.DecodeSignedIn ? "已登录" : "未登录";
+        DecodeLogin.IsEnabled = _owner.DecodeLoginOpen || _owner.CloudAccountEditable;
+        DecodeLogout.IsEnabled = _owner.CloudAccountEditable;
         CloudAccountFeedback.Text = _owner.CloudAccountStatus;
         CloudAccountFeedback.Visibility = CloudAccountFeedback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _syncCloudAccount = true;
@@ -42,6 +46,8 @@ public sealed partial class SettingsWindow
     }
 
     private void CloudLogin_Click(object sender, RoutedEventArgs e) => _owner.LoginCloudAccount(this, SettingsShell.RequestedTheme);
+    private async void DecodeLogin_Click(object sender, RoutedEventArgs e) => await _owner.LoginDecodeAccountAsync(this, SettingsShell.RequestedTheme);
+    private void DecodeLogout_Click(object sender, RoutedEventArgs e) => _owner.LogoutDecodeAccount();
     internal void FocusCloudDownloadDirectory() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
     {
         if (_closed) return;

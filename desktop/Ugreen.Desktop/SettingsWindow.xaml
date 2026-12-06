@@ -295,20 +295,24 @@
                     </ContentControl>
                     <ContentControl x:Name="CloudPanel" Visibility="Collapsed" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="8" Margin="12,4,12,0">
-                            <Grid x:Name="CloudAccountHeader" ColumnSpacing="8" Visibility="Collapsed">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock x:Name="CloudAccountStatus" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontWeight="SemiBold" AutomationProperties.AutomationId="CloudAccountStatus"/>
-                                <Button x:Name="CloudLogout" Grid.Column="1" Content="退出登录" Style="{StaticResource SubtleButtonStyle}" Padding="0,4" BorderThickness="0" Click="CloudLogout_Click" AutomationProperties.AutomationId="CloudLogout"/>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="84"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="日志平台账号" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CloudAccountStatus" Grid.Column="1" Text="未登录" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="CloudAccountStatus"/>
+                                <Button x:Name="CloudLogin" Grid.Column="2" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="登录" Click="CloudLogin_Click" AutomationProperties.Name="登录日志平台" AutomationProperties.AutomationId="CloudLogin"/>
+                                <Button x:Name="CloudLogout" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Stretch" Content="退出登录" Click="CloudLogout_Click" Visibility="Collapsed" AutomationProperties.Name="退出日志平台" AutomationProperties.AutomationId="CloudLogout"/>
                             </Grid>
-                            <Grid x:Name="CloudLoginFields" ColumnSpacing="12">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="管理平台账号" VerticalAlignment="Center"/>
-                                <Button x:Name="CloudLogin" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" MinWidth="72" Content="登录" Click="CloudLogin_Click" ToolTipService.ToolTip="打开管理平台原生登录页面" AutomationProperties.AutomationId="CloudLogin"/>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="84"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="日志解密" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="DecodeAccountStatus" Grid.Column="1" Text="未登录" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="DecodeAccountStatus"/>
+                                <Button x:Name="DecodeLogin" Grid.Column="2" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="登录" Click="DecodeLogin_Click" AutomationProperties.Name="登录日志解密" AutomationProperties.AutomationId="DecodeLogin"/>
+                                <Button x:Name="DecodeLogout" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Stretch" Content="退出登录" Click="DecodeLogout_Click" Visibility="Collapsed" AutomationProperties.Name="退出日志解密" AutomationProperties.AutomationId="DecodeLogout"/>
                             </Grid>
                             <Grid Style="{StaticResource CompactSettingRow}" Padding="0">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="记住登录" Style="{StaticResource SettingLabel}"/>
-                                <ToggleSwitch x:Name="CloudRemember" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="False" Toggled="CloudRemember_Changed" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.Name="记住登录" AutomationProperties.AutomationId="CloudRemember"/>
+                                <TextBlock Text="记住平台登录" Style="{StaticResource SettingLabel}"/>
+                                <ToggleSwitch x:Name="CloudRemember" Grid.Column="1" Width="40" MinWidth="0" HorizontalAlignment="Right" OffContent="" OnContent="" IsOn="False" Toggled="CloudRemember_Changed" ToolTipService.ToolTip="仅在当前 Windows 用户下加密保存会话，不保存密码" AutomationProperties.Name="记住平台登录" AutomationProperties.AutomationId="CloudRemember"/>
                             </Grid>
                             <StackPanel x:Name="CloudDownloadRow" Spacing="4">
                                 <Grid ColumnSpacing="8">
