@@ -461,6 +461,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .settings-page .directory-cleanup { margin-top: 2px; }
 .settings-page #retention-days { width: 68px; }
+.settings-page #cleanup-next-row { min-height: 28px; }
+#cleanup-next { color: var(--muted); font-variant-numeric: tabular-nums; }
 .settings-page .shortcut-editor { padding: 4px var(--row-inset); }
 .settings-page .shortcut-chord,
 .settings-page .shortcut-modifiers { display: flex; align-items: center; gap: 8px; }
@@ -673,6 +675,7 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
 .settings-page #cloud-directory-menu button:focus-visible { outline-offset: -2px; }
 .cloud-directory-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cloud-directory-menu [aria-checked="true"] .cloud-directory-mark { color: var(--ink); }
+.cloud-directory-empty { padding: 5px 8px; color: var(--muted); }
 #ticket-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ticket-error, #cloud-history-error { margin: 0 var(--row-inset) 4px; color: var(--danger); overflow-wrap: anywhere; }
 #ticket-error:empty, #cloud-history-error:empty { display: none; }

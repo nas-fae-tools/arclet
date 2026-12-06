@@ -3,6 +3,9 @@ const { invoke } = window.__TAURI__.core;
 const $ = selector => document.querySelector(selector);
 const request = (method, args = {}) => invoke('core_request', { method, args });
 let config = { watch_dirs: [] }, monitor = { folders: [] }, scanRoot = '', scanSequence = 0, ready = false;
+let cleanupSchedule = {};
+const watchFolderRows = new Map();
+const localCheckTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const pendingSettings = [];
 const notice = error => { $('#notice').textContent = String(error); };
 const fileOperations = mountFileOperations(request, notice);
@@ -99,7 +102,7 @@ $('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catc
 function showTab(name) {
   if (!['general', 'appearance', 'folders', 'shortcuts', 'tickets', 'cloud', 'about'].includes(name)) return;
   const content = $('.settings-content');
-  if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) closeCloudDirectoryMenu();
+  if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) directoryMenu.close();
   if ($('#' + name).hidden) {
     closeSettingsHint();
     feedbackPopup.hidePopover();
@@ -129,6 +132,7 @@ function placeSettingsError(control) {
 }
 function save(patch, errorSelector = '#settings-error', control = document.activeElement) {
   if (!ready) return Promise.resolve();
+  const update = Object.keys(patch).length === 1 && 'retention_days' in patch ? renderCleanupSettings : render;
   pendingSettings.push(patch);
   $(errorSelector).textContent = '';
   configWrites = configWrites.then(async () => {
@@ -138,9 +142,9 @@ function save(patch, errorSelector = '#settings-error', control = document.activ
       message.textContent = String(error);
       if ('retention_days' in patch) $('#retention-days').value = Object.assign({}, config, ...pendingSettings.slice(1)).retention_days;
     }
-    finally { pendingSettings.shift(); render(); }
+    finally { pendingSettings.shift(); update(); }
   });
-  render();
+  update();
   return configWrites;
 }
 function pendingConfig() { return Object.assign({}, config, ...pendingSettings); }
@@ -311,6 +315,21 @@ $('#add-folder').onclick = async () => {
     if (paths.length) await save({ watch_dirs: [...pendingConfig().watch_dirs, ...paths] });
   } catch (error) { $('#notice').textContent = error; }
 };
+function renderCleanupSchedule(shown = pendingConfig()) {
+  $('#cleanup-next-row').hidden = !shown.cleanup_enabled;
+  const text = !shown.watch_dirs.length ? '未配置监控目录'
+    : cleanupSchedule.checking ? '正在检查'
+    : cleanupSchedule.next_check ? localCheckTime.format(cleanupSchedule.next_check) : '';
+  const value = $('#cleanup-next');
+  if (value.textContent !== text) value.textContent = text;
+}
+function renderCleanupSettings(shown = pendingConfig()) {
+  $('#cleanup-enabled').checked = shown.cleanup_enabled;
+  const retention = $('#retention-days');
+  if (document.activeElement !== retention || retention.value === '') retention.value = shown.retention_days;
+  retention.disabled = !ready || !shown.cleanup_enabled;
+  renderCleanupSchedule(shown);
+}
 function render() {
   renderCloudSettings(pendingConfig());
   renderTicketSettings(pendingConfig());
@@ -323,11 +342,7 @@ function render() {
   }
   $('#close-mode').value = shown.close_mode;
   $('#ball-enabled').checked = shown.floating_ball;
-  $('#cleanup-enabled').checked = shown.cleanup_enabled;
-  if (document.activeElement !== $('#retention-days') || document.activeElement.value === '') {
-    $('#retention-days').value = shown.retention_days;
-  }
-  $('#retention-days').disabled = !ready || !shown.cleanup_enabled;
+  renderCleanupSettings(shown);
   $('#update-check').checked = shown.update_check;
   $('#archive-row').hidden = !shown.archive_dir;
   $('#archive-empty').hidden = Boolean(shown.archive_dir);
@@ -339,31 +354,52 @@ function render() {
     cleanupRoot = '';
     fileOperations.invalidate('cleanup');
   }
-  const list = $('#watch-folders');
-  const focus = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
-  list.replaceChildren();
-  for (const path of shown.watch_dirs) {
-    const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
-    row.innerHTML = '<svg class="directory-icon" aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg>';
-    const text = document.createElement('div'); text.className = 'watch-folder-text';
-    const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.dataset.hint = path; name.tabIndex = 0;
-    name.setAttribute('aria-label', path);
-    const status = monitor.folders.find(folder => folder.path.toLowerCase() === path.toLowerCase());
-    const state = document.createElement('div'); state.className = 'watch-folder-state';
-    state.textContent = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready' ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
-    state.dataset.hint = state.textContent; text.append(name, state); row.append(text);
-    const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.disabled = !config.watch_dirs.includes(path); scan.onclick = () => scanCandidates(path, scan); row.append(scan);
-    const cleanup = document.createElement('button');
-    cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包和解压结果…';
-    cleanup.setAttribute('aria-label', '清理 ' + path);
-    cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
-    cleanup.disabled = !config.watch_dirs.includes(path);
-    cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };
-    row.append(cleanup);
-    const remove = document.createElement('button'); remove.className = 'icon-button'; remove.dataset.hint = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
-  }
-  if (focus) ([...list.querySelectorAll('[aria-label]')].find(control => control.getAttribute('aria-label') === focus && !control.disabled) || ($('#add-folder').disabled ? null : $('#add-folder')))?.focus();
+  renderWatchFolders(shown.watch_dirs);
   if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); $('#notice').textContent = '该监控目录已移除，候选清单已关闭。'; }
+}
+function createWatchFolder(path) {
+  const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
+  row.innerHTML = '<svg class="directory-icon" aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg>';
+  const text = document.createElement('div'); text.className = 'watch-folder-text';
+  const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.dataset.hint = path; name.tabIndex = 0;
+  name.setAttribute('aria-label', path);
+  const state = document.createElement('div'); state.className = 'watch-folder-state';
+  text.append(name, state); row.append(text);
+  const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.onclick = () => scanCandidates(path, scan); row.append(scan);
+  const cleanup = document.createElement('button');
+  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包和解压结果…';
+  cleanup.setAttribute('aria-label', '清理 ' + path);
+  cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
+  cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };
+  row.append(cleanup);
+  const remove = document.createElement('button'); remove.className = 'icon-button'; remove.dataset.hint = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove);
+  return { row, state, scan, cleanup };
+}
+function renderWatchFolders(paths = pendingConfig().watch_dirs) {
+  const list = $('#watch-folders');
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const wanted = new Set(paths);
+  for (const [path, entry] of watchFolderRows) {
+    if (wanted.has(path)) continue;
+    entry.row.remove();
+    watchFolderRows.delete(path);
+  }
+  const statuses = new Map(monitor.folders.map(folder => [folder.path.toLowerCase(), folder]));
+  [...wanted].forEach((path, index) => {
+    if (!watchFolderRows.has(path)) watchFolderRows.set(path, createWatchFolder(path));
+    const { row, state, scan, cleanup } = watchFolderRows.get(path);
+    const status = statuses.get(path.toLowerCase());
+    const text = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready'
+      ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
+    if (state.textContent !== text) state.dataset.hint = state.textContent = text;
+    const disabled = !config.watch_dirs.includes(path);
+    if (scan.disabled !== disabled) scan.disabled = cleanup.disabled = disabled;
+    const current = list.children[index];
+    if (current !== row) list.insertBefore(row, current || null);
+  });
+  if (focused && document.activeElement !== focused) {
+    (list.contains(focused) && !focused.disabled ? focused : $('#add-folder')).focus({ preventScroll: true });
+  }
 }
 const scanTypes = ['TGZ', 'ZIP'];
 const scanGroups = new Map();
@@ -488,7 +524,7 @@ sourceForm.onsubmit = async event => {
 $('#check-update').onclick = () => invoke('check_update').catch(error => { sourceError.textContent = String(error); });
 async function refresh() {
   const snapshot = await request('snapshot');
-  config = snapshot.config; monitor = snapshot.monitor;
+  config = snapshot.config; monitor = snapshot.monitor; cleanupSchedule = snapshot.cleanup_schedule;
   ready = true;
   render(); resetShortcut();
   await startupState();
@@ -504,12 +540,16 @@ renderShortcut();
     fileOperations.event(payload);
     if (payload.event === 'config') {
       const shortcutChanged = config.hotkey !== payload.data.hotkey || config.hotkey_action !== payload.data.hotkey_action;
+      const retentionOnly = Object.keys(payload.data).every(key => key === 'retention_days'
+        || JSON.stringify(config[key]) === JSON.stringify(payload.data[key]));
       config = payload.data;
-      render();
+      if (retentionOnly) renderCleanupSettings();
+      else render();
       if (shortcutChanged && !shortcutPending && !shortcutTimer) resetShortcut();
       else if (shortcutChanged) renderShortcut();
     }
-    if (payload.event === 'monitor_status') { monitor = payload.data; render(); }
+    if (payload.event === 'monitor_status') { monitor = payload.data; renderWatchFolders(); }
+    if (payload.event === 'cleanup_schedule') { cleanupSchedule = payload.data; renderCleanupSchedule(); }
   });
   await refresh();
 })().catch(error => { $('#notice').textContent = error; });
@@ -656,32 +696,15 @@ $('#cloud-days').onchange = event => save({ cloud_query_days: Number(event.targe
 $('#cloud-type').onchange = event => save({ cloud_list_type: event.target.value });
 
 const cloudDirectoryButton = $('#cloud-directory');
-const cloudDirectoryMenu = $('#cloud-directory-menu');
-function closeCloudDirectoryMenu(restoreFocus = false) {
-  if (!cloudDirectoryMenu.matches(':popover-open')) return;
-  cloudDirectoryMenu.hidePopover();
-  if (restoreFocus) cloudDirectoryButton.focus();
-}
-function cloudDirectoryItem(label, action, checked = null) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.tabIndex = -1;
-  button.setAttribute('role', checked === null ? 'menuitem' : 'menuitemradio');
-  if (checked !== null) button.setAttribute('aria-checked', String(checked));
-  const mark = document.createElement('span');
-  mark.className = 'cloud-directory-mark';
-  mark.setAttribute('aria-hidden', 'true');
-  mark.textContent = checked === null ? '+' : checked ? '✓' : '';
-  const text = document.createElement('span');
-  text.className = 'cloud-directory-path';
-  text.textContent = button.dataset.hint = label;
-  button.append(mark, text);
-  button.onclick = () => {
-    closeCloudDirectoryMenu(true);
-    action();
-  };
-  return button;
-}
+const directoryMenu = mountDirectoryMenu(cloudDirectoryButton, $('#cloud-directory-menu'), {
+  directories: () => {
+    const { watch_dirs: roots, cloud_download_dir: active } = pendingConfig();
+    return { roots, active };
+  },
+  select: path => save({ cloud_download_dir: path }, '#cloud-directory-error'),
+  add: addCloudDirectory,
+});
+$('.settings-content').addEventListener('scroll', () => directoryMenu.close());
 async function addCloudDirectory() {
   pickingCloudDirectory = true;
   $('#cloud-directory-error').textContent = '';
@@ -699,65 +722,6 @@ async function addCloudDirectory() {
     if (document.activeElement === document.body && !$('#cloud').hidden) cloudDirectoryButton.focus();
   }
 }
-function showCloudDirectoryMenu(last = false) {
-  const { watch_dirs: roots, cloud_download_dir: active } = pendingConfig();
-  const items = roots.map(path => cloudDirectoryItem(path, () => {
-    if (path.toLowerCase() !== active?.toLowerCase()) save({ cloud_download_dir: path }, '#cloud-directory-error');
-  }, path.toLowerCase() === active?.toLowerCase()));
-  const add = cloudDirectoryItem('添加下载与监控目录…', addCloudDirectory);
-  cloudDirectoryMenu.replaceChildren(...items);
-  if (items.length) {
-    const divider = document.createElement('hr');
-    divider.setAttribute('role', 'separator');
-    cloudDirectoryMenu.append(divider);
-  }
-  cloudDirectoryMenu.append(add);
-  cloudDirectoryMenu.showPopover();
-  const anchor = cloudDirectoryButton.getBoundingClientRect();
-  const { width } = cloudDirectoryMenu.getBoundingClientRect();
-  const below = innerHeight - anchor.bottom - 12;
-  const above = anchor.top - 12;
-  const openAbove = cloudDirectoryMenu.scrollHeight + 2 > below && above > below;
-  // 弹层在顶层绘制，设置页滚动区不会裁掉菜单。
-  cloudDirectoryMenu.style.left = Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8)) + 'px';
-  cloudDirectoryMenu.style.top = openAbove ? 'auto' : anchor.bottom + 4 + 'px';
-  cloudDirectoryMenu.style.bottom = openAbove ? innerHeight - anchor.top + 4 + 'px' : 'auto';
-  cloudDirectoryMenu.style.maxHeight = (openAbove ? above : below) + 'px';
-  (last ? add : items.find(item => item.getAttribute('aria-checked') === 'true') || items[0] || add).focus();
-}
-cloudDirectoryButton.onclick = () => {
-  if (cloudDirectoryMenu.matches(':popover-open')) closeCloudDirectoryMenu();
-  else showCloudDirectoryMenu();
-};
-cloudDirectoryButton.onkeydown = event => {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  event.preventDefault();
-  if (!cloudDirectoryMenu.matches(':popover-open')) showCloudDirectoryMenu(event.key === 'ArrowUp');
-};
-cloudDirectoryMenu.addEventListener('toggle', event => {
-  cloudDirectoryButton.setAttribute('aria-expanded', String(event.newState === 'open'));
-});
-cloudDirectoryMenu.onkeydown = event => {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    if (!event.repeat) document.activeElement.click();
-    return;
-  }
-  if (event.key === 'Escape' || event.key === 'Tab') {
-    if (event.key === 'Escape') event.preventDefault();
-    closeCloudDirectoryMenu(true);
-    return;
-  }
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const items = [...cloudDirectoryMenu.querySelectorAll('button')];
-  const index = items.indexOf(document.activeElement);
-  if (event.key === 'Home') items[0].focus();
-  else if (event.key === 'End') items.at(-1).focus();
-  else items[(index + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length].focus();
-};
-$('.settings-content').addEventListener('scroll', () => closeCloudDirectoryMenu());
-window.addEventListener('resize', () => closeCloudDirectoryMenu(true));
 window.__TAURI__.event.listen('cloud-state', ({ payload }) => cloudAccount(payload)).catch(notice);
 cloudRequest('state').then(cloudAccount).catch(notice);
 

@@ -1631,14 +1631,6 @@ pub async fn cloud_request(
                 .map_err(|_| "无法打开原保存目录。")?;
             Ok(json!(true))
         }
-        "directory_exists" if caller.label() == "cloud" => {
-            let customer = Engine::download_customer(text("customer"))?;
-            let root = download_root(&app.state::<Desktop>().engine)?;
-            Ok(json!(
-                paths::local_path(&root.join(customer).to_string_lossy())
-                    .is_ok_and(|directory| directory.is_dir())
-            ))
-        }
         "open_directory" => {
             let root = download_root(&app.state::<Desktop>().engine)?;
             let customer = Engine::download_customer(text("customer"))?;

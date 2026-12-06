@@ -402,6 +402,68 @@ async function verifyMonitoring(main, settings) {
     await settings.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.PhysicalSize(${settingsSize.width}, ${settingsSize.height}))`);
     await settings.evaluate("document.querySelector('.settings-content').scrollTop = 0");
   }
+  const plan = (await settings.evaluate(command('snapshot'))).cleanup_schedule;
+  assert.ok(plan.next_check > Date.now() && !plan.checking);
+  await settings.evaluate("save({cleanup_enabled:true})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"),
+    await settings.evaluate(`localCheckTime.format(${plan.next_check})`));
+  const stableRetention = await settings.evaluate(`(async () => {
+    const control = $('#retention-days');
+    const content = $('.settings-content');
+    control.focus();
+    const button = $('.directory-action');
+    const scroll = content.scrollTop;
+    for (const days of [4, 5, 6]) {
+      control.value = days;
+      control.dispatchEvent(new Event('change'));
+    }
+    await configWrites;
+    return [$('.directory-action') === button, document.activeElement === control,
+      content.scrollTop === scroll, control.valueAsNumber];
+  })()`);
+  assert.deepEqual(stableRetention, [true, true, true, 6]);
+  await settings.send('Input.dispatchKeyEvent', { type:'keyDown', key:'ArrowUp', code:'ArrowUp', windowsVirtualKeyCode:38 });
+  await settings.send('Input.dispatchKeyEvent', { type:'keyUp', key:'ArrowUp', code:'ArrowUp', windowsVirtualKeyCode:38 });
+  await waitSnapshot(settings, s => s.config.retention_days === 7);
+  const increment = await settings.evaluate(`(() => {
+    const control = $('#retention-days');
+    control.scrollIntoView({block:'nearest'});
+    const bounds = control.getBoundingClientRect();
+    const style = getComputedStyle(control);
+    return {x:bounds.right - parseFloat(style.paddingRight) - 7, y:bounds.top + bounds.height * .3};
+  })()`);
+  await settings.send('Input.dispatchMouseEvent', { type:'mouseMoved', ...increment });
+  for (let index = 0; index < 2; index++) {
+    await settings.send('Input.dispatchMouseEvent', { type:'mousePressed', button:'left', clickCount:1, ...increment });
+    await settings.send('Input.dispatchMouseEvent', { type:'mouseReleased', button:'left', clickCount:1, ...increment });
+  }
+  await settings.evaluate('configWrites');
+  assert.equal((await settings.evaluate(command('snapshot'))).config.retention_days, 9);
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).cleanup_schedule, plan);
+  await settings.send('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+  await settings.send('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+  await settings.evaluate("$('#cleanup-next').scrollIntoView({block:'nearest'})");
+  await settings.screenshot('54-directory-next-cleanup.png');
+  const configFile = join(output, 'data', 'rust-session.json');
+  const parkedConfig = configFile + '.retention-test';
+  await rename(configFile, parkedConfig);
+  try {
+    await mkdir(configFile);
+    try {
+      await settings.evaluate("$('#retention-days').value = 8; $('#retention-days').onchange(); configWrites");
+      assert.equal(await settings.evaluate("$('#retention-days').valueAsNumber"), 9);
+      assert.match(await settings.evaluate("$('#settings-feedback-popup').textContent"), /失败/);
+    } finally { await rmdir(configFile); }
+  } finally { await rename(parkedConfig, configFile); }
+  await settings.evaluate("window.__TAURI__.event.emit('core-event', {event:'cleanup_schedule', data:{checking:true, next_check:null}})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '正在检查');
+  await settings.evaluate(`window.__TAURI__.event.emit('core-event', {event:'cleanup_schedule', data:${JSON.stringify(plan)}})`);
+  const roots = (await settings.evaluate(command('snapshot'))).config.watch_dirs;
+  await settings.evaluate("save({watch_dirs:[]})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '未配置监控目录');
+  await settings.evaluate(`save(${JSON.stringify({ watch_dirs: roots, cleanup_enabled: false, retention_days: 3 })})`);
+  assert.equal(await settings.evaluate("$('#cleanup-next-row').hidden"), true);
+  results.push('真实保留天数连续保存及键盘调节，保留目录按钮节点、键盘焦点和滚动，保存失败回滚；实际清理计划和模拟检查中事件显示正确');
   results.push('设置滚动条有 2 像素空闲滑块和内侧留边，目录管理默认和窄窗操作右对齐，可滚动至保留天数');
   results.push('TGZ、TGZ.TEMP、TAR.GZ 合并计数，ZIP 单列，按组入队和空结果，取消不入队');
   await main.evaluate(command('monitor', { enabled: true })); await waitSnapshot(main, s => s.monitor.enabled);
@@ -1264,11 +1326,16 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await expired.evaluate(`${mobileRow}.querySelector('.state').textContent`), '授权已过期');
   results.push('真实主列表重启恢复待授权解密任务，只在点击登录后调用授权入口，隔离模式保留任务');
   const customerRoot = join(output, '日志收集');
+  const alternateRoot = join(output, '测试下载目录_' + '较长的中文文件夹名称'.repeat(7), '客户日志');
+  const missingRoot = join(output, '模拟已拔出的下载目录');
   await mkdir(customerRoot);
+  await mkdir(alternateRoot, { recursive: true });
+  await mkdir(missingRoot);
   await expired.evaluate(command('config', { config: {
-    watch_dirs: [customerRoot], cloud_download_dir: customerRoot, monitor_enabled: false, cleanup_enabled: false,
+    watch_dirs: [customerRoot, alternateRoot, missingRoot], cloud_download_dir: customerRoot, monitor_enabled: false, cleanup_enabled: false,
     cloud_serial_history_limit: 7
   } }));
+  await rmdir(missingRoot);
   await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
   const cloud = await connect('cloud');
   const cloudPlacement = await verifyWindowCenter(cloud, '首次打开云端日志');
@@ -1282,8 +1349,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const title = $('.titlebar h1').getBoundingClientRect();
     const path = $('#download-path').getBoundingClientRect();
     const close = $('#close').getBoundingClientRect();
-    return Math.abs((title.top + title.bottom) - (path.top + path.bottom)) <= 1
-      && path.left >= title.right && path.right <= close.left;
+    return Math.abs(title.bottom - path.bottom) <= 3
+      && path.left >= title.right && path.left - title.right <= 12 && path.right <= close.left;
   })()`;
   assert.equal(await cloud.evaluate(pathAligned), true);
   const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-login-row').getBoundingClientRect().bottom");
@@ -1297,6 +1364,44 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await cloud.evaluate(pathAligned), true);
   await cloud.screenshot('53-cloud-compact-short-path.png');
   await cloud.evaluate('platformState(window.cloudPathFixture); delete window.cloudPathFixture');
+  await cloud.evaluate("input.value = 'SYNTHETIC-DIRECTORY'; customer.value = '客户A'; customer.dispatchEvent(new Event('input')); picks.add('existing-draft'); $('#folder').focus()");
+  const cloudKey = async (key, windowsVirtualKeyCode) => {
+    for (const eventType of ['keyDown', 'keyUp']) {
+      await cloud.send('Input.dispatchKeyEvent', { type:eventType, key, code:key, windowsVirtualKeyCode });
+    }
+  };
+  const menuHeight = await cloud.evaluate('innerHeight');
+  await cloudKey('ArrowDown', 40);
+  assert.deepEqual(await cloud.evaluate("[innerHeight, $('#cloud-directory-menu').matches(':popover-open'), document.activeElement.getAttribute('aria-checked')]"),
+    [menuHeight, true, 'true']);
+  await cloud.screenshot('55-cloud-download-directory-menu.png');
+  await cloudKey('ArrowDown', 40);
+  await cloudKey('Enter', 13);
+  await waitSnapshot(cloud, s => s.config.cloud_download_dir === alternateRoot);
+  const draft = await cloud.evaluate("[input.value, customer.value, type.value, [...picks], $('#folder').title, $('#download-path').textContent]");
+  assert.deepEqual(draft.slice(0, 5), ['SYNTHETIC-DIRECTORY', '客户A', '', ['existing-draft'], join(alternateRoot, '客户A')]);
+  assert.match(draft[5], /^[A-Za-z]:\\.*….*客户A$/);
+  await expired.evaluate("document.getElementById('settings').click()");
+  const syncedSettings = await connect('settings');
+  await syncedSettings.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  assert.equal(await syncedSettings.evaluate("$('#cloud-path').textContent"), alternateRoot);
+  await syncedSettings.evaluate(`save(${JSON.stringify({ cloud_download_dir: customerRoot })})`);
+  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  await syncedSettings.evaluate("$('#close').click()");
+  await cloud.evaluate("$('#folder').click()");
+  await cloudKey('End', 35);
+  await cloudKey('Enter', 13);
+  for (let i = 0; i < 60 && !await cloud.evaluate("$('#cloud-message').textContent"); i++) await delay(50);
+  assert.match(await cloud.evaluate("$('#cloud-message').textContent"), /无法|监控文件夹/);
+  assert.equal((await cloud.evaluate(command('snapshot'))).config.cloud_download_dir, customerRoot);
+  await cloud.evaluate("message(); picks.clear(); input.value = ''; customer.value = ''; updatePath(); $('#folder').click()");
+  await cloudKey('Escape', 27);
+  assert.equal(await cloud.evaluate("!$('#cloud-directory-menu').matches(':popover-open') && document.activeElement === $('#folder')"), true);
+  await cloud.evaluate("$('#folder').click()");
+  await cloud.send('Input.dispatchMouseEvent', { type:'mousePressed', button:'left', clickCount:1, x:25, y:45 });
+  await cloud.send('Input.dispatchMouseEvent', { type:'mouseReleased', button:'left', clickCount:1, x:25, y:45 });
+  assert.equal(await cloud.evaluate("$('#cloud-directory-menu').matches(':popover-open')"), false);
+  results.push('真实云端路径下拉保持窗口高度，键盘选择保存后与设置互相同步，保留查询草稿，失效路径由 Rust 拒绝');
   await cloud.evaluate("input.value = 'SYNTHETIC-SN'; input.dispatchEvent(new Event('input'))");
   for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 112; i++) await delay(50);
   assert.equal(await cloud.evaluate("innerHeight > 112 && !$('#filters').hidden"), true);
@@ -1353,7 +1458,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const actions = [];
     let finishQuery;
     request = (action, args) => {
-      if (['window_layout','history_layout','directory_exists'].includes(action)) return original(action, args);
+      if (['window_layout','history_layout'].includes(action)) return original(action, args);
       actions.push([action, args]);
       if (action === 'query') return new Promise(resolve => { finishQuery = resolve; });
       if (action === 'latest') return Promise.resolve({queued:0, existing:[{id:'firmware',path:'synthetic.tgz'}]});
@@ -1402,7 +1507,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const originalRequest = request, initialPlatform = platform;
     const actions = [];
     request = async (action, args) => {
-      if (['window_layout','history_layout','directory_exists'].includes(action)) return originalRequest(action, args);
+      if (['window_layout','history_layout'].includes(action)) return originalRequest(action, args);
       actions.push({action, args});
       if (action === 'query') {
         if (!platform.username) throw '日志平台授权已过期，请重新登录。';
@@ -1449,7 +1554,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     }));
     const calls = [];
     request = async (action, args) => {
-      if (['window_layout','history_layout','directory_exists'].includes(action)) return original(action,args);
+      if (['window_layout','history_layout'].includes(action)) return original(action,args);
       if (action === 'query') return {epoch:42, rows:fixtures};
       calls.push([action, args]);
       if (action === 'start') return {queued:Number(args.ids.includes('1')), existing:[{id:'0',path:oldPath}]};
@@ -1509,7 +1614,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   const reopenedCloudPlacement = await verifyWindowCenter(cloud, '重新打开云端日志');
   await cloud.evaluate("$('#close').click()");
   results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
-  results.push('未登录的云端小窗为 480×112，底部紧贴提示，长短路径与标题垂直居中，两框等高，验证默认焦点、中文输入、路径预览、Enter 和关闭后清空，输入法组合态用模拟事件');
+  results.push('未登录的云端小窗为 480×112，底部紧贴提示，长短路径紧贴标题下沿，两框等高，验证默认焦点、中文输入、路径预览、Enter 和关闭后清空，输入法组合态用模拟事件');
 
   const customerGroup = await expired.evaluate(`(() => {
     const previous = tasks;

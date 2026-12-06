@@ -12,12 +12,18 @@ const picks = new Set();
 let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
 let lastDevice = '', handingOff = false;
 let layoutFrame = 0, layoutPending = false, layoutWriting = false, lastLayout = '';
-let fullPath = '', directoryCheck = 0;
+let fullPath = '', savingDirectory = false;
 let historyReady = false, historyLayout = Promise.resolve();
 const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 const measurement = document.createElement('canvas').getContext('2d');
 let activeSuggestion = -1, queryResult, runningQuery, queuedEnter;
 const recent = $('#recent'), recentToggle = $('#recent-toggle');
+const directoryButton = $('#folder');
+const directoryMenu = mountDirectoryMenu(directoryButton, $('#cloud-directory-menu'), {
+  directories: () => ({ roots: platform.watch_dirs, active: platform.directory }),
+  select: saveDirectory,
+  alignStart: true,
+});
 function existingLink(id, path) {
   const link = document.createElement('button');
   link.type = 'button';
@@ -68,7 +74,10 @@ function fitPath() {
   const label = $('#download-path');
   if (!fullPath) return;
   measurement.font = getComputedStyle(label).font;
-  const fits = text => measurement.measureText(text).width <= label.clientWidth;
+  const arrow = $('.cloud-directory-chevron');
+  const width = $('.cloud-title-path').clientWidth - arrow.offsetWidth
+    - parseFloat(getComputedStyle(arrow).marginInlineEnd) - parseFloat(getComputedStyle(directoryButton).columnGap);
+  const fits = text => measurement.measureText(text).width <= width;
   if (fits(fullPath)) {
     label.textContent = fullPath;
     return;
@@ -101,22 +110,33 @@ function updatePath() {
   const path = available && name ? root.replace(/[\\/]+$/, '') + '\\' + name : root;
   fullPath = available ? path : '';
   const label = $('#download-path');
-  const folder = $('#folder');
-  const revision = ++directoryCheck;
   label.textContent = fullPath || (root ? '下载目录不可用' : '未设置下载目录');
-  folder.title = path || label.textContent;
-  folder.setAttribute('aria-disabled', 'true');
-  folder.setAttribute('aria-label', path ? '下载位置 ' + path : label.textContent);
+  directoryButton.title = path || label.textContent;
+  directoryButton.disabled = !platform;
+  directoryButton.setAttribute('aria-label', '更改下载目录 · ' + (path || label.textContent));
   $('#full-path').textContent = path || '';
   $('#full-path').hidden = !path;
-  if (available) {
-    request('directory_exists', { customer: name }).then(exists => {
-      if (!exists || revision !== directoryCheck) return;
-      folder.setAttribute('aria-disabled', 'false');
-      folder.setAttribute('aria-label', '打开下载目录 ' + path);
-    }).catch(() => {});
-  }
   fitPath();
+}
+function syncDirectory(config) {
+  if (!platform) return;
+  const { cloud_download_dir: directory, watch_dirs: roots } = config;
+  if (directory === platform.directory && JSON.stringify(roots) === JSON.stringify(platform.watch_dirs)) return;
+  directoryMenu.close();
+  platform = { ...platform, directory, watch_dirs: roots };
+  updatePath();
+}
+async function saveDirectory(path) {
+  if (savingDirectory) return;
+  savingDirectory = true;
+  try {
+    const config = await invoke('core_request', { method: 'config', args: { config: { cloud_download_dir: path } } });
+    syncDirectory(config);
+  } catch (error) {
+    message(error);
+  } finally {
+    savingDirectory = false;
+  }
 }
 function renderCloudAccount() {
   if (!platform) return;
@@ -430,7 +450,7 @@ input.onkeydown = event => {
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('.serial-field, #recent')) closeSuggestions();
 });
-window.addEventListener('blur', closeSuggestions);
+window.addEventListener('blur', () => { closeSuggestions(); directoryMenu.close(); });
 for (const control of [from, to, type]) control.onchange = () => {
   queuedEnter = null;
   queryLogs(filters());
@@ -444,11 +464,6 @@ $('#download').onclick = () => {
   if (queryResult) run('start', { ids: [...picks], epoch: queryResult.epoch });
 };
 $('#login').onclick = () => request('login').catch(message);
-$('#folder').onclick = () => {
-  if ($('#folder').getAttribute('aria-disabled') === 'false') {
-    request('open_directory', { customer: customer.value.trim() }).catch(message);
-  }
-};
 listen('cloud-history-ready', () => {
   historyReady = true;
   if (!recent.hidden) syncHistoryPopup();
@@ -458,6 +473,9 @@ listen('cloud-history-choice', ({ payload }) => {
 }).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
+listen('core-event', ({ payload }) => {
+  if (payload.event === 'config') syncDirectory(payload.data);
+}).catch(message);
 function device(serial) {
   if (input.value.trim().toLowerCase() !== serial.toLowerCase()) {
     customer.value = '';
@@ -472,7 +490,7 @@ function device(serial) {
 window.addEventListener('resize', () => { closeSuggestions(); resize(); });
 listen('tauri://move', closeSuggestions).catch(message);
 window.addEventListener('theme-artwork', resize);
-listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); input.focus(); resize(); }).catch(message);
+listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); directoryMenu.close(); input.focus(); resize(); }).catch(message);
 listen('cloud-closed', () => {
   ++sequence;
   pending = null;
@@ -486,6 +504,7 @@ listen('cloud-closed', () => {
   $('#query-progress').hidden = true;
   updatePath();
   closeSuggestions();
+  directoryMenu.close();
   message();
   selection();
 }).catch(message);

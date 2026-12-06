@@ -71,6 +71,7 @@
       <div class="setting-rows directory-cleanup settings-group-start">
         <div class="setting-row"><label for="cleanup-enabled" data-hint="只清理过期的解压结果，保留原日志包。">自动清理</label><input id="cleanup-enabled" class="switch" type="checkbox" role="switch"></div>
         <div class="setting-row"><label for="retention-days">保留天数</label><input id="retention-days" type="number" min="1" max="90"></div>
+        <div id="cleanup-next-row" class="setting-row" hidden><span>下次检查</span><span id="cleanup-next" role="status"></span></div>
       </div>
     </section>
     <section id="shortcuts" hidden aria-labelledby="shortcuts-title">
@@ -127,7 +128,7 @@
             <span id="cloud-path">尚未设置</span>
           </div>
           <div class="theme-commands">
-            <button type="button" id="cloud-directory" class="action-link" aria-label="更改默认下载位置" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" disabled>更改</button>
+            <button type="button" id="cloud-directory" class="action-link" aria-label="更改默认下载位置" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" popovertarget="cloud-directory-menu" disabled>更改</button>
             <button type="button" id="cloud-open-folder" class="action-link" disabled>打开目录</button>
           </div>
           <div id="cloud-directory-menu" class="popover" popover role="menu" aria-labelledby="cloud-location-label"></div>
@@ -196,4 +197,4 @@
   </footer>
 </dialog>
 <dialog id="theme-confirm"><form method="dialog"><p id="theme-confirm-text"></p><div class="theme-commands"><button value="cancel" autofocus>取消</button><button value="confirm">确认</button></div></form></dialog>
-<script src="theme.js"></script><script src="file-operations.js"></script><script src="settings.js"></script></body></html>
+<script src="theme.js"></script><script src="file-operations.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>

@@ -204,6 +204,14 @@ struct State {
     transfer_roots: Vec<PathBuf>,
     #[serde(skip)]
     monitor: MonitorStatus,
+    #[serde(skip)]
+    cleanup_schedule: CleanupSchedule,
+}
+
+#[derive(Clone, Default, Serialize)]
+struct CleanupSchedule {
+    checking: bool,
+    next_check: Option<u64>,
 }
 type Analyze = fn(
     &Path,
@@ -456,7 +464,8 @@ impl Engine {
     }
     pub fn snapshot(&self) -> Value {
         let state = self.state.lock().unwrap();
-        json!({"config":state.config,"tasks":state.tasks,"monitor":state.monitor,"scope":analyzer::SCOPE})
+        json!({"config":state.config,"tasks":state.tasks,"monitor":state.monitor,
+            "cleanup_schedule":state.cleanup_schedule,"scope":analyzer::SCOPE})
     }
     pub fn config(&self, open_mode: &str) -> Result<Value, String> {
         self.configure(ConfigPatch {
@@ -837,15 +846,35 @@ impl Engine {
         if self.stopping.load(Ordering::SeqCst) {
             return false;
         }
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.config.cleanup_enabled && !state.config.watch_dirs.is_empty() {
+                state.cleanup_schedule = CleanupSchedule {
+                    checking: true,
+                    next_check: None,
+                };
+                (self.event)(json!({"event":"cleanup_schedule","data":state.cleanup_schedule}));
+            }
+        }
         if let Err(error) = self.cleanup_expired() {
             self.log(&error);
         }
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        let interval = std::time::Duration::from_secs(900);
+        let deadline = Instant::now() + interval;
+        // 由清理线程发布其等待截止时间，设置保存无需重排检查。
+        state.cleanup_schedule = CleanupSchedule {
+            checking: false,
+            next_check: Some(now() + interval.as_millis() as u64),
+        };
+        (self.event)(json!({"event":"cleanup_schedule","data":state.cleanup_schedule}));
         let _guard = self
             .cleanup_ready
-            .wait_timeout_while(state, std::time::Duration::from_secs(900), |_| {
-                !self.stopping.load(Ordering::SeqCst)
-            })
+            .wait_timeout_while(
+                state,
+                deadline.saturating_duration_since(Instant::now()),
+                |_| !self.stopping.load(Ordering::SeqCst),
+            )
             .unwrap();
         !self.stopping.load(Ordering::SeqCst)
     }

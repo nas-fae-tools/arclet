@@ -83,6 +83,51 @@ fn monitor(engine: &Engine, root: &Path, enabled: bool) {
 }
 
 #[test]
+fn cleanup_schedule_follows_the_worker_and_retention_changes_keep_its_deadline() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    let (send, events) = std::sync::mpsc::channel();
+    let engine = Engine::start_with(
+        &fixture.path().join("state"),
+        move |event| {
+            if event["event"] == "cleanup_schedule" {
+                let _ = send.send(event["data"].clone());
+            }
+        },
+        timing(),
+        analyzer::analyze_job,
+    )
+    .unwrap();
+    let owner = Running(engine.clone());
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![text(&root)]),
+            cleanup_enabled: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let earliest = now() + 900_000;
+    let worker = thread::spawn(move || engine.poll_cleanup());
+    let checking = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let scheduled = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(checking, json!({"checking":true,"next_check":null}));
+    assert_eq!(scheduled["checking"], false);
+    let next = scheduled["next_check"].as_u64().unwrap();
+    assert!((earliest..=now() + 900_000).contains(&next));
+    owner
+        .0
+        .configure(ConfigPatch {
+            retention_days: Some(7),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(owner.0.snapshot()["cleanup_schedule"], scheduled);
+    drop(owner);
+    assert!(!worker.join().unwrap());
+}
+
+#[test]
 fn cloud_customer_attaches_to_monitor_task_and_survives_reanalysis_and_restart() {
     let fixture = tempfile::tempdir().unwrap();
     let state = fixture.path().join("state");

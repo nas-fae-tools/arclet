@@ -10,11 +10,12 @@
   <header class="titlebar" data-tauri-drag-region>
     <h1 data-tauri-drag-region>云端日志</h1>
     <div class="cloud-title-path">
-      <button id="folder" class="action-link" type="button" aria-disabled="true"><span id="download-path"></span></button>
+      <button id="folder" class="action-link" type="button" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" popovertarget="cloud-directory-menu" disabled><span id="download-path"></span><span class="cloud-directory-chevron" aria-hidden="true"></span></button>
       <span id="full-path" role="tooltip" hidden></span>
     </div>
     <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
   </header>
+  <div id="cloud-directory-menu" class="popover" popover role="menu" aria-label="下载目录" tabindex="-1"></div>
   <main class="cloud-content">
     <form id="cloud-form" autocomplete="off">
       <div class="cloud-fields">
@@ -40,6 +41,6 @@
       <label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span><button id="download" class="primary" disabled>下载所选</button>
     </footer>
   </main>
-  <script src="theme.js"></script><script src="cloud.js"></script>
+  <script src="theme.js"></script><script src="directory-menu.js"></script><script src="cloud.js"></script>
 </body>
 </html>
