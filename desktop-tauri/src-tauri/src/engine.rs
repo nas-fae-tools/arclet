@@ -176,7 +176,7 @@ struct Deadline {
     at: Instant,
     kind: WaitKind,
 }
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct State {
     config: Config,
     tasks: Vec<Task>,
@@ -192,6 +192,10 @@ struct State {
     archives: HashMap<String, file_operations::ArchiveRecord>,
     #[serde(default)]
     legacy_archives_imported: bool,
+    #[serde(default)]
+    legacy_config_restored: bool,
+    #[serde(default)]
+    legacy_history_restored: bool,
     #[serde(default)]
     directory_inputs: std::collections::BTreeSet<String>,
     #[serde(skip)]
@@ -222,6 +226,7 @@ pub struct Engine {
     cleanup_ready: Condvar,
     file_operations: Mutex<file_operations::Operations>,
     archive_cancel: AtomicBool,
+    cleanup_preview_cancelled: AtomicU64,
     worker: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
     wake: Arc<watch::Wake>,
@@ -235,6 +240,7 @@ pub struct Engine {
     analyze: Analyze,
     sequence: AtomicU64,
     data: PathBuf,
+    legacy_data: Option<PathBuf>,
     event: Box<dyn Fn(Value) + Send + Sync>,
 }
 fn now() -> u64 {
@@ -312,21 +318,44 @@ impl Engine {
             .open(lock_path)
             .map_err(|e| format!("数据目录已被使用或无法写入，请关闭同目录实例后重试：{e}"))?;
         let history = data.join("rust-session.json");
-        let import = legacy.filter(|path| !history.exists() && path.exists());
-        let mut state: State = if history.exists() {
+        let fresh = !history.exists();
+        let mut state: State = if fresh {
+            State::default()
+        } else {
             paths::without_links(&history)?;
             serde_json::from_slice(&fs::read(&history).map_err(|e| format!("读取历史失败：{e}"))?)
                 .map_err(|e| format!("Rust 历史记录损坏，已保留原文件，请先备份后处理：{e}"))?
-        } else if let Some(legacy) = import {
-            legacy_import::read(legacy)?
-        } else {
-            State::default()
         };
-        let mut imported_archives = false;
-        if import.is_some() {
-            state.legacy_archives_imported = true;
+        let mut migration_messages = Vec::new();
+        if let Some(legacy) = legacy.filter(|dir| dir.exists() && fresh) {
+            match legacy_import::read_config(legacy) {
+                Ok(Some((config, skipped))) => {
+                    state.config = config;
+                    state.legacy_config_restored = true;
+                    migration_messages.push(format!(
+                        "已导入 WinUI 设置，监控目录 {} 个，跳过不支持的路径 {skipped} 个。",
+                        state.config.watch_dirs.len()
+                    ));
+                }
+                Ok(None) => migration_messages.push("未找到 WinUI 配置文件。".into()),
+                Err(error) => migration_messages.push(error),
+            }
+            match legacy_import::read_history(legacy) {
+                Ok(Some(history)) => {
+                    state.tasks = history.tasks;
+                    state.processed = history.processed;
+                    state.archives = history.archives;
+                    state.legacy_history_restored = true;
+                    state.legacy_archives_imported = true;
+                    migration_messages
+                        .push(format!("已导入 WinUI 处理记录 {} 条。", state.tasks.len()));
+                }
+                Ok(None) => migration_messages.push("未找到 WinUI 处理记录。".into()),
+                Err(error) => migration_messages.push(error),
+            }
         }
-        if let Some(legacy) = legacy.filter(|path| path.join("processed.json").exists())
+        let mut imported_archives = false;
+        if let Some(legacy) = legacy.filter(|path| !fresh && path.join("processed.json").exists())
             && !state.legacy_archives_imported
             && let Ok(archives) = legacy_import::archives(legacy)
         {
@@ -363,6 +392,7 @@ impl Engine {
             cleanup_ready: Condvar::new(),
             file_operations: Mutex::new(file_operations::Operations::default()),
             archive_cancel: AtomicBool::new(false),
+            cleanup_preview_cancelled: AtomicU64::new(0),
             worker: Mutex::new(None),
             monitor: Mutex::new(None),
             wake: Arc::new(watch::Wake::default()),
@@ -376,11 +406,19 @@ impl Engine {
             analyze,
             sequence: AtomicU64::new(0),
             data: data.to_path_buf(),
+            legacy_data: legacy.map(Path::to_path_buf),
             event: Box::new(event),
         });
-        if import.is_some() || imported_archives {
+        if imported_archives
+            || fresh && {
+                let state = engine.state.lock().unwrap();
+                state.legacy_config_restored || state.legacy_history_restored
+            }
+        {
             engine.persist(&engine.state.lock().unwrap())?;
-            engine.log_message("已导入旧版设置和处理记录，原始文件已保留。");
+        }
+        for message in migration_messages {
+            engine.log_message(&message);
         }
         let owner = engine.clone();
         *engine.worker.lock().unwrap() = Some(thread::spawn(move || owner.run()));
@@ -628,6 +666,169 @@ impl Engine {
         self.wake.signal();
         Ok(config)
     }
+    pub fn legacy_recovery(&self, dir: &Path, apply: bool) -> Value {
+        let (config_done, history_done) = {
+            let state = self.state.lock().unwrap();
+            (state.legacy_config_restored, state.legacy_history_restored)
+        };
+        let config = (!config_done)
+            .then(|| legacy_import::read_config(dir))
+            .transpose();
+        let history = (!history_done)
+            .then(|| legacy_import::read_history(dir))
+            .transpose();
+        let mut errors = Vec::new();
+        let legacy_config = config
+            .unwrap_or_else(|error| {
+                errors.push(error);
+                None
+            })
+            .flatten();
+        let legacy_history = history
+            .unwrap_or_else(|error| {
+                errors.push(error);
+                None
+            })
+            .flatten();
+
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let mut dirs = Vec::new();
+        let mut archive = String::new();
+        let mut download = String::new();
+        if !state.legacy_config_restored
+            && let Some((config, skipped)) = legacy_config
+        {
+            if skipped > 0 {
+                errors.push(format!("WinUI 配置中有 {skipped} 个不支持的监控路径。"));
+            }
+            if next.config.watch_dirs.is_empty() {
+                dirs = config
+                    .watch_dirs
+                    .into_iter()
+                    .filter(|dir| {
+                        next.config.archive_dir.is_empty()
+                            || !legacy_import::overlap(dir, &next.config.archive_dir)
+                    })
+                    .collect();
+                next.config.watch_dirs.clone_from(&dirs);
+                if !dirs.is_empty() {
+                    next.config.monitor_enabled = config.monitor_enabled;
+                }
+            }
+            if next.config.archive_dir.is_empty()
+                && !config.archive_dir.is_empty()
+                && !next
+                    .config
+                    .watch_dirs
+                    .iter()
+                    .any(|root| legacy_import::overlap(root, &config.archive_dir))
+            {
+                archive = config.archive_dir;
+                next.config.archive_dir.clone_from(&archive);
+            }
+            if next.config.cloud_download_dir.is_empty() {
+                download = if next.config.watch_dirs.iter().any(|root| {
+                    watch::key(Path::new(root)) == watch::key(Path::new(&config.cloud_download_dir))
+                }) {
+                    config.cloud_download_dir
+                } else {
+                    next.config.watch_dirs.first().cloned().unwrap_or_default()
+                };
+                next.config.cloud_download_dir.clone_from(&download);
+            }
+            next.legacy_config_restored = true;
+        }
+        let mut added = Vec::new();
+        if !state.legacy_history_restored
+            && let Some(history) = legacy_history
+        {
+            let mut sources: std::collections::HashSet<_> = state
+                .tasks
+                .iter()
+                .map(|task| watch::key(Path::new(&task.source)))
+                .collect();
+            let mut ids: std::collections::HashSet<_> =
+                state.tasks.iter().map(|task| task.id.clone()).collect();
+            for (key, archive) in history.archives {
+                next.archives.entry(key).or_insert(archive);
+            }
+            for mut task in history.tasks {
+                let key = watch::key(Path::new(&task.source));
+                // 同路径已有任务或已保存成功签名，尊重 Tauri 中已修改或移除的记录。
+                if state
+                    .processed
+                    .get(&key)
+                    .is_some_and(|signature| Some(*signature) == task.signature)
+                    || !sources.insert(key)
+                {
+                    continue;
+                }
+                while !ids.insert(task.id.clone()) {
+                    task.id = format!(
+                        "rust-{}-{}",
+                        task.time,
+                        self.sequence.fetch_add(1, Ordering::SeqCst)
+                    );
+                }
+                if task.directory {
+                    next.directory_inputs.insert(task.source.clone());
+                }
+                added.push(task);
+            }
+            for (key, signature) in history.processed {
+                next.processed.entry(key).or_insert(signature);
+            }
+            next.legacy_history_restored = true;
+            next.legacy_archives_imported = true;
+        }
+        let count = added.len();
+        let available =
+            !dirs.is_empty() || !archive.is_empty() || !download.is_empty() || count > 0;
+        let mut applied = false;
+        if apply
+            && (next.legacy_history_restored != state.legacy_history_restored
+                || next.legacy_config_restored != state.legacy_config_restored)
+        {
+            next.tasks.extend(added.iter().cloned());
+            match self.persist(&next) {
+                Ok(()) => {
+                    *state = next;
+                    let config = json!(state.config);
+                    drop(state);
+                    (self.event)(json!({"event":"config","data":config}));
+                    for task in &added {
+                        self.emit_task(task);
+                    }
+                    self.wake.signal();
+                    self.log(&format!(
+                        "已恢复 WinUI 数据，监控目录 {} 个，处理记录 {count} 条。",
+                        dirs.len()
+                    ));
+                    applied = true;
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        json!({"available":available,"applied":applied,"directories":dirs,"archive":archive,"download":download,"history":count,"errors":errors})
+    }
+
+    pub fn has_download_analysis(&self, source: &Path, identity: &ReportInfo) -> bool {
+        let state = self.state.lock().unwrap();
+        let key = watch::key(source);
+        // FILETIME 与监控签名使用不同纪元，比较同一文件的大小及修改时间。
+        if state
+            .processed
+            .get(&key)
+            .is_some_and(|signature| signature.matches_filetime(identity.size, identity.write_time))
+        {
+            return true;
+        }
+        state.archives.get(&key).is_some_and(|archive| {
+            archive.matches_original(source, identity) && archive.checked_destination().is_ok()
+        })
+    }
+
     pub fn log_message(&self, message: &str) {
         self.log(message);
     }

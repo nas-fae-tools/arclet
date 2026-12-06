@@ -5,7 +5,7 @@ use windows_sys::Win32::{
         HiDpi::GetDpiForWindow,
         WindowsAndMessaging::{
             GetClientRect, GetWindowRect, IsIconic, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SetWindowPos,
+            SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
         },
     },
 };
@@ -70,6 +70,101 @@ fn place_window(window: &WebviewWindow, hwnd: HWND, width: i32, height: i32, fla
             SWP_NOACTIVATE | SWP_NOZORDER | placement | flags,
         );
     }
+}
+
+pub fn fit_cloud_height(window: &WebviewWindow, logical_height: f64) {
+    let (Ok(handle), Ok(Some(monitor))) = (window.hwnd(), window.current_monitor()) else {
+        return;
+    };
+    let hwnd = handle.0 as HWND;
+    let work = monitor.work_area();
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // 同一次原生调用调整位置和尺寸，列表优先向下增长并避开任务栏。
+    unsafe {
+        if GetWindowRect(hwnd, &mut outer) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+            || IsIconic(hwnd) != 0
+        {
+            return;
+        }
+        let width = outer.right - outer.left;
+        let frame = outer.bottom - outer.top - client.bottom;
+        let scale = f64::from(GetDpiForWindow(hwnd)) / 96.;
+        let zoom = (f64::from(client.right) / (480. * scale)).max(1.);
+        let height =
+            ((logical_height * scale * zoom).ceil() as i32 + frame).min(work.size.height as i32);
+        if (outer.bottom - outer.top - height).abs() <= 1 {
+            return;
+        }
+        let top = outer.top.clamp(
+            work.position.y,
+            work.position.y + work.size.height as i32 - height,
+        );
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            outer.left,
+            top,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+pub fn place_cloud_history(
+    owner: &WebviewWindow,
+    popup: &WebviewWindow,
+    [left, top, width, input_height]: [i32; 4],
+    rows: i32,
+) -> Result<(), String> {
+    let error = || "无法定位历史下拉窗口。".to_owned();
+    let origin = owner.inner_position().map_err(|_| error())?;
+    let monitor = owner
+        .current_monitor()
+        .map_err(|_| error())?
+        .ok_or_else(error)?;
+    let work = monitor.work_area();
+    let handle = popup.hwnd().map_err(|_| error())?.0 as HWND;
+    let scale = monitor.scale_factor();
+    let row_height = (28. * scale).round() as i32;
+    let gap = (3. * scale).round() as i32;
+    let area_right = work.position.x + work.size.width as i32;
+    let area_bottom = work.position.y + work.size.height as i32;
+    let input_top = origin.y.saturating_add(top);
+    let below = input_top.saturating_add(input_height).saturating_add(gap);
+    let above = input_top.saturating_sub(gap);
+    let desired = row_height * rows + 2;
+    let room_below = (area_bottom - below).max(0);
+    let room_above = (above - work.position.y).max(0);
+    let opens_up = room_below < desired && room_above > room_below;
+    let height = desired
+        .min(if opens_up { room_above } else { room_below })
+        .max(1);
+    let width = width.clamp(1, work.size.width as i32);
+    let x = origin
+        .x
+        .saturating_add(left)
+        .clamp(work.position.x, area_right - width);
+    let y = (if opens_up { above - height } else { below })
+        .clamp(work.position.y, area_bottom - height);
+    // 这是拥有窗口，使用当前窗口的层级，显示时保持输入框焦点。
+    if unsafe {
+        SetWindowPos(
+            handle,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        )
+    } == 0
+    {
+        return Err(error());
+    }
+    Ok(())
 }
 
 pub fn scale_content(window: &WebviewWindow) {

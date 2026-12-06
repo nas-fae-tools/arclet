@@ -125,7 +125,7 @@
       }
       const name = document.createElement('span');
       name.className = 'theme-name';
-      name.textContent = choose.title = theme.name;
+      name.textContent = choose.dataset.hint = theme.name;
       choose.append(swatch, name);
       choose.onclick = () => queue(async () => { setState(await execute('select', {value:id})); });
       card.append(choose);

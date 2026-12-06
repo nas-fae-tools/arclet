@@ -171,16 +171,16 @@ async function verifyTicketExclusions(settings) {
   await settings.evaluate("save({ticket_mode:'exclude_shifts',ticket_excluded_shifts:['旧班次']})");
   await settings.evaluate("ticketAccount({shifts:['A1','新增班次','新增班次']})");
   assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#ticket-excluded button')].map(button => button.textContent)"),
-    ['A1', 'A', 'C', 'B1', 'B', '新增班次', '旧班次']);
+    ['A1', 'A', 'C', 'B1', 'B']);
   await settings.evaluate(`document.querySelector('[data-shift=A1]').click();
     document.querySelector('[data-shift=C]').click(); configWrites`);
   const checkSelection = () => settings.evaluate("[...document.querySelectorAll('#ticket-excluded [aria-pressed=true]')].map(button => button.textContent)");
-  assert.deepEqual(await checkSelection(), ['A1', 'C', '旧班次']);
-  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['旧班次', 'A1', 'C']);
+  assert.deepEqual(await checkSelection(), ['A1', 'C']);
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['A1', 'C']);
   await settings.evaluate("save({ticket_mode:'same_shift'})");
   assert.ok(await settings.evaluate("document.querySelector('#ticket-excluded-row').hidden"));
   await settings.evaluate("save({ticket_mode:'exclude_shifts'})");
-  assert.deepEqual(await checkSelection(), ['A1', 'C', '旧班次']);
+  assert.deepEqual(await checkSelection(), ['A1', 'C']);
   const configFile = join(output, 'data', 'rust-session.json');
   const parkedFile = configFile + '.settings-test';
   await rename(configFile, parkedFile);
@@ -188,13 +188,13 @@ async function verifyTicketExclusions(settings) {
     await mkdir(configFile);
     try {
       await settings.evaluate("document.querySelector('[data-shift=A1]').click(); configWrites");
-      assert.deepEqual(await checkSelection(), ['A1', 'C', '旧班次']);
+      assert.deepEqual(await checkSelection(), ['A1', 'C']);
       assert.match(await settings.evaluate("document.querySelector('#settings-error').textContent"), /失败/);
     } finally { await rmdir(configFile); }
   } finally { await rename(parkedFile, configFile); }
   await settings.evaluate("ticketAccount({shifts:[]}); save({ticket_excluded_shifts:['A1','C']})");
   await settings.screenshot('18-ticket-exclusions.png');
-  results.push('排除班次未登录可用，合并平台与旧配置，连续保存及真实写入失败回滚');
+  results.push('排除班次与 WinUI 五项一致，未登录可编辑，快速保存及写入失败回滚');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -214,7 +214,7 @@ async function verifyCloudDirectory(settings) {
   assert.equal(await settings.evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
   await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
   await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
-  assert.equal(await settings.evaluate("document.activeElement.title"), second);
+  assert.equal(await settings.evaluate("document.activeElement.dataset.hint"), second);
   await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
   await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
   await waitSnapshot(settings, snapshot => snapshot.config.cloud_download_dir === second);
@@ -239,21 +239,28 @@ async function verifyCloudDirectory(settings) {
       const path = document.querySelector('#cloud-path');
       const button = document.querySelector('#cloud-open-folder');
       return { width: innerWidth, fits: content.scrollWidth === content.clientWidth,
-        truncated: path.scrollWidth > path.clientWidth, title: path.title,
+        truncated: path.scrollWidth > path.clientWidth, hint: path.dataset.hint,
+        height: path.getBoundingClientRect().height,
         right: button.getBoundingClientRect().right, vertical: content.scrollHeight > content.clientHeight };
     })()`);
     const resized = await settings.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()');
     assert.ok(resized.width < dimensions.width && narrow.fits && narrow.right < narrow.width, JSON.stringify(narrow));
     assert.ok(narrow.truncated);
-    assert.equal(narrow.title, second);
+    assert.ok(narrow.hint.endsWith(second));
     await settings.evaluate("document.querySelector('#cloud-path').focus()");
-    assert.equal(await settings.evaluate("getComputedStyle(document.querySelector('#cloud-path')).whiteSpace"), 'normal');
+    const hintOpen = "document.querySelector('#settings-hint').matches(':popover-open')";
+    for (let i = 0; i < 20 && !await settings.evaluate(hintOpen); i++) await delay(20);
+    assert.equal(await settings.evaluate(hintOpen), true);
+    assert.ok((await settings.evaluate("document.querySelector('#settings-hint').textContent")).endsWith(second));
+    assert.equal(await settings.evaluate("document.querySelector('#cloud-path').getBoundingClientRect().height"), narrow.height);
     await settings.screenshot('22-cloud-directory-narrow.png');
+    await settings.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    assert.equal(await settings.evaluate(hintOpen), false);
   } finally {
     await settings.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.PhysicalSize(${dimensions.width}, ${dimensions.height}))`);
   }
   await settings.evaluate("save({watch_dirs:[], monitor_enabled:true})");
-  results.push('下载位置菜单键盘选择与 Esc 返回焦点，真实保存路径，监控目录移除后禁用打开，最窄窗口长路径可展开');
+  results.push('下载位置菜单键盘选择与 Esc 返回焦点，真实保存路径，监控目录移除后禁用打开，最窄窗口长路径浮层保持正文高度');
 }
 async function verifyMonitoring(main, settings) {
   const root = join(output, 'watch'); await mkdir(root, { recursive: true });
@@ -327,12 +334,26 @@ async function verifyMonitoring(main, settings) {
     const content = document.querySelector('.settings-content');
     const edges = [...document.querySelectorAll('#folders :is(.folder-heading > button, .watch-folder > button:last-child, .setting-row > input)')]
       .map(control => control.getBoundingClientRect().right);
+    const title = document.querySelector('.titlebar');
+    const tabs = document.querySelector('.settings-tabs');
+    const firstTab = tabs.firstElementChild;
+    const lastTab = tabs.lastElementChild;
+    const row = document.querySelector('#folders .setting-row');
+    const contentGap = row.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
+    const tabLeft = firstTab.getBoundingClientRect().left + parseFloat(getComputedStyle(firstTab).paddingLeft);
+    const tabRight = lastTab.getBoundingClientRect().right - parseFloat(getComputedStyle(lastTab).paddingRight);
     const thumb = getComputedStyle(content, '::-webkit-scrollbar-thumb');
     const scrollbar = getComputedStyle(content, '::-webkit-scrollbar');
     return {
       scrollbar: content.offsetWidth - content.clientWidth,
       thumbWidth: parseFloat(scrollbar.width) - parseFloat(thumb.borderLeftWidth) - parseFloat(thumb.borderRightWidth),
-      inset: innerWidth - content.getBoundingClientRect().right,
+      insets: [getComputedStyle(title).paddingLeft, getComputedStyle(tabs).paddingLeft,
+        getComputedStyle(content).paddingLeft, getComputedStyle(content).marginRight,
+        getComputedStyle(content).paddingBottom],
+      tabsFit: tabs.scrollWidth <= tabs.clientWidth,
+      contentGap: Math.round(contentGap),
+      tabsAligned: Math.abs(tabLeft - row.querySelector('label').getBoundingClientRect().left) < 1
+        && Math.abs(tabRight - row.querySelector('input').getBoundingClientRect().right) < 1,
       aligned: Math.max(...edges) - Math.min(...edges) <= 1,
       horizontalOverflow: content.scrollWidth > content.clientWidth,
       buttonsHidden: getComputedStyle(content, '::-webkit-scrollbar-button').display === 'none'
@@ -342,7 +363,9 @@ async function verifyMonitoring(main, settings) {
   const defaultLayout = await settings.evaluate(directoryLayout);
   assert.ok(defaultLayout.scrollbar >= 11 && defaultLayout.scrollbar <= 13, JSON.stringify(defaultLayout));
   assert.ok([2, 8].includes(defaultLayout.thumbWidth), JSON.stringify(defaultLayout));
-  assert.ok(defaultLayout.inset >= 14 && defaultLayout.inset <= 17);
+  assert.deepEqual(defaultLayout.insets, ['10px', '8px', '8px', '8px', '5px']);
+  assert.ok(defaultLayout.tabsFit && defaultLayout.tabsAligned, JSON.stringify(defaultLayout));
+  assert.equal(defaultLayout.contentGap, 0);
   assert.equal(defaultLayout.aligned, true);
   assert.equal(defaultLayout.buttonsHidden, true);
   await settings.screenshot('11-directory-settings.png');
@@ -365,7 +388,10 @@ async function verifyMonitoring(main, settings) {
     await delay(150);
     assert.ok((await settings.evaluate("window.__TAURI__.window.getCurrentWindow().innerSize()")).width < settingsSize.width);
     const narrowLayout = await settings.evaluate(directoryLayout);
-    assert.ok(narrowLayout.aligned && !narrowLayout.horizontalOverflow && narrowLayout.buttonsHidden, JSON.stringify(narrowLayout));
+    assert.ok(narrowLayout.aligned && !narrowLayout.horizontalOverflow && narrowLayout.buttonsHidden && narrowLayout.tabsFit && narrowLayout.tabsAligned,
+      JSON.stringify(narrowLayout));
+    assert.deepEqual(narrowLayout.insets, defaultLayout.insets);
+    assert.equal(narrowLayout.contentGap, 0);
     assert.equal(await settings.evaluate(`(() => {
       const content = document.querySelector('.settings-content');
       content.scrollTop = content.scrollHeight;
@@ -404,7 +430,7 @@ async function verifyMonitoring(main, settings) {
   results.push('真实共享写句柄阻止分析；暂停并移除根后已入队任务仍以原 ID 完成');
   await main.evaluate(command('config', { config: { watch_dirs: [root], monitor_enabled: true } })); await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'ready');
   const geometry = await main.evaluate("({ heights: [...document.querySelectorAll('.task')].map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth })");
-  assert.ok(geometry.heights.every(height => height >= 48 && height <= 49), JSON.stringify(geometry)); assert.equal(geometry.overflow, false);
+  assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false);
   await main.screenshot('09-monitored-results.png');
   const finalSnapshot = await main.evaluate(command('snapshot'));
   return { count, root, tasks: finalSnapshot.tasks.map(({ id, source, state, attempt, runs, suppress_auto_open }) => ({ id, source, state, attempt, runs, suppress_auto_open })) };
@@ -445,6 +471,21 @@ try {
   assert.equal(await main.evaluate("(() => { const analyze = document.querySelector('#analyze'); " +
     "return [...document.querySelectorAll('.commands > button')].every(button => button.offsetWidth === analyze.offsetWidth && button.offsetHeight === analyze.offsetHeight) " +
     "&& getComputedStyle(analyze).backgroundColor === 'rgba(0, 0, 0, 0)' && analyze.getAttribute('aria-label') === '分析日志包或文件夹'; })()"), true);
+  const mainInsets = () => main.evaluate(`(() => {
+    const workspace = document.querySelector('.workspace');
+    const title = document.querySelector('.titlebar').getBoundingClientRect();
+    const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
+    const area = document.querySelector('.task-area').getBoundingClientRect();
+    return [area.left, innerWidth - area.right,
+      parseFloat(getComputedStyle(workspace).paddingBottom),
+      toolbar.top - title.bottom, area.top - toolbar.bottom].map(Math.round);
+  })()`);
+  assert.deepEqual(await mainInsets(), [8, 8, 5, 0, 0]);
+  const versionVisible = "(async () => { const version = document.querySelector('#main-version'); " +
+    "return version.textContent === 'v' + await window.__TAURI__.app.getVersion() " +
+    "&& version.getBoundingClientRect().right <= document.querySelector('.title-actions').getBoundingClientRect().left; })()";
+  for (let i = 0; i < 60 && !await main.evaluate(versionVisible); i++) await delay(50);
+  assert.equal(await main.evaluate(versionVisible), true);
   await main.screenshot('01-empty.png');
   const drag = (event, paths = []) => main.evaluate(`window.__TAURI__.event.emit(
     'main-file-drop', ${JSON.stringify({ type: event, paths })}
@@ -475,8 +516,8 @@ try {
   results.push('真实 Tauri IPC → Rust 解包/规则扫描/失败继续/离线报告');
   await delay(300);
   const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
-  assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 48 && height <= 49), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
-  await main.screenshot('02-real-results.png'); results.push('真实主窗口：48–49 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
+  assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
+  await main.screenshot('02-real-results.png'); results.push('真实主窗口：42–43 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
   const overlay = await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     const text = row.querySelector('.task-text');
@@ -506,10 +547,15 @@ try {
   assert.match(overlay.timing, /^· <?\d+(\.\d)? 秒$/);
   assert.deepEqual(overlay.formats, ['<0.1 秒', '12.3 秒', '1分00秒', '1小时01分01秒', '已用 <1 秒', '已用 2 秒']);
   await main.screenshot('30-task-actions.png');
+  await main.evaluate(`document.querySelector('[data-id="${ids[1]}"] [data-action=more]').click()`);
+  const deleteOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent.endsWith('${label}'))`;
+  const waitDeleteMenu = async () => {
+    for (let i = 0; i < 120 && !await main.evaluate(`Boolean(${deleteOption('删除文件')})`); i++) await delay(50);
+    assert.equal(await main.evaluate(`Boolean(${deleteOption('删除文件')})`), true);
+  };
+  await waitDeleteMenu();
   const menuGeometry = await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
-    const more = row.querySelector('[data-action=more]');
-    more.click();
     const panel = document.querySelector('#task-menu > .task-menu-panel');
     const bounds = panel.getBoundingClientRect();
     const menuLabels = [...panel.querySelectorAll('button')].map(item => item.querySelector('.task-menu-label').textContent);
@@ -558,15 +604,32 @@ try {
   })()`);
   assert.deepEqual(pointerAnchors, [true, true, true, true, true]);
   results.push('主列表鼠标菜单贴合光标，四角按可用空间翻转，异步菜单项加载后仍贴合光标');
-  await main.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 350, deviceScaleFactor: 1, mobile: false });
-  await main.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  const physicalMainSize = () => main.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()');
+  const initialMainSize = await physicalMainSize();
+  const noRightClipping = `(async () => {
+    const size = await window.__TAURI__.window.getCurrentWindow().innerSize();
+    const clipped = [...document.querySelectorAll('#close, #analyze, .task-actions')].some(control =>
+      control.getBoundingClientRect().right * devicePixelRatio > size.width + 1);
+    return !clipped && document.documentElement.scrollWidth <= innerWidth;
+  })()`;
+  assert.equal(await main.evaluate(noRightClipping), true);
+  await main.evaluate("window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.LogicalSize(520,350))");
+  for (let i = 0; i < 60 && (await physicalMainSize()).width >= initialMainSize.width; i++) await delay(50);
+  assert.ok((await physicalMainSize()).width < initialMainSize.width);
+  await delay(200);
+  assert.deepEqual(await mainInsets(), [8, 8, 5, 0, 0]);
+  assert.equal(await main.evaluate(versionVisible), true);
+  assert.equal(await main.evaluate(noRightClipping), true);
+  await main.screenshot('50-main-minimum.png');
+  await main.evaluate(`document.querySelector('[data-id="${ids[1]}"]').dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, clientX: innerWidth - 20, clientY: 140 }))`);
+  await waitDeleteMenu();
   const inlineMenu = await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     const list = row.parentElement;
     const text = row.querySelector('.task-name');
     const geometry = () => [list.scrollTop, row.offsetHeight, text.offsetWidth, text.scrollWidth].join('/');
     const before = geometry();
-    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 500, clientY: 140 }));
     const menu = document.querySelector('#task-menu');
     const parent = menu.firstElementChild;
     const bounds = parent.getBoundingClientRect();
@@ -588,10 +651,13 @@ try {
     document.querySelector('#task-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     return { restored, closed: menu.hidden };
   })()`), { restored: true, closed: true });
-  await main.send('Emulation.clearDeviceMetricsOverride');
-  for (let i = 0; i < 60 && await main.evaluate('innerWidth') !== 600; i++) await delay(50);
+  await main.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(
+    new window.__TAURI__.window.PhysicalSize(${initialMainSize.width}, ${initialMainSize.height}))`);
+  for (let i = 0; i < 60 && (await physicalMainSize()).width !== initialMainSize.width; i++) await delay(50);
+  assert.deepEqual(await physicalMainSize(), initialMainSize);
   await delay(200);
-  results.push('悬浮操作区维持文字几何，默认右侧展开，窄窗原位返回，菜单键盘恢复与计时格式');
+  assert.equal(await main.evaluate(noRightClipping), true);
+  results.push('真实 Windows 主窗口缩小及恢复，标题栏、工具栏与浮动操作区无裁切，子菜单原位返回及键盘焦点恢复');
   const failureMenu = await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[0]}"]');
     row.focus();
@@ -603,27 +669,24 @@ try {
     return { labels, restored: row === document.activeElement, focused: assertMenuFocus };
   })()`);
   assert.ok(failureMenu.focused && failureMenu.restored);
-  assert.ok(failureMenu.labels.includes('复制失败原因') && failureMenu.labels.includes('删除文件'));
+  assert.ok(failureMenu.labels.includes('复制失败原因'));
   assert.ok(!failureMenu.labels.some(label => ['重试', '从列表移除', '归档原包…'].includes(label)));
   results.push('失败项可删除、可复制原因，归档和移除入口隐藏');
   await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[0]}"]');
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 340, clientY: 135 }));
-    const byLabel = label => [...document.querySelectorAll('#task-menu button')].find(button => button.textContent.endsWith(label));
-    byLabel('删除文件').click();
-    byLabel('仅源日志包').click();
   })()`);
-  for (let i = 0; i < 120 && !await main.evaluate("document.querySelector('.task-delete-confirm p')?.textContent.includes('日志包 1 项')"); i++) await delay(50);
-  assert.equal(await main.evaluate("document.querySelector('.task-delete-confirm p')?.textContent"), '日志包 1 项', JSON.stringify(await main.evaluate("({hidden: taskMenu.hidden, active: Boolean(deletePreview), focused: document.hasFocus(), width: innerWidth})")));
-  assert.equal(await main.evaluate("document.querySelector('dialog[open]') === null"), true);
-  await main.evaluate("document.querySelector('.task-delete-confirm button:last-child').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  await waitDeleteMenu();
+  await main.evaluate(`${deleteOption('删除文件')}.click()`);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅源日志包')})`), true);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅解压结果（含报告）')})`), false);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
+  await main.screenshot('48-task-delete-source-only.png');
+  await main.evaluate(`${deleteOption('仅源日志包')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
   assert.equal(await main.evaluate("document.querySelector('#task-menu').hidden"), true);
   assert.ok(await readFile(bad));
-  results.push('失败任务在菜单内预览可删数量，Esc 退出，原包保留');
-  await main.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 300, deviceScaleFactor: 1, mobile: false });
-  assert.equal(await main.evaluate('document.documentElement.scrollWidth > innerWidth'), false);
-  await main.screenshot('06-compact-viewport.png'); await main.send('Emulation.clearDeviceMetricsOverride');
-  results.push('真实 WebView 600×300 CSS 视口无横向溢出（不代表系统缩放验收）');
+  results.push('失败任务立即显示可用删除范围，Esc 退出后原包保留');
   await main.evaluate(`(() => {
     document.querySelector('#monitor').click();
     document.querySelector('#completion').click();
@@ -631,6 +694,35 @@ try {
   })()`);
   assert.equal(await main.evaluate("document.querySelector('#monitor-menu').hidden && document.querySelector('#completion-menu').hidden"), true);
   results.push('点击窗口内其他区域关闭监控菜单和完成后子菜单');
+  await main.evaluate("document.querySelector('#monitor').click()");
+  const mouseTo = async selector => {
+    const point = await main.evaluate(`(() => {
+      const bounds = document.querySelector('${selector}').getBoundingClientRect();
+      return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    })()`);
+    await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    return point;
+  };
+  const beforeHover = await main.evaluate('document.activeElement.id');
+  await mouseTo('#completion');
+  assert.equal(await main.evaluate("!$('#completion-menu').hidden && document.activeElement.id === " + JSON.stringify(beforeHover)), true);
+  await mouseTo('#completion-menu [data-mode=folder]');
+  assert.equal(await main.evaluate("!$('#completion-menu').hidden"), true);
+  assert.ok(await main.evaluate("[...document.querySelectorAll('#monitor-menu, #completion-menu')].every(menu => menu.offsetWidth < 185)"));
+  await main.screenshot('51-monitor-completion-hover.png');
+  await mouseTo('#folders');
+  assert.equal(await main.evaluate("$('#completion-menu').hidden && !$('#monitor-menu').hidden"), true);
+  await main.evaluate(`(() => {
+    const button = document.querySelector('#completion');
+    button.focus();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })()`);
+  assert.equal(await main.evaluate("$('#completion-menu').contains(document.activeElement)"), true);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  assert.equal(await main.evaluate("$('#completion-menu').hidden && document.activeElement.id === 'completion'"), true);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  results.push('真实 WebView 鼠标悬停展开完成后选项，移向子菜单保持展开，移到同级菜单收起，方向键和 Esc 恢复焦点');
+
   await main.evaluate("document.getElementById('monitor').click(); document.getElementById('folders').click()");
   const settings = await connect('settings');
   const settingsPlacement = await verifyWindowCenter(settings, '首次打开设置窗口');
@@ -820,6 +912,8 @@ try {
   })()`);
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '100');
   assert.match(await reopened.evaluate("document.querySelector('#settings-error').textContent"), /0 到 100/);
+  assert.equal(await reopened.evaluate("document.querySelector('#settings-feedback-popup').matches(':popover-open')"), true);
+  await reopened.screenshot('52-settings-floating-error.png');
   await reopened.evaluate("document.querySelector('#ticket-gap-decrease').click()");
   await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 99);
   results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
@@ -896,7 +990,7 @@ try {
       iconHeight: rows[0].querySelector('.task-kind-icon').offsetHeight
     };
   })()`.replace('PLACE_NEW', duplicateId).replace('PLACE_OTHER', ids[0]));
-  assert.deepEqual(groupState, { groupRows: 2, persistent: true, otherActions: true, iconHeight: 36 });
+  assert.deepEqual(groupState, { groupRows: 2, persistent: true, otherActions: true, iconHeight: 32 });
   await main.screenshot('35-expanded-history.png');
   results.push('展开的同设备历史在鼠标悬停其他包时仍有两行组标记，图标覆盖两行文字高度');
 
@@ -1112,8 +1206,13 @@ exit 1`;
   launch(['--shell-archive', shellInput]); const shell = await connect();
   const archiveReady = "document.querySelector('dialog[open] .file-confirm:not(:disabled)')?.textContent === '归档'";
   for (let i = 0; i < 100 && !(await shell.evaluate(archiveReady)); i++) await delay(100);
-  const shellFeedback = await shell.evaluate("document.querySelector('#feedback-text').textContent || document.querySelector('.file-status').textContent");
-  assert.ok(await shell.evaluate(archiveReady), shellFeedback || '没有打开归档确认');
+  assert.ok(await shell.evaluate(archiveReady), JSON.stringify(await shell.evaluate(`({
+    archiveDirectory: config.archive_dir,
+    feedback: $('#feedback-text').textContent,
+    dialog: document.querySelector('dialog').open,
+    status: document.querySelector('.file-status').textContent,
+    confirm: document.querySelector('.file-confirm').textContent
+  })`)));
   assert.equal(await shell.evaluate("document.querySelector('.file-confirm').disabled"), false);
   assert.ok(await readFile(shellInput));
   await shell.evaluate("document.querySelector('.file-cancel').click()");
@@ -1177,27 +1276,76 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 60 && !await cloud.evaluate(cloudReady); i++) await delay(50);
   assert.equal(await cloud.evaluate(cloudReady), true);
   assert.deepEqual(await cloud.evaluate("({width: innerWidth, height: innerHeight, sameHeight: $('#serial').offsetHeight === $('#customer').offsetHeight})"),
-    { width: 480, height: 156, sameHeight: true });
-  assert.equal(await cloud.evaluate("!$('#cloud-login-row').hidden && $('#cloud-account-status').textContent === '未登录'"), true);
+    { width: 480, height: 112, sameHeight: true });
+  assert.equal(await cloud.evaluate("!$('#cloud-login-row').hidden && $('#cloud-login-row').textContent === '登录日志平台后即可查询和下载日志。'"), true);
+  const pathAligned = `(() => {
+    const title = $('.titlebar h1').getBoundingClientRect();
+    const path = $('#download-path').getBoundingClientRect();
+    const close = $('#close').getBoundingClientRect();
+    return Math.abs((title.top + title.bottom) - (path.top + path.bottom)) <= 1
+      && path.left >= title.right && path.right <= close.left;
+  })()`;
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-login-row').getBoundingClientRect().bottom");
+  assert.ok(bottomInset >= 7 && bottomInset <= 10, String(bottomInset));
+  await cloud.evaluate(`(() => {
+    window.cloudPathFixture = platform;
+    const directory = ${JSON.stringify('C:\\测试\\Downloads')};
+    platformState({ ...platform, directory, watch_dirs: [directory] });
+  })()`);
+  assert.equal(await cloud.evaluate("$('#download-path').textContent"), 'C:\\测试\\Downloads');
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  await cloud.screenshot('53-cloud-compact-short-path.png');
+  await cloud.evaluate('platformState(window.cloudPathFixture); delete window.cloudPathFixture');
+  await cloud.evaluate("input.value = 'SYNTHETIC-SN'; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 112; i++) await delay(50);
+  assert.equal(await cloud.evaluate("innerHeight > 112 && !$('#filters').hidden"), true);
+  await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') !== 112; i++) await delay(50);
+  assert.equal(await cloud.evaluate("innerHeight === 112 && $('#filters').hidden"), true);
   await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
   assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
     getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
   await cloud.send('Emulation.setEmulatedMedia', { features: [] });
-  assert.equal(await cloud.evaluate("$('#download-path').textContent"), customerRoot);
+  assert.equal(await cloud.evaluate("$('#folder').title"), customerRoot);
   assert.equal(await cloud.evaluate("type.value"), '');
   assert.equal(await cloud.evaluate("!recentToggle.hidden && recent.hidden"), true);
   await cloud.evaluate("input.click()");
   assert.equal(await cloud.evaluate("recent.hidden"), true);
-  await cloud.evaluate("recentToggle.click()");
-  await delay(200);
-  assert.equal(await cloud.evaluate(`(() => {
-    const bounds = recent.getBoundingClientRect();
-    const path = document.querySelector('.cloud-path').getBoundingClientRect();
-    const customerBox = customer.getBoundingClientRect();
-    return recent.children.length === 7 && recent.clientHeight === 150 && recent.scrollHeight > recent.clientHeight
-      && bounds.top >= customerBox.bottom && path.top >= bounds.bottom && path.bottom <= innerHeight;
+  const cloudHistory = await connect('cloud-history');
+  await cloud.evaluate(`window.historyTestHeight = innerHeight; recentToggle.click()`);
+  const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
+  for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
+  assert.equal(await cloudHistory.evaluate(visibleHistory), true);
+  assert.equal(await cloud.evaluate("innerHeight === historyTestHeight && document.activeElement === input"), true);
+  assert.equal(await cloudHistory.evaluate(`(() => {
+    const list = document.querySelector('#history-items');
+    return list.children.length === 7 && list.clientHeight <= 142 && list.scrollHeight > list.clientHeight;
   })()`), true);
-  await cloud.screenshot('46-cloud-recent.png');
+  const historyGeometry = await cloud.evaluate(`(async () => {
+    const { getCurrentWindow, currentMonitor } = window.__TAURI__.window;
+    const origin = await getCurrentWindow().innerPosition();
+    const { workArea } = await currentMonitor();
+    const { left, top, width, height } = input.getBoundingClientRect();
+    return { origin, workArea, anchor: [left, top, width, height].map(value => Math.round(value * devicePixelRatio)),
+      gap: Math.round(3 * devicePixelRatio) };
+  })()`);
+  const readHistoryBounds = () => cloudHistory.evaluate(`(async () => {
+    const window = __TAURI__.window.getCurrentWindow();
+    return { position: await window.outerPosition(), size: await window.outerSize() };
+  })()`);
+  const historyBounds = await readHistoryBounds();
+  assert.equal(historyBounds.position.x, historyGeometry.origin.x + historyGeometry.anchor[0]);
+  assert.equal(historyBounds.size.width, historyGeometry.anchor[2]);
+  await cloudHistory.screenshot('46-cloud-recent.png');
+  const { origin: historyOrigin, workArea, gap, anchor } = historyGeometry;
+  const edgeTop = workArea.position.y + workArea.size.height - anchor[3] - gap - 1;
+  await cloud.evaluate(`request('history_layout', { visible: true,
+    anchor: ${JSON.stringify([anchor[0], edgeTop - historyOrigin.y, ...anchor.slice(2)])}, rows: 5 })`);
+  const flipped = await readHistoryBounds();
+  assert.equal(flipped.position.y + flipped.size.height + gap, edgeTop);
+  assert.equal(await cloud.evaluate("innerHeight === historyTestHeight && document.activeElement === input"), true);
+  results.push('真实 Windows 历史下拉贴合输入框并保持焦点和窗口尺寸，模拟靠近屏幕底部的锚点验证原生窗口向上翻转');
   await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
   assert.equal(await cloud.evaluate("recent.hidden && document.activeElement === input"), true);
   const cloudFlow = await cloud.evaluate(`(async () => {
@@ -1205,6 +1353,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const actions = [];
     let finishQuery;
     request = (action, args) => {
+      if (['window_layout','history_layout','directory_exists'].includes(action)) return original(action, args);
       actions.push([action, args]);
       if (action === 'query') return new Promise(resolve => { finishQuery = resolve; });
       if (action === 'latest') return Promise.resolve({queued:0, existing:[{id:'firmware',path:'synthetic.tgz'}]});
@@ -1253,6 +1402,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const originalRequest = request, initialPlatform = platform;
     const actions = [];
     request = async (action, args) => {
+      if (['window_layout','history_layout','directory_exists'].includes(action)) return originalRequest(action, args);
       actions.push({action, args});
       if (action === 'query') {
         if (!platform.username) throw '日志平台授权已过期，请重新登录。';
@@ -1267,7 +1417,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       type.value = 'client';
       const args = filters();
       await queryLogs(args);
-      const beforeLogin = [$('#cloud-account-status').textContent, actions.length];
+      const beforeLogin = [$('#cloud-login-row').textContent, $('#login').textContent, actions.length];
       $('#login').click();
       await window.__TAURI__.event.emit('cloud-auth-closed');
       const afterCancel = [input.value, customer.value, type.value, !$('#cloud-login-row').hidden];
@@ -1285,17 +1435,65 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     }
   })()`);
   assert.deepEqual(cloudLoginFlow, {
-    beforeLogin:['授权已过期',1], afterCancel:['SYNTHETIC-AUTH','验收客户','client',true],
+    beforeLogin:['登录已过期，重新登录后即可查询和下载日志。','重新登录',1],
+    afterCancel:['SYNTHETIC-AUTH','验收客户','client',true],
     actions:['query','login','login','query'], sameFilters:true
   });
   results.push('模拟日志平台过期时显示状态，点击才请求授权，取消保留输入，再登录续接原查询');
+  const duplicateDownload = await cloud.evaluate(`(async () => {
+    const original = request;
+    const root = platform.directory;
+    const oldPath = root + '/original.tgz';
+    const fixtures = [false, true].map((firmware, index) => ({
+      firmware, log: {id:String(index), name:index ? 'new.tgz' : 'original.tgz', label:'固件', created:''}
+    }));
+    const calls = [];
+    request = async (action, args) => {
+      if (['window_layout','history_layout','directory_exists'].includes(action)) return original(action,args);
+      if (action === 'query') return {epoch:42, rows:fixtures};
+      calls.push([action, args]);
+      if (action === 'start') return {queued:Number(args.ids.includes('1')), existing:[{id:'0',path:oldPath}]};
+      if (action === 'open_existing') return true;
+      throw new Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SYNTHETIC-DUPLICATE';
+      customer.value = '验收客户';
+      updatePath();
+      const pathPreview = $('#folder').title;
+      await queryLogs(filters());
+      picks.add('0');
+      await run('start', {ids:[...picks],epoch:42});
+      const exclusive = [picks.size, input.readOnly, customer.readOnly, customer.value, $('#cloud-message').textContent];
+      $('#cloud-rows .cloud-existing').click();
+      picks.add('0');
+      picks.add('1');
+      await run('start', {ids:[...picks],epoch:42});
+      return {exclusive, pathPreview, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
+        mixed:[picks.size, customer.value, $('#cloud-message').textContent], calls};
+    } finally {
+      request = original;
+      input.value = customer.value = '';
+      input.dispatchEvent(new Event('input'));
+      updatePath();
+    }
+  })()`);
+  assert.deepEqual(duplicateDownload.exclusive, [0, false, false, '验收客户', '日志已下载，可打开原保存目录。']);
+  assert.equal(duplicateDownload.pathPreview, join(customerRoot, '验收客户'));
+  assert.deepEqual(duplicateDownload.mixed, [0, '', '新日志已开始下载，已下载的日志可打开原保存目录。']);
+  assert.equal(duplicateDownload.allowedAgain, true);
+  assert.deepEqual(duplicateDownload.calls.map(([action])=>action), ['start','open_existing','start']);
+  assert.equal(duplicateDownload.calls[0][1].customer, '验收客户');
+  results.push('模拟云端混合批次与全部重复，核对原位置入口、标题路径、取消勾选和控件恢复');
   await cloud.screenshot('40-cloud-default.png');
   await cloud.evaluate("$('#customer').focus()");
   await cloud.send('Input.insertText', { text: '客户A' });
-  assert.equal(await cloud.evaluate("$('#download-path').textContent"), join(customerRoot, '客户A'));
-  assert.equal(await cloud.evaluate("$('#download-path .path-leaf').textContent"), '客户A');
-  assert.ok(await cloud.evaluate("$('#download-path .path-leaf').scrollWidth <= $('#download-path .path-leaf').clientWidth"));
+  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  assert.ok(await cloud.evaluate("$('#download-path').scrollWidth <= $('#download-path').clientWidth"));
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  assert.ok((await cloud.evaluate("$('#download-path').textContent")).endsWith('客户A'));
   await cloud.screenshot('41-cloud-customer.png');
+
   assert.equal(await cloud.evaluate(`(() => {
     $('#customer').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', isComposing:true, cancelable:true }));
     return document.activeElement.id;
@@ -1306,12 +1504,12 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await cloud.evaluate("$('#close').click()");
   for (let i = 0; i < 60 && await cloud.evaluate("$('#customer').value"); i++) await delay(50);
   assert.equal(await cloud.evaluate("$('#customer').value"), '');
-  await cloud.evaluate("heightWrite.then(() => true)");
+  await cloud.evaluate("new Promise(resolve => { const until = performance.now() + 3000; const timer = setInterval(() => { if ((!layoutWriting && !layoutFrame) || performance.now() > until) { clearInterval(timer); resolve(true); } }, 20); })");
   await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
   const reopenedCloudPlacement = await verifyWindowCenter(cloud, '重新打开云端日志');
   await cloud.evaluate("$('#close').click()");
   results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
-  results.push('未登录的云端小窗为 480×156，两框等高，验证默认焦点、中文输入、路径预览、Enter 和关闭后清空，输入法组合态用模拟事件');
+  results.push('未登录的云端小窗为 480×112，底部紧贴提示，长短路径与标题垂直居中，两框等高，验证默认焦点、中文输入、路径预览、Enter 和关闭后清空，输入法组合态用模拟事件');
 
   const customerGroup = await expired.evaluate(`(() => {
     const previous = tasks;
@@ -1329,7 +1527,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     window.restoreCustomerFixture = () => {
       tasks = previous;
       cloudTransfers = previousTransfers;
-      changeFilter(null);
+      changeFilter();
       render();
     };
     render();
@@ -1342,37 +1540,48 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.deepEqual(customerGroup, { count: 3, label: '共 2 份 ▸', expanded: ['a1','a2'] });
   await expired.screenshot('42-customer-history.png');
   for (const opener of ["row.querySelector('[data-action=more]').click()", "row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, clientX:150, clientY:144}))"]) {
-    const filter = await expired.evaluate(`(() => {
+    const expanded = await expired.evaluate(`(() => {
+      const toggle = list.querySelector('[data-id=a1] .history-toggle');
+      toggle.click();
       const row = list.querySelector('[data-id=a1]');
       ${opener};
-      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '查看该客户的日志').closest('button').click();
-      return $('#device-filter-caption').textContent;
+      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该客户的日志').closest('button').click();
+      return { visible: [...list.querySelectorAll('.task')].map(task => task.dataset.id),
+        grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
+        filterHidden: $('#device-filter-bar').hidden };
     })()`);
-    assert.equal(filter, '客户A · 2 份');
-    assert.equal(await expired.evaluate("list.querySelectorAll('.task').length"), 1);
-    await expired.screenshot('43-customer-filter.png');
-    await expired.evaluate("$('#clear-device-filter').click()");
-    assert.equal(await expired.evaluate("list.querySelectorAll('[data-group]').length"), 2);
+    assert.deepEqual(expanded, { visible: ['a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
   }
+  await expired.screenshot('43-customer-expanded-in-list.png');
   await expired.evaluate("window.restoreCustomerFixture()");
+  const heldSource = recent + '.held';
+  await rename(recent, heldSource);
   await expired.evaluate(`(() => {
     $('#selection').click();
     selected.add(${JSON.stringify(recentTask.id)});
     render();
     $('#delete-selected').click();
-    [...document.querySelectorAll('#task-menu button')].find(button => button.textContent.endsWith('仅解压结果（含报告）')).click();
   })()`);
-  for (let i = 0; i < 120 && !await expired.evaluate("document.querySelector('.task-delete-confirm p')?.textContent === '解压结果 1 项'"); i++) await delay(50);
-  assert.equal(await expired.evaluate("document.querySelector('.task-delete-confirm p')?.textContent"), '解压结果 1 项');
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`Boolean(${deleteOption('仅源日志包')})`), false);
+  assert.equal(await expired.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
+  await expired.screenshot('47-task-delete-result-only.png');
+  await expired.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  await rename(heldSource, recent);
+  await expired.evaluate("$('#delete-selected').click()");
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('源日志包和解压结果')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`getComputedStyle(${deleteOption('源日志包和解压结果')}).display`), 'flex');
   await expired.screenshot('47-task-delete-menu.png');
-  await expired.evaluate("document.querySelector('.task-delete-confirm button').click()");
-  for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent.includes('已删除 1 项')"); i++) await delay(50);
-  assert.match(await expired.evaluate("$('#feedback-text').textContent"), /已删除 1 项/);
+  await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}.click()`);
+  for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent === '已删除。'"); i++) await delay(50);
+  assert.equal(await expired.evaluate("$('#feedback-text').textContent"), '已删除。');
+  assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);
   await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
   assert.ok(await readFile(recent));
-  results.push('批量菜单内确认仅解压结果，Rust 删除合成报告和结果目录，保留原包');
+  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包');
+  cloudHistory.ws.close();
   cloud.ws.close();
-  results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、两个菜单均可筛选及返回恢复展开');
+  results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
   await close(expired);
   results.push('模拟资源管理器分析参数成功，真实进程启动时只清理合成过期结果，保留源包和未过期报告');
   assert.equal(failures.length, 0, JSON.stringify(failures));

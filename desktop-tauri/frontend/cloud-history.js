@@ -1,0 +1,24 @@
+'use strict';
+const { emitTo, listen } = window.__TAURI__.event;
+const list = document.querySelector('#history-items');
+let lastItems;
+
+listen('cloud-history-items', ({ payload: { items, active } }) => {
+  const key = JSON.stringify(items);
+  if (key !== lastItems) {
+    lastItems = key;
+    list.replaceChildren(...(items.length ? items : ['没有匹配的历史序列号']).map(serial => {
+      const row = document.createElement(items.length ? 'button' : 'div');
+      row.textContent = serial;
+      if (items.length) {
+        row.type = 'button';
+        row.title = serial;
+        row.onpointerdown = event => event.preventDefault();
+        row.onclick = () => emitTo('cloud', 'cloud-history-choice', serial).catch(console.error);
+      }
+      return row;
+    }));
+  }
+  for (const [index, row] of [...list.children].entries()) row.classList.toggle('active', index === active);
+  if (active >= 0) list.children[active]?.scrollIntoView({ block: 'nearest' });
+}).then(() => emitTo('cloud', 'cloud-history-ready')).catch(console.error);

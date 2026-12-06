@@ -762,3 +762,198 @@ fn imports_legacy_session_once_and_rechecks_old_report_identity() {
     assert!(restarted.result_path(id, false).is_ok());
     restarted.shutdown();
 }
+
+#[test]
+fn legacy_recovery_is_confirmed_and_idempotent_after_partial_upgrade() {
+    let fixture = tempfile::tempdir().unwrap();
+    let old = fixture.path().join("winui");
+    let new = fixture.path().join("rust");
+    std::fs::create_dir_all(&old).unwrap();
+    let missing_root = fixture.path().join("offline drive");
+    let root = format!(r"\\?\{}", missing_root.display());
+    let package = fixture.path().join("already-downloaded.tgz");
+    std::fs::write(&package, "synthetic").unwrap();
+    let signature = super::watch::Signature::read(&package).unwrap();
+    let report_identity = super::paths::report_info(&package).unwrap();
+    let stored_config = serde_json::json!({"watch_dirs":[root], "monitor_enabled":false});
+    let stored_history = serde_json::json!({package.to_string_lossy(): {
+        "time":1700000000, "status":"ok", "size":signature.size, "mtime_ns":signature.mtime_ns
+    }});
+    // 模拟 1.1.0 在发现 WinUI 核心文件之前已经写入 Rust 状态。
+    let baseline = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    baseline.config("none").unwrap();
+    baseline.shutdown();
+
+    std::fs::write(old.join("config.json"), stored_config.to_string()).unwrap();
+    std::fs::write(old.join("processed.json"), stored_history.to_string()).unwrap();
+    let engine = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    assert!(engine.configuration().watch_dirs.is_empty());
+    assert_eq!(engine.snapshot()["tasks"].as_array().unwrap().len(), 0);
+    assert_eq!(engine.legacy_recovery(&old, false)["history"], 1);
+    assert!(engine.configuration().watch_dirs.is_empty());
+
+    assert_eq!(engine.legacy_recovery(&old, true)["applied"], true);
+    assert_eq!(
+        engine.configuration().watch_dirs,
+        [missing_root.to_str().unwrap()]
+    );
+    assert!(!engine.configuration().monitor_enabled);
+    assert_eq!(engine.configuration().open_mode, "none");
+    assert_eq!(engine.snapshot()["tasks"][0]["state"], "succeeded");
+    assert_eq!(engine.snapshot()["tasks"][0]["report"], "");
+    assert_eq!(engine.snapshot()["tasks"][0]["summary"], "原报告不可用");
+    assert!(engine.has_download_analysis(&package, &report_identity));
+    assert!(!engine.has_download_analysis(
+        &fixture.path().join("elsewhere/already-downloaded.tgz"),
+        &report_identity
+    ));
+    engine
+        .configure(super::ConfigPatch {
+            watch_dirs: Some(vec![]),
+            ..Default::default()
+        })
+        .unwrap();
+    engine.shutdown();
+    let restarted = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    assert!(restarted.configuration().watch_dirs.is_empty());
+    assert_eq!(restarted.snapshot()["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(restarted.legacy_recovery(&old, false)["available"], false);
+    restarted.shutdown();
+}
+
+#[test]
+fn damaged_legacy_config_does_not_prevent_first_import_of_analysis_history() {
+    let fixture = tempfile::tempdir().unwrap();
+    let old = fixture.path().join("winui");
+    let new = fixture.path().join("fresh");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("config.json"), "{not json").unwrap();
+    let source = fixture.path().join("old.tgz");
+    let record = serde_json::json!({source.to_string_lossy(): {"time":1700000000, "status":"ok"}});
+    std::fs::write(old.join("processed.json"), record.to_string()).unwrap();
+    let engine = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    assert_eq!(engine.snapshot()["tasks"][0]["state"], "succeeded");
+    assert!(engine.configuration().watch_dirs.is_empty());
+    assert_eq!(
+        engine.legacy_recovery(&old, false)["errors"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(old.join("config.json")).unwrap(),
+        "{not json"
+    );
+    engine.shutdown();
+}
+
+#[test]
+fn historical_failed_task_can_delete_original_with_matching_processed_signature() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("data");
+    let original = fixture.path().join("diag_original.tgz");
+    let replaced = fixture.path().join("diag_replaced.tgz");
+    let unverified = fixture.path().join("diag_unverified.tgz");
+    let running = Running(engine(&data));
+    for path in [&original, &replaced, &unverified] {
+        fs::write(path, "synthetic bad archive").unwrap();
+    }
+    let ids = running
+        .0
+        .enqueue(&[text(&original), text(&replaced), text(&unverified)])
+        .unwrap();
+    wait(&running.0, |s| {
+        s["tasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.len() == 3 && tasks.iter().all(|t| t["state"] == "failed"))
+    });
+    running.0.shutdown();
+    let session = data.join("rust-session.json");
+    let mut saved: State = serde_json::from_slice(&fs::read(&session).unwrap()).unwrap();
+    // 旧失败记录只保留了同路径此前成功处理的签名。
+    for task in &mut saved.tasks {
+        task.signature = None;
+        task.source_info = None;
+    }
+    for path in [&original, &replaced] {
+        saved
+            .processed
+            .insert(watch::key(path), Signature::read(path).unwrap());
+    }
+    fs::write(&session, serde_json::to_vec(&saved).unwrap()).unwrap();
+    fs::write(&replaced, "another file at the same path").unwrap();
+
+    let restored = Running(engine(&data));
+    let plan = restored.0.delete_preview(&ids, None).unwrap();
+    assert_eq!(
+        plan["items"],
+        json!([{"path": original, "directory": false}])
+    );
+    let id = plan["id"].as_u64().unwrap();
+    assert_eq!(
+        restored.0.delete_confirm(id, true, false).unwrap()["completed"],
+        1
+    );
+    assert!(!original.exists());
+    assert!(replaced.is_file() && unverified.is_file());
+}
+
+#[test]
+fn historical_failed_task_can_delete_verified_winui_output_independently() {
+    let fixture = tempfile::tempdir().unwrap();
+    let old = fixture.path().join("winui");
+    let data = fixture.path().join("rust");
+    fs::create_dir(&old).unwrap();
+    let source = fixture.path().join("diag_legacy.tgz");
+    let output = analyzer::archive_output(&source);
+    fs::create_dir_all(output.join("report")).unwrap();
+    let report = output.join("report/report.html");
+    fs::write(&report, "old report").unwrap();
+    fs::write(&source, "synthetic invalid archive").unwrap();
+    let signature = Signature::read(&source).unwrap();
+    let running = Running(engine(&data));
+    let ids = running.0.enqueue(&[text(&source)]).unwrap();
+    assert_eq!(finish(&running.0, 1)["tasks"][0]["state"], "failed");
+    running.0.shutdown();
+
+    let records = json!({watch::key(&source): {
+        "status": "ok", "time": 1700000000.0, "output_dir": output,
+        "size": signature.size, "mtime_ns": signature.mtime_ns,
+        "report_info": paths::report_info(&report).unwrap()
+    }});
+    let history = old.join("processed.json");
+    fs::write(&history, records.to_string()).unwrap();
+    let restored = Running(Engine::start_with_legacy(&data, Some(&old), |_| {}).unwrap());
+    let plan = restored.0.delete_preview(&ids, None).unwrap();
+    assert!(
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"path": output, "directory": true}))
+    );
+    let id = plan["id"].as_u64().unwrap();
+    fs::write(&report, "changed report").unwrap();
+    assert!(restored.0.delete_confirm(id, false, true).is_err());
+    let plan = restored.0.delete_preview(&ids, None).unwrap();
+    assert_eq!(plan["items"], json!([{"path": source, "directory": false}]));
+    restored.0.cancel_plan(plan["id"].as_u64().unwrap());
+
+    let mut records = records;
+    records[watch::key(&source)]["report_info"] = json!(paths::report_info(&report).unwrap());
+    fs::write(&history, records.to_string()).unwrap();
+    let plan = restored.0.delete_preview(&ids, None).unwrap();
+    assert_eq!(
+        restored
+            .0
+            .delete_confirm(plan["id"].as_u64().unwrap(), false, true)
+            .unwrap()["completed"],
+        1
+    );
+    assert!(!output.exists());
+    assert!(source.is_file());
+    assert_eq!(restored.0.snapshot()["tasks"][0]["id"], ids[0]);
+    let plan = restored.0.delete_preview(&ids, None).unwrap();
+    assert_eq!(plan["items"], json!([{"path": source, "directory": false}]));
+    restored.0.cancel_plan(plan["id"].as_u64().unwrap());
+}

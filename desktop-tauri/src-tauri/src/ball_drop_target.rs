@@ -127,6 +127,9 @@ impl FileDropTarget {
     }
 
     fn emit(&self, kind: &str, paths: Vec<String>) {
+        if self.window.label() == "ball" {
+            super::ball::drop_presence(self.window.app_handle(), kind == "enter");
+        }
         let _ = self.window.emit_to(
             self.window.label(),
             self.event,

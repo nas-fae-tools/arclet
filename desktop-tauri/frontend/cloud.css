@@ -1,40 +1,53 @@
-.cloud-content { display: flex; flex-direction: column; flex: 1; gap: 8px; min-height: 0; padding: 8px 12px 0; }
+.cloud-content { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; padding: 8px 12px; }
 #cloud-form { position: relative; display: flex; flex-direction: column; gap: 8px; }
 .cloud-fields { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 8px; }
 .serial-field { position: relative; min-width: 0; }
 .cloud-fields input { width: 100%; min-width: 0; height: 32px; padding-inline: 9px; }
 .cloud-page .cloud-fields input:focus { border-color: var(--focus); outline: none; }
 #query-progress { position: absolute; left: 0; width: 100%; height: 3px; top: 29px; }
-#filters { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) minmax(108px, auto); gap: 8px; }
+#filters { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(108px, auto); gap: 8px; align-items: center; }
 #filters :is(input,select) { min-height: 30px; min-width: 0; }
 #recent-toggle { position: absolute; inset: 2px 2px auto auto; width: 28px; height: 28px; min-height: 0; padding: 0; border-color: transparent; background: transparent; color: var(--muted); }
 #recent-toggle:hover { background: var(--wash); }
 #recent-toggle span { display: inline-block; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-2px) rotate(45deg); }
 #recent-toggle[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
 .serial-field:has(#recent-toggle:not([hidden])) input { padding-inline-end: 34px; }
-.cloud-recent { width: calc(100% - 140px); max-height: 150px; overflow-y: auto; background: var(--page); border-radius: 6px; }
-.cloud-recent [role="option"], .cloud-recent-empty { display: block; padding-inline: 9px; line-height: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cloud-recent [role="option"] { cursor: pointer; }
-.cloud-recent [role="option"]:hover, .cloud-recent [aria-selected="true"] { background: var(--wash); }
-.cloud-recent [aria-selected="true"] { outline: 1px solid var(--focus); outline-offset: -2px; }
-.cloud-recent-empty { color: var(--muted); }
-#cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 264px; }
-.cloud-log { min-height: 44px; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 2px 4px 2px 0; }
+#cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 336px; }
+.cloud-log { min-height: 56px; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 2px 4px 2px 0; }
 .cloud-log:hover { background: var(--wash); }
 .cloud-log input, #all { margin: 0; }
 .cloud-log-text { min-width: 0; }
-.cloud-log-name, #download-path > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#download-path { min-width: 0; display: flex; }
-#download-path .path-leaf { flex: 0 0 auto; max-width: 60%; }
+.cloud-log-name, #download-path { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#download-path { min-width: 0; flex: 1; text-align: start; }
+.cloud-page .titlebar h1 { flex: none; }
+.cloud-title-path { flex: 1; min-width: 0; position: relative; }
+.cloud-page #folder { display: flex; width: 100%; min-height: 24px; justify-content: start; padding: 0 3px; font-size: 12px; }
+.cloud-page #folder[aria-disabled=true] { color: var(--muted); cursor: default; text-decoration: none; }
+#full-path { display: none; position: absolute; inset: calc(100% + 3px) 0 auto; z-index: 2; padding: 6px 8px; overflow-wrap: anywhere; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 5px; }
+#folder:focus-visible + #full-path:not([hidden]) { display: block; }
 .cloud-log-meta, .cloud-log-downloaded, #selection-summary { color: var(--muted); font-size: 12px; line-height: 20px; }
-#cloud-selection, #cloud-selection label, .cloud-path, #cloud-login-row { display: flex; align-items: center; gap: 8px; }
+#cloud-selection, #cloud-selection label { display: flex; align-items: center; gap: 8px; }
+#cloud-login-row { margin: 0; padding-inline: 2px; color: var(--muted); font-size: 12px; line-height: 26px; }
+#login { display: inline-block; min-height: 26px; padding: 0; border: 0; font: inherit; vertical-align: baseline; }
 #cloud-selection button { margin-inline-start: auto; }
 #cloud-message { margin: 0; }
-.cloud-path { min-height: 36px; margin-top: auto; }
-#folder { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; justify-content: start; padding-inline: 4px; background: transparent; border-color: transparent; color: var(--muted); }
-#folder:hover, .cloud-existing:hover { color: var(--accent); }
-#folder { font-size: 12px; }
+#cloud-selection { flex: none; padding-top: 6px; border-top: 1px solid var(--line); }
+#cloud-form { flex: none; }
+html:has(.cloud-page) { background: #fff; }
+html[data-theme-mode="dark"]:has(.cloud-page) { background: #1f232b; }
+.cloud-existing:hover { color: var(--accent); }
 #cloud-message { flex: none; max-height: 100px; overflow: auto; }
 .cloud-existing { display: block; border-color: transparent; background: transparent; color: var(--accent); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#folder svg { width: 16px; height: 16px; flex: none; }
 .cloud-content [hidden] { display: none !important; }
+
+.cloud-history-page { margin: 0; padding: 0; overflow: hidden; background: var(--page); }
+#history-items { max-height: 100vh; overflow: auto; border: 1px solid var(--line); }
+#history-items > :is(button, div) {
+  display: block; width: 100%; height: 28px; min-height: 28px; padding: 0 9px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
+  line-height: 26px; border: 0; border-radius: 0; background: var(--page); color: var(--ink);
+}
+#history-items > button:is(:hover, .active) { background: var(--wash); }
+@media (forced-colors: active) {
+  #history-items > .active { outline: 1px solid Highlight; outline-offset: -2px; }
+}

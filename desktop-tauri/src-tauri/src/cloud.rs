@@ -127,108 +127,196 @@ fn legacy_file(legacy: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     }
     paths::without_links(&path)?;
     let bytes = std::fs::read(path).map_err(|error| format!("无法读取旧云端记录：{error}"))?;
-    Ok(Some(bytes))
+    Ok(Some(
+        bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .map(<[u8]>::to_vec)
+            .unwrap_or(bytes),
+    ))
 }
 
-pub fn import_legacy(data: &Path, legacy: &Path) -> Result<(), String> {
-    let history = data.join("tauri-proadmin-recent-serials.json");
-    if !history.exists()
-        && let Some(bytes) = legacy_file(legacy, "proadmin-recent-serials.json")?
-    {
-        let serials: Vec<String> =
-            serde_json::from_slice(&bytes).map_err(|_| "旧序列号历史格式无效。")?;
-        let mut keys = HashSet::new();
-        let serials: Vec<_> = serials
-            .iter()
-            .map(|serial| serial.trim())
-            .filter(|serial| {
-                !serial.is_empty()
-                    && serial.len() <= 128
-                    && !serial.chars().any(char::is_control)
-                    && keys.insert(serial.to_ascii_uppercase())
-            })
-            .take(10)
-            .collect();
-        session_store::write(
-            &history,
-            &serde_json::to_vec(&serials).map_err(|error| error.to_string())?,
-        )?;
-    }
-    let history = data.join("tauri-proadmin-downloads.json");
-    if !history.exists()
-        && let Some(bytes) = legacy_file(legacy, "proadmin-downloads.json")?
-    {
-        let old: Vec<LegacyDownload> =
-            serde_json::from_slice(&bytes).map_err(|_| "旧云端下载记录格式无效。")?;
-        let mut transfers = HashMap::new();
-        let mut duplicates = HashSet::new();
-        for row in old {
-            let Some(entry) = row.log else {
-                continue;
-            };
-            if row.id.is_empty()
-                || row.id != entry.id
-                || !row.serial.eq_ignore_ascii_case(&entry.sn)
-            {
-                continue;
-            }
-            let Ok(source) = paths::local_path(&row.local_path) else {
-                continue;
-            };
-            let (Some(root), Ok(identity)) = (source.parent(), paths::report_info(&source)) else {
-                continue;
-            };
-            if !row.directory.is_empty()
-                && paths::local_path(&row.directory).ok().as_deref() != Some(root)
-            {
-                continue;
-            }
-            if transfers.remove(&row.id).is_some() {
-                duplicates.insert(row.id.clone());
-            }
-            if duplicates.contains(&row.id) {
-                continue;
-            }
-            let name = entry
-                .file_path
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            if name.is_empty() || paths::archive_member(&name).is_err() {
-                continue;
-            }
-            let platform = label(&entry.log_type, &entry.client_type, &entry.file_type);
-            let transferred = Transfer {
-                customer: String::new(),
-                log: Log {
-                    id: row.id.clone(),
-                    serial: row.serial,
-                    file_path: entry.file_path,
-                    name,
-                    kind: entry.log_type,
-                    label: platform.into(),
-                    created: entry.created_at,
-                },
-                root: root.to_path_buf(),
-                source,
-                stage: "已下载".into(),
-                error: String::new(),
-                received: identity.size,
-                total: Some(identity.size),
-                core: false,
-                hidden: row.hidden,
-                identity: Some(identity),
-                checkpoint: Default::default(),
-            };
-            transfers.insert(row.id, transferred);
+fn legacy_serials(legacy: &Path) -> Result<Option<Vec<String>>, String> {
+    let Some(bytes) = legacy_file(legacy, "proadmin-recent-serials.json")? else {
+        return Ok(None);
+    };
+    let serials: Vec<String> =
+        serde_json::from_slice(&bytes).map_err(|_| "旧序列号历史格式无效。")?;
+    let mut keys = HashSet::new();
+    let serials: Vec<_> = serials
+        .iter()
+        .map(|serial| serial.trim())
+        .filter(|serial| {
+            !serial.is_empty()
+                && serial.len() <= 128
+                && !serial.chars().any(char::is_control)
+                && keys.insert(serial.to_ascii_uppercase())
+        })
+        .take(10)
+        .map(str::to_owned)
+        .collect();
+    Ok(Some(serials))
+}
+
+fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, String> {
+    let Some(bytes) = legacy_file(legacy, "proadmin-downloads.json")? else {
+        return Ok(None);
+    };
+    let old: Vec<LegacyDownload> =
+        serde_json::from_slice(&bytes).map_err(|_| "旧云端下载记录格式无效。")?;
+    let mut transfers = HashMap::new();
+    let mut duplicates = HashSet::new();
+    for row in old {
+        let Some(entry) = row.log else {
+            continue;
+        };
+        if row.id.is_empty() || row.id != entry.id || !row.serial.eq_ignore_ascii_case(&entry.sn) {
+            continue;
         }
+        let Ok(source) = paths::local_path(&row.local_path) else {
+            continue;
+        };
+        let (Some(root), Ok(identity)) = (source.parent(), paths::report_info(&source)) else {
+            continue;
+        };
+        if !row.directory.is_empty()
+            && paths::local_path(&row.directory).ok().as_deref() != Some(root)
+        {
+            continue;
+        }
+        if transfers.remove(&row.id).is_some() {
+            duplicates.insert(row.id.clone());
+        }
+        if duplicates.contains(&row.id) {
+            continue;
+        }
+        let name = entry
+            .file_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if name.is_empty() || paths::archive_member(&name).is_err() {
+            continue;
+        }
+        let platform = label(&entry.log_type, &entry.client_type, &entry.file_type);
+        let transferred = Transfer {
+            customer: String::new(),
+            log: Log {
+                id: row.id.clone(),
+                serial: row.serial,
+                file_path: entry.file_path,
+                name,
+                kind: entry.log_type,
+                label: platform.into(),
+                created: entry.created_at,
+            },
+            root: root.to_path_buf(),
+            source,
+            stage: "已下载".into(),
+            error: String::new(),
+            received: identity.size,
+            total: Some(identity.size),
+            core: false,
+            hidden: row.hidden,
+            identity: Some(identity),
+            checkpoint: Default::default(),
+        };
+        transfers.insert(row.id, transferred);
+    }
+    Ok(Some(transfers))
+}
+
+const RECENT_FILE: &str = "tauri-proadmin-recent-serials.json";
+const DOWNLOADS_FILE: &str = "tauri-proadmin-downloads.json";
+
+fn import_history<T: Serialize>(
+    path: &Path,
+    read: impl FnOnce() -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    if path.exists() {
+        return Ok(None);
+    }
+    let values = read()?;
+    if let Some(values) = &values {
         session_store::write(
-            &history,
-            &serde_json::to_vec(&transfers).map_err(|error| error.to_string())?,
+            path,
+            &serde_json::to_vec(values).map_err(|_| "无法保存迁移的云端记录。")?,
         )?;
     }
-    Ok(())
+    Ok(values)
+}
+
+pub fn import_legacy(data: &Path, legacy: &Path) -> Vec<String> {
+    let recent = import_history(&data.join(RECENT_FILE), || legacy_serials(legacy));
+    let transfers = import_history(&data.join(DOWNLOADS_FILE), || legacy_downloads(legacy));
+    let mut messages = Vec::new();
+    match recent {
+        Ok(Some(rows)) => messages.push(format!("已导入 WinUI 序列号历史 {} 条。", rows.len())),
+        Ok(None) => {}
+        Err(error) => messages.push(error),
+    }
+    match transfers {
+        Ok(Some(rows)) => messages.push(format!("已导入 WinUI 云端下载记录 {} 条。", rows.len())),
+        Ok(None) => {}
+        Err(error) => messages.push(error),
+    }
+    messages
+}
+
+pub(super) fn recover_history(
+    app: &AppHandle,
+    legacy: &Path,
+    apply: bool,
+) -> (usize, usize, Vec<String>) {
+    let cloud = app.state::<Cloud>();
+    let recent_path = cloud.data.join(RECENT_FILE);
+    let downloads_path = cloud.data.join(DOWNLOADS_FILE);
+    let mut errors = Vec::new();
+    // 下载历史读文件和复核身份在取得状态锁之前完成。
+    let recent = if recent_path.exists() {
+        Ok(None)
+    } else {
+        legacy_serials(legacy)
+    };
+    let downloads = if downloads_path.exists() {
+        Ok(None)
+    } else {
+        legacy_downloads(legacy)
+    };
+    let mut state = cloud.state.lock().unwrap();
+    let mut recent_count = 0;
+    let mut download_count = 0;
+    match recent {
+        Ok(Some(rows)) if !recent_path.exists() && state.recent.is_empty() => {
+            recent_count = rows.len();
+            if apply && !rows.is_empty() {
+                match import_history(&recent_path, || Ok(Some(rows))) {
+                    Ok(Some(rows)) => state.recent = rows,
+                    Ok(None) => {}
+                    Err(error) => errors.push(error),
+                }
+            }
+        }
+        Err(error) => errors.push(error),
+        _ => {}
+    }
+    match downloads {
+        Ok(Some(rows))
+            if !downloads_path.exists() && state.transfers.is_empty() && !cloud.active() =>
+        {
+            download_count = rows.values().filter(|row| !row.hidden).count();
+            if apply && !rows.is_empty() {
+                match import_history(&downloads_path, || Ok(Some(rows))) {
+                    Ok(Some(rows)) => state.transfers = rows,
+                    Ok(None) => {}
+                    Err(error) => errors.push(error),
+                }
+            }
+        }
+        Err(error) => errors.push(error),
+        _ => {}
+    }
+    (recent_count, download_count, errors)
 }
 
 pub struct Cloud {
@@ -240,6 +328,10 @@ pub struct Cloud {
     active: AtomicBool,
     batch_idle: tokio::sync::Notify,
     authorization: tokio::sync::Mutex<()>,
+}
+
+pub(super) fn publish_state(app: &AppHandle) {
+    app.state::<Cloud>().publish(app);
 }
 
 pub fn http_client(seconds: u64) -> Result<Client, String> {
@@ -268,7 +360,7 @@ impl Cloud {
             paths::without_links(&path).ok()?;
             std::fs::read(path).ok()
         };
-        let mut transfers: HashMap<String, Transfer> = load("tauri-proadmin-downloads.json")
+        let mut transfers: HashMap<String, Transfer> = load(DOWNLOADS_FILE)
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for row in transfers.values_mut() {
@@ -287,7 +379,7 @@ impl Cloud {
                 session,
                 auth_error,
                 transfers,
-                recent: load("tauri-proadmin-recent-serials.json")
+                recent: load(RECENT_FILE)
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_default(),
                 ..State::default()
@@ -311,7 +403,7 @@ impl Cloud {
 
     fn save(&self, state: &State) -> Result<(), String> {
         session_store::write(
-            &self.data.join("tauri-proadmin-downloads.json"),
+            &self.data.join(DOWNLOADS_FILE),
             &serde_json::to_vec(&state.transfers).map_err(|_| "下载记录格式无效。")?,
         )
     }
@@ -403,7 +495,9 @@ impl Cloud {
             "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
-                "received":row.received, "total":row.total, "core":row.core
+                "received":row.received, "total":row.total, "core":row.core,
+                "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
+                    app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
             })).collect::<Vec<_>>(),
             "identities": state.transfers.values().filter(|row| row.identity.is_some())
                 .map(|row| json!({"source":row.source,"serial":row.log.serial,"label":row.log.label})).collect::<Vec<_>>(),
@@ -1087,19 +1181,37 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     }
     let cloud = app.state::<Cloud>();
     cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
-    let height = if cloud.session().is_ok() { 120. } else { 156. };
     let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
         .title("云端日志 · NAS诊断助手")
-        .inner_size(480., height)
-        .min_inner_size(480., 120.)
+        .inner_size(480., 112.)
+        .min_inner_size(480., 112.)
         .max_inner_size(560., 600.)
         .decorations(false)
+        .background_color(tauri::webview::Color(255, 255, 255, 255))
         .visible(false)
         .build()
         .map_err(|e| format!("打开云端日志失败：{e}"))?;
+    let history = WebviewWindowBuilder::new(
+        app,
+        "cloud-history",
+        WebviewUrl::App("cloud-history.html".into()),
+    )
+    .title("最近查询 · 云端日志")
+    .owner(&window)
+    .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
+    .decorations(false)
+    .resizable(false)
+    .shadow(false)
+    .focusable(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("无法打开历史下拉窗口：{e}"))?;
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            let _ = history.hide();
             api.prevent_close();
             other
                 .app_handle()
@@ -1134,6 +1246,89 @@ pub(crate) fn decode_cookie(value: &str) -> String {
         }
     }
     String::from_utf8_lossy(&result).into_owned()
+}
+
+pub(super) fn legacy_account_available(data: &Path, legacy: &Path) -> bool {
+    session_store::legacy_account_available(
+        &data.join("proadmin-session.dpapi"),
+        &legacy.join("proadmin-session.dat"),
+    )
+}
+
+fn session_from_profile(token: String, body: &Value) -> Result<Session, String> {
+    let username = field(&body["user"], "userName");
+    if username.is_empty() {
+        return Err("日志平台未返回账号信息。".into());
+    }
+    let permissions = body["permissions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Ok(Session {
+        token,
+        username,
+        permissions,
+    })
+}
+
+pub(super) async fn restore_legacy_account(app: &AppHandle, legacy: &Path) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    if cloud.isolated || !legacy_account_available(&cloud.data, legacy) {
+        return Ok(());
+    }
+    let _authorization = cloud.authorization.lock().await;
+    let epoch = {
+        let state = cloud.state.lock().unwrap();
+        if state.session.is_some() || !state.remember {
+            return Ok(());
+        }
+        state.session_epoch
+    };
+    let old = legacy.join("proadmin-session.dat");
+    let Some(bytes) = session_store::read(&old)? else {
+        return Ok(());
+    };
+    let token = String::from_utf8(bytes).map_err(|_| "WinUI 日志平台会话格式无效。")?;
+    if token.is_empty() || token.len() > 16384 || token.chars().any(char::is_control) {
+        return Err("WinUI 日志平台会话格式无效。".into());
+    }
+    let verified = cloud
+        .api("prod-api/getInfo", &[], &token)
+        .await
+        .and_then(|profile| session_from_profile(token, &profile));
+    let mut state = cloud.state.lock().unwrap();
+    if state.session_epoch != epoch
+        || state.session.is_some()
+        || !state.remember
+        || !legacy_account_available(&cloud.data, legacy)
+    {
+        return Ok(());
+    }
+    let result = match verified {
+        Ok(session) => {
+            cloud.remember(true, Some(&session))?;
+            state.session = Some(Arc::new(session));
+            state.expired = false;
+            state.auth_error.clear();
+            Ok(())
+        }
+        Err(error) if error == AUTH_REQUIRED => {
+            cloud.remember(true, None)?;
+            state.expired = true;
+            state.auth_error.clear();
+            Ok(())
+        }
+        Err(error) => {
+            state.auth_error.clone_from(&error);
+            Err(error)
+        }
+    };
+    drop(state);
+    cloud.publish(app);
+    result
 }
 
 async fn authorization(app: AppHandle) -> Result<(), String> {
@@ -1213,24 +1408,7 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
                 let checked = cloud
                     .api("prod-api/getInfo", &[], &token)
                     .await
-                    .and_then(|body| {
-                        let username = field(&body["user"], "userName");
-                        if username.is_empty() {
-                            return Err("日志平台未返回账号信息。".into());
-                        }
-                        let permissions = body["permissions"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect();
-                        Ok(Session {
-                            token,
-                            username,
-                            permissions,
-                        })
-                    });
+                    .and_then(|body| session_from_profile(token, &body));
                 let success = {
                     let mut state = cloud.state.lock().unwrap();
                     if closed.load(Ordering::Acquire) || state.session_epoch != epoch {
@@ -1280,6 +1458,39 @@ pub async fn cloud_request(
                 result["serial"] = json!(cloud.state.lock().unwrap().initial_serial.take());
             }
             Ok(result)
+        }
+        "history_layout" if caller.label() == "cloud" => {
+            let popup = app
+                .get_webview_window("cloud-history")
+                .ok_or("历史下拉窗口不可用。")?;
+            if args["visible"] == true {
+                let bounds: [i32; 4] = serde_json::from_value(args["anchor"].clone())
+                    .map_err(|_| "无法定位序列号输入框。")?;
+                let rows = args["rows"].as_u64().unwrap_or(1).clamp(1, 5) as i32;
+                let rtl = caller.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                caller
+                    .run_on_main_thread(move || {
+                        let _ = tx.send(crate::window_appearance::place_cloud_history(
+                            &rtl, &popup, bounds, rows,
+                        ));
+                    })
+                    .map_err(|e| e.to_string())?;
+                rx.await.map_err(|e| e.to_string())??;
+            } else {
+                popup.hide().map_err(|e| e.to_string())?;
+            }
+            Ok(json!(true))
+        }
+        "window_layout" if caller.label() == "cloud" => {
+            let [red, green, blue]: [u8; 3] = serde_json::from_value(args["color"].clone())
+                .map_err(|_| "云端日志窗口颜色无效。")?;
+            let height = args["height"].as_u64().unwrap_or(112).clamp(112, 600);
+            caller
+                .set_background_color(Some(tauri::webview::Color(red, green, blue, 255)))
+                .map_err(|error| error.to_string())?;
+            crate::window_appearance::fit_cloud_height(&caller, height as f64);
+            Ok(json!(true))
         }
         "login" => authorization(app).await.map(|()| json!(true)),
         "remember" | "logout" => {
@@ -1419,6 +1630,14 @@ pub async fn cloud_request(
                 .open_path(directory.to_string_lossy(), None::<&str>)
                 .map_err(|_| "无法打开原保存目录。")?;
             Ok(json!(true))
+        }
+        "directory_exists" if caller.label() == "cloud" => {
+            let customer = Engine::download_customer(text("customer"))?;
+            let root = download_root(&app.state::<Desktop>().engine)?;
+            Ok(json!(
+                paths::local_path(&root.join(customer).to_string_lossy())
+                    .is_ok_and(|directory| directory.is_dir())
+            ))
         }
         "open_directory" => {
             let root = download_root(&app.state::<Desktop>().engine)?;

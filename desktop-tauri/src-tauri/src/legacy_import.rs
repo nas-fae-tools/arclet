@@ -75,11 +75,11 @@ struct LegacyArchive {
 
 impl LegacyArchive {
     fn restore(&self, source: &str) -> Option<(String, super::file_operations::ArchiveRecord)> {
-        let original = Path::new(&self.original);
-        let copy = Path::new(&self.path);
-        if !local(&self.original)
-            || !local(&self.path)
-            || !analyzer::is_archive(original)
+        let original = local_drive(&self.original)?;
+        let copy = local_drive(&self.path)?;
+        let original = Path::new(&original);
+        let copy = Path::new(&copy);
+        if !analyzer::is_archive(original)
             || !analyzer::is_archive(copy)
             || watch::key(original) == watch::key(copy)
             || ![watch::key(original), watch::key(copy)].contains(&watch::key(Path::new(source)))
@@ -104,7 +104,7 @@ pub(super) fn archives(
     let records: BTreeMap<String, Record> = read_file(&dir.join("processed.json"))?;
     Ok(records
         .into_iter()
-        .filter_map(|(source, record)| record.archive?.restore(&source))
+        .filter_map(|(source, record)| record.archive?.restore(&local_drive(&source)?))
         .collect())
 }
 
@@ -124,14 +124,57 @@ fn choose(value: Option<String>, accepted: &[&str], fallback: String) -> String 
         .unwrap_or(fallback)
 }
 
-fn local(value: &str) -> bool {
-    let path = Path::new(value);
-    path.is_absolute()
-        && !value.starts_with(r"\\")
-        && !value.contains('\0')
-        && !path
+fn local_drive(value: &str) -> Option<String> {
+    let path = value.replace('/', "\\");
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let bytes = path.as_bytes();
+    if !matches!(bytes, [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+        || path.chars().any(char::is_control)
+        || path[3..]
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .any(|part| paths::archive_member(part).is_err())
+    {
+        return None;
+    }
+    Some(
+        Path::new(path)
             .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
+            .collect::<PathBuf>()
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+fn local(value: &str) -> bool {
+    local_drive(value).is_some()
+}
+
+pub(super) fn overlap(a: &str, b: &str) -> bool {
+    let a = watch::key(Path::new(a));
+    let b = watch::key(Path::new(b));
+    a == b
+        || a.strip_prefix(&b)
+            .is_some_and(|rest| rest.starts_with('\\'))
+        || b.strip_prefix(&a)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+pub(super) fn read_config(dir: &Path) -> Result<Option<(Config, usize)>, String> {
+    let path = dir.join("config.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法访问 WinUI 配置：{error}")),
+    }
+    let old: LegacyConfig = read_file(&path)?;
+    let skipped = old
+        .watch_dirs
+        .iter()
+        .flatten()
+        .filter(|path| !local(path))
+        .count();
+    Ok(Some((config(old), skipped)))
 }
 
 fn config(old: LegacyConfig) -> Config {
@@ -140,20 +183,12 @@ fn config(old: LegacyConfig) -> Config {
         .watch_dirs
         .unwrap_or_default()
         .into_iter()
-        .filter(|dir| local(dir))
+        .filter_map(|dir| local_drive(&dir))
         .collect();
     let archive_dir = old
         .archive_dir
-        .filter(|dir| {
-            local(dir)
-                && !watch_dirs.iter().any(|root| {
-                    let dir = watch::key(Path::new(dir));
-                    let root = watch::key(Path::new(root));
-                    dir == root
-                        || dir.starts_with(&format!("{root}\\"))
-                        || root.starts_with(&format!("{dir}\\"))
-                })
-        })
+        .and_then(|dir| local_drive(&dir))
+        .filter(|dir| !watch_dirs.iter().any(|root| overlap(dir, root)))
         .unwrap_or_default();
     let mut modifiers = Vec::new();
     if old.hotkey_enabled && !old.hotkey_key.is_empty() && !old.hotkey_key.contains('+') {
@@ -204,7 +239,7 @@ fn config(old: LegacyConfig) -> Config {
         hotkey_action: choose(old.hotkey_action, &["open", "list"], defaults.hotkey_action),
         cloud_download_dir: old
             .cloud_download_dir
-            .filter(|dir| local(dir))
+            .and_then(|dir| local_drive(&dir))
             .unwrap_or_default(),
         cloud_query_days: old
             .cloud_query_days
@@ -242,8 +277,8 @@ fn config(old: LegacyConfig) -> Config {
 }
 
 fn output(source: &Path, record: &Record) -> Option<PathBuf> {
-    if local(&record.output_dir) {
-        Some(PathBuf::from(&record.output_dir))
+    if let Some(dir) = local_drive(&record.output_dir) {
+        Some(PathBuf::from(dir))
     } else if record.output_dir.is_empty() && analyzer::is_archive(source) {
         Some(analyzer::archive_output(source))
     } else {
@@ -255,18 +290,30 @@ fn millis(seconds: f64) -> u64 {
     (seconds * 1000.0) as u64
 }
 
-pub(super) fn read(dir: &Path) -> Result<State, String> {
-    paths::without_links(dir)?;
-    let mut state = State {
-        config: config(read_file(&dir.join("config.json"))?),
-        ..State::default()
-    };
-    let records: BTreeMap<String, Record> = read_file(&dir.join("processed.json"))?;
+pub(super) fn read_history(dir: &Path) -> Result<Option<State>, String> {
+    read_history_matching(dir, |_| true)
+}
+
+pub(super) fn read_history_matching(
+    dir: &Path,
+    include: impl Fn(&Path) -> bool,
+) -> Result<Option<State>, String> {
+    let path = dir.join("processed.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法访问 WinUI 处理记录：{error}")),
+    }
+    let records: BTreeMap<String, Record> = read_file(&path)?;
+    let mut state = State::default();
     for (index, (source, record)) in records.into_iter().enumerate() {
-        if !local(&source) || record.time <= 0.0 {
+        let Some(source) = local_drive(&source) else {
+            continue;
+        };
+        let source_path = Path::new(&source);
+        if !record.time.is_finite() || record.time <= 0.0 || !include(source_path) {
             continue;
         }
-        let source_path = Path::new(&source);
         let directory = record.client.is_none() && !analyzer::is_archive(source_path);
         let succeeded = record.status == "ok" || record.status.is_empty();
         let signature = (!directory && record.mtime_ns > 0).then_some(watch::Signature {
@@ -312,10 +359,22 @@ pub(super) fn read(dir: &Path) -> Result<State, String> {
                     .clone()
                     .map(|identity| (PathBuf::from(&client.result_archive), identity))
             });
+        let source_info = signature
+            .filter(|expected| {
+                paths::without_links(source_path).is_ok()
+                    && watch::Signature::read(source_path).ok().as_ref() == Some(expected)
+            })
+            .and_then(|_| paths::report_info(source_path).ok());
         let log_type = client
             .as_ref()
             .map(|client| client.platform.clone())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if analyzer::is_archive(source_path) {
+                    "固件".into()
+                } else {
+                    String::new()
+                }
+            });
         let time = millis(record.time);
         let state_name = match record.status.as_str() {
             "ok" | "" => "succeeded",
@@ -334,6 +393,7 @@ pub(super) fn read(dir: &Path) -> Result<State, String> {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             report: report
+                .filter(|_| report_info.is_some())
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             state: state_name.into(),
@@ -343,13 +403,17 @@ pub(super) fn read(dir: &Path) -> Result<State, String> {
             } else {
                 "旧版任务未完成，请重新分析。".into()
             },
-            summary: String::new(),
+            summary: if succeeded && report_info.is_none() {
+                "原报告不可用".into()
+            } else {
+                String::new()
+            },
             time,
             extracted_at: (record.extracted_at > 0.0).then(|| millis(record.extracted_at)),
             elapsed_ms: 0,
             historical: true,
             report_info,
-            source_info: None,
+            source_info,
             source_directory_id: None,
             client_output_id,
             client_archive,
@@ -361,7 +425,7 @@ pub(super) fn read(dir: &Path) -> Result<State, String> {
             waiting_retry: false,
         });
     }
-    Ok(state)
+    Ok(Some(state))
 }
 
 pub(super) fn legacy_report(
@@ -374,7 +438,8 @@ pub(super) fn legacy_report(
     let (output, source, record) = records
         .into_iter()
         .filter_map(|(source, record)| {
-            if !local(&source) || record.time <= 0.0 {
+            let source = local_drive(&source)?;
+            if record.time <= 0.0 {
                 return None;
             }
             let output = output(Path::new(&source), &record)?;
@@ -394,7 +459,8 @@ pub(super) fn legacy_report(
         return Err("旧报告没有对应的原包。".into());
     }
     if let Some(archive) = &record.archive {
-        if watch::key(input) != watch::key(Path::new(&archive.original))
+        if local_drive(&archive.original)
+            .is_none_or(|original| watch::key(input) != watch::key(Path::new(&original)))
             && watch::key(input) != watch::key(source_path)
         {
             return Err("旧报告的原包记录不匹配。".into());

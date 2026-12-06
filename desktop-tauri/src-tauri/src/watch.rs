@@ -28,6 +28,14 @@ impl Signature {
     pub(crate) fn read(path: &Path) -> std::io::Result<Self> {
         Self::from_metadata(&fs::symlink_metadata(path)?)
     }
+    pub(crate) fn matches_filetime(self, size: u64, write_time: u64) -> bool {
+        let modified = write_time
+            .checked_sub(116444736000000000)
+            .and_then(|ticks| ticks.checked_mul(100))
+            .and_then(|ns| i64::try_from(ns).ok());
+        self.size == size && modified == Some(self.mtime_ns)
+    }
+
     fn from_metadata(metadata: &fs::Metadata) -> std::io::Result<Self> {
         Ok(Self {
             size: metadata.len(),

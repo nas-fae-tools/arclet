@@ -1,7 +1,7 @@
 {
   "identifier": "desktop",
   "description": "仅限本地应用窗口；文件选择和核心请求由 Rust 命令核对。",
-  "windows": ["main", "settings", "logs", "ball", "ball-status", "cloud", "ticket-roster", "ticket-badge", "update"],
+  "windows": ["main", "settings", "logs", "ball", "ball-status", "cloud", "cloud-history", "ticket-roster", "ticket-badge", "update"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

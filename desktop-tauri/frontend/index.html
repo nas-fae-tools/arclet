@@ -12,7 +12,7 @@
 <main class="app-window">
   <header class="titlebar" data-tauri-drag-region>
     <img src="assets/normal.png" width="16" height="16" alt="" data-tauri-drag-region>
-    <h1 data-tauri-drag-region>NAS诊断助手</h1>
+    <h1 data-tauri-drag-region>NAS诊断助手<span id="main-version" data-tauri-drag-region></span></h1>
     <div class="title-actions">
       <button id="settings" class="icon-button" title="设置" aria-label="设置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
       <div class="caption-buttons">
@@ -52,7 +52,7 @@
         <button id="analyze" class="icon-button" title="分析日志包或文件夹" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
       </div>
     </div>
-    <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="text-button">返回全部</button></div>
+    <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
     <div class="task-area" id="drop-area">
       <div id="empty" class="empty">
         <img src="assets/empty-analysis.png" width="80" height="80" alt="">
@@ -63,8 +63,8 @@
       <div class="drop-overlay" hidden>松开以加入本次任务</div>
     </div>
     <div class="batch" id="batch" hidden>
-      <button id="select-all">全选</button><span id="selection-count">已选择 0 项</span>
-      <button id="archive-selected" disabled>归档…</button><button id="remove-selected">移除任务</button><button id="delete-selected" disabled>删除…</button>
+      <button id="select-all" class="action-link">全选</button><span id="selection-count">已选择 0 项</span>
+      <button id="archive-selected" class="action-link" disabled>归档…</button><button id="remove-selected" class="action-link">移除任务</button><button id="delete-selected" class="action-link" disabled>删除…</button>
     </div>
     <div class="feedback" id="feedback" role="status" hidden>
       <span id="feedback-text"></span><button id="feedback-log" class="text-button">查看运行日志</button><button id="dismiss-feedback" class="icon-button" aria-label="关闭提示">×</button>

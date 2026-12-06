@@ -75,7 +75,6 @@ struct Schedule {
 #[derive(Clone, Deserialize)]
 struct Definition {
     shift_code: String,
-    shift_name: String,
     start_time: String,
     end_time: String,
     break_start: Option<String>,
@@ -174,8 +173,19 @@ impl Tickets {
 
     pub fn available(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.session.is_some()
-            && statistic_rows(state.stats.as_ref(), OffsetDateTime::now_utc()).is_some()
+        state
+            .session
+            .as_ref()
+            .zip(state.roster.as_ref())
+            .is_some_and(|(session, (_, schedules, definitions))| {
+                active_shift(
+                    &session.user.id,
+                    OffsetDateTime::now_utc(),
+                    schedules,
+                    definitions,
+                )
+                .is_some()
+            })
     }
 
     fn save(&self, remember: bool, session: Option<&Session>) -> Result<(), String> {
@@ -429,10 +439,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         return View::default();
     };
     let stats = statistic_rows(state.stats.as_ref(), now);
-    let mut view = View {
-        available: stats.is_some(),
-        ..View::default()
-    };
+    let mut view = View::default();
     let users = state
         .roster
         .as_ref()
@@ -441,15 +448,15 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
     let own = rows.iter().find(|row| row.name == session.user.username);
     let online = rows.iter().filter(|row| row.online).count();
     view.self_online = own.map(|row| row.online);
-    if view.available {
-        let count = own.map_or("—".into(), |row| row.recep.to_string());
-        view.badge = format!("在线 {online} · 接待 {count}");
-    }
     let Some((users, schedules, definitions)) = &state.roster else {
         return view;
     };
     let shift = active_shift(&session.user.id, now, schedules, definitions);
     if let Some(shift) = &shift {
+        view.available = true;
+        let online = stats.map_or("—".into(), |_| online.to_string());
+        let count = own.map_or("—".into(), |row| row.recep.to_string());
+        view.badge = format!("在线 {online} · 接待 {count}");
         let clock = format_description!("[hour]:[minute]");
         let next_day = if shift.start.date() != shift.end.date() {
             "次日"
@@ -458,7 +465,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         };
         view.shift = format!(
             "{} · {}–{next_day}{}",
-            shift.definition.shift_name,
+            shift.schedule.shift_code,
             shift.start.format(clock).unwrap(),
             shift.end.format(clock).unwrap()
         );
@@ -677,6 +684,97 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+pub(super) fn legacy_account_available(data: &Path, legacy: &Path) -> bool {
+    session_store::legacy_account_available(
+        &data.join("ticket-session.dpapi"),
+        &legacy.join("ticket-session.dat"),
+    )
+}
+
+pub(super) async fn restore_legacy_account(app: &AppHandle, legacy: &Path) -> Result<(), String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct LegacySession {
+        token: String,
+        user: LegacyIdentity,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct LegacyIdentity {
+        id: String,
+        username: String,
+    }
+
+    let tickets = app.state::<Tickets>();
+    let data = &app.state::<Desktop>().data;
+    if tickets.isolated || !legacy_account_available(data, legacy) {
+        return Ok(());
+    }
+    let _authorization = tickets.authorization.lock().await;
+    let epoch = {
+        let state = tickets.state.lock().unwrap();
+        if state.session.is_some() || !state.remember {
+            return Ok(());
+        }
+        state.epoch
+    };
+    let Some(bytes) = session_store::read(&legacy.join("ticket-session.dat"))? else {
+        return Ok(());
+    };
+    let old: LegacySession =
+        serde_json::from_slice(&bytes).map_err(|_| "WinUI 工单会话格式无效。")?;
+    if old.token.is_empty()
+        || old.token.len() > 16384
+        || old.token.chars().any(char::is_control)
+        || old.user.id.is_empty()
+        || old.user.username.is_empty()
+    {
+        return Err("WinUI 工单会话格式无效。".into());
+    }
+    let session = Session {
+        token: old.token,
+        user: Identity {
+            id: old.user.id,
+            username: old.user.username,
+        },
+    };
+    let verified = tickets
+        .get::<Realtime>("api/statistics/engineer-realtime", &session)
+        .await;
+    let mut state = tickets.state.lock().unwrap();
+    if state.epoch != epoch
+        || state.session.is_some()
+        || !state.remember
+        || !legacy_account_available(data, legacy)
+    {
+        return Ok(());
+    }
+    let result = match verified {
+        Ok(stats) => {
+            tickets.save(true, Some(&session))?;
+            state.epoch += 1;
+            state.session = Some(Arc::new(session));
+            state.stats = Some(stats);
+            state.expired = false;
+            state.auth_error.clear();
+            Ok(())
+        }
+        Err(error) if error == EXPIRED => {
+            tickets.save(true, None)?;
+            state.expired = true;
+            state.auth_error = error;
+            Ok(())
+        }
+        Err(error) => {
+            state.auth_error.clone_from(&error);
+            Err(error)
+        }
+    };
+    drop(state);
+    tickets.publish(app);
+    result
+}
+
 async fn authorize(app: AppHandle) -> Result<(), String> {
     let tickets = app.state::<Tickets>();
     if tickets.isolated {
@@ -793,7 +891,12 @@ async fn authorize(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn ticket_request(app: AppHandle, action: String, args: Value) -> Result<Value, String> {
+pub async fn ticket_request(
+    app: AppHandle,
+    caller: tauri::WebviewWindow,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
     let tickets = app.state::<Tickets>();
     match action.as_str() {
         "login" => authorize(app.clone()).await?,
@@ -817,30 +920,8 @@ pub async fn ticket_request(app: AppHandle, action: String, args: Value) -> Resu
             state.remember = enabled;
         }
         "state" => return Ok(tickets.snapshot(&app)),
-        "roster" => {
-            if !tickets.available() {
-                return Err("值班信息暂不可用。".into());
-            }
-            let window = if let Some(window) = app.get_webview_window("ticket-roster") {
-                window
-            } else {
-                WebviewWindowBuilder::new(
-                    &app,
-                    "ticket-roster",
-                    WebviewUrl::App("ticket-roster.html".into()),
-                )
-                .title("当前值班 · NAS诊断助手")
-                .inner_size(330., 290.)
-                .min_inner_size(300., 220.)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .decorations(false)
-                .visible(false)
-                .build()
-                .map_err(|_| "无法打开值班名单。")?
-            };
-            crate::window_appearance::show_centered(&window)
-                .map_err(|e| format!("显示值班名单失败：{e}"))?;
+        "roster" | "roster_measure" => {
+            crate::ball::roster_action(&app, &caller, &action, &args)?;
             return Ok(json!(true));
         }
         _ => return Err("未知工单操作。".into()),
@@ -896,7 +977,6 @@ mod tests {
         };
         let definition = Definition {
             shift_code: "夜".into(),
-            shift_name: "夜班".into(),
             start_time: "20:00".into(),
             end_time: "05:00".into(),
             break_start: None,

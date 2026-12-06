@@ -94,9 +94,7 @@ pub fn save_account<T: Serialize>(
     remember: bool,
     session: Option<&T>,
 ) -> Result<(), String> {
-    if remember && session.is_none() {
-        return save(path, None);
-    }
+    // 保留空账号记录，退出后的下次启动不会从 WinUI 再次导入会话。
     #[derive(Serialize)]
     struct Account<'a, T> {
         remember: bool,
@@ -108,6 +106,10 @@ pub fn save_account<T: Serialize>(
     })
     .map_err(|_| "无法保存账号会话。")?;
     save(path, Some(&bytes))
+}
+
+pub fn legacy_account_available(current: &Path, old: &Path) -> bool {
+    !current.exists() && old.is_file() && nasdiag_tauri::paths::without_links(old).is_ok()
 }
 
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {

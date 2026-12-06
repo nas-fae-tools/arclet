@@ -6,8 +6,75 @@ let config = { watch_dirs: [] }, monitor = { folders: [] }, scanRoot = '', scanS
 const pendingSettings = [];
 const notice = error => { $('#notice').textContent = String(error); };
 const fileOperations = mountFileOperations(request, notice);
+const hint = $('#settings-hint');
+const feedbackPopup = $('#settings-feedback-popup');
+let hintTimer, feedbackTimer, hintOwner;
+function closeSettingsHint() {
+  clearTimeout(hintTimer);
+  if (hintOwner?.getAttribute('aria-describedby') === hint.id) hintOwner.removeAttribute('aria-describedby');
+  hintOwner = null;
+  hint.hidePopover();
+}
+function showSettingsHint(owner, message, delay = 0) {
+  closeSettingsHint();
+  if (!message) return;
+  hintTimer = setTimeout(() => {
+    if (!owner.getClientRects().length || $('dialog[open]')) return;
+    hintOwner = owner;
+    hint.textContent = message;
+    if (!owner.hasAttribute('aria-describedby')) owner.setAttribute('aria-describedby', hint.id);
+    hint.showPopover();
+    const bounds = owner.getBoundingClientRect();
+    const left = Math.max(8, Math.min(bounds.left, innerWidth - hint.offsetWidth - 8));
+    const top = bounds.bottom + hint.offsetHeight + 4 <= innerHeight - 5
+      ? bounds.bottom + 4 : bounds.top - hint.offsetHeight - 4;
+    hint.style.left = left + 'px';
+    hint.style.top = Math.max(5, top) + 'px';
+  }, delay);
+}
+document.addEventListener('pointerover', event => {
+  const owner = event.target.closest('[data-hint]');
+  if (owner && !owner.contains(event.relatedTarget)) showSettingsHint(owner, owner.dataset.hint, 250);
+});
+document.addEventListener('pointerout', event => {
+  const owner = event.target.closest('[data-hint]');
+  if (owner && !owner.contains(event.relatedTarget)) closeSettingsHint();
+});
+document.addEventListener('focusin', ({ target }) => {
+  if (!(target instanceof HTMLElement)) return;
+  const label = target.id ? document.querySelector('label[for="' + CSS.escape(target.id) + '"][data-hint]') : null;
+  showSettingsHint(target, target.dataset.hint || label?.dataset.hint);
+});
+document.addEventListener('focusout', closeSettingsHint);
+document.addEventListener('pointerdown', closeSettingsHint);
+document.addEventListener('scroll', closeSettingsHint, true);
+window.addEventListener('resize', closeSettingsHint);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  closeSettingsHint();
+  feedbackPopup.hidePopover();
+});
+
+// 现有错误与状态节点继续负责无障碍播报，浮层只负责呈现。
+new MutationObserver(records => {
+  for (const { target } of records) {
+    const node = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
+    const message = node.closest?.('.settings-feedback');
+    if (!message || message.closest('section[hidden]')) continue;
+    const value = message.textContent.trim();
+    if (!value) {
+      if (feedbackPopup.dataset.source === message.id) feedbackPopup.hidePopover();
+      continue;
+    }
+    feedbackPopup.dataset.source = message.id;
+    feedbackPopup.textContent = value;
+    feedbackPopup.showPopover();
+    clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => feedbackPopup.hidePopover(), 7000);
+  }
+}).observe($('.settings-content'), { subtree: true, childList: true, characterData: true });
+
 const defaultTicketShifts = ['A1', 'A', 'C', 'B1', 'B'];
-let ticketShifts = [];
 let pickingCloudDirectory = false;
 
 let cleanupRoot = '', startupAllowed = false;
@@ -33,7 +100,12 @@ function showTab(name) {
   if (!['general', 'appearance', 'folders', 'shortcuts', 'tickets', 'cloud', 'about'].includes(name)) return;
   const content = $('.settings-content');
   if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) closeCloudDirectoryMenu();
-  if ($('#' + name).hidden) content.scrollTop = 0;
+  if ($('#' + name).hidden) {
+    closeSettingsHint();
+    feedbackPopup.hidePopover();
+    content.scrollTop = 0;
+  }
+  if (name === 'about') refreshWinuiRecovery();
   content.querySelectorAll(':scope > section').forEach(section => { section.hidden = section.id !== name; });
   document.querySelectorAll('[data-tab]').forEach(tab => {
     if (tab.dataset.tab === name) {
@@ -91,7 +163,7 @@ async function startupState() {
   const [allowed, enabled] = await invoke('startup_state');
   startupAllowed = allowed;
   $('#autostart').disabled = !startupAllowed;
-  $('#autostart').title = allowed ? '' : '仅安装版可修改系统自启';
+  $('#autostart').dataset.hint = allowed ? '' : '仅安装版可修改系统自启';
   $('#autostart').checked = enabled;
 }
 let startupWrite;
@@ -261,7 +333,7 @@ function render() {
   $('#archive-empty').hidden = Boolean(shown.archive_dir);
   $('#watch-empty').hidden = Boolean(shown.watch_dirs.length);
   $('#archive-path').textContent = shown.archive_dir;
-  $('#archive-path').title = shown.archive_dir || '';
+  $('#archive-path').dataset.hint = shown.archive_dir || '';
   $('#open-archive').disabled = $('#clear-archive').disabled = !ready || !shown.archive_dir;
   if (cleanupRoot && !config.watch_dirs.includes(cleanupRoot)) {
     cleanupRoot = '';
@@ -274,21 +346,21 @@ function render() {
     const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
     row.innerHTML = '<svg class="directory-icon" aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg>';
     const text = document.createElement('div'); text.className = 'watch-folder-text';
-    const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.title = path; name.tabIndex = 0;
+    const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.dataset.hint = path; name.tabIndex = 0;
     name.setAttribute('aria-label', path);
     const status = monitor.folders.find(folder => folder.path.toLowerCase() === path.toLowerCase());
     const state = document.createElement('div'); state.className = 'watch-folder-state';
     state.textContent = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready' ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
-    state.title = state.textContent; text.append(name, state); row.append(text);
-    const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.title = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.disabled = !config.watch_dirs.includes(path); scan.onclick = () => scanCandidates(path, scan); row.append(scan);
+    state.dataset.hint = state.textContent; text.append(name, state); row.append(text);
+    const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.disabled = !config.watch_dirs.includes(path); scan.onclick = () => scanCandidates(path, scan); row.append(scan);
     const cleanup = document.createElement('button');
-    cleanup.className = 'icon-button directory-action'; cleanup.title = '清理日志包和解压结果…';
+    cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包和解压结果…';
     cleanup.setAttribute('aria-label', '清理 ' + path);
     cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
     cleanup.disabled = !config.watch_dirs.includes(path);
     cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };
     row.append(cleanup);
-    const remove = document.createElement('button'); remove.className = 'icon-button'; remove.title = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
+    const remove = document.createElement('button'); remove.className = 'icon-button'; remove.dataset.hint = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
   }
   if (focus) ([...list.querySelectorAll('[aria-label]')].find(control => control.getAttribute('aria-label') === focus && !control.disabled) || ($('#add-folder').disabled ? null : $('#add-folder')))?.focus();
   if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); $('#notice').textContent = '该监控目录已移除，候选清单已关闭。'; }
@@ -442,6 +514,70 @@ renderShortcut();
   await refresh();
 })().catch(error => { $('#notice').textContent = error; });
 
+async function refreshWinuiRecovery() {
+  try {
+    const result = await invoke('winui_recovery', { confirm: false });
+    $('#winui-recovery-row').hidden = !result.available;
+    $('#winui-recovery-error').textContent = result.errors.join(' ');
+  } catch (error) {
+    $('#winui-recovery-error').textContent = String(error);
+  }
+}
+
+$('#winui-recovery').onclick = async () => {
+  const button = $('#winui-recovery');
+  button.disabled = true;
+  try {
+    const preview = await invoke('winui_recovery', { confirm: false });
+    if (!preview.available) return await refreshWinuiRecovery();
+    const items = [
+      ...preview.directories.map(path => '监控目录 · ' + path),
+      ...(preview.archive ? ['归档目录 · ' + preview.archive] : []),
+      ...(preview.download ? ['默认下载位置 · ' + preview.download] : []),
+      ...(preview.history ? ['处理记录 · ' + preview.history + ' 条'] : []),
+      ...(preview.cloud_downloads ? ['云端下载记录 · ' + preview.cloud_downloads + ' 条'] : []),
+      ...(preview.cloud_serials ? ['序列号历史 · ' + preview.cloud_serials + ' 条'] : []),
+      ...preview.accounts.map(account => account + ' · 待验证 WinUI 会话')
+    ];
+    $('#winui-recovery-items').replaceChildren(...items.map(text => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }));
+    $('#winui-recovery-status').textContent = preview.errors.join(' ');
+    $('#winui-recovery-dialog').showModal();
+  } catch (error) {
+    $('#winui-recovery-error').textContent = String(error);
+  } finally { button.disabled = false; }
+};
+
+$('#winui-recovery-cancel').onclick = () => $('#winui-recovery-dialog').close();
+$('#winui-recovery-confirm').onclick = async () => {
+  const dialog = $('#winui-recovery-dialog');
+  const confirm = $('#winui-recovery-confirm');
+  const cancel = $('#winui-recovery-cancel');
+  confirm.disabled = cancel.disabled = true;
+  dialog.oncancel = event => event.preventDefault();
+  $('#winui-recovery-status').textContent = '正在恢复 WinUI 数据…';
+  let errors = [];
+  try {
+    const result = await invoke('winui_recovery', { confirm: true });
+    errors = result.errors;
+    dialog.close();
+    await refreshWinuiRecovery();
+    if (!errors.length) notice('WinUI 数据恢复完成。');
+  } catch (error) {
+    errors = [String(error)];
+    dialog.close();
+  } finally {
+    $('#winui-recovery-error').textContent = errors.join(' ');
+    dialog.oncancel = null;
+    confirm.disabled = cancel.disabled = false;
+    if (!$('#winui-recovery-row').hidden) $('#winui-recovery').focus();
+    else $('[data-tab=about]').focus();
+  }
+};
+
 $('#export-diagnostics').onclick = async () => {
   const button = $('#export-diagnostics');
   button.disabled = true;
@@ -457,7 +593,7 @@ function renderCloudSettings(config) {
   const unavailable = path && !config.watch_dirs.some(root => root.toLowerCase() === path.toLowerCase());
   const pathLabel = $('#cloud-path');
   pathLabel.textContent = unavailable ? '已从监控清单移除 · ' + path : path || '尚未设置';
-  pathLabel.title = path;
+  pathLabel.dataset.hint = pathLabel.textContent;
   if (path) pathLabel.tabIndex = 0;
   else pathLabel.removeAttribute('tabindex');
   $('#cloud-directory').disabled = !ready || pickingCloudDirectory;
@@ -538,7 +674,7 @@ function cloudDirectoryItem(label, action, checked = null) {
   mark.textContent = checked === null ? '+' : checked ? '✓' : '';
   const text = document.createElement('span');
   text.className = 'cloud-directory-path';
-  text.textContent = button.title = label;
+  text.textContent = button.dataset.hint = label;
   button.append(mark, text);
   button.onclick = () => {
     closeCloudDirectoryMenu(true);
@@ -642,7 +778,7 @@ function bindStepper(id, key, fallback, max, hint, errorSelector = '#settings-er
     input.disabled = !ready;
     decrease.disabled = !ready || shown === 0;
     increase.disabled = !ready || shown === max;
-    input.title = hint;
+    input.dataset.hint = hint;
   }
   function submit(finish) {
     clearTimeout(timer);
@@ -697,7 +833,7 @@ function renderTicketSettings(config) {
   $('#ticket-excluded-row').hidden = config.ticket_mode !== 'exclude_shifts';
   const excluded = config.ticket_excluded_shifts || [];
   const container = $('#ticket-excluded');
-  const shifts = [...new Set([...defaultTicketShifts, ...ticketShifts, ...excluded])];
+  const shifts = defaultTicketShifts;
   const existing = [...container.children];
   if (shifts.length !== existing.length || shifts.some((shift, index) => shift !== existing[index].dataset.shift)) {
     const focused = document.activeElement?.dataset.shift;
@@ -706,11 +842,11 @@ function renderTicketSettings(config) {
       button.type = 'button';
       button.dataset.shift = shift;
       button.textContent = shift;
-      button.title = '排除 ' + shift + ' 班';
-      button.setAttribute('aria-label', button.title);
+      button.dataset.hint = '排除 ' + shift + ' 班';
+      button.setAttribute('aria-label', button.dataset.hint);
       button.onclick = () => {
         // 连续点击读取最新的待保存配置，避免覆盖还在提交中的选择。
-        const previous = pendingConfig().ticket_excluded_shifts || [];
+        const previous = (pendingConfig().ticket_excluded_shifts || []).filter(code => shifts.includes(code));
         save({ ticket_excluded_shifts: previous.includes(shift)
           ? previous.filter(code => code !== shift) : [...previous, shift] });
       };
@@ -727,16 +863,11 @@ function renderTicketSettings(config) {
 function ticketAccount(state) {
   const account = $('#ticket-account');
   account.textContent = state.username ? '已登录 · ' + state.username : state.expired ? '授权已过期' : '未登录';
-  account.title = account.textContent;
+  account.dataset.hint = account.textContent;
   $('#ticket-logout').hidden = !state.username;
   $('#ticket-login').hidden = Boolean(state.username);
   $('#ticket-remember').checked = state.remember;
   $('#ticket-error').textContent = state.error || '';
-  const shifts = [...new Set(state.shifts || [])];
-  if (shifts.join() !== ticketShifts.join()) {
-    ticketShifts = shifts;
-    renderTicketSettings(pendingConfig());
-  }
 }
 async function ticketAccountAction(action, args) {
   try { ticketAccount(await ticketRequest(action, args)); }

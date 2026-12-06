@@ -10,8 +10,7 @@ let taskFilter = null, visibleTasks = [], listOrder, pageTails = [], moreUnits =
 const batchSize = 50;
 const deviceKey = task => task.serial?.trim() && ['固件', 'Windows', 'macOS', 'Linux', 'PC', '安卓', '鸿蒙', 'iOS', '播放器', 'Web', 'Apple TV'].includes(task.log_type) ? task.serial.trim().toLowerCase() + '\0' + task.log_type : '';
 const customerKey = name => name?.trim().toLowerCase() || '';
-const matchesFilter = task => !taskFilter || (taskFilter.kind === 'customer'
-  ? customerKey(task.customer) === taskFilter.value : task.serial?.trim().toLowerCase() === taskFilter.value);
+const matchesFilter = task => !taskFilter || task.serial?.trim().toLowerCase() === taskFilter.value;
 const resultTime = task => task.extracted_at || task.time;
 const newest = (a, b) => resultTime(b) - resultTime(a) || b.id.localeCompare(a.id);
 const list = $('#task-list');
@@ -20,9 +19,10 @@ const decodeLogins = new Set();
 const cloudActive = row => !['失败', '已取消', '已下载', '已解密', '待继续', '已解密 · 待登记', '等待分析', '未登录', '授权已过期'].includes(row.stage);
 const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, args });
 const openCloud = (serial = null) => invoke('open_cloud', { serial });
+const sourceKey = path => path.replaceAll('/', '\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '').replace(/\\+$/, '').toLowerCase();
 function listTasks() {
   const core = [...tasks.values()].map(task => {
-    const records = cloudIdentities.filter(row => row.source.toLowerCase() === task.source.toLowerCase());
+    const records = cloudIdentities.filter(row => sourceKey(row.source) === sourceKey(task.source));
     if (!records.length) return task;
     const types = new Set(records.map(row => row.label).filter(Boolean));
     const serials = new Map(records.map(row => [row.serial.toLowerCase(), row.serial]));
@@ -31,9 +31,9 @@ function listTasks() {
     return { ...task, serial: serials.size === 1 ? [...serials.values()][0] : '',
       log_type: types.size === 1 ? [...types][0] : '' };
   });
-  const coreSources = new Set(core.map(task => task.source.toLowerCase()));
+  const coreSources = new Set(core.map(task => sourceKey(task.source)));
   for (const row of cloudTransfers) {
-    if (row.source && coreSources.has(row.source.toLowerCase()) || row.core) continue;
+    if (row.core || row.covered || row.source && coreSources.has(sourceKey(row.source))) continue;
     const complete = ['已下载', '已解密'].includes(row.stage);
     const busy = cloudActive(row);
     const progress = row.received ? ' · ' + (row.total
@@ -53,7 +53,7 @@ function updateCloud(state) {
 }
 
 function historyScope() {
-  const key = taskFilter ? taskFilter.kind + ':' + taskFilter.value : '';
+  const key = taskFilter?.value || '';
   if (!scopes.has(key)) scopes.set(key, { loaded: new Set(), folds: new Map(), scroll: 0 });
   return scopes.get(key);
 }
@@ -114,23 +114,22 @@ function loadHistory() {
   if (changed) render();
 }
 list.addEventListener('scroll', loadHistory, { passive: true });
-function changeFilter(kind, label = '') {
+function changeFilter(label = '') {
   const value = label.trim().toLowerCase();
-  if (taskFilter?.kind === kind && taskFilter.value === value) return;
+  if ((taskFilter?.value || '') === value) return;
   historyScope().scroll = list.scrollTop;
-  taskFilter = value ? {kind, value, label} : null;
+  taskFilter = value ? {value, label} : null;
   selected.clear();
   render();
   list.scrollTop = historyScope().scroll;
 }
-$('#clear-device-filter').onclick = () => changeFilter(null);
+$('#clear-device-filter').onclick = () => changeFilter();
 function renderFilter() {
   const count = taskFilter ? listTasks().filter(matchesFilter).length : 0;
   const caption = $('#device-filter-caption');
   caption.textContent = taskFilter ? taskFilter.label + ' · ' + count + ' 份' : '';
   caption.title = caption.textContent;
   $('#device-filter-bar').hidden = !taskFilter;
-  $('#device-empty span').textContent = taskFilter?.kind === 'customer' ? '该客户暂无本地日志' : '这个设备暂无本地日志';
 }
 function icon(name) { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); const use = document.createElementNS(svg.namespaceURI, 'use'); use.setAttribute('href', `assets/symbols.svg#icon-${name}`); svg.append(use); return svg; }
 function feedback(text) { $('#feedback-text').textContent = String(text); $('#feedback').hidden = false; }
@@ -169,11 +168,10 @@ function renderMonitor() {
   $('#completion-label').textContent = '完成后：' + (activeOption?.textContent || '打开报告');
 }
 const taskMenu = $('#task-menu');
-let menuTask = '', pointerRow = '', restoreMenuFocus, deletePreview;
+let menuTask = '', pointerRow = '', restoreMenuFocus;
 function closeTaskMenu(restore = true) {
   if (taskMenu.hidden) return;
   taskMenu.hidden = true;
-  cancelDeletePreview();
   const row = document.getElementById('task-' + menuTask);
   menuTask = '';
   if (restore) {
@@ -183,81 +181,24 @@ function closeTaskMenu(restore = true) {
   }
   updateTaskHighlight();
 }
-function cancelDeletePreview() {
-  const previous = deletePreview;
-  deletePreview = null;
-  if (previous?.id !== undefined) request('file_cancel', { id: previous.id }).catch(feedback);
+function taskDeleteOptions(taskIds) {
+  return request('task_delete_options', { task_ids: taskIds });
 }
 
-function deleteMenuOptions(panel, taskIds) {
-  for (const [label, sources, results] of [
+function addDeleteOptions(panel, taskIds, available) {
+  const options = [
     ['仅源日志包', true, false],
     ['仅解压结果（含报告）', false, true],
     ['源日志包和解压结果', true, true],
-  ]) {
-    const option = menuButton(label, () => {}, false, panel);
-    option.onclick = () => previewTaskDelete(panel, option, taskIds, sources, results);
-  }
-}
-
-async function previewTaskDelete(panel, option, taskIds, sources, results) {
-  if (deletePreview) return;
-  const preview = {};
-  deletePreview = preview;
-  const bounds = panel.getBoundingClientRect();
-  // 确认页暂时替换菜单，关闭时释放清单，迟到的预览结果不会重新打开菜单。
-  const visible = [...taskMenu.children].filter(child => !child.hidden);
-  for (const child of visible) child.hidden = true;
-  const confirmation = document.createElement('div');
-  confirmation.className = 'popover task-menu-panel task-delete-confirm';
-  confirmation.setAttribute('role', 'menu');
-  confirmation.setAttribute('aria-label', '确认删除文件');
-  taskMenu.append(confirmation);
-  const status = document.createElement('p');
-  status.setAttribute('role', 'status');
-  status.textContent = '正在核对可删除文件…';
-  confirmation.append(status);
-  const confirm = menuButton('确认删除', () => {}, true, confirmation, 'delete');
-  const back = menuButton('返回', () => {}, false, confirmation, 'back');
-  back.onclick = () => {
-    cancelDeletePreview();
-    confirmation.remove();
-    for (const child of visible) child.hidden = false;
-    option.focus({ preventScroll: true });
-  };
-  confirm.onclick = () => {
-    const id = preview.id;
-    if (id === undefined) return;
-    deletePreview = null;
-    closeTaskMenu();
-    attempt(async () => {
-      const outcome = await request('file_confirm', { id, kind: 'delete', sources, results });
-      const summary = '已删除 ' + outcome.completed + ' 项。';
-      feedback([summary, ...outcome.failures].join('\n'));
-    });
-  };
-  positionTaskPanel(confirmation, bounds.left, bounds.top);
-  back.focus({ preventScroll: true });
-  try {
-    const result = await request('file_preview', { kind: 'delete', task_ids: taskIds });
-    if (deletePreview !== preview) {
-      await request('file_cancel', { id: result.id });
-      return;
-    }
-    preview.id = result.id;
-    const sourceCount = sources ? result.items.filter(item => !item.directory && !item.error).length : 0;
-    const resultCount = results ? result.items.filter(item => item.directory && !item.error).length : 0;
-    const counts = [];
-    if (sources) counts.push('日志包 ' + sourceCount + ' 项');
-    if (results) counts.push('解压结果 ' + resultCount + ' 项');
-    status.textContent = counts.join(' · ');
-    confirm.disabled = sourceCount + resultCount === 0;
-    positionTaskPanel(confirmation, bounds.left, bounds.top);
-  } catch (error) {
-    if (deletePreview === preview) {
-      status.textContent = String(error);
-      positionTaskPanel(confirmation, bounds.left, bounds.top);
-    }
+  ];
+  for (const [label, sources, results] of options) {
+    if (sources && !available.sources || results && !available.results) continue;
+    menuButton(label, async () => {
+      const outcome = await request('task_delete', { task_ids: taskIds, sources, results });
+      if (outcome.failures.length) {
+        feedback((outcome.completed ? '部分文件已删除。\n' : '') + outcome.failures.join('\n'));
+      } else if (outcome.completed) feedback('已删除。');
+    }, false, panel);
   }
 }
 
@@ -380,7 +321,8 @@ function menuGroup(label, graphic) {
         positionTaskPanel(panel, bounds.left, bounds.top);
       }
     }
-    if (focus) taskMenuItems(panel).find(item => item !== back)?.focus({ preventScroll: true });
+    panel.onexpand?.();
+    if (focus) (taskMenuItems(panel).find(item => item !== back) || panel).focus({ preventScroll: true });
   }
   trigger.onpointerenter = () => expand(false);
   trigger.onclick = () => expand(true);
@@ -455,9 +397,10 @@ function showTaskMenu(task, row, event, anchor) {
     () => invoke('open_task_source', { id: task.id }), true, panel, 'locate');
   if (panel.childElementCount) taskMenuSeparator();
   const device = menuGroup('同设备日志', 'locate');
-  menuButton('查看本地日志', () => changeFilter('device', task.serial), !task.serial?.trim(), device);
+  menuButton('查看本地日志', () => changeFilter(task.serial), !task.serial?.trim(), device);
   menuButton('查询云端日志', () => openCloud(task.serial), false, device);
-  if (task.customer) menuButton('查看该客户的日志', () => changeFilter('customer', task.customer), false, panel, 'folder');
+  const customerHistory = task.customer && row.querySelector('.history-toggle[aria-expanded="false"]');
+  if (customerHistory) menuButton('展开该客户的日志', () => customerHistory.click(), false, panel, 'folder');
   let directory;
   if (!task.cloudId) {
     const copy = menuGroup('复制', 'copy');
@@ -471,7 +414,6 @@ function showTaskMenu(task, row, event, anchor) {
   } else if (task.cloudId && !active(task)) {
     menuButton('从列表移除', () => cloudRequest('remove', { id: task.cloudId }), false, panel, 'remove');
   }
-  if (deletable(task)) deleteMenuOptions(menuGroup('删除文件', 'delete'), [task.id]);
   if (panel.childElementCount > infoCount) {
     const separator = document.createElement('hr');
     separator.setAttribute('role', 'separator');
@@ -489,6 +431,14 @@ function showTaskMenu(task, row, event, anchor) {
   positionMenu();
   taskMenuItems(panel)[0]?.focus({ preventScroll: true });
   updateTaskHighlight();
+  if (deletable(task)) taskDeleteOptions([task.id]).then(available => {
+    if (taskMenu.hidden || taskMenu.firstElementChild !== panel || !available.sources && !available.results) return;
+    if (panel.childElementCount === infoCount) taskMenuSeparator();
+    addDeleteOptions(menuGroup('删除文件', 'delete'), [task.id], available);
+    if (!taskMenu.querySelector('.task-submenu:not([hidden])')) positionMenu();
+  }).catch(error => {
+    if (!taskMenu.hidden && taskMenu.firstElementChild === panel) feedback(error);
+  });
   if (locate) request('source_details', { id: task.id }).then(location => {
     if (!taskMenu.contains(locate)) return;
     locate.lastElementChild.textContent = location.label;
@@ -522,12 +472,8 @@ taskMenu.addEventListener('keydown', event => {
   const panel = event.target.closest('.task-menu-panel');
   if (event.key === 'Escape' || event.key === 'ArrowLeft' && panel?.classList.contains('task-submenu')) {
     event.preventDefault();
-    if (deletePreview) {
-      closeTaskMenu();
-    } else {
-      const trigger = dismissSubmenu();
-      if (trigger) trigger.focus(); else closeTaskMenu();
-    }
+    const trigger = dismissSubmenu();
+    if (trigger) trigger.focus(); else closeTaskMenu();
     return;
   }
   if (event.key === 'Tab') { closeTaskMenu(); return; }
@@ -671,7 +617,7 @@ function render() {
     const state = document.createElement('span');
     const complete = task.state === 'succeeded';
     state.className = 'state ' + (complete && !task.error ? 'succeeded' : active(task) ? 'running' : 'failed');
-    state.textContent = task.cloudId || task.client_archive ? task.stage : complete ? (task.error ? '重新分析未完成' : task.client_output_id ? '已解压' : '已完成') : task.waiting_retry ? task.stage
+    state.textContent = task.cloudId || task.client_archive ? task.stage : complete ? (task.error ? '重新分析未完成' : task.client_output_id ? '已解压' : task.summary === '原报告不可用' ? '已完成 · 报告不可用' : '已完成') : task.waiting_retry ? task.stage
       : task.state === 'deferred' ? '等待文件写入' : task.state === 'running' ? task.stage
       : task.state === 'waiting' ? (task.stage || '等待分析') : task.state === 'interrupted' ? '已中断' : '分析失败';
     if (!active(task) && (!task.decodeLogin || task.error) && (!complete || task.error)) {
@@ -707,7 +653,7 @@ function render() {
     if (task.decodeLogin) {
       const login = document.createElement('button');
       login.type = 'button';
-      login.className = 'text-button task-login';
+      login.className = 'action-link task-login';
       login.dataset.action = 'decode-login';
       login.textContent = '登录';
       login.setAttribute('aria-label', '登录日志解密');
@@ -879,13 +825,24 @@ function showPopup(trigger, popup, open, restoreFocus = false) {
   if (open) menuItems(popup)[0]?.focus();
   else if (restoreFocus) trigger.focus();
 }
-function showCompletion(open, restoreFocus = false) {
-  const inline = open && window.innerWidth - monitorMenu.getBoundingClientRect().right < 196;
+function showCompletion(open, restoreFocus = false, hover = false) {
+  let inline = false;
+  if (open) {
+    completionMenu.hidden = false;
+    completionMenu.classList.remove('inline-menu');
+    completionMenu.style.top = completionButton.offsetTop + 'px';
+    inline = completionMenu.getBoundingClientRect().right > innerWidth - 4;
+  }
   $('#monitor-menu-items').hidden = inline;
   $('#completion-back').hidden = !inline;
   completionMenu.classList.toggle('inline-menu', inline);
-  showPopup(completionButton, completionMenu, open, restoreFocus);
-  if (open) completionMenu.querySelector('[aria-checked="true"]')?.focus();
+  completionMenu.hidden = !open;
+  completionButton.setAttribute('aria-expanded', String(open));
+  if (open && (!hover || inline)) {
+    (completionMenu.querySelector('[aria-checked="true"]') || menuItems(completionMenu)[0])?.focus();
+  } else if (!open && restoreFocus) {
+    completionButton.focus();
+  }
 }
 function closeMonitor(restoreFocus = false) {
   showCompletion(false);
@@ -897,7 +854,19 @@ function monitorPopup() {
   } else closeMonitor(true);
 }
 monitorButton.onclick = monitorPopup;
-completionButton.onclick = () => showCompletion(completionMenu.hidden, !completionMenu.hidden);
+completionButton.onclick = () => {
+  if (completionMenu.hidden) showCompletion(true);
+  else (completionMenu.querySelector('[aria-checked="true"]') || menuItems(completionMenu)[0])?.focus();
+};
+$('#monitor-menu-items').addEventListener('pointerover', event => {
+  if (event.pointerType !== 'mouse') return;
+  const item = event.target.closest('[role="menuitem"]');
+  if (item === completionButton && completionMenu.hidden) {
+    showCompletion(true, false, true);
+  } else if (item && item !== completionButton && !completionMenu.hidden) {
+    showCompletion(false, completionMenu.contains(document.activeElement));
+  }
+});
 $('#completion-back').onclick = () => showCompletion(false, true);
 $('#folders').onclick = () => {
   closeMonitor(document.activeElement === $('#folders'));
@@ -960,21 +929,35 @@ $('#selection').onclick = () => { selecting = !selecting; selected.clear(); rend
 $('#select-all').onclick = () => { for (const task of visibleTasks) if (!task.cloudId && !active(task)) selected.add(task.id); render(); };
 $('#remove-selected').onclick = () => attempt(() => request('remove', { task_ids: [...selected] }));
 $('#archive-selected').onclick = () => startArchive({ task_ids: [...selected] });
-$('#delete-selected').onclick = event => {
+$('#delete-selected').onclick = async event => {
   const anchor = event.currentTarget;
   if (!taskMenu.hidden && restoreMenuFocus === anchor) return closeTaskMenu();
   closeTaskMenu(false);
+  const taskIds = [...selected];
   const panel = document.createElement('div');
   panel.className = 'popover task-menu-panel';
   panel.setAttribute('role', 'menu');
   panel.setAttribute('aria-label', '删除所选任务文件');
+  panel.hidden = true;
   taskMenu.replaceChildren(panel);
   restoreMenuFocus = anchor;
-  deleteMenuOptions(panel, [...selected]);
   taskMenu.hidden = false;
-  const bounds = anchor.getBoundingClientRect();
-  positionTaskPanel(panel, bounds.right - panel.offsetWidth, bounds.bottom + 4, bounds.top - 4);
-  taskMenuItems(panel)[0]?.focus({ preventScroll: true });
+  const current = () => !taskMenu.hidden && taskMenu.firstElementChild === panel;
+  try {
+    const available = await taskDeleteOptions(taskIds);
+    if (!current()) return;
+    if (!available.sources && !available.results) throw new Error('所选任务没有可删除的文件。');
+    addDeleteOptions(panel, taskIds, available);
+    panel.hidden = false;
+    const bounds = anchor.getBoundingClientRect();
+    positionTaskPanel(panel, bounds.right - panel.offsetWidth, bounds.bottom + 4, bounds.top - 4);
+    taskMenuItems(panel)[0]?.focus({ preventScroll: true });
+  } catch (error) {
+    if (current()) {
+      closeTaskMenu();
+      feedback(error);
+    }
+  }
 };
 async function copyLocation(task, field) {
   const location = await request('source_details', { id: task.id });
@@ -983,6 +966,9 @@ async function copyLocation(task, field) {
 }
 $('#feedback-log').onclick = () => auxiliary('logs'); $('#dismiss-feedback').onclick = () => { $('#feedback').hidden = true; };
 $('#minimize').onclick = () => attempt(() => currentWindow.minimize()); $('#maximize').onclick = () => attempt(() => currentWindow.toggleMaximize()); $('#close').onclick = () => currentWindow.close();
+window.__TAURI__.app.getVersion().then(version => {
+  $('#main-version').textContent = 'v' + version;
+}).catch(console.error);
 const dropHint = $('.drop-overlay');
 // 与 WinUI 一样，拖放保留输入本身，目录作为已解压日志交给核心校验。
 listen('main-file-drop', ({ payload }) => {

@@ -33,7 +33,7 @@ function mountFileOperations(request, feedback) {
   const cancel = dialog.querySelector('.file-cancel');
   const confirm = dialog.querySelector('.file-confirm');
   const progress = dialog.querySelector('progress');
-  let plan = null, busy = false, requestNumber = 0, cleanupOpener;
+  let plan = null, busy = false, requestNumber = 0, cleanupOpener, cleanupRequest;
   const labels = { archive: '归档原包', cleanup: '清理监控文件夹' };
   function dismiss() {
     if (busy) {
@@ -44,6 +44,10 @@ function mountFileOperations(request, feedback) {
       return;
     }
     ++requestNumber;
+    if (cleanupRequest !== undefined) {
+      request('cleanup_cancel_preview', { request: cleanupRequest }).catch(feedback);
+      cleanupRequest = undefined;
+    }
     const dismissed = plan;
     plan = null;
     closeDialog();
@@ -80,7 +84,7 @@ function mountFileOperations(request, feedback) {
     confirm.disabled = true;
     categories.querySelectorAll('input').forEach(input => { input.disabled = true; });
     cancel.disabled = plan.kind !== 'archive';
-    status.textContent = plan.kind === 'archive' ? '正在归档…' : '正在核对并删除所选文件…';
+    status.textContent = plan.kind === 'archive' ? '正在归档…' : '正在核对所选文件…';
     try {
       const outcome = await request('file_confirm', args);
       if (outcome.failures.length) {
@@ -102,6 +106,17 @@ function mountFileOperations(request, feedback) {
   };
 
   function event(message) {
+    if (message.event === 'cleanup_progress' && busy && plan?.id === message.data.id) {
+      const { stage, total, finished, completed } = message.data;
+      if (stage === 'delete') {
+        progress.hidden = false;
+        progress.max = Math.max(1, total);
+        progress.value = finished;
+        progress.setAttribute('aria-label', '清理进度');
+        status.textContent = '正在清理 · 已删除 ' + completed + ' / ' + total + ' 项';
+      }
+      return;
+    }
     if (message.event !== 'archive_progress' || !busy || plan?.kind !== 'archive') return;
     progress.hidden = false;
     progress.max = Math.max(1, message.data.total);
@@ -119,6 +134,9 @@ function mountFileOperations(request, feedback) {
     if (plan) request('file_cancel', { id: plan.id }).catch(feedback);
     plan = null;
     const cleanup = kind === 'cleanup';
+    // WebView 重开后时间编号仍递增，旧搜索的取消信号不会影响新请求。
+    const cleanupId = cleanup ? Date.now() * 1000 + sequence % 1000 : undefined;
+    cleanupRequest = cleanupId;
     cleanupOpener = cleanup ? opener : null;
     dialog.classList.toggle('directory-dialog', cleanup);
     confirm.classList.toggle('danger-action', cleanup);
@@ -126,31 +144,30 @@ function mountFileOperations(request, feedback) {
     confirm.textContent = kind === 'archive' ? '归档' : cleanup ? '清理' : '删除';
     confirm.disabled = true; cancel.disabled = false; cancel.textContent = '取消'; progress.hidden = true;
     categories.replaceChildren(); list.replaceChildren(); details.open = false; details.hidden = true;
-    status.textContent = '正在核对可操作的文件…';
+    status.textContent = cleanup ? '正在查找可清理的文件…' : '正在核对可操作的文件…';
     if (!dialog.open) dialog.showModal();
     cancel.focus();
     try {
-      const result = await request('file_preview', { kind, task_ids: [], ...params });
+      const result = await request('file_preview', { kind, task_ids: [], request: cleanupId, ...params });
       if (sequence !== requestNumber) {
         await request('file_cancel', { id: result.id });
         return;
       }
       plan = { kind, id: result.id };
+      if (cleanup) {
+        const { sources, results } = result.counts;
+        status.textContent = sources || results ? '' : '没有符合操作条件的文件。';
+        if (sources) categories.append(fileCategory('sources', '日志包', sources, true));
+        if (results) categories.append(fileCategory('results', '解压结果', results, true));
+        updateDeleteButton();
+        return;
+      }
       const items = result.items;
       const valid = items.filter(item => !item.error);
       const prefix = '归档后保留原解压目录和报告。';
-      status.textContent = valid.length ? (cleanup ? '' : prefix) : '没有符合操作条件的文件。';
-      if (kind === 'archive') {
-        confirm.disabled = !valid.length;
-        details.open = true;
-      } else {
-        const outputs = valid.filter(item => item.directory).length;
-        const sources = valid.length - outputs;
-        if (sources) categories.append(fileCategory('sources', '日志包', sources, true));
-        if (outputs) categories.append(fileCategory('results', '解压结果', outputs, true));
-        updateDeleteButton();
-      }
-      if (cleanup) return;
+      status.textContent = valid.length ? prefix : '没有符合操作条件的文件。';
+      confirm.disabled = !valid.length;
+      details.open = true;
       details.hidden = !items.length;
       for (const item of items) {
         const row = document.createElement('li');
@@ -166,6 +183,8 @@ function mountFileOperations(request, feedback) {
       }
     } catch (error) {
       if (sequence === requestNumber) status.textContent = String(error);
+    } finally {
+      if (cleanupRequest === cleanupId) cleanupRequest = undefined;
     }
   }
 

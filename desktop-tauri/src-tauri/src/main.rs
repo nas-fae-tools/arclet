@@ -21,7 +21,7 @@ use nasdiag_tauri::engine::{ConfigPatch, Engine};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -45,8 +45,76 @@ struct Desktop {
     shell_sources: Mutex<std::collections::HashSet<String>>,
     isolated: bool,
     test_root: Option<PathBuf>,
+    legacy: Option<PathBuf>,
     dialog_count: std::sync::atomic::AtomicUsize,
     data: PathBuf,
+}
+
+async fn restore_winui_accounts(app: &tauri::AppHandle, legacy: &Path) -> Vec<String> {
+    let (cloud, tickets) = tokio::join!(
+        cloud::restore_legacy_account(app, legacy),
+        tickets::restore_legacy_account(app, legacy)
+    );
+    [("日志平台", cloud), ("工单系统", tickets)]
+        .into_iter()
+        .filter_map(|(name, result)| result.err().map(|error| format!("{name}：{error}")))
+        .collect()
+}
+
+#[tauri::command]
+async fn winui_recovery(
+    app: tauri::AppHandle,
+    caller: tauri::WebviewWindow,
+    confirm: bool,
+) -> Result<Value, String> {
+    if caller.label() != "settings" {
+        return Err("请从设置页恢复 WinUI 数据。".into());
+    }
+    let desktop = app.state::<Desktop>();
+    let Some(legacy) = desktop.legacy.as_ref().filter(|dir| dir.is_dir()).cloned() else {
+        return Ok(json!({"available": false, "accounts": [], "errors": []}));
+    };
+    let engine = desktop.engine.clone();
+    let old = legacy.clone();
+    let handle = app.clone();
+    let ((serials, downloads, cloud_errors), mut result) =
+        tauri::async_runtime::spawn_blocking(move || {
+            (
+                cloud::recover_history(&handle, &old, confirm),
+                engine.legacy_recovery(&old, confirm),
+            )
+        })
+        .await
+        .map_err(|_| "无法检查 WinUI 数据。")?;
+    let accounts: Vec<_> = [
+        (
+            "日志平台",
+            cloud::legacy_account_available(&desktop.data, &legacy),
+        ),
+        (
+            "工单系统",
+            tickets::legacy_account_available(&desktop.data, &legacy),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, available)| (!desktop.isolated && available).then_some(label))
+    .collect();
+    result["available"] =
+        json!(result["available"] == true || !accounts.is_empty() || serials > 0 || downloads > 0);
+    result["cloud_serials"] = json!(serials);
+    result["cloud_downloads"] = json!(downloads);
+    if let Some(messages) = result["errors"].as_array_mut() {
+        messages.extend(cloud_errors.into_iter().map(Value::String));
+    }
+    result["accounts"] = json!(accounts);
+    if confirm {
+        let errors = restore_winui_accounts(&app, &legacy).await;
+        if let Some(messages) = result["errors"].as_array_mut() {
+            messages.extend(errors.into_iter().map(Value::String));
+        }
+        cloud::publish_state(&app);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -71,16 +139,34 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
                 .map_err(|_| "请选择有效日志路径。")?;
             engine.archive_inputs(&inputs).map(|paths| json!(paths))
         }
+        "task_delete_options" | "task_delete" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择任务。")?;
+            if method == "task_delete_options" {
+                engine.task_delete_options(&ids)
+            } else {
+                engine.delete_tasks(&ids, args["sources"] == true, args["results"] == true)
+            }
+        }
         "file_preview" => {
             let ids: Vec<String> =
                 serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择任务。")?;
             match args["kind"].as_str() {
                 Some("archive") => engine.archive_preview(&ids, args["path"].as_str()),
                 Some("delete") => engine.delete_preview(&ids, None),
-                Some("cleanup") => engine
-                    .delete_preview(&[], Some(args["root"].as_str().ok_or("请选择监控目录。")?)),
+                Some("cleanup") => engine.cleanup_preview(
+                    args["root"].as_str().ok_or("请选择监控目录。")?,
+                    args["request"]
+                        .as_u64()
+                        .filter(|id| *id > 0)
+                        .ok_or("清理请求无效。")?,
+                ),
                 _ => Err("未知文件操作。".into()),
             }
+        }
+        "cleanup_cancel_preview" => {
+            engine.cancel_cleanup_preview(args["request"].as_u64().ok_or("清理请求无效。")?);
+            Ok(json!(true))
         }
         "file_confirm" | "file_cancel" => {
             let id = args["id"].as_u64().ok_or("清单已失效，请重新确认。")?;
@@ -412,6 +498,7 @@ fn main() {
                 Some(data) => data.clone(),
                 None => app.path().app_local_data_dir()?.join("rust-v1"),
             };
+            let first_legacy_upgrade = !data.join("rust-session.json").exists();
             let logs = Arc::new(Mutex::new(VecDeque::from([
                 "Rust 分析引擎已启动，无 Go 进程。".to_owned(),
             ])));
@@ -451,10 +538,10 @@ fn main() {
                 engine.log_message(&error);
             }
             let config = engine.configuration();
-            if let Some(legacy) = &legacy
-                && let Err(error) = cloud::import_legacy(&data, legacy)
-            {
-                engine.log_message(&error);
+            if first_legacy_upgrade && let Some(legacy) = &legacy {
+                for message in cloud::import_legacy(&data, legacy) {
+                    engine.log_message(&message);
+                }
             }
             app.manage(cloud::Cloud::new(&data, isolated)?);
             app.manage(mobile::DecodeSession::new(&data, isolated));
@@ -473,11 +560,23 @@ fn main() {
                 shell_sources: Mutex::new(Default::default()),
                 isolated,
                 test_root: launch.test_root.clone(),
+                legacy: legacy.clone(),
                 dialog_count: std::sync::atomic::AtomicUsize::new(0),
                 data,
             });
             desktop::init(app.handle())?;
             tickets::start(app.handle());
+            if first_legacy_upgrade
+                && !isolated
+                && let Some(legacy) = legacy
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    for error in restore_winui_accounts(&handle, &legacy).await {
+                        handle.state::<Desktop>().engine.log_message(&error);
+                    }
+                });
+            }
             desktop::restore_shortcut(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 window_appearance::size_and_center_window(&window, 600, 360);
@@ -514,6 +613,7 @@ fn main() {
                 appearance::appearance_change,
                 appearance::appearance_state,
                 diagnostics::export_diagnostics,
+                winui_recovery,
                 shell_requests,
                 ball::ball_action,
                 ball::ball_status,

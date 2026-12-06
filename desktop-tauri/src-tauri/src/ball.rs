@@ -5,25 +5,40 @@ use super::{
 };
 use nasdiag_tauri::{analyzer, paths};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, io::Write, ptr::null_mut, sync::atomic::Ordering, time::Duration};
+use std::{
+    cell::RefCell,
+    io::Write,
+    ptr::null_mut,
+    sync::{Mutex, atomic::Ordering},
+    time::Duration,
+};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, menu::Menu,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, menu::Menu,
 };
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     UI::{
         Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
         WindowsAndMessaging::{
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-            GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
+            GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
+            WINEVENT_OUTOFCONTEXT,
         },
     },
 };
 
 const SIZE: f64 = 64.0;
+
+#[derive(Default)]
+struct DutyOverlay {
+    expanded: bool,
+    drop_inside: bool,
+    width: f64,
+    people: usize,
+}
 
 thread_local! {
     // WinEvent 回调和注册／注销都在 Windows UI 线程。回调调用窗口 API 前先释放借用。
@@ -99,13 +114,32 @@ pub fn unwatch_foreground() {
 }
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
+    app.manage(Mutex::new(DutyOverlay::default()));
+    WebviewWindowBuilder::new(
+        app,
+        "ticket-roster",
+        WebviewUrl::App("ticket-roster.html".into()),
+    )
+    .title("当前值班 · NAS诊断助手")
+    .inner_size(220., 38.)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focusable(false)
+    .focused(false)
+    .visible(false)
+    .disable_drag_drop_handler()
+    .build()?;
     WebviewWindowBuilder::new(
         app,
         "ticket-badge",
         WebviewUrl::App("ticket-badge.html".into()),
     )
     .title("工单值班")
-    .inner_size(142., 28.)
+    .inner_size(132., 23.)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -225,6 +259,9 @@ pub fn sync(app: &AppHandle) {
     let show = state.ball_enabled.load(Ordering::SeqCst)
         && !state.exiting.load(Ordering::SeqCst)
         && (!front || duty);
+    if !show || !duty {
+        app.state::<Mutex<DutyOverlay>>().lock().unwrap().expanded = false;
+    }
     sync_badge(
         app,
         &ball,
@@ -242,35 +279,190 @@ pub fn sync(app: &AppHandle) {
     let _ = ball.emit("ball-visibility", show);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+fn duty_layout(
+    ball: Bounds,
+    work: Bounds,
+    scale: f64,
+    text_width: f64,
+    people: usize,
+) -> (Bounds, Option<Bounds>, bool) {
+    let dip = |value: f64| (value * scale).ceil() as i32;
+    let gap = dip(4.);
+    let left = work.x + gap;
+    let top = work.y + gap;
+    let right = work.x + work.width - gap;
+    let bottom = work.y + work.height - gap;
+    let width = dip(text_width + 30.).min((right - left).max(1));
+    let height = dip(23.).min((bottom - top).max(1));
+    let row = dip(26.);
+    let padding = dip(12.);
+    let below = bottom - ball.y - ball.height;
+    let above_space = ball.y - top;
+    let above = below < height + gap + padding + 6 * row && above_space > below;
+    let center =
+        |width: i32| (ball.x + (ball.width - width) / 2).clamp(left, (right - width).max(left));
+    let y = if above {
+        ball.y - height
+    } else {
+        ball.y + ball.height
+    };
+    let badge = Bounds {
+        x: center(width),
+        y: y.clamp(top, (bottom - height).max(top)),
+        width,
+        height,
+    };
+    let room = if above { above_space } else { below };
+    let rows = ((room - height - gap - padding) / row).max(0) as usize;
+    let rows = rows.min(people.clamp(1, 6));
+    let panel = (rows > 0).then(|| {
+        let width = dip(220.).min((right - left).max(1));
+        let height = padding + rows as i32 * row;
+        let y = if above {
+            badge.y - gap - height
+        } else {
+            badge.y + badge.height + gap
+        };
+        Bounds {
+            x: center(width),
+            y,
+            width,
+            height,
+        }
+    });
+    (badge, panel, above)
+}
+
+fn window_bounds(window: &WebviewWindow) -> Option<Bounds> {
+    let mut rect = RECT::default();
+    (unsafe { GetWindowRect(handle(window), &mut rect) } != 0).then(|| Bounds {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    })
+}
+
+fn place_overlay(window: &WebviewWindow, bounds: Bounds) {
+    if window_bounds(window) != Some(bounds) {
+        unsafe {
+            SetWindowPos(
+                handle(window),
+                null_mut(),
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
 fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
-    let Some(badge) = app.get_webview_window("ticket-badge") else {
+    let (Some(badge), Some(roster)) = (
+        app.get_webview_window("ticket-badge"),
+        app.get_webview_window("ticket-roster"),
+    ) else {
         return;
     };
+    let (expanded, drop_inside, width, people) = {
+        let overlay = app.state::<Mutex<DutyOverlay>>();
+        let overlay = overlay.lock().unwrap();
+        (
+            overlay.expanded,
+            overlay.drop_inside,
+            overlay.width,
+            overlay.people,
+        )
+    };
+    let mut show_panel = false;
+    let mut show_badge = false;
     if show
-        && let (Ok(position), Ok(Some(monitor))) = (ball.outer_position(), ball.current_monitor())
+        && !drop_inside
+        && let (Some(ball_bounds), Ok(Some(monitor))) =
+            (window_bounds(ball), ball.current_monitor())
     {
-        let scale = monitor.scale_factor();
-        let work = monitor.work_area();
-        let ball_size = (SIZE * scale).round() as i32;
-        let badge_width = (142. * scale).round() as i32;
-        let badge_height = (28. * scale).round() as i32;
-        let left = work.position.x;
-        let top = work.position.y;
-        let right = left + work.size.width as i32;
-        let bottom = top + work.size.height as i32;
-        let x = (position.x + (ball_size - badge_width) / 2)
-            .clamp(left, (right - badge_width).max(left));
-        let below = position.y + ball_size + 2;
-        let y = if below + badge_height <= bottom {
-            below
-        } else {
-            (position.y - badge_height - 2).max(top)
+        let area = monitor.work_area();
+        let work = Bounds {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width as i32,
+            height: area.size.height as i32,
         };
-        let _ = badge.set_position(PhysicalPosition::new(x, y));
+        let (header, panel, above) = duty_layout(
+            ball_bounds,
+            work,
+            monitor.scale_factor(),
+            width.max(72.),
+            people,
+        );
+        place_overlay(&badge, header);
+        show_badge = true;
+        if let Some(panel) = panel.filter(|_| expanded) {
+            place_overlay(&roster, panel);
+            show_panel = true;
+        }
+        let _ = badge.emit(
+            "ticket-badge-layout",
+            serde_json::json!({"expanded":show_panel,"above":above}),
+        );
     }
-    if badge.is_visible().unwrap_or(false) != show {
-        set_visible_no_activate(&badge, show);
+    for (window, show) in [(&badge, show_badge), (&roster, show_panel)] {
+        if window.is_visible().unwrap_or(false) != show {
+            set_visible_no_activate(window, show);
+        }
     }
+}
+
+pub(super) fn roster_action(
+    app: &AppHandle,
+    caller: &WebviewWindow,
+    action: &str,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    if caller.label() != "ticket-badge" {
+        return Err("请从悬浮球的工单标记查看名单。".into());
+    }
+    let reset = {
+        let state = app.state::<Mutex<DutyOverlay>>();
+        let mut overlay = state.lock().unwrap();
+        if action == "roster_measure" {
+            overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
+            overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
+            false
+        } else {
+            overlay.expanded = !overlay.expanded;
+            overlay.expanded
+        }
+    };
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if reset && let Some(roster) = handle.get_webview_window("ticket-roster") {
+            let _ = roster.emit("ticket-roster-reset", ());
+        }
+        sync(&handle);
+    })
+    .map_err(|error| error.to_string())
+}
+
+pub(super) fn drop_presence(app: &AppHandle, inside: bool) {
+    let Some(overlay) = app.try_state::<Mutex<DutyOverlay>>() else {
+        return;
+    };
+    overlay.lock().unwrap().drop_inside = inside;
+    if inside {
+        hide_status(app);
+    }
+    sync(app);
 }
 
 #[derive(Deserialize, Serialize)]
@@ -424,6 +616,8 @@ pub async fn ball_action(
                         .map_err(|e| format!("无法恢复悬浮球位置：{e}"))?;
                 }
             }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || sync(&handle));
         }
         "menu" => {
             if state.ball_menu.swap(true, Ordering::SeqCst) {
@@ -467,8 +661,8 @@ pub async fn ball_status(
     window: WebviewWindow,
     status: Option<Status>,
 ) -> Result<(), String> {
-    if !matches!(window.label(), "ball" | "ticket-badge") {
-        return Err("仅悬浮球或工单标记可使用此操作。".into());
+    if window.label() != "ball" {
+        return Err("仅悬浮球可使用此操作。".into());
     }
     let Some(window) = app.get_webview_window("ball") else {
         return Ok(());
@@ -480,6 +674,11 @@ pub async fn ball_status(
     let Some(status) = status.filter(|_| {
         !state.ball_menu.load(Ordering::SeqCst)
             && state.ball_origin.lock().unwrap().is_none()
+            && !app
+                .state::<Mutex<DutyOverlay>>()
+                .lock()
+                .unwrap()
+                .drop_inside
             && window.is_visible().unwrap_or(false)
     }) else {
         hide_status(&app);
@@ -496,30 +695,63 @@ pub async fn ball_status(
     let size = (SIZE * scale).round() as i32;
     // 以 WinUI 的气泡外框计量，38 DIP 包含箭头、外缘和正文内边距。
     let gap = (8. * scale).ceil() as i32;
-    let left_space = (pos.x - left - 2 * gap).max(0);
-    let right_space = (right - pos.x - size - 2 * gap).max(0);
+    let height = ((32. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
+    if height > bottom - top - 2 * gap {
+        hide_status(&app);
+        return Ok(());
+    }
+    let mut y = (pos.y + (size - height) / 2).clamp(top + gap, bottom - gap - height);
+    let mut left_edge = pos.x - gap;
+    let mut right_edge = pos.x + size + gap;
+    let occupied: Vec<_> = ["ticket-badge", "ticket-roster"]
+        .into_iter()
+        .filter_map(|label| app.get_webview_window(label))
+        .filter(|window| window.is_visible().unwrap_or(false))
+        .filter_map(|window| window_bounds(&window))
+        .collect();
+    for bounds in &occupied {
+        if bounds.y < y + height && bounds.y + bounds.height > y {
+            left_edge = left_edge.min(bounds.x - gap);
+            right_edge = right_edge.max(bounds.x + bounds.width + gap);
+        }
+    }
+    if (left_edge - left - gap).max(right - gap - right_edge) < size && !occupied.is_empty() {
+        let above = occupied.iter().map(|r| r.y).min().unwrap() - height - gap;
+        let below = occupied.iter().map(|r| r.y + r.height).max().unwrap() + gap;
+        if let Some(free) = [above, below]
+            .into_iter()
+            .find(|line| *line >= top + gap && *line + height <= bottom - gap)
+        {
+            y = free;
+            left_edge = pos.x - gap;
+            right_edge = pos.x + size + gap;
+        }
+    }
+    let left_space = (left_edge - left - gap).max(0);
+    let right_space = (right - gap - right_edge).max(0);
     let on_left = left_space >= right_space;
     let logical_width = (status.text_width + 38.).clamp(160., 288.);
     let width = ((logical_width * scale).ceil() as i32).min(left_space.max(right_space));
-    let height = ((32. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
-    if width < (64. * scale) as i32 || height > bottom - top - 2 * gap {
+    if width < size {
         hide_status(&app);
         return Ok(());
     }
     let x = if on_left {
-        pos.x - width - gap
+        left_edge - width
     } else {
-        pos.x + size + gap
+        right_edge
     };
-    let y = (pos.y + (size - height) / 2).clamp(top + gap, bottom - gap - height);
     let tail_y =
         (f64::from(pos.y - y) / scale + SIZE / 2.).clamp(22., f64::from(height) / scale - 22.);
-    bubble
-        .set_size(PhysicalSize::new(width as u32, height as u32))
-        .map_err(|e| e.to_string())?;
-    bubble
-        .set_position(PhysicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
+    place_overlay(
+        &bubble,
+        Bounds {
+            x,
+            y,
+            width,
+            height,
+        },
+    );
     bubble
         .emit(
             "ball-status",
@@ -570,4 +802,45 @@ pub async fn ball_drop(
     })
     .await
     .map_err(|e| format!("悬浮球无法检查拖入内容：{e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_opens_inward_without_shifting_header() {
+        for scale in [1., 1.25] {
+            let work = Bounds {
+                x: -800,
+                y: -40,
+                width: 800,
+                height: 560,
+            };
+            let size = (SIZE * scale) as i32;
+            for (y, expected_above) in [(0, false), (415, true)] {
+                let ball = Bounds {
+                    x: -size - 2,
+                    y,
+                    width: size,
+                    height: size,
+                };
+                let (badge, panel, above) = duty_layout(ball, work, scale, 90., 13);
+                assert_eq!(above, expected_above);
+                assert_eq!(badge, duty_layout(ball, work, scale, 90., 0).0);
+                let panel = panel.unwrap();
+                assert!(panel.x >= work.x && panel.x + panel.width <= work.x + work.width);
+                assert!(panel.y >= work.y && panel.y + panel.height <= work.y + work.height);
+                assert_eq!(
+                    panel.height,
+                    (12. * scale).ceil() as i32 + 6 * (26. * scale).ceil() as i32
+                );
+                assert!(if above {
+                    panel.y + panel.height < badge.y
+                } else {
+                    panel.y > badge.y + badge.height
+                });
+            }
+        }
+    }
 }

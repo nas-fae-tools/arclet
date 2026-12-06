@@ -1,7 +1,7 @@
 'use strict';
 const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-const { getCurrentWindow, LogicalSize } = window.__TAURI__.window;
+const { emitTo, listen } = window.__TAURI__.event;
+const { getCurrentWindow } = window.__TAURI__.window;
 const current = getCurrentWindow();
 const $ = selector => document.querySelector(selector);
 function request(action, args = {}) {
@@ -10,7 +10,12 @@ function request(action, args = {}) {
 const input = $('#serial'), customer = $('#customer'), type = $('#type'), from = $('#from'), to = $('#to');
 const picks = new Set();
 let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
-let lastDevice = '', heightWrite = Promise.resolve(), handingOff = false;
+let lastDevice = '', handingOff = false;
+let layoutFrame = 0, layoutPending = false, layoutWriting = false, lastLayout = '';
+let fullPath = '', directoryCheck = 0;
+let historyReady = false, historyLayout = Promise.resolve();
+const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+const measurement = document.createElement('canvas').getContext('2d');
 let activeSuggestion = -1, queryResult, runningQuery, queuedEnter;
 const recent = $('#recent'), recentToggle = $('#recent-toggle');
 function existingLink(id, path) {
@@ -29,19 +34,58 @@ function message(text = '', existing = []) {
   resize();
 }
 function resize() {
-  const height = Math.min(548, 120
-    + ($('#filters').hidden ? 0 : 38)
-    + ($('#cloud-login-row').hidden ? 0 : 36)
-    + ($('#cloud-message').hidden ? 0 : Math.min(100, $('#cloud-message').scrollHeight) + 8)
-    + (rows.length ? 48 + Math.min(rows.length, 6) * 44 : 0)
-    + (recent.hidden ? 0 : recent.offsetHeight + 8));
-  heightWrite = heightWrite.then(async () => {
-    const size = await current.innerSize();
-    const scale = await current.scaleFactor();
-    if (Math.abs(size.height / scale - height) > 1) {
-      await current.setSize(new LogicalSize(size.width / scale, height));
+  layoutPending = true;
+  if (layoutWriting || layoutFrame) return;
+  layoutFrame = requestAnimationFrame(async () => {
+    layoutFrame = 0;
+    layoutWriting = true;
+    try {
+      while (layoutPending) {
+        layoutPending = false;
+        fitPath();
+        const content = $('.cloud-content');
+        const visible = [...content.children].filter(child => !child.hidden);
+        const count = visible.reduce((height, child) => height + (child.id === 'cloud-rows'
+          ? Math.min(336, child.scrollHeight) : child.getBoundingClientRect().height), 0);
+        const height = Math.max(112, Math.ceil($('.titlebar').offsetHeight + count + 16 + 6 * (visible.length - 1)));
+        measurement.fillStyle = getComputedStyle(document.body).backgroundColor;
+        measurement.fillRect(0, 0, 1, 1);
+        const color = Array.from(measurement.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        const key = JSON.stringify([height, color, innerWidth]);
+        if (key !== lastLayout) {
+          await request('window_layout', { height, color });
+          lastLayout = key;
+        }
+      }
+    } catch (error) {
+      console.error(error);
+    } finally {
+      layoutWriting = false;
     }
-  }).catch(() => {});
+  });
+}
+function fitPath() {
+  const label = $('#download-path');
+  if (!fullPath) return;
+  measurement.font = getComputedStyle(label).font;
+  const fits = text => measurement.measureText(text).width <= label.clientWidth;
+  if (fits(fullPath)) {
+    label.textContent = fullPath;
+    return;
+  }
+  const parts = Array.from(graphemes.segment(fullPath), part => part.segment);
+  const disk = /^[A-Za-z]:[\\/]/.test(fullPath) ? 3 : 1;
+  const leaf = fullPath.split(/[\\/]/).filter(Boolean).at(-1) || '';
+  const suffix = Array.from(graphemes.segment(leaf)).length;
+  for (let kept = parts.length - 1; kept >= disk; kept--) {
+    const tail = Math.min(kept - disk, Math.max(suffix, Math.floor(kept / 2)));
+    const text = parts.slice(0, kept - tail).join('') + '…' + parts.slice(parts.length - tail).join('');
+    if (fits(text)) {
+      label.textContent = text;
+      return;
+    }
+  }
+  label.textContent = parts.slice(0, disk).join('') + '…';
 }
 function defaults() {
   const date = new Date(platform.today + 'T00:00:00Z');
@@ -55,26 +99,30 @@ function updatePath() {
   const available = root && platform.watch_dirs.some(path => path.toLowerCase() === root.toLowerCase());
   const name = customer.value.trim();
   const path = available && name ? root.replace(/[\\/]+$/, '') + '\\' + name : root;
+  fullPath = available ? path : '';
   const label = $('#download-path');
+  const folder = $('#folder');
+  const revision = ++directoryCheck;
+  label.textContent = fullPath || (root ? '下载目录不可用' : '未设置下载目录');
+  folder.title = path || label.textContent;
+  folder.setAttribute('aria-disabled', 'true');
+  folder.setAttribute('aria-label', path ? '下载位置 ' + path : label.textContent);
+  $('#full-path').textContent = path || '';
+  $('#full-path').hidden = !path;
   if (available) {
-    const split = path.lastIndexOf('\\');
-    const prefix = document.createElement('span');
-    const leaf = document.createElement('span');
-    prefix.textContent = path.slice(0, split + 1);
-    leaf.textContent = path.slice(split + 1);
-    leaf.className = 'path-leaf';
-    label.replaceChildren(prefix, leaf);
-  } else {
-    label.textContent = root ? '下载目录不可用' : '设置下载位置';
+    request('directory_exists', { customer: name }).then(exists => {
+      if (!exists || revision !== directoryCheck) return;
+      folder.setAttribute('aria-disabled', 'false');
+      folder.setAttribute('aria-label', '打开下载目录 ' + path);
+    }).catch(() => {});
   }
-  $('#folder').title = path || '设置下载位置';
-  $('#folder').setAttribute('aria-label', available ? '打开下载目录 ' + path : '设置下载位置');
-  return available;
+  fitPath();
 }
 function renderCloudAccount() {
   if (!platform) return;
   $('#cloud-login-row').hidden = Boolean(platform.username);
-  $('#cloud-account-status').textContent = platform.expired ? '授权已过期' : '未登录';
+  $('#cloud-account-status').textContent = platform.expired ? '登录已过期，' : '';
+  $('#login').textContent = platform.expired ? '重新登录' : '登录日志平台';
 }
 
 function platformState(state) {
@@ -126,12 +174,13 @@ function renderRows() {
     name.textContent = name.title = log.name;
     const meta = document.createElement('span');
     meta.className = 'cloud-log-meta';
-    meta.textContent = [log.label, log.created].filter(Boolean).join(' · ');
+    meta.textContent = [log.label, downloaded ? '已下载' : '', log.created].filter(Boolean).join(' · ');
     text.append(name, meta);
     row.append(check, text);
     if (downloaded) {
       const link = existingLink(log.id, downloaded);
-      link.textContent = '已下载';
+      link.textContent = '打开原保存目录';
+      link.title = '打开原保存目录 · ' + downloaded;
       link.setAttribute('aria-label', '打开原保存目录 ' + downloaded);
       row.append(link);
     }
@@ -219,10 +268,11 @@ async function run(action, args) {
       }
       if (result.existing.length) {
         const paths = new Map(result.existing.map(row => [row.id, row.path]));
+        for (const id of paths.keys()) picks.delete(id);
         rows = rows.map(row => ({ ...row, downloaded: paths.get(row.log.id) || row.downloaded }));
         renderRows();
-        message((result.queued ? '已提交 ' + result.queued + ' 份 · ' : '') +
-          result.existing.length + ' 份已下载', result.existing);
+        message(result.queued ? '新日志已开始下载，已下载的日志可打开原保存目录。' :
+          '日志已下载，可打开原保存目录。');
       } else {
         input.value = '';
         filters();
@@ -246,13 +296,31 @@ async function run(action, args) {
       handingOff = false;
       input.readOnly = customer.readOnly = false;
     }
-    if (id === sequence) {
+    if (id === sequence || download && !runningQuery) {
       busy = false;
       $('#query-progress').hidden = true;
       selection();
     }
   }
 }
+function syncHistoryPopup() {
+  if (!historyReady) return;
+  historyLayout = historyLayout.then(async () => {
+    const visible = !recent.hidden;
+    if (!visible) {
+      await request('history_layout', { visible: false });
+      return;
+    }
+    const bounds = input.getBoundingClientRect();
+    const anchor = [bounds.left, bounds.top, bounds.width, bounds.height]
+      .map(value => Math.round(value * devicePixelRatio));
+    await emitTo('cloud-history', 'cloud-history-items', {
+      items: suggestions.map(option => option.textContent), active: activeSuggestion
+    });
+    if (!recent.hidden) await request('history_layout', { visible, anchor, rows: suggestions.length || 1 });
+  }).catch(message);
+}
+
 function closeSuggestions() {
   if (recent.hidden) return;
   recent.hidden = true;
@@ -261,7 +329,7 @@ function closeSuggestions() {
   input.removeAttribute('aria-activedescendant');
   activeSuggestion = -1;
   suggestions = [];
-  resize();
+  syncHistoryPopup();
 }
 
 function highlightSuggestion(index) {
@@ -272,10 +340,11 @@ function highlightSuggestion(index) {
   const active = suggestions[index];
   if (active) {
     input.setAttribute('aria-activedescendant', active.id);
-    active.scrollIntoView({ block: 'nearest' });
+    // 可访问性列表跟随输入焦点，滚动由独立弹窗负责。
   } else {
     input.removeAttribute('aria-activedescendant');
   }
+  syncHistoryPopup();
 }
 
 function showSuggestions() {
@@ -304,7 +373,6 @@ function showSuggestions() {
   recentToggle.setAttribute('aria-expanded', 'true');
   input.setAttribute('aria-expanded', 'true');
   highlightSuggestion(-1);
-  resize();
 }
 $('#cloud-form').onsubmit = event => event.preventDefault();
 customer.oninput = () => {
@@ -376,9 +444,18 @@ $('#download').onclick = () => {
   if (queryResult) run('start', { ids: [...picks], epoch: queryResult.epoch });
 };
 $('#login').onclick = () => request('login').catch(message);
-const settings = () => invoke('open_auxiliary', { label: 'settings', section: 'cloud' }).catch(message);
-$('#settings').onclick = settings;
-$('#folder').onclick = () => updatePath() ? request('open_directory', { customer: customer.value.trim() }).catch(message) : settings();
+$('#folder').onclick = () => {
+  if ($('#folder').getAttribute('aria-disabled') === 'false') {
+    request('open_directory', { customer: customer.value.trim() }).catch(message);
+  }
+};
+listen('cloud-history-ready', () => {
+  historyReady = true;
+  if (!recent.hidden) syncHistoryPopup();
+}).catch(message);
+listen('cloud-history-choice', ({ payload }) => {
+  if (!recent.hidden) suggestions.find(option => option.textContent === payload)?.click();
+}).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
 function device(serial) {
@@ -392,7 +469,10 @@ function device(serial) {
   queuedEnter = null;
   queryLogs(filters());
 }
-listen('cloud-opened', () => { closeSuggestions(); input.focus(); }).catch(message);
+window.addEventListener('resize', () => { closeSuggestions(); resize(); });
+listen('tauri://move', closeSuggestions).catch(message);
+window.addEventListener('theme-artwork', resize);
+listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); input.focus(); resize(); }).catch(message);
 listen('cloud-closed', () => {
   ++sequence;
   pending = null;

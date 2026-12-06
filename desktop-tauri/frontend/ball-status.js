@@ -1,7 +1,7 @@
 'use strict';
 const bubble = document.querySelector('main');
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
-function fit(line, complete) {
+function fit(line, complete, prefix) {
   if (line.scrollWidth <= line.clientWidth) return;
   const suffix = complete.match(/(?:\.tar\.gz|\.tgz[^/]*\.temp|\.[a-z0-9]+)$/i)?.[0] || '';
   const body = complete.slice(0, complete.length - suffix.length);
@@ -10,11 +10,11 @@ function fit(line, complete) {
   while (low < high) {
     const count = Math.ceil((low + high) / 2);
     const left = Math.ceil(count / 2), right = count - left;
-    line.textContent = '分析：' + parts.slice(0, left).join('') + '…' + parts.slice(parts.length - right).join('') + suffix;
+    line.textContent = prefix + parts.slice(0, left).join('') + '…' + parts.slice(parts.length - right).join('') + suffix;
     if (line.scrollWidth <= line.clientWidth) low = count; else high = count - 1;
   }
   const right = Math.floor(low / 2);
-  line.textContent = '分析：' + parts.slice(0, low - right).join('') + '…' + parts.slice(parts.length - right).join('') + suffix;
+  line.textContent = prefix + parts.slice(0, low - right).join('') + '…' + parts.slice(parts.length - right).join('') + suffix;
 }
 window.__TAURI__.event.listen('ball-status', ({ payload }) => {
   const { status, tailOnRight, tailY } = payload;
@@ -28,9 +28,11 @@ window.__TAURI__.event.listen('ball-status', ({ payload }) => {
     return line;
   });
   bubble.replaceChildren(...lines);
-  const filename = status.filename;
-  if (filename) {
-    const line = lines.find(line => line.textContent === '分析：' + filename);
-    if (line) requestAnimationFrame(() => fit(line, filename));
+  for (const line of lines) {
+    const prefix = ['分析：', '云端：'].find(value => line.textContent.startsWith(value));
+    if (prefix) {
+      const name = line.textContent.slice(prefix.length);
+      requestAnimationFrame(() => fit(line, name, prefix));
+    }
   }
 });

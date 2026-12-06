@@ -108,7 +108,7 @@ function reportStatus() {
   const paused = config.monitor_enabled === false;
   const hasWarning = unavailable || failed;
   const downloadProgress = downloading?.total ? Math.min(1, downloading.received / downloading.total) : null;
-  const state = acceptedInput ? 'drop' : !initialized ? 'idle' : hasWarning ? 'warning' : downloading ? 'download' : active.length || pendingDownloads ? 'work' : availableUpdate && !preparingUpdate ? 'update' : duty.self_online === false ? 'offline' : duty.fact ? 'reception' : duty.available && hoverReady ? 'information' : paused ? 'paused' : 'idle';
+  const state = acceptedInput ? 'drop' : !initialized ? 'idle' : hasWarning ? 'warning' : downloading ? 'download' : active.length || pendingDownloads ? 'work' : availableUpdate && !preparingUpdate ? 'update' : duty.available && duty.self_online === false ? 'offline' : duty.available && duty.fact ? 'information' : duty.available && duty.self_online === true ? 'reception' : paused ? 'paused' : 'idle';
   setArtwork(state, Boolean(working), hasWarning, downloadProgress);
   const lines = [];
   let filename = null;
@@ -132,11 +132,11 @@ function reportStatus() {
   }
   if (!lines.length && state === 'update') lines.push('发现新版本 ' + availableUpdate, '点击立即更新');
   if (!lines.length && preparingUpdate) lines.push('准备更新 · 暂停接收');
-  if (!lines.length && duty.available) {
+  if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
     const dutyStatus = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
     lines.push(...[[duty.shift, dutyStatus].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean));
   }
-  if (paused) lines.push(active.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
+  if (paused && (active.length || !lines.length)) lines.push(active.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
   const allowed = visible && !pointer && !draggingInput && !menu && hoverReady;
