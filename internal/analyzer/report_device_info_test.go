@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"encoding/base64"
 	"fmt"
 	"html"
 	"os"
@@ -156,6 +157,30 @@ func TestReportMastheadDetailsAndStatistics(t *testing.T) {
 	}
 	if strings.Contains(header, `class="stat"`) || strings.Contains(header, `id="device-info-title"`) {
 		t.Fatal("报告抬头仍有独立设备标题或统计卡片")
+	}
+}
+
+func TestReportSourceAction(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "日志, 解压")
+	source := output + ".tgz"
+	wantLink := "ugreen-nasdiag-report://locate-source/" + base64.RawURLEncoding.EncodeToString([]byte(output)) + "/" + base64.RawURLEncoding.EncodeToString([]byte(source))
+	for _, test := range []struct {
+		name, source string
+		installed    bool
+		locate, copy bool
+	}{
+		{"安装版压缩包", source, true, true, false},
+		{"安装版目录", "", true, false, false},
+		{"旧版压缩包", source, false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var header strings.Builder
+			writeReportHeader(&header, reportHTMLInput{Input: source, Root: output, ReportFolderLink: test.installed, ReportSource: test.source}, 0, 0)
+			text := header.String()
+			if strings.Contains(text, "定位日志包") != test.locate || strings.Contains(text, wantLink) != test.locate || strings.Contains(text, "复制路径") != test.copy || !strings.Contains(text, "打开日志目录") {
+				t.Fatal("报告抬头未显示对应的来源操作")
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -71,6 +72,32 @@ func Open(path string) error {
 // ExploreFolder 使用文件夹动词，避免通用打开动作执行同名文件。
 func ExploreFolder(path string) error {
 	return openShellPath(path, "explore")
+}
+
+// RevealFile 复用资源管理器的 PIDL 定位方式，完整传递含逗号或空格的路径，并在同一线程管理 COM。
+func RevealFile(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil || !filepath.IsAbs(path) {
+		return errors.New("日志包路径无效，请在 NAS诊断助手主窗口检查对应任务。")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	oleDLL := windows.NewLazySystemDLL("ole32.dll")
+	const apartmentThreaded = 2
+	result, _, _ := oleDLL.NewProc("CoInitializeEx").Call(0, apartmentThreaded)
+	if int32(result) >= 0 {
+		defer oleDLL.NewProc("CoUninitialize").Call()
+		var item uintptr
+		result, _, _ = shellDLL.NewProc("SHParseDisplayName").Call(uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&item)), 0, 0)
+		if int32(result) >= 0 {
+			defer oleDLL.NewProc("CoTaskMemFree").Call(item)
+			result, _, _ = shellDLL.NewProc("SHOpenFolderAndSelectItems").Call(item, 0, 0, 0)
+			if int32(result) >= 0 {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("无法在文件资源管理器定位日志包（Windows 错误 0x%08X），请在 NAS诊断助手主窗口检查对应任务。", uint32(result))
 }
 
 func openShellPath(path, action string) error {

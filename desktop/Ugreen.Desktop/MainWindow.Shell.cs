@@ -75,8 +75,7 @@ public sealed partial class MainWindow
     {
         Feedback(message, error: true); AppendLog(message);
         if (MainWindowForeground) return;
-        if (_floatingBall?.ShowNotice(message) == true) AppendLog("已交由悬浮球显示提示：" + title);
-        else if (_system != null) _system.NotifyInfo(title, message);
+        if (_system != null) _system.NotifyInfo(title, message);
         else WindowsError.Show(message);
     }
 
@@ -85,7 +84,7 @@ public sealed partial class MainWindow
         if (_shellTaskSources.Contains(source) && !MainWindowForeground)
         {
             var message = $"日志包分析失败：{reason}\n所选路径：{source}";
-            if (_floatingBall?.ShowNotice(message) != true) _system?.NotifyInfo("日志包分析失败", message);
+            _system?.NotifyInfo("日志包分析失败", message);
         }
     }
 

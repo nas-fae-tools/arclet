@@ -22,14 +22,14 @@ internal sealed partial class FloatingBallWindow : IDisposable
     private ThemeDefinition? _theme;
     private ThemeBallArtwork? _themeArtwork;
     private nint _window, _tooltip, _tipText, _dropPointer;
-    private bool _registered, _oleInitialized, _dropRegistered, _visible, _placing, _pressed, _dragged, _hovering, _dropHover, _notice;
+    private bool _registered, _oleInitialized, _dropRegistered, _visible, _placing, _pressed, _dragged, _hovering, _dropHover;
     private bool _positionInitialized;
     private uint _dpi = 96;
     private Point _pressPoint, _pressOrigin;
     private FloatingBallPosition? _position;
     private FloatingBallState _state;
     private double? _downloadProgress;
-    private string _description = "正在初始化", _noticeText = "";
+    private string _description = "正在初始化";
     private float _pointerX, _pointerY;
     private bool _dropAllowed;
     public bool DropAllowed
@@ -45,6 +45,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
     public event Action? Open, Disable, StatusOpening, UpdateRequested, CloudLogsRequested;
     public event Action<FloatingBallPosition>? PositionChanged;
     public event Action<string[]>? Dropped;
+    public event Action<string>? OperationFailed;
     public bool OwnsWindow(nint window) => window != 0 && (window == _window || window == _ticketWindow || window == _statusWindow || window == _tooltip);
 
     public FloatingBallWindow(Action<string> report, Func<string[], bool> acceptPaths)
@@ -52,7 +53,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         _report = report;
         _callback = ProcessMessage;
         _dropTarget = new FloatingBallDropTarget(paths => DropAllowed && acceptPaths(paths), SetDropHover,
-            paths => Dropped?.Invoke(paths), text => { _report(text); ShowNotice(text); }, SetDragPresence);
+            paths => Dropped?.Invoke(paths), text => OperationFailed?.Invoke(text), SetDragPresence);
         try
         {
             FloatingBallArtwork.EnsureAssets();
@@ -114,46 +115,29 @@ internal sealed partial class FloatingBallWindow : IDisposable
         {
             CloseTicketRoster();
             if (_pressed) { _pressed = false; ReleaseCapture(); }
-            _hovering = _dropHover = _dropInside = _notice = false;
+            _hovering = _dropHover = _dropInside = false;
             _motion.Step(Environment.TickCount64, _state, false, false, false, false, 0, 0);
             _transformation.Snap(FloatingBallTransformation.FormFor(_state));
-            KillTimer(_window, 2); HideTooltip(); HideStatus(); ShowWindow(_window, 0);
+            HideTooltip(); HideStatus(); ShowWindow(_window, 0);
         }
         UpdateAnimation();
         PaintTicketBadge();
         if (visible) ResumeStatus();
     }
-    public void SetState(FloatingBallState state, string description, string statusText, string ticketText, bool hasWork, bool autoReport, bool darkTheme, double? downloadProgress = null)
+    public void SetState(FloatingBallState state, string description, string statusText, bool darkTheme, double? downloadProgress = null)
     {
         var changed = state != _state;
         var progressChanged = downloadProgress != _downloadProgress;
         _downloadProgress = downloadProgress;
-        _hasWork = hasWork;
-        _autoReport = autoReport;
         _state = state; _description = description;
-        CancelObsoleteTicketNotice();
         UpdateCaption();
         if (_visible && (changed || progressChanged)) Render();
         if (changed) _statusDirty = true;
-        SetStatus(statusText, ticketText, darkTheme);
+        SetStatus(statusText, darkTheme);
         if (changed && _statusDirty && _statusOpacity > 0) PaintStatus();
         if (changed) UpdateAnimation();
         PaintTicketBadge();
         ResumeStatus();
-    }
-    /// <summary>可见的悬浮球接收六秒通知；交互期间暂存，返回值用于决定是否回退系统通知。</summary>
-    public bool ShowNotice(string text)
-    {
-        if (_window == 0 || !_visible) return false;
-        _ticketNotice = false;
-        _noticeText = text;
-        _notice = true;
-        PaintTicketBadge();
-        _statusDirty = true;
-        if (_statusOpacity > 0) PaintStatus();
-        UpdateOperationTooltip(); ResumeStatus();
-        SetTimer(_window, 2, 6000, 0);
-        return true;
     }
     private void SetDropHover(bool value)
     {
@@ -199,9 +183,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
                         if (!_hovering)
                         {
                             _hovering = true;
-                            var track = new MouseTracking { Size = (uint)Marshal.SizeOf<MouseTracking>(), Flags = 2, Window = window };
-                            TrackMouseEvent(ref track);
-                            ScheduleStatus();
+                            ResumeStatus();
                         }
                         // 分层窗口重绘也可能触发鼠标命中复查；静止指针不重复绘制，避免消息循环。
                         if (changed) { Render(); UpdateAnimation(); }
@@ -227,18 +209,11 @@ internal sealed partial class FloatingBallWindow : IDisposable
                     if (_pressed) { _pressed = false; RestorePosition(); Render(); UpdateAnimation(); ResumeStatus(); }
                     return 0;
                 case 0x2A3:
-                    _hovering = false; ResumeStatus(); if (!_notice) HideTooltip();
+                    _hovering = false; ResumeStatus(); HideTooltip();
                     Render(); UpdateAnimation(); return 0;
                 case 0x205: ShowMenu(); return 0;
                 case 0x113:
                     if (wParam == 1) { Render(); UpdateAnimation(); }
-                    if (wParam == 2)
-                    {
-                        KillTimer(window, 2); _notice = false; _statusDirty = true;
-                        PaintTicketBadge();
-                        if (_statusOpacity > 0) PaintStatus();
-                        UpdateOperationTooltip(); ResumeStatus();
-                    }
                     if (wParam is 3 or 4) StatusTimer(wParam);
                     if (wParam == 5 && _ticketFading) PaintTicketBadge();
                     return 0;
@@ -265,7 +240,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
             KillTimer(window, 1);
             HideStatus();
             _report("悬浮球操作失败：" + ex.Message);
-            ShowNotice("悬浮球操作失败，请从托盘打开主窗口查看日志。");
+            OperationFailed?.Invoke("悬浮球操作失败，请从托盘打开主窗口查看日志。");
         }
         return DefWindowProcW(window, message, wParam, lParam);
     }
@@ -434,7 +409,7 @@ internal sealed partial class FloatingBallWindow : IDisposable
         DisposeStatus();
         if (_window != 0)
         {
-            KillTimer(_window, 1); KillTimer(_window, 2);
+            KillTimer(_window, 1);
             if (_dropRegistered) { RevokeDragDrop(_window); _dropRegistered = false; }
             if (_tooltip != 0) { DestroyWindow(_tooltip); _tooltip = 0; }
             DestroyWindow(_window); _window = 0;

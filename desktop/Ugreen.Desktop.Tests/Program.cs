@@ -195,6 +195,10 @@ try
     DiagnosticLogExportTests.Run(directory, Check);
     DesktopDiagnosticsTests.Run(directory, Check);
     await ReportOpenerTests.RunAsync(directory, Check);
+    Check(ReportFolderProtocol.HasSingleUri([ReportFolderProtocol.Option, "ugreen-nasdiag-report://open-folder/root"]) &&
+          ReportFolderProtocol.HasSingleUri([ReportFolderProtocol.Option, "ugreen-nasdiag-report://locate-source/root/source"]), "报告入口接受打开目录和定位日志包");
+    Check(!ReportFolderProtocol.HasSingleUri([ReportFolderProtocol.Option, "ugreen-nasdiag-report://other/root"]) &&
+          !ReportFolderProtocol.HasSingleUri([ReportFolderProtocol.Option, "ugreen-nasdiag-report://locate-source/root/source", "--silent"]), "报告入口拒绝未知动作及额外参数");
     await ShellAnalysisTests.RunAsync(directory, registryPath, Check);
     ShellMenuTests.Run(directory, executable, Check);
     await BackgroundTests.RunAsync(directory);

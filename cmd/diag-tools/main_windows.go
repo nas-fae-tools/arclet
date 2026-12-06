@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/rodrigocfd/windigo/co"
@@ -26,12 +27,22 @@ func main() { os.Exit(run(os.Args[1:])) }
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "--open-report-folder" {
 		if len(args) != 2 {
-			win.HWND(0).MessageBox("日志目录链接无效，请从本机的分析报告中重试。", "NAS诊断助手", co.MB_ICONERROR)
+			win.HWND(0).MessageBox("报告链接无效，请从本机的分析报告中重试。", "NAS诊断助手", co.MB_ICONERROR)
 			return 2
 		}
-		path, err := monitor.ResolveReportFolder(desktop.DataDirectory(), args[1])
-		if err == nil {
-			err = desktop.ExploreFolder(path)
+		var err error
+		if strings.HasPrefix(args[1], analyzer.ReportSourceURLPrefix) {
+			path, resolveErr := monitor.ResolveReportSource(desktop.DataDirectory(), args[1])
+			err = resolveErr
+			if err == nil {
+				err = desktop.RevealFile(path)
+			}
+		} else {
+			path, resolveErr := monitor.ResolveReportFolder(desktop.DataDirectory(), args[1])
+			err = resolveErr
+			if err == nil {
+				err = desktop.ExploreFolder(path)
+			}
 		}
 		if err != nil {
 			win.HWND(0).MessageBox(err.Error(), "NAS诊断助手", co.MB_ICONERROR)

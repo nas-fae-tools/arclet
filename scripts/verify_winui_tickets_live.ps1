@@ -58,27 +58,35 @@ for name in ['diag_task_away.tgz','diag_task_hover.tgz']:
         try {
             $request=Start-Process -FilePath $PreviewExe -ArgumentList "--data-dir `"$data`" --shell-analyze `"$taskInput`"" -PassThru -WindowStyle Hidden
             if(!$request.WaitForExit(15000)){throw '隔离任务入队请求未退出'}
-            Wait-Live {$script:LiveBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_');[TicketWindowNative]::IsWindowVisible($script:LiveBubble) -and [TicketWindowNative]::Title($script:LiveBubble).Contains('等待分析 · 1 个任务')} "$mode：真实等待任务在鼠标远离时自动显示"
-            Assert-Preview ([TicketWindowNative]::Title($script:LiveBubble) -notmatch '距下班|在线|接待|辛苦') "$mode：真实排队气泡不附加工单文字"
+            Wait-Live {[TicketWindowNative]::Title($script:LiveBall).Contains('等待分析')} "$mode：真实任务进入等待队列"
+            $script:LiveBubble=[TicketWindowNative]::Find($script:PreviewProcess.Id,'NasDiagStatusBubble_')
+            Start-Sleep -Milliseconds 450
+            Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:LiveBubble)) "$mode：鼠标远离时排队气泡保持隐藏"
             Assert-Preview ([TicketWindowNative]::IsWindowVisible($badge)) "$mode：真实排队期间统计标记保留"
-            if($mode-eq 'hover'){[void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))}
+            if($mode-eq 'hover'){
+                [void][PreviewWindowNative]::MovePointer([int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+                Wait-Live {[TicketWindowNative]::IsWindowVisible($script:LiveBubble) -and [TicketWindowNative]::Title($script:LiveBubble).Contains('等待分析 · 1 个任务')} '悬停球体显示真实排队状态'
+                Assert-Preview ([TicketWindowNative]::Title($script:LiveBubble) -notmatch '距下班|在线|接待|辛苦') '真实排队气泡只显示任务'
+            }
         }finally{$lock.Dispose()}
-        Wait-Live {[TicketWindowNative]::IsWindowVisible($script:LiveBubble) -and [TicketWindowNative]::Title($script:LiveBubble).Contains("分析：diag_task_$mode.tgz")} "$mode：解除共享锁后真实运行任务原位显示"
-        Assert-Preview ([TicketWindowNative]::Title($script:LiveBubble) -notmatch '距下班|在线|接待|辛苦') "$mode：真实分析气泡只保留任务内容"
+        if($mode-eq 'hover'){
+            Wait-Live {[TicketWindowNative]::IsWindowVisible($script:LiveBubble) -and [TicketWindowNative]::Title($script:LiveBubble).Contains("分析：diag_task_$mode.tgz")} '悬停期间从排队直接更新为真实运行任务'
+            Assert-Preview ([TicketWindowNative]::Title($script:LiveBubble) -notmatch '距下班|在线|接待|辛苦') '真实分析气泡只显示任务'
+            Capture-Ticket "live-task-$mode" @($script:LiveBall,$badge,$script:LiveBubble)
+        }
         Assert-Preview ([TicketWindowNative]::IsWindowVisible($badge)) "$mode：真实分析期间统计标记保留"
-        Capture-Ticket "live-task-$mode" @($script:LiveBall,$badge,$script:LiveBubble)
         $deadline=(Get-Date).AddSeconds(180)
         $hidden=$false
         do {
             if($mode-eq 'hover' -and ![TicketWindowNative]::IsWindowVisible($script:LiveBubble)){$hidden=$true}
+            if($mode-eq 'away' -and [TicketWindowNative]::IsWindowVisible($script:LiveBubble)){throw '鼠标远离时出现了状态气泡'}
             $finished=(Test-Path -LiteralPath $report) -and [TicketWindowNative]::Title($script:LiveBall) -match '就绪|工单账号离线'
             if(!$finished){Start-Sleep -Milliseconds 25}
         }while(!$finished -and (Get-Date)-lt $deadline)
         Assert-Preview $finished "$mode：真实任务生成报告且队列为空"
         if($mode-eq 'away') {
             Wait-Ticket {![TicketWindowNative]::IsWindowVisible($script:LiveBubble)} '全部完成且鼠标远离时自动收起气泡'
-            # 超过一次六秒球旁提示的时长，确认没有延迟补弹工单提醒。
-            Start-Sleep -Seconds 7
+            Start-Sleep -Milliseconds 450
             Assert-Preview (![TicketWindowNative]::IsWindowVisible($script:LiveBubble)) '完成后不补弹工单或全部完成气泡'
         }else {
             Assert-Preview (!$hidden) '全部完成且仍悬停时气泡持续可见，无隐藏重开'

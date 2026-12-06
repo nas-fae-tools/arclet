@@ -2677,6 +2677,7 @@ type reportHTMLInput struct {
 	Ignored    int64
 
 	ReportFolderLink bool
+	ReportSource     string
 	// v2.2.0 新增：自 v1.8.7 移植的诊断面板
 	BasicInfo      string          // 工单模板（环境信息：固件/型号/SN/UGlinkID）
 	AfterSalesInfo string          // 售后模板，与工单共用设备身份；编辑只保留在报告页面中。

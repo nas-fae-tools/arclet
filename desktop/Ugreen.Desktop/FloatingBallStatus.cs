@@ -13,6 +13,10 @@ namespace Ugreen.Desktop;
 /// </summary>
 internal static class FloatingBallStatus
 {
+    internal static string ForState(FloatingBallState state, string business, string? duty, bool preparingUpdate = false) =>
+        !preparingUpdate && !string.IsNullOrEmpty(duty) && state is (FloatingBallState.Idle or FloatingBallState.Reception or FloatingBallState.Information or FloatingBallState.Offline)
+            ? duty : business;
+
     public static string FormatCloud(string status, string name, string stage, int waiting, string analysis)
     {
         var lines = new List<string>();
