@@ -81,12 +81,15 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 Name: "contextmenu"; Description: "添加资源管理器右键分析与归档菜单"
 
 [Files]
+#ifdef TauriProduct
+Source: "{#WebViewBootstrap}"; Flags: dontcopy
+#endif
 Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 #if VerificationId != ""
-Name: "{#VerificationRoot}\programs\NAS诊断助手\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
-Name: "{#VerificationRoot}\desktop\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
+Name: "{#VerificationRoot}\programs\NAS诊断助手\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"" --installer-test-root ""{#VerificationRoot}"""; WorkingDir: "{app}"
+Name: "{#VerificationRoot}\desktop\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"" --installer-test-root ""{#VerificationRoot}"""; Tasks: desktopicon
 #else
 Name: "{userprograms}\{groupname}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
@@ -101,6 +104,10 @@ Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Fla
 #endif
 
 [Code]
+#ifdef TauriProduct
+const
+  WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+#endif
 var
   UpdatingMutex: THandle;
 
@@ -190,6 +197,35 @@ begin
     Abort;
   end;
 end;
+
+#ifdef TauriProduct
+function WebViewInstalled: Boolean;
+var
+  Version: String;
+begin
+  Result := (RegQueryStringValue(HKCU, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM32, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM64, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if WebViewInstalled then Exit;
+#if VerificationId != ""
+  Result := '隔离验收需要系统已有 WebView2 运行时。';
+#else
+  { 写入应用文件前确认环境可启动。引导程序由构建入口复核微软签名。 }
+  ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+  if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Result := '无法启动 WebView2 安装程序：' + SysErrorMessage(ExitCode)
+  else if not WebViewInstalled then
+    Result := 'WebView2 运行时安装失败（退出码 ' + IntToStr(ExitCode) + '）。请检查网络后重试。';
+#endif
+end;
+#endif
 
 procedure InitializeWizard;
 begin

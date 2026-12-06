@@ -412,3 +412,463 @@ fn scsi_cause_requires_same_hctl_device_tag_and_adjacent_command() {
         );
     }
 }
+
+fn dated(second: u8, message: &str) -> String {
+    format!("2026-10-01T12:00:{second:02}+08:00 NAS-TEST kernel: {message}\n")
+}
+
+#[test]
+fn usb_descriptor_chain_from_rotation_reaches_report_without_using_disk_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "log/kern.log.1",
+        &[
+            dated(1, "usb 2-1.2: new SuperSpeed USB device number 3"),
+            dated(2, "usb 2-1.2: Product: SYNTHETIC <USB>"),
+            dated(3, "usb 2-1.2: SerialNumber: USB-DESC-1"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(4, "scsi host4: uas 2-1.2:1.0"),
+            dated(5, "sd 4:0:0:0: [sde] Attached SCSI disk"),
+            dated(6, "BTRFS error (device sde): sector 42"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "sysinfo.json",
+        r#"{"disk":{"devices":[{"disk_info":{"name":"sde","dev_name":"/dev/sde","slot":"ata9","serial":"SNAPSHOT"}}]}}"#,
+    );
+    let (data, _) = collect(root.path());
+    let group = data
+        .storage
+        .groups
+        .iter()
+        .find(|g| g.first.line.contains("sector 42"))
+        .unwrap();
+    assert_eq!(group.identities[0].transport, "usb");
+    assert!(group.identities[0].serial.is_empty() && group.candidates.is_empty());
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert!(html.contains(
+        "外接 USB 存储（sde，USB 2-1.2，型号 SYNTHETIC &lt;USB&gt;，USB设备序列号 USB-DESC-1）"
+    ));
+}
+
+#[test]
+fn bcache_backend_resolves_inline_tree_and_unique_historical_member() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "log/kern.log", &[
+        dated(1, "storage_manager captured lsblk"),
+        "NAME MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS\nsda 8:0 0 1T 0 disk\n└─sda2 8:2 0 1T 0 part\n  └─md1 9:1 0 1T 0 raid1\n    └─ug_TEST_pool1-volume1_bcache_data 253:2 0 1T 0 lvm /volume1\n".into(),
+        dated(3, "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"),
+        dated(4, "/dev/mapper/ug_TEST_pool1-volume1 on /volume1 type ext4 (rw)"),
+        dated(5, "BTRFS error (device bcache0): synthetic fault"),
+    ].concat());
+    write(
+        root.path(),
+        "ugvolume.log",
+        "INFO 2026-10-01 12:00:02+08:00 slot[ata2]#011disk[HDD]sda#011sn[SYNTHETIC-MEMBER]\n",
+    );
+    let (data, _) = collect(root.path());
+    let group = data
+        .storage
+        .groups
+        .iter()
+        .find(|g| g.first.line.contains("synthetic fault"))
+        .unwrap();
+    assert_eq!(group.identities[0].block, "bcache0");
+    assert!(
+        group.identities[0]
+            .pools
+            .iter()
+            .any(|p| p.contains("pool1") && p.contains("/volume1") && p.contains("ext4"))
+    );
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert!(html.contains("SYNTHETIC-MEMBER") && html.contains("bcache0"));
+}
+
+#[test]
+fn historical_grouping_merges_renumbered_namespace_and_renders_both_endpoints() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "ugvolume.log",
+        &[
+            dated(1, "slot[nvme1]#011disk[SSD]nvme0n1#011sn[SAME-SYNTHETIC]"),
+            dated(3, "slot[nvme1]#011disk[SSD]nvme1n1#011sn[SAME-SYNTHETIC]"),
+            dated(3, "slot[nvme1]#011disk[SSD]nvme1n2#011sn[SAME-SYNTHETIC]"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(2, "BTRFS error (device nvme0n1): sector 1"),
+            dated(4, "BTRFS error (device nvme1n1): sector 2"),
+            dated(5, "BTRFS error (device nvme1n2): sector 3"),
+        ]
+        .concat(),
+    );
+    let (data, _) = collect(root.path());
+    let groups: Vec<_> = data
+        .storage
+        .groups
+        .iter()
+        .filter(|g| g.first.line.contains("BTRFS error"))
+        .collect();
+    assert_eq!(groups.len(), 2);
+    let merged = groups.iter().find(|g| g.count == 2).unwrap();
+    assert!(merged.first.line.contains("nvme0n1") && merged.last.line.contains("nvme1n1"));
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert!(html.contains("首次") && html.contains("末次") && html.contains("SAME-SYNTHETIC"));
+}
+
+#[test]
+fn unknown_time_isolates_counts_but_folds_same_source_problem_in_html() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "log/kern.log",
+        "BTRFS error (device sda): sector 1 op 0x0:(READ)\nBTRFS error (device sda): sector 2 op 0x0:(READ)\nBTRFS error (device sda): sector 3 op 0x1:(WRITE)\n",
+    );
+    write(
+        root.path(),
+        "log/syslog",
+        "BTRFS error (device sda): sector 4 op 0x0:(READ)\n",
+    );
+    let (data, _) = collect(root.path());
+    assert_eq!(
+        data.storage
+            .groups
+            .iter()
+            .filter(|g| g.first.line.contains("BTRFS error"))
+            .count(),
+        4
+    );
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert!(html.contains("<b>×2</b>") && html.contains("sector 1") && html.contains("sector 2"));
+}
+
+#[test]
+fn usb_history_keeps_host_only_binding_and_closes_on_another_sources_hub_disconnect() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(1, "usb 2-1.2: Product: ORPHAN"),
+            dated(2, "usb 2-1.2: new SuperSpeed USB device number 3"),
+            dated(3, "scsi host4: usb-storage2-1.2:1.0"),
+            dated(4, "sd 4:0:0:0: [sde] Attached SCSI disk"),
+            dated(5, "BTRFS error sd 4:0:0:0: sector 51"),
+            dated(6, "usb 2-1.2: SerialNumber: OWN-DESCRIPTOR"),
+            dated(7, "BTRFS error (device sde): sector 52"),
+            dated(9, "sd 4:0:0:0: [sde] ordinary observation"),
+            dated(10, "BTRFS error (device sde): sector 53"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "log/messages",
+        &[
+            dated(4, "usb 2-1.2: Product: FOREIGN"),
+            dated(8, "usb 2-1: USB disconnect, device number 2"),
+            dated(12, "scsi host4: ahci-dwc"),
+            dated(13, "sd 4:0:0:0: [sde] Attached SCSI disk"),
+            dated(14, "usb 2-1.2: USB disconnect, device number 3"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "log/kern.log.1",
+        &[
+            dated(3, "scsi host4: usb-storage2-1.2:1.0"),
+            dated(15, "BTRFS error (device sde): sector 54"),
+        ]
+        .concat(),
+    );
+    let (data, _) = collect(root.path());
+    let identity = |sector| {
+        data.storage
+            .groups
+            .iter()
+            .find(|g| g.first.line.contains(sector))
+            .map(|g| &g.identities[0])
+            .unwrap()
+    };
+    assert_eq!(identity("sector 51").usb_label, "外接 USB 存储（sde）");
+    assert_eq!(
+        identity("sector 52").usb_label,
+        "外接 USB 存储（sde，USB 2-1.2，USB设备序列号 OWN-DESCRIPTOR）"
+    );
+    assert!(identity("sector 53").usb_label.is_empty());
+    assert_eq!(identity("sector 54").transport, "sata");
+}
+
+#[test]
+fn usb_conflicting_descriptors_fall_back_and_same_path_reregistration_does_not_inherit() {
+    let root = tempfile::tempdir().unwrap();
+    for (path, product) in [("log/kern.log", "SYNTH-A"), ("log/syslog", "SYNTH-B")] {
+        write(
+            root.path(),
+            path,
+            &[
+                dated(1, "usb 2-1.2: new SuperSpeed USB device number 3"),
+                dated(2, &format!("usb 2-1.2: Product: {product}")),
+                dated(3, "scsi host4: uas 2-1.2:1.0"),
+                dated(4, "sd 4:0:0:0: [sde] Attached SCSI disk"),
+            ]
+            .concat(),
+        );
+    }
+    write(
+        root.path(),
+        "log/kern.log.1",
+        &[
+            dated(5, "BTRFS error (device sde): sector 51"),
+            dated(6, "scsi host5: usb-storage 2-1.2:1.0"),
+            dated(7, "sd 5:0:0:0: [sde] Attached SCSI disk"),
+            dated(8, "BTRFS error (device sde): sector 52"),
+        ]
+        .concat(),
+    );
+    let (data, _) = collect(root.path());
+    let groups: Vec<_> = data
+        .storage
+        .groups
+        .iter()
+        .filter(|g| g.first.line.contains("BTRFS error"))
+        .collect();
+    assert_eq!(groups.len(), 2);
+    assert!(
+        groups
+            .iter()
+            .all(|g| g.identities[0].usb_label == "外接 USB 存储（sde）")
+    );
+}
+
+#[test]
+fn bcache_blkid_pairs_without_file_order_and_does_not_carry_across_boot() {
+    let root = tempfile::tempdir().unwrap();
+    let uuid = "11111111-1111-1111-1111-111111111111";
+    write(
+        root.path(),
+        "cmd/blkid.log",
+        &format!(r#"/dev/mapper/ug_TEST_pool4-volume7: LABEL="pool4" UUID="{uuid}" TYPE="ext4""#),
+    );
+    write(
+        root.path(),
+        "cmd/df.log",
+        "/dev/mapper/ug_TEST_pool4-volume7 10G 1G 9G 10% /volume7\n",
+    );
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(1, "Linux version first"),
+            dated(
+                2,
+                &format!("EXT4-fs (bcache0): mounted filesystem {uuid} r/w"),
+            ),
+            dated(3, "EXT4-fs error (device bcache0): synthetic fault"),
+            dated(4, "Linux version second"),
+            dated(5, "EXT4-fs error (device bcache0): synthetic fault"),
+        ]
+        .concat(),
+    );
+    let (data, _) = collect(root.path());
+    let mut groups: Vec<_> = data
+        .storage
+        .groups
+        .iter()
+        .filter(|g| g.first.line.contains("synthetic fault"))
+        .collect();
+    groups.sort_by_key(|g| g.first.line_no);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].identities[0].pools, ["pool4 /volume7 ext4"]);
+    assert!(groups[1].identities[0].pools.is_empty());
+    write(
+        root.path(),
+        "log/syslog",
+        &format!(r#"LABEL="pool9" UUID="{uuid}" TYPE="ext4""#),
+    );
+    let (conflict, _) = collect(root.path());
+    assert!(
+        conflict
+            .storage
+            .groups
+            .iter()
+            .filter(|g| g.first.line.contains("synthetic fault"))
+            .all(|g| g.identities[0].pools.is_empty())
+    );
+}
+
+#[test]
+fn bcache_member_requires_unique_historical_disk_and_reuse_keeps_pool_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "log/kern.log", &[
+        dated(1, "Linux version synthetic"),
+        dated(2, "lsblk first"),
+        "sda 8:0 0 1T 0 disk\n└─ug_TEST_pool1-volume1 253:1 0 1T 0 lvm /home\n  /volume1\n".into(),
+        dated(3, "bcache: bch_cached_dev_attach() Caching dm-1 as bcache0"),
+        dated(4, "EXT4-fs error (device bcache0): synthetic fault"),
+        dated(5, "lsblk rebuilt"),
+        "sdb 8:16 0 1T 0 disk\n└─ug_TEST_pool2-volume2 253:2 0 1T 0 lvm /volume2\nsdc 8:32 0 1T 0 disk\n└─ug_TEST_pool2-volume2 253:2 0 1T 0 lvm /volume2\n".into(),
+        dated(6, "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"),
+        dated(7, "EXT4-fs error (device bcache0): synthetic fault"),
+        dated(8, "bcache: bch_cached_dev_attach() Caching dm-3 as bcache0"),
+        dated(9, "EXT4-fs error (device bcache0): synthetic fault"),
+    ].concat());
+    write(
+        root.path(),
+        "ugvolume.log",
+        &[
+            dated(2, "slot[ata2]#011disk[HDD]sda#011sn[SYNTH-A]"),
+            dated(2, "slot[ata3]#011disk[HDD]sdb#011sn[SYNTH-B]"),
+            dated(2, "slot[ata4]#011disk[HDD]sdc#011sn[SYNTH-C]"),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "log/syslog",
+        &dated(8, "bcache: bch_cached_dev_attach() Caching dm-2 as bcache0"),
+    );
+    let (data, _) = collect(root.path());
+    let mut groups: Vec<_> = data
+        .storage
+        .groups
+        .iter()
+        .filter(|g| g.first.line.contains("synthetic fault"))
+        .collect();
+    groups.sort_by_key(|g| g.first.line_no);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].identities[0].pools, ["pool1 /volume1"]);
+    assert_eq!(
+        groups[0].identities[0].member.as_ref().unwrap().serial,
+        "SYNTH-A"
+    );
+    assert_eq!(groups[1].identities[0].pools, ["pool2 /volume2"]);
+    assert!(groups[1].identities[0].member.is_none());
+    assert!(groups[2].identities[0].pools.is_empty());
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert!(html.contains("bcache0 · dm-2 · pool2 /volume2 · EXT4"));
+}
+
+#[test]
+fn old_lsblk_snapshot_requires_exact_vg_lv_and_dm_close_can_identify_bcache_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Connection::open(root.path().join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO pool VALUES (1,'pool1','ug_TEST_pool1','',1,'[]');
+        INSERT INTO volume VALUES (1,'volume3','/volume3','volume3','{"filesystem":"ext4"}',0);
+        INSERT INTO volume VALUES (1,'volume4','/volume4','volume4','{"filesystem":"ext4"}',0);"#,
+    )
+    .unwrap();
+    drop(db);
+    write(
+        root.path(),
+        "cmd/lsblk.log",
+        "â””â”€ug_TEST_pool1-volume3 253:8 0 1T 0 lvm\n├─ug_OTHER_pool1-volume4 253:9 0 1T 0 lvm\n",
+    );
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(1, "Linux version synthetic"),
+            dated(2, "bcache: bch_cached_dev_attach() Caching dm-8 as bcache0"),
+            dated(3, "EXT4-fs error (device bcache0): synthetic snapshot"),
+            dated(4, "EXT4-fs error (device dm-9): synthetic bad-vg"),
+            dated(
+                5,
+                "bcache: bch_cached_dev_attach() Caching dm-10 as bcache1",
+            ),
+            dated(6, "EXT4-fs error (device bcache1): synthetic dm-close"),
+            dated(
+                7,
+                "[DM]: deactivating dm device ug_TEST_pool2-volume5_bcache_data (dm-10)... done",
+            ),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "cmd/mount.log",
+        "/dev/mapper/ug_TEST_pool2-volume5 on /volume5 type ext4 (rw)\n",
+    );
+    let (data, _) = collect(root.path());
+    let pools = |marker| {
+        &data
+            .storage
+            .groups
+            .iter()
+            .find(|g| g.first.line.contains(marker))
+            .unwrap()
+            .identities[0]
+            .pools
+    };
+    assert_eq!(
+        pools("synthetic snapshot"),
+        &["pool1 volume3 /volume3 ext4"]
+    );
+    assert!(pools("synthetic bad-vg").is_empty());
+    assert_eq!(
+        pools("synthetic dm-close"),
+        &["pool2 volume5_bcache_data /volume5 ext4"]
+    );
+}
+
+#[test]
+fn candidate_display_groups_whole_identities_and_keeps_application_bays_distinct() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "log/kern.log",
+        &[
+            dated(1, "BTRFS error Hard Drive 1: synthetic app notification"),
+            dated(2, "BTRFS error Hard Drive 2: synthetic app notification"),
+            "BTRFS error (device sda): synthetic unknown\n".into(),
+        ]
+        .concat(),
+    );
+    write(
+        root.path(),
+        "ugvolume.log",
+        "slot[ata1]#011disk[HDD]sda#011sn[SYNTH-A]\nslot[ata1]#011disk[HDD]sda#011sn[SYNTH-A]\nslot[ata1]#011disk[HDD]sda#011model[MODEL-B]#011sn[SYNTH-B]\n",
+    );
+    let (data, _) = collect(root.path());
+    assert_eq!(
+        data.storage
+            .groups
+            .iter()
+            .filter(|g| g.first.line.contains("app notification"))
+            .count(),
+        2
+    );
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert_eq!(
+        html.matches("ATA1 SN SYNTH-A / SYNTH-B（待确认）").count(),
+        1
+    );
+    assert!(
+        html.contains("SN SYNTH-A ｜ 型号 未提供/不确定")
+            && html.contains("SN SYNTH-B ｜ 型号 MODEL-B")
+    );
+    assert!(html.contains("ugvolume.log:1（日志候选）；ugvolume.log:2（日志候选）"));
+}

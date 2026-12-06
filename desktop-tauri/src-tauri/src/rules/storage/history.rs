@@ -1,5 +1,10 @@
 //! 磁盘历史身份规则。采集快照只提供候选，不倒填历史盘位/SN；生命周期按已观察证据划分。
-use super::{database::Database, time::Times};
+use super::{
+    database::Database,
+    time::Times,
+    topology::{self, Topology, Tree},
+    usb::Usb,
+};
 use crate::{
     analyzer,
     structured::{Disk, Logs},
@@ -18,9 +23,13 @@ pub struct Identity {
     pub transport: String,
     pub epoch: i128,
     pub pools: Vec<String>,
+    pub usb_label: String,
+    pub backend: String,
+    pub member: Option<Box<Identity>>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Candidate {
+    pub block: String,
     pub slot: String,
     pub serial: String,
     pub model: String,
@@ -28,9 +37,9 @@ pub struct Candidate {
     pub pools: Vec<String>,
 }
 #[derive(Clone, PartialEq, Eq)]
-struct Event<T> {
-    at: i128,
-    value: T,
+pub(super) struct Event<T> {
+    pub at: i128,
+    pub value: T,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Slot {
@@ -49,9 +58,10 @@ pub(in crate::rules) struct History {
     pci: BTreeMap<String, Vec<Event<String>>>,
     pub candidates: BTreeMap<String, Vec<Candidate>>,
     pool_by_serial: BTreeMap<String, Vec<String>>,
-    volume_by_dev: BTreeMap<String, Vec<Event<Vec<String>>>>,
+    topology: Topology,
+    usb: Usb,
 }
-fn latest<T>(events: &[Event<T>], at: i128) -> Option<&Event<T>> {
+pub(super) fn latest<T>(events: &[Event<T>], at: i128) -> Option<&Event<T>> {
     events.get(events.partition_point(|e| e.at <= at).checked_sub(1)?)
 }
 fn sorted<T: Clone + PartialEq>(map: &mut BTreeMap<impl Ord, Vec<Event<T>>>) {
@@ -115,9 +125,21 @@ impl History {
             .copied()
             .unwrap_or(0)
     }
-    fn binding(&self, host: u64, at: i128) -> Option<&Event<String>> {
-        let binding = latest(self.bindings.get(&host)?, at)?;
+    pub(super) fn host_kind(&self, host: u64, at: i128) -> Option<&Event<String>> {
+        let events = self.hosts.get(&host)?;
+        let best = latest(events, at)?;
+        (!events
+            .iter()
+            .any(|event| event.at == best.at && event.value != best.value))
+        .then_some(best)
+    }
+    pub(super) fn binding(&self, host: u64, at: i128) -> Option<&Event<String>> {
+        let events = self.bindings.get(&host)?;
+        let binding = latest(events, at)?;
         if binding.at < self.boot(at)
+            || events
+                .iter()
+                .any(|event| event.at == binding.at && event.value != binding.value)
             || self
                 .hosts
                 .get(&host)
@@ -150,9 +172,7 @@ impl History {
                 continue;
             };
             let Some(k) = self
-                .hosts
-                .get(host)
-                .and_then(|v| latest(v, at))
+                .host_kind(*host, at)
                 .filter(|k| k.at >= self.boot(at) && b.at >= k.at && k.at > 0)
             else {
                 continue;
@@ -307,7 +327,36 @@ impl History {
         Some((dev, &chosen.value))
     }
     fn block(&self, token: &str, at: i128) -> String {
+        if let Some(m) = crate::parser_regex!(r"^sdh(\d+)$").captures(token) {
+            return m[1]
+                .parse()
+                .ok()
+                .and_then(|h| self.binding(h, at))
+                .map_or_else(|| token.into(), |b| b.value.clone());
+        }
         let token = super::parent_disk(token);
+        if let Some(slot) = token.strip_prefix("bay") {
+            let mut observed = self
+                .slots
+                .iter()
+                .filter_map(|(name, events)| {
+                    let (_, value) = self.slot(name, at)?;
+                    if value.slot != slot {
+                        return None;
+                    }
+                    latest(events, at).map(|event| (name, event))
+                })
+                .collect::<Vec<_>>();
+            observed.sort_by_key(|(_, event)| event.at);
+            if let Some((block, event)) = observed.last()
+                && !observed.iter().any(|(_, other)| {
+                    other.at == event.at && other.value.serial != event.value.serial
+                })
+            {
+                return (*block).clone();
+            }
+            return token;
+        }
         if let Some(m) = crate::parser_regex!(r"^ata(\d+)$").captures(&token)
             && let Some(e) = m[1]
                 .parse::<u64>()
@@ -319,13 +368,7 @@ impl History {
         {
             return b.value.clone();
         }
-        if let Some(m) = crate::parser_regex!(r"^sdh(\d+)$").captures(&token) {
-            return m[1]
-                .parse()
-                .ok()
-                .and_then(|h| self.binding(h, at))
-                .map_or(token, |b| b.value.clone());
-        }
+
         token
     }
     pub fn identity(&self, token: &str, at: i128) -> Identity {
@@ -335,10 +378,16 @@ impl History {
             epoch: self.boot(at),
             ..Identity::default()
         };
+        if let Some(slot) = token.strip_prefix("bay") {
+            identity.slot = slot.to_ascii_uppercase();
+        }
         if at <= 0 {
             return identity;
         }
         identity.transport = self.transport(&block, at);
+        if identity.transport == "usb" {
+            identity.usb_label = self.usb.label(self, &block, at);
+        }
         if let Some((block, slot)) = self.slot(&block, at) {
             identity.block = block.into();
             identity.slot = slot.slot.to_uppercase();
@@ -385,13 +434,27 @@ impl History {
             // 相同 SN 在换盘位后仍必须区分；纯轮转观察不会制造新代次。
             identity.epoch = 0;
         }
-        if let Some(volume) = self
-            .volume_by_dev
-            .get(&block)
-            .and_then(|v| latest(v, at))
-            .filter(|e| e.at == 0 || e.at >= self.boot(at))
+        let boot = self.boot(at);
+        let next_boot = self
+            .boots
+            .get(self.boots.partition_point(|t| *t <= at))
+            .copied()
+            .unwrap_or(i128::MAX);
+        if block.starts_with("dm-") || block.starts_with("bcache") {
+            let location = self.topology.location(&block, at, boot, next_boot);
+            identity.pools = location.refs;
+            identity.backend = location.backend;
+            if !location.member.is_empty() {
+                let member = self.identity(&location.member, at);
+                if !member.slot.is_empty() && member.transport != "usb" {
+                    identity.member = Some(Box::new(member));
+                }
+            }
+        } else if identity.pools.is_empty()
+            && identity.transport != "usb"
+            && topology::physical(&block)
         {
-            identity.pools = volume.value.clone();
+            identity.pools = self.topology.physical_refs(&block, at, boot, next_boot);
         }
         identity
     }
@@ -419,27 +482,47 @@ impl History {
         }
         for disk in disks {
             let block = super::parent_disk(disk.info.dev_name.trim_start_matches("/dev/"));
-            let block = if block.is_empty() {
+            let block = if block.is_empty() || block == "-" {
                 super::parent_disk(&disk.info.name)
             } else {
                 block
             };
-            if block.is_empty() {
+            if !topology::physical(&block) {
                 continue;
             }
-            result.candidates.entry(block).or_default().push(Candidate {
-                slot: disk.info.slot.to_uppercase(),
-                serial: disk.info.serial.clone(),
-                model: disk.info.model.clone(),
-                source: "sysinfo.json（采集时快照）".into(),
-                pools: result
-                    .pool_by_serial
-                    .get(&disk.info.serial)
-                    .cloned()
-                    .unwrap_or_default(),
-            });
+            result
+                .candidates
+                .entry(block.clone())
+                .or_default()
+                .push(Candidate {
+                    block,
+                    slot: disk.info.slot.to_uppercase(),
+                    serial: disk.info.serial.clone(),
+                    model: disk.info.model.clone(),
+                    source: "sysinfo.json（采集时快照）".into(),
+                    pools: result
+                        .pool_by_serial
+                        .get(&disk.info.serial)
+                        .cloned()
+                        .unwrap_or_default(),
+                });
         }
         for path in paths {
+            let filename = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            let dev_source = ["kern", "syslog", "journal", "dmesg", "messages"]
+                .iter()
+                .any(|prefix| filename.starts_with(prefix));
+            let standalone_lsblk = filename.trim_end_matches(".gz") == "lsblk.log";
+            let topology_source = dev_source
+                || standalone_lsblk
+                || ["blkid", "mount", "df.log"]
+                    .iter()
+                    .any(|prefix| filename.starts_with(prefix));
+            let mut tree = Tree::default();
             let finder = super::findings::for_file(path);
             let mut pending_hosts = VecDeque::new();
             let mut last_dev = BTreeMap::new();
@@ -447,24 +530,34 @@ impl History {
                 if let Some(finder) = finder {
                     finder.scan(logs, path, n, line, times, &mut result.findings);
                 }
-                if ![
-                    "slot[",
-                    "Linux version ",
-                    "scsi host",
-                    ": SATA max",
-                    "pci function",
-                    "sd ",
-                    "device label",
-                    "mounted filesystem",
-                    "dm device",
-                ]
-                .iter()
-                .any(|s| line.contains(s))
-                {
+                let dev_line = dev_source
+                    && [
+                        "Linux version ",
+                        "scsi host",
+                        ": SATA max",
+                        "pci function",
+                        "sd ",
+                        "usb ",
+                    ]
+                    .iter()
+                    .any(|prefix| line.contains(prefix));
+                let slot_line = line.contains("slot[");
+                if !topology_source && !dev_line && !slot_line {
                     return;
                 }
                 let at = times.nano(line);
-                if line.contains("slot[")
+                if topology_source {
+                    result
+                        .topology
+                        .observe(line, at, standalone_lsblk, &mut tree, db);
+                }
+                if !dev_line && !slot_line {
+                    return;
+                }
+                if dev_line {
+                    result.usb.observe(path, line, at);
+                }
+                if slot_line
                     && let Some(m) = crate::parser_regex!(
                         r"slot\[([^\]]+)\](?:\s|#011)+disk\[[^\]]*\]([a-z0-9]+)"
                     )
@@ -481,6 +574,7 @@ impl History {
                         .entry(m[2].into())
                         .or_default()
                         .push(Candidate {
+                            block: m[2].into(),
                             slot: m[1].to_uppercase(),
                             serial: sn.clone(),
                             model,
@@ -497,7 +591,7 @@ impl History {
                         });
                     }
                 }
-                if at <= 0 {
+                if at <= 0 || !dev_line {
                     return;
                 }
                 if line.contains("Linux version ") {
@@ -568,66 +662,14 @@ impl History {
                         last_dev.insert(host, dev);
                     }
                 }
-                if let Some(m) =
-                    crate::parser_regex!(r"device label\s+(pool\d+)\b.*?/dev/(dm-\d+)\b")
-                        .captures(line)
-                {
-                    result
-                        .volume_by_dev
-                        .entry(m[2].into())
-                        .or_default()
-                        .push(Event {
-                            at,
-                            value: pool_refs(db, &m[1]),
-                        });
-                }
-                if let Some(m) = crate::parser_regex!(
-                    r"EXT4-fs \((dm-\d+|bcache\d+)\): mounted filesystem ([0-9a-fA-F-]{36})"
-                )
-                .captures(line)
-                {
-                    let matches: Vec<_> = db
-                        .volumes
-                        .iter()
-                        .filter(|v| v.uuid.eq_ignore_ascii_case(&m[2]))
-                        .collect();
-                    if matches.len() == 1
-                        && let Some(pool) = db.pools.iter().find(|p| p.id == matches[0].pool_id)
-                    {
-                        let v = matches[0];
-                        result
-                            .volume_by_dev
-                            .entry(m[1].into())
-                            .or_default()
-                            .push(Event {
-                                at,
-                                value: vec![
-                                    format!("{} {} {} {}", pool.name, v.lv, v.mount, v.fs)
-                                        .trim()
-                                        .into(),
-                                ],
-                            });
-                    }
-                }
-                if let Some(m) = crate::parser_regex!(
-                    r"dm device\s+([A-Za-z0-9_]+?_(pool\d+))-([A-Za-z0-9_]+)\s*\((dm-\d+)\)"
-                )
-                .captures(line)
-                {
-                    result
-                        .volume_by_dev
-                        .entry(m[4].into())
-                        .or_default()
-                        .push(Event {
-                            at,
-                            value: pool_refs(db, &m[2]),
-                        });
-                }
             }) {
                 warnings.push(e);
             }
+            result.topology.flush(&mut tree);
             analyzer::check_cancel(logs.cancel)?;
         }
+        result.topology.finish(db);
+        result.usb.finish(&mut result.hosts);
         result.boots.sort();
         result.boots.dedup();
         sorted(&mut result.hosts);
@@ -636,7 +678,6 @@ impl History {
         sorted(&mut result.lives);
         sorted(&mut result.slots);
         sorted(&mut result.pci);
-        sorted(&mut result.volume_by_dev);
         for values in result.pool_by_serial.values_mut() {
             values.sort();
             values.dedup();

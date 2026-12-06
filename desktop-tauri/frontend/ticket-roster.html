@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>当前值班</title>
+<link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="runtime.css"><link rel="stylesheet" href="workbench.css"><link rel="stylesheet" href="ticket.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui settings-page roster-page">
+  <header class="titlebar" data-tauri-drag-region><h1 data-tauri-drag-region>当前值班</h1>
+    <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
+  </header>
+  <main class="roster-content"><div id="shift"></div><div id="roster" role="list"></div><p id="status" role="status"></p></main>
+  <script src="theme.js"></script><script src="ticket-roster.js"></script>
+</body>
+</html>

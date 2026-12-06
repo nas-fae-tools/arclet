@@ -17,6 +17,8 @@ pub struct Group {
     pub advice: String,
     pub count: usize,
     pub identities: Vec<Identity>,
+    pub last_identities: Vec<Identity>,
+    pub presentation_key: Option<String>,
     pub candidates: Vec<Candidate>,
     pub first: Evidence,
     pub last: Evidence,
@@ -61,6 +63,8 @@ struct GroupBuild {
     last: Option<Evidence>,
     sources: BTreeSet<String>,
     identities: Vec<Identity>,
+    last_identities: Vec<Identity>,
+    presentation_key: Option<String>,
     candidates: Vec<Candidate>,
     rule: usize,
 }
@@ -87,10 +91,8 @@ pub(super) fn collect(
             let storage = is_storage(&hit.line);
             let at = times.at(&hit.line);
             let nano = at.map_or(0, |t| t.unix_timestamp_nanos());
-            let identities: Vec<_> = devices(&hit.line)
-                .iter()
-                .map(|d| history.identity(d, nano))
-                .collect();
+            let devices = devices(&hit.line);
+            let identities: Vec<_> = devices.iter().map(|d| history.identity(d, nano)).collect();
             let mut candidates = Vec::new();
             for identity in identities
                 .iter()
@@ -116,24 +118,56 @@ pub(super) fn collect(
             let mut location: Vec<_> = crate::parser_regex!(r"(?i)\bpool\d+\b|/?\bvolume\d+\b|\bSN\s+[^\s，）;]+|sn\[[^\]]*\]|slot\[[^\]]*\]|\b(?:sd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)\b").find_iter(&hit.line).map(|m| m.as_str()).collect();
             location.sort_unstable();
             location.dedup();
+            let problem = if storage {
+                problem(&hit.line)
+            } else {
+                normalize(&hit.line)
+            };
+            let locations = location.join("\0");
+            let presentation_key = (at.is_none() && !identities.is_empty()).then(|| {
+                let mut subtype: Vec<_> = hit
+                    .context
+                    .iter()
+                    .filter_map(|line| {
+                        let sub = self::problem(line);
+                        ["CDB:", "Sense", "flags", "READ", "WRITE"]
+                            .iter()
+                            .any(|key| sub.contains(key))
+                            .then_some(sub)
+                    })
+                    .collect();
+                subtype.sort();
+                format!(
+                    "{}\0{}\0{}\0{}\0{}",
+                    hit.file,
+                    problem,
+                    locations,
+                    devices.join("+"),
+                    subtype.join("\n")
+                )
+            });
+            let mut identity_keys = identities.clone();
+            for identity in &mut identity_keys {
+                // 有历史 SN 时设备名可重编号，但 NVMe namespace、PCI 和盘位仍区分故障。
+                if !identity.serial.is_empty() {
+                    identity.block = crate::parser_regex!(r"^nvme\d+(n\d+)$")
+                        .captures(&identity.block)
+                        .map_or(String::new(), |m| m[1].into());
+                }
+                // 描述符是展示证据，注册/断开代次决定 USB 身份的归并。
+                identity.usb_label.clear();
+            }
+            identity_keys.sort();
+            identity_keys.dedup();
             let key = (
                 canonical,
-                format!(
-                    "{}\0{}\0{unknown}\0{}",
-                    if storage {
-                        problem(&hit.line)
-                    } else {
-                        normalize(&hit.line)
-                    },
-                    date,
-                    location.join("\0")
-                ),
-                identities.clone(),
+                format!("{problem}\0{date}\0{unknown}\0{locations}"),
+                identity_keys,
                 rule.rule.keyword.label.clone(),
             );
             let build = builds.entry(key).or_insert_with(|| GroupBuild {
-                identities,
                 candidates,
+                presentation_key,
                 rule: canonical,
                 ..GroupBuild::default()
             });
@@ -177,10 +211,12 @@ pub(super) fn collect(
             if build.first.is_none() || at.is_some() && build.first_at.is_none_or(|t| nano < t) {
                 build.first = Some(hit.clone());
                 build.first_at = at.map(|_| nano);
+                build.identities = identities.clone();
             }
             if build.last.is_none() || at.is_some() && build.last_at.is_none_or(|t| nano >= t) {
                 build.last = Some(hit.clone());
                 build.last_at = at.map(|_| nano);
+                build.last_identities = identities;
             }
         }
     }
@@ -218,6 +254,8 @@ pub(super) fn collect(
             major: rule.keyword.major,
             count: build.count,
             identities: build.identities,
+            last_identities: build.last_identities,
+            presentation_key: build.presentation_key,
             candidates: build.candidates,
             first: build.first.unwrap(),
             last: build.last.unwrap(),

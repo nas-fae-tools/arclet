@@ -59,5 +59,20 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={}", root.join(name).display());
     }
+    // 和 WinUI 从同一份源码取得两代发布公钥，避免独立维护信任锚。
+    let client = "../../desktop/Ugreen.Desktop/UpdateClient.cs";
+    println!("cargo:rerun-if-changed={client}");
+    let source = std::fs::read_to_string(client).expect("读取 WinUI 更新公钥");
+    for name in ["ManifestPublicKey", "ManifestPublicKeyV2"] {
+        let marker = format!("const string {name} = \"");
+        let key = source
+            .split_once(&marker)
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0;
+        println!("cargo:rustc-env={name}={key}");
+    }
     tauri_build::build();
 }

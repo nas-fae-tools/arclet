@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>云端日志</title>
+  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css"><link rel="stylesheet" href="cloud.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui settings-page cloud-page">
+  <header class="titlebar" data-tauri-drag-region>
+    <h1 data-tauri-drag-region>云端日志</h1>
+    <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
+  </header>
+  <main class="cloud-content">
+    <form id="cloud-form" autocomplete="off">
+      <div class="cloud-fields">
+        <div class="serial-field">
+          <input id="serial" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
+          <progress id="query-progress" aria-label="正在查询" hidden></progress>
+          <div id="recent" class="cloud-recent" hidden></div>
+        </div>
+        <input id="customer" aria-label="企微名称（选填）" placeholder="企微名称（选填）" maxlength="48">
+      </div>
+      <div id="filters" hidden>
+        <input id="from" type="date" aria-label="开始日期">
+        <input id="to" type="date" aria-label="结束日期">
+        <select id="type" aria-label="日志类型"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select>
+      </div>
+    </form>
+    <div id="cloud-login-row" hidden><span>尚未登录日志平台</span><button id="login">登录</button></div>
+    <div id="cloud-message" role="status" hidden></div>
+    <div id="cloud-rows" role="list" hidden></div>
+    <footer id="cloud-selection" hidden>
+      <label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span><button id="download" class="primary" disabled>下载所选</button>
+    </footer>
+    <footer class="cloud-path">
+      <button id="folder" title="打开下载目录"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg><span id="download-path"></span></button>
+      <button id="settings" class="icon-button" title="设置下载位置" aria-label="设置下载位置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
+    </footer>
+  </main>
+  <script src="cloud.js"></script>
+</body>
+</html>

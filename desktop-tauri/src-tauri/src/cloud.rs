@@ -1,0 +1,1559 @@
+use crate::{Desktop, desktop, session_store};
+use nasdiag_tauri::{analyzer, client_zip, engine::Engine, paths};
+use reqwest::{Client, Response, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+use time::{
+    Date, OffsetDateTime,
+    macros::{format_description, offset},
+};
+
+const ORIGIN: &str = "https://proadmin.ugnas.com/";
+const AUTH_REQUIRED: &str = "尚未登录日志平台，请登录后重试。";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Session {
+    token: String,
+    username: String,
+    permissions: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Log {
+    id: String,
+    serial: String,
+    file_path: String,
+    name: String,
+    kind: String,
+    label: String,
+    created: String,
+}
+
+impl Log {
+    fn firmware(&self) -> bool {
+        let path = Path::new(&self.name);
+        self.kind == "firmware" && analyzer::is_archive(path) && !client_zip::is_zip(path)
+    }
+
+    fn pc(&self) -> bool {
+        matches!(self.label.as_str(), "Windows" | "macOS" | "Linux" | "PC")
+            && client_zip::is_zip(Path::new(&self.name))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Transfer {
+    log: Log,
+    #[serde(default)]
+    customer: String,
+    root: PathBuf,
+    source: PathBuf,
+    stage: String,
+    error: String,
+    received: u64,
+    total: Option<u64>,
+    core: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    identity: Option<paths::ReportInfo>,
+    #[serde(default)]
+    checkpoint: crate::mobile::Checkpoint,
+}
+
+impl Transfer {
+    fn complete_file(&self) -> bool {
+        self.identity.is_some() && paths::report_info(&self.source).ok() == self.identity
+    }
+}
+
+#[derive(Default)]
+struct State {
+    session: Option<Arc<Session>>,
+    remember: bool,
+    auth_error: String,
+    queried: HashMap<String, Log>,
+    recent: Vec<String>,
+    transfers: HashMap<String, Transfer>,
+    canceled: HashSet<String>,
+    session_epoch: u64,
+    query_epoch: u64,
+    initial_serial: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LegacyLog {
+    id: String,
+    sn: String,
+    file_path: String,
+    log_type: String,
+    client_type: String,
+    file_type: String,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LegacyDownload {
+    id: String,
+    serial: String,
+    local_path: String,
+    directory: String,
+    log: Option<LegacyLog>,
+    hidden: bool,
+}
+
+fn legacy_file(legacy: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = legacy.join(name);
+    if !path.exists() {
+        return Ok(None);
+    }
+    paths::without_links(&path)?;
+    let bytes = std::fs::read(path).map_err(|error| format!("无法读取旧云端记录：{error}"))?;
+    Ok(Some(bytes))
+}
+
+pub fn import_legacy(data: &Path, legacy: &Path) -> Result<(), String> {
+    let history = data.join("tauri-proadmin-recent-serials.json");
+    if !history.exists()
+        && let Some(bytes) = legacy_file(legacy, "proadmin-recent-serials.json")?
+    {
+        let serials: Vec<String> =
+            serde_json::from_slice(&bytes).map_err(|_| "旧序列号历史格式无效。")?;
+        let mut keys = HashSet::new();
+        let serials: Vec<_> = serials
+            .iter()
+            .map(|serial| serial.trim())
+            .filter(|serial| {
+                !serial.is_empty()
+                    && serial.len() <= 128
+                    && !serial.chars().any(char::is_control)
+                    && keys.insert(serial.to_ascii_uppercase())
+            })
+            .take(10)
+            .collect();
+        session_store::write(
+            &history,
+            &serde_json::to_vec(&serials).map_err(|error| error.to_string())?,
+        )?;
+    }
+    let history = data.join("tauri-proadmin-downloads.json");
+    if !history.exists()
+        && let Some(bytes) = legacy_file(legacy, "proadmin-downloads.json")?
+    {
+        let old: Vec<LegacyDownload> =
+            serde_json::from_slice(&bytes).map_err(|_| "旧云端下载记录格式无效。")?;
+        let mut transfers = HashMap::new();
+        let mut duplicates = HashSet::new();
+        for row in old {
+            let Some(entry) = row.log else {
+                continue;
+            };
+            if row.id.is_empty()
+                || row.id != entry.id
+                || !row.serial.eq_ignore_ascii_case(&entry.sn)
+            {
+                continue;
+            }
+            let Ok(source) = paths::local_path(&row.local_path) else {
+                continue;
+            };
+            let (Some(root), Ok(identity)) = (source.parent(), paths::report_info(&source)) else {
+                continue;
+            };
+            if !row.directory.is_empty()
+                && paths::local_path(&row.directory).ok().as_deref() != Some(root)
+            {
+                continue;
+            }
+            if transfers.remove(&row.id).is_some() {
+                duplicates.insert(row.id.clone());
+            }
+            if duplicates.contains(&row.id) {
+                continue;
+            }
+            let name = entry
+                .file_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            if name.is_empty() || paths::archive_member(&name).is_err() {
+                continue;
+            }
+            let platform = label(&entry.log_type, &entry.client_type, &entry.file_type);
+            let transferred = Transfer {
+                customer: String::new(),
+                log: Log {
+                    id: row.id.clone(),
+                    serial: row.serial,
+                    file_path: entry.file_path,
+                    name,
+                    kind: entry.log_type,
+                    label: platform.into(),
+                    created: entry.created_at,
+                },
+                root: root.to_path_buf(),
+                source,
+                stage: "已下载".into(),
+                error: String::new(),
+                received: identity.size,
+                total: Some(identity.size),
+                core: false,
+                hidden: row.hidden,
+                identity: Some(identity),
+                checkpoint: Default::default(),
+            };
+            transfers.insert(row.id, transferred);
+        }
+        session_store::write(
+            &history,
+            &serde_json::to_vec(&transfers).map_err(|error| error.to_string())?,
+        )?;
+    }
+    Ok(())
+}
+
+pub struct Cloud {
+    state: Mutex<State>,
+    api: Client,
+    download: Client,
+    data: PathBuf,
+    isolated: bool,
+    active: AtomicBool,
+}
+
+pub fn http_client(seconds: u64) -> Result<Client, String> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .map_err(|_| "无法启动网络客户端。".into())
+}
+
+impl Cloud {
+    pub fn new(data: &Path, isolated: bool) -> Result<Self, String> {
+        let restored = if isolated {
+            Ok(None)
+        } else {
+            session_store::read(&data.join("proadmin-session.dpapi")).and_then(|data| {
+                data.map(|bytes| {
+                    serde_json::from_slice::<Session>(&bytes)
+                        .map(Arc::new)
+                        .map_err(|_| "加密的平台会话格式无效，请重新登录。".to_owned())
+                })
+                .transpose()
+            })
+        };
+        let (session, auth_error) = match restored {
+            Ok(session) => (session, String::new()),
+            Err(error) => (None, error),
+        };
+        let load = |name| {
+            let path = data.join(name);
+            paths::without_links(&path).ok()?;
+            std::fs::read(path).ok()
+        };
+        let mut transfers: HashMap<String, Transfer> = load("tauri-proadmin-downloads.json")
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for row in transfers.values_mut() {
+            if !matches!(
+                row.stage.as_str(),
+                "已下载" | "等待分析" | "已解密" | "已解密 · 待登记" | "失败" | "已取消"
+            ) {
+                row.stage = "待继续".into();
+            }
+        }
+        Ok(Self {
+            state: Mutex::new(State {
+                remember: session.is_some(),
+                session,
+                auth_error,
+                transfers,
+                recent: load("tauri-proadmin-recent-serials.json")
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default(),
+                ..State::default()
+            }),
+            api: http_client(30)?,
+            download: http_client(1800)?,
+            data: data.to_path_buf(),
+            isolated,
+            active: AtomicBool::new(false),
+        })
+    }
+
+    fn remember(&self, session: Option<&Session>) -> Result<(), String> {
+        if self.isolated {
+            return Ok(());
+        }
+        let bytes = session
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| "会话格式无效。")?;
+        session_store::save(&self.data.join("proadmin-session.dpapi"), bytes.as_deref())
+    }
+
+    fn save(&self, state: &State) -> Result<(), String> {
+        session_store::write(
+            &self.data.join("tauri-proadmin-downloads.json"),
+            &serde_json::to_vec(&state.transfers).map_err(|_| "下载记录格式无效。")?,
+        )
+    }
+
+    async fn api(
+        &self,
+        endpoint: &str,
+        args: &[(&str, &str)],
+        token: &str,
+    ) -> Result<Value, String> {
+        let mut url =
+            Url::parse(&format!("{ORIGIN}{endpoint}")).map_err(|_| "日志平台地址无效。")?;
+        url.query_pairs_mut().extend_pairs(args.iter().copied());
+        let response = self
+            .api
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| "无法连接日志平台，请检查网络。")?;
+        if response.status() == 401 {
+            return Err(AUTH_REQUIRED.into());
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "日志平台请求失败（HTTP {}），请核对权限或稍后重试。",
+                response.status().as_u16()
+            ));
+        }
+        let body = json_body(response).await?;
+        match field(&body, "code").as_str() {
+            "200" => Ok(body),
+            "401" => Err(AUTH_REQUIRED.into()),
+            _ => Err("日志平台返回操作失败，请核对权限或稍后重试。".into()),
+        }
+    }
+
+    async fn authorized(
+        &self,
+        endpoint: &str,
+        args: &[(&str, &str)],
+        session: &Arc<Session>,
+    ) -> Result<Value, String> {
+        let result = self.api(endpoint, args, &session.token).await;
+        let mut state = self.state.lock().unwrap();
+        if !state
+            .session
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            return Err(AUTH_REQUIRED.into());
+        }
+        if result.as_ref().is_err_and(|error| error == AUTH_REQUIRED) {
+            state.session = None;
+            state.auth_error = AUTH_REQUIRED.into();
+            if let Err(error) = self.remember(None) {
+                state.auth_error.push_str(&error);
+            }
+        }
+        result
+    }
+
+    fn session(&self) -> Result<Arc<Session>, String> {
+        self.state
+            .lock()
+            .unwrap()
+            .session
+            .clone()
+            .ok_or_else(|| AUTH_REQUIRED.into())
+    }
+
+    pub fn active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    fn snapshot(&self, app: &AppHandle) -> Value {
+        let state = self.state.lock().unwrap();
+        let config = app.state::<Desktop>().engine.configuration();
+        json!({
+            "username": state.session.as_ref().map(|s| &s.username),
+            "remember": state.remember, "auth_error": state.auth_error,
+            "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
+            "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
+                "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
+                "received":row.received, "total":row.total, "core":row.core
+            })).collect::<Vec<_>>(),
+            "identities": state.transfers.values().filter(|row| row.identity.is_some())
+                .map(|row| json!({"source":row.source,"serial":row.log.serial,"label":row.log.label})).collect::<Vec<_>>(),
+            "directory": config.cloud_download_dir, "watch_dirs": config.watch_dirs,
+            "days": config.cloud_query_days, "type": config.cloud_list_type,
+            "today": OffsetDateTime::now_utc().to_offset(offset!(+8)).date().to_string()
+        })
+    }
+
+    fn publish(&self, app: &AppHandle) {
+        let _ = app.emit("cloud-state", self.snapshot(app));
+    }
+}
+
+pub fn field(value: &Value, key: &str) -> String {
+    match &value[key] {
+        Value::String(text) => text.to_owned(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub async fn json_body(mut response: Response) -> Result<Value, String> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "平台响应读取失败。")? {
+        if data.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err("返回数据过大，请缩小查询范围。".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&data).map_err(|_| "平台响应格式无效，请重新登录或稍后重试。".into())
+}
+
+fn label(kind: &str, client: &str, file: &str) -> &'static str {
+    match kind {
+        "firmware" => "固件",
+        "player" => "播放器",
+        "client" => match file.to_ascii_uppercase().as_str() {
+            "WINDOW_CLIENT_LOG" => "Windows",
+            "MACOS_CLIENT_LOG" => "macOS",
+            "LINUX_CLIENT_LOG" => "Linux",
+            "ANDROID_CLIENT_LOG" => "安卓",
+            "HARMONY_CLIENT_LOG" => "鸿蒙",
+            "IOS_CLIENT_LOG" => "iOS",
+            _ => match client.trim().to_lowercase().as_str() {
+                "android" | "安卓" => "安卓",
+                "harmony" | "harmonyos" | "鸿蒙" => "鸿蒙",
+                "ios" | "iphone" | "ipad" => "iOS",
+                "windows" | "win" | "win32" | "win64" => "Windows",
+                "macos" | "mac" | "osx" => "macOS",
+                "linux" => "Linux",
+                "pc" => "PC",
+                "web" => "Web",
+                "apple tv" | "appletv" | "tvos" => "Apple TV",
+                _ => "",
+            },
+        },
+        _ => "",
+    }
+}
+
+fn filename(value: &str) -> Result<String, String> {
+    let name: String = value
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_end_matches('.');
+    if name.is_empty() || name.encode_utf16().count() > 200 {
+        return Err("日志平台返回了无效文件名。".into());
+    }
+    Ok(if paths::archive_member(name).is_ok() {
+        name.into()
+    } else {
+        format!("_{name}")
+    })
+}
+
+async fn query(
+    app: &AppHandle,
+    serial: &str,
+    from: &str,
+    to: &str,
+    kind: &str,
+) -> Result<Vec<Log>, String> {
+    let serial = serial.trim();
+    if serial.is_empty() || serial.len() > 128 || serial.chars().any(char::is_control) {
+        return Err("请输入有效的 NAS 序列号。".into());
+    }
+    let date = format_description!("[year]-[month]-[day]");
+    let api_date = format_description!("[year]:[month]:[day]");
+    let parse = |text: &str| Date::parse(text, date).map_err(|_| "请输入有效的上传日期。");
+    let (from, to) = (parse(from)?, parse(to)?);
+    if !(0..=6).contains(&(to - from).whole_days()) {
+        return Err("请选择连续 1 至 7 天的上传日期。".into());
+    }
+    if !matches!(kind, "" | "firmware" | "client" | "player") {
+        return Err("请选择有效的日志类型。".into());
+    }
+    let cloud = app.state::<Cloud>();
+    let session = cloud.session()?;
+    let epoch = {
+        let mut state = cloud.state.lock().unwrap();
+        state.query_epoch += 1;
+        state.query_epoch
+    };
+    let from = format!("{} 00:00:00", from.format(api_date).unwrap());
+    let to = format!("{} 23:59:59", to.format(api_date).unwrap());
+    let mut found = HashMap::new();
+    let mut seen = HashSet::new();
+    for page in 1..=500 {
+        if cloud.state.lock().unwrap().query_epoch != epoch {
+            return Err("查询已取消。".into());
+        }
+        let number = page.to_string();
+        let mut args = vec![
+            ("sn", serial),
+            ("pageNum", &number),
+            ("pageSize", "30"),
+            ("params[createBeginTime]", &from),
+            ("params[createEndTime]", &to),
+        ];
+        if !kind.is_empty() {
+            args.push(("logType", kind));
+        }
+        let body = cloud
+            .authorized("prod-api/oss/log/list", &args, &session)
+            .await?;
+        let rows = body["data"]["data"]
+            .as_array()
+            .ok_or("日志平台未返回有效列表。")?;
+        let mut added = false;
+        for row in rows {
+            let id = field(row, "id");
+            if id.is_empty() {
+                return Err("日志记录缺少下载编号。".into());
+            }
+            added |= seen.insert(id.clone());
+            if !field(row, "sn").eq_ignore_ascii_case(serial) {
+                continue;
+            }
+            let file_path = field(row, "filePath");
+            let name = filename(&file_path)?;
+            let kind = field(row, "logType").to_ascii_lowercase();
+            let label = label(&kind, &field(row, "clientType"), &field(row, "fileType")).into();
+            found.entry(id.clone()).or_insert(Log {
+                id,
+                serial: serial.into(),
+                file_path,
+                name,
+                kind,
+                label,
+                created: field(row, "createTime"),
+            });
+        }
+        if rows.len() < 30 {
+            break;
+        }
+        if !added || page == 500 {
+            return Err("平台分页未前进或结果过多，请缩小日期范围。".into());
+        }
+    }
+    let mut logs: Vec<_> = found.values().cloned().collect();
+    logs.sort_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)));
+    let limit = app
+        .state::<Desktop>()
+        .engine
+        .configuration()
+        .cloud_serial_history_limit as usize;
+    let mut state = cloud.state.lock().unwrap();
+    if epoch != state.query_epoch {
+        return Err("查询已取消。".into());
+    }
+    state.queried = found;
+    state.recent.retain(|old| !old.eq_ignore_ascii_case(serial));
+    state.recent.insert(0, serial.to_owned());
+    state.recent.truncate(limit);
+    session_store::write(
+        &cloud.data.join("tauri-proadmin-recent-serials.json"),
+        &serde_json::to_vec(&state.recent).map_err(|_| "无法保存序列号历史。")?,
+    )?;
+    Ok(logs)
+}
+
+fn https_download(value: &str) -> Result<Url, String> {
+    let url = Url::parse(value).map_err(|_| "平台未返回有效下载地址。")?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("平台未返回有效的 HTTPS 下载地址。".into());
+    }
+    Ok(url)
+}
+
+fn download_root(engine: &Engine) -> Result<PathBuf, String> {
+    let config = engine.configuration();
+    if config.cloud_download_dir.is_empty() {
+        return Err("请在日志平台设置下载位置。".into());
+    }
+    if !config
+        .watch_dirs
+        .iter()
+        .any(|root| root.eq_ignore_ascii_case(&config.cloud_download_dir))
+    {
+        return Err("下载目录已从监控清单移除，请重新选择。".into());
+    }
+    let root = paths::local_path(&config.cloud_download_dir)?;
+    if !root.is_dir() {
+        return Err("下载目录不可用，请重新选择。".into());
+    }
+    Ok(root)
+}
+
+fn canceled(app: &AppHandle, id: &str) -> bool {
+    app.state::<Desktop>().exiting.load(Ordering::Acquire)
+        || app
+            .state::<Cloud>()
+            .state
+            .lock()
+            .unwrap()
+            .canceled
+            .contains(id)
+}
+
+async fn stream(app: &AppHandle, log: &Log, root: &Path, mut url: Url) -> Result<PathBuf, String> {
+    let cloud = app.state::<Cloud>();
+    paths::without_links(root)?;
+    let mut attempts = 0;
+    let mut response = loop {
+        if canceled(app, &log.id) {
+            return Err("已取消".into());
+        }
+        let response = cloud
+            .download
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|_| "下载连接中断，请重试。")?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) && attempts < 5 {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| url.join(v).ok())
+                .ok_or("下载重定向无效。")?;
+            url = https_download(location.as_str())?;
+            attempts += 1;
+            continue;
+        }
+        if !response.status().is_success() || response.status() == 206 {
+            return Err(format!(
+                "日志文件下载失败（HTTP {}）。",
+                response.status().as_u16()
+            ));
+        }
+        break response;
+    };
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.contains("json") || kind.contains("html"))
+    {
+        return Err("下载地址返回错误页面，请刷新列表后重试。".into());
+    }
+    let total = response.content_length();
+    let mut partial = tempfile::Builder::new()
+        .prefix(".nasdiag-")
+        .suffix(".part")
+        .tempfile_in(root)
+        .map_err(|_| "无法创建临时下载文件，请检查目录权限。")?;
+    let mut received = 0_u64;
+    let mut prefix = Vec::new();
+    let mut last = Instant::now();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "日志下载中断，请重试。")?
+    {
+        if canceled(app, &log.id) {
+            return Err("已取消".into());
+        }
+        if prefix.len() < 256 {
+            prefix.extend_from_slice(&chunk[..chunk.len().min(256 - prefix.len())]);
+        }
+        partial
+            .write_all(&chunk)
+            .map_err(|_| "写入下载文件失败，请检查磁盘空间。")?;
+        received += chunk.len() as u64;
+        if last.elapsed() >= Duration::from_millis(150) {
+            transfer_progress(app, &log.id, received, total);
+            last = Instant::now();
+        }
+    }
+    if received == 0 || total.is_some_and(|size| size != received) {
+        return Err("日志下载不完整，请重试。".into());
+    }
+    if String::from_utf8_lossy(&prefix)
+        .trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
+        .starts_with(['<', '{'])
+    {
+        return Err("下载内容为错误页面，请刷新列表后重试。".into());
+    }
+    partial
+        .as_file()
+        .sync_all()
+        .map_err(|_| "保存下载文件失败。")?;
+    if canceled(app, &log.id) {
+        return Err("已取消".into());
+    }
+    paths::without_links(root)?;
+    publish_file(partial, root, &log.name)
+}
+
+pub fn publish_file(
+    mut partial: tempfile::NamedTempFile,
+    root: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let extension = if name.to_ascii_lowercase().ends_with(".tar.gz") {
+        ".tar.gz"
+    } else {
+        name.rfind('.').map_or("", |index| &name[index..])
+    };
+    for index in 0..10000 {
+        let destination = root.join(if index == 0 {
+            name.to_owned()
+        } else {
+            format!(
+                "{} ({index}){extension}",
+                &name[..name.len() - extension.len()]
+            )
+        });
+        match partial.persist_noclobber(&destination) {
+            Ok(_) => return Ok(destination),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                partial = error.file
+            }
+            Err(_) => return Err("无法发布完整下载文件，请检查目标目录。".into()),
+        }
+    }
+    Err("下载目录中同名文件过多，请先整理该目录。".into())
+}
+
+async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    let id = &row.log.id;
+    if canceled(app, id) {
+        return Err("已取消".into());
+    }
+    let source = if row.complete_file() {
+        row.source.clone()
+    } else {
+        let session = cloud.session()?;
+        if !session
+            .permissions
+            .iter()
+            .any(|permission| permission == "oss:log:url" || permission == "*:*:*")
+        {
+            return Err("此账号没有日志下载权限，请联系平台管理员。".into());
+        }
+        let body = cloud
+            .authorized(
+                "prod-api/oss/log/url",
+                &[("id", id), ("filePath", &row.log.file_path)],
+                &session,
+            )
+            .await?;
+        let url = https_download(&field(&body, "data"))?;
+        stream(app, &row.log, &row.root, url).await?
+    };
+    {
+        let mut state = cloud.state.lock().unwrap();
+        let stored = state.transfers.get_mut(id).unwrap();
+        stored.identity = Some(paths::report_info(&source)?);
+        stored.source = source.clone();
+        stored.stage = "已下载".into();
+        cloud.save(&state)?;
+    }
+    if row.log.firmware() || row.log.pc() {
+        let engine = app.state::<Desktop>().engine.clone();
+        let source = source.to_string_lossy().into_owned();
+        let customer = row.customer.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            engine.enqueue_download(&source, suppress, &customer)
+        })
+        .await
+        .map_err(|_| "日志已下载，分析队列暂不可用。")??;
+        let mut state = cloud.state.lock().unwrap();
+        let stored = state.transfers.get_mut(id).unwrap();
+        stored.core = true;
+        stored.stage = "等待分析".into();
+        cloud.save(&state)?;
+    } else if matches!(row.log.label.as_str(), "安卓" | "鸿蒙" | "iOS") {
+        crate::mobile::process(app, id, &source, row.log.label == "iOS").await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
+    let cloud = app.state::<Cloud>();
+    if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
+        row.stage = stage.into();
+        // 每个传输阶段独立计量，等待授权和解压时不显示上一步的百分比。
+        row.received = 0;
+        row.total = None;
+    }
+    cloud.publish(app);
+}
+
+pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total: Option<u64>) {
+    let cloud = app.state::<Cloud>();
+    if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
+        row.received = received;
+        row.total = total;
+    }
+    cloud.publish(app);
+}
+
+pub(crate) fn transfer_canceled(app: &AppHandle, id: &str) -> bool {
+    canceled(app, id)
+}
+
+async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs::File>) {
+    let cloud = app.state::<Cloud>();
+    let engine = app.state::<Desktop>().engine.clone();
+    let roots: Vec<_> = batch.iter().map(|row| row.root.clone()).collect();
+    let suppress = batch.len() > 1;
+    for item in batch {
+        let id = item.log.id.clone();
+        transfer_stage(&app, &id, "下载中");
+        let result = process(&app, item, suppress).await;
+        {
+            let mut state = cloud.state.lock().unwrap();
+            let row = state.transfers.get_mut(&id).unwrap();
+            if let Err(error) = result {
+                if row.stage != "已解密 · 待登记" {
+                    row.stage = if error == "已取消" {
+                        "已取消"
+                    } else {
+                        "失败"
+                    }
+                    .into();
+                }
+                row.error = error;
+            }
+            if let Err(error) = cloud.save(&state) {
+                state.transfers.get_mut(&id).unwrap().error = error;
+            }
+            state.canceled.remove(&id);
+        }
+        cloud.publish(&app);
+    }
+    drop(pins);
+    engine.release_transfers(&roots);
+    cloud.active.store(false, Ordering::Release);
+}
+
+fn existing_download(engine: &Engine, row: &Transfer) -> Option<PathBuf> {
+    if row.complete_file() {
+        Some(row.source.clone())
+    } else {
+        engine.archived_download(&row.source, row.identity.as_ref()?)
+    }
+}
+
+fn plan_batch(
+    state: &State,
+    engine: &Engine,
+    ids: &[String],
+    retry: bool,
+    customer: &str,
+) -> Result<(Vec<Transfer>, Vec<Value>), String> {
+    let customer = Engine::download_customer(customer)?;
+    let mut batch = Vec::new();
+    let mut unique = HashSet::new();
+    let mut existing = Vec::new();
+    let mut destination = None;
+    for id in ids.iter().filter(|id| unique.insert(id.as_str())) {
+        let old = state.transfers.get(id);
+        let log = if retry {
+            old.map(|row| &row.log)
+        } else {
+            state.queried.get(id)
+        }
+        .ok_or("下载清单已变化，请刷新后重试。")?
+        .clone();
+        if !retry && let Some(path) = old.and_then(|row| existing_download(engine, row)) {
+            existing.push(json!({"id": id, "name": log.name, "path": path}));
+            continue;
+        }
+        let retained = if retry { old } else { None };
+        let valid_source = retained.filter(|row| row.complete_file());
+        if valid_source.is_none() && state.session.is_none() {
+            return Err(AUTH_REQUIRED.into());
+        }
+        let root = if let Some(row) = retained {
+            row.root.clone()
+        } else {
+            if destination.is_none() {
+                let root = download_root(engine)?;
+                destination = Some(if customer.is_empty() {
+                    root
+                } else {
+                    root.join(customer)
+                });
+            }
+            destination.clone().unwrap()
+        };
+        batch.push(Transfer {
+            log,
+            root,
+            customer: retained
+                .map_or(customer, |row| row.customer.as_str())
+                .into(),
+            source: valid_source
+                .map(|row| row.source.clone())
+                .unwrap_or_default(),
+            stage: "等待下载".into(),
+            error: String::new(),
+            received: 0,
+            total: None,
+            core: false,
+            hidden: false,
+            identity: valid_source.and_then(|row| row.identity.clone()),
+            checkpoint: valid_source
+                .map(|row| row.checkpoint.clone())
+                .unwrap_or_default(),
+        });
+    }
+    Ok((batch, existing))
+}
+
+fn begin_batch(
+    app: &AppHandle,
+    ids: &[String],
+    latest: bool,
+    retry: bool,
+    customer: &str,
+) -> Result<Value, String> {
+    let cloud = app.state::<Cloud>();
+    if ids.is_empty() {
+        return Err(if latest {
+            "没有可下载的固件日志。"
+        } else {
+            "请勾选要下载的日志。"
+        }
+        .into());
+    }
+    if cloud.active.swap(true, Ordering::AcqRel) {
+        return Err("已有下载批次正在处理。".into());
+    }
+    let prepare = (|| {
+        let mut state = cloud.state.lock().unwrap();
+        let engine = &app.state::<Desktop>().engine;
+        let (batch, existing) = plan_batch(&state, engine, ids, retry, customer)?;
+        let Some(first) = batch.first() else {
+            return Ok((batch, Vec::new(), existing));
+        };
+        let root = first.root.clone();
+        let pins = engine.reserve_transfers(&root)?;
+        let previous = state.transfers.clone();
+        for row in &batch {
+            state.transfers.insert(row.log.id.clone(), row.clone());
+        }
+        if let Err(error) = cloud.save(&state) {
+            state.transfers = previous;
+            engine.release_transfers(&[root]);
+            return Err(error);
+        }
+        Ok((batch, pins, existing))
+    })();
+    match prepare {
+        Ok((batch, pins, existing)) => {
+            let queued = batch.len();
+            if queued == 0 {
+                cloud.active.store(false, Ordering::Release);
+                return Ok(json!({"queued": queued, "existing": existing}));
+            }
+            cloud.publish(app);
+            tauri::async_runtime::spawn(transfer_batch(app.clone(), batch, pins));
+            if !retry && existing.is_empty() {
+                if let Some(window) = app.get_webview_window("cloud") {
+                    let _ = window.hide();
+                }
+                desktop::hide_main(app);
+            }
+            Ok(json!({"queued": queued, "existing": existing}))
+        }
+        Err(error) => {
+            cloud.active.store(false, Ordering::Release);
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn open_cloud(app: AppHandle, serial: Option<String>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("cloud") {
+        if let Some(serial) = serial.filter(|s| !s.is_empty()) {
+            let _ = window.emit("cloud-device", serial);
+        }
+        let _ = window.emit("cloud-opened", ());
+        return crate::window_appearance::show_centered(&window)
+            .map_err(|e| format!("打开云端日志失败：{e}"));
+    }
+    app.state::<Cloud>().state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
+    let window = WebviewWindowBuilder::new(&app, "cloud", WebviewUrl::App("cloud.html".into()))
+        .title("云端日志 · NAS诊断助手")
+        .inner_size(480., 120.)
+        .min_inner_size(480., 120.)
+        .max_inner_size(560., 600.)
+        .decorations(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("打开云端日志失败：{e}"))?;
+    let other = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            other
+                .app_handle()
+                .state::<Cloud>()
+                .state
+                .lock()
+                .unwrap()
+                .query_epoch += 1;
+            let _ = other.emit("cloud-closed", ());
+            let _ = other.hide();
+        }
+    });
+    crate::window_appearance::show_centered(&window).map_err(|e| format!("显示云端日志失败：{e}"))
+}
+
+pub(crate) fn decode_cookie(value: &str) -> String {
+    let mut result = Vec::new();
+    let mut bytes = value.as_bytes().iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' && bytes.peek().is_some_and(u8::is_ascii_hexdigit) {
+            let a = bytes.next().unwrap();
+            if let Some(b) = bytes.next_if(u8::is_ascii_hexdigit) {
+                result.push(
+                    ((a as char).to_digit(16).unwrap() * 16 + (b as char).to_digit(16).unwrap())
+                        as u8,
+                );
+            } else {
+                result.extend_from_slice(&[byte, a]);
+            }
+        } else {
+            result.push(byte);
+        }
+    }
+    String::from_utf8_lossy(&result).into_owned()
+}
+
+async fn authorization(app: AppHandle) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    if cloud.isolated {
+        return Err("隔离预览禁用生产平台登录。".into());
+    }
+    if let Some(window) = app.get_webview_window("cloud-auth") {
+        return window.set_focus().map_err(|_| "无法聚焦授权窗口。".into());
+    }
+    let origin = Url::parse(ORIGIN).unwrap();
+    let owner = app.clone();
+    let window =
+        WebviewWindowBuilder::new(&app, "cloud-auth", WebviewUrl::External(origin.clone()))
+            .title("登录日志平台 · NAS诊断助手")
+            .visible(false)
+            .inner_size(900., 680.)
+            .min_inner_size(720., 520.)
+            .max_inner_size(1280., 900.)
+            .data_directory(cloud.data.join("proadmin-webview"))
+            .incognito(true)
+            .devtools(false)
+            .on_navigation(|url| {
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            })
+            .on_new_window(move |url, _| {
+                if url.scheme() == "https"
+                    && let Some(window) = owner.get_webview_window("cloud-auth")
+                {
+                    let _ = window.navigate(url);
+                }
+                tauri::webview::NewWindowResponse::Deny
+            })
+            .on_download(|_, _| false)
+            .build()
+            .map_err(|_| "无法打开平台授权窗口，请检查 WebView2 Runtime。")?;
+    crate::mobile::restrict(&window);
+    crate::window_appearance::show_centered(&window)
+        .map_err(|e| format!("显示日志平台授权失败：{e}"))?;
+    let epoch = {
+        let mut state = cloud.state.lock().unwrap();
+        state.session_epoch += 1;
+        state.session_epoch
+    };
+    let closed = Arc::new(AtomicBool::new(false));
+    let life = closed.clone();
+    window.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            life.store(true, Ordering::Release);
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        let cloud = app.state::<Cloud>();
+        let mut previous = String::new();
+        while !closed.load(Ordering::Acquire)
+            && !app.state::<Desktop>().exiting.load(Ordering::Acquire)
+        {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if window
+                .url()
+                .is_ok_and(|url| url.origin() == origin.origin())
+                && let Ok(cookies) = window.cookies_for_url(origin.clone())
+                && let Some(cookie) = cookies.iter().find(|cookie| cookie.name() == "Admin-Token")
+                && !cookie.value().is_empty()
+                && previous != cookie.value()
+            {
+                previous = cookie.value().to_owned();
+                let token = decode_cookie(&previous);
+                let checked = cloud
+                    .api("prod-api/getInfo", &[], &token)
+                    .await
+                    .and_then(|body| {
+                        let username = field(&body["user"], "userName");
+                        if username.is_empty() {
+                            return Err("日志平台未返回账号信息。".into());
+                        }
+                        let permissions = body["permissions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect();
+                        Ok(Session {
+                            token,
+                            username,
+                            permissions,
+                        })
+                    });
+                let success = {
+                    let mut state = cloud.state.lock().unwrap();
+                    if closed.load(Ordering::Acquire) || state.session_epoch != epoch {
+                        break;
+                    }
+                    match checked.and_then(|session| {
+                        cloud.remember(state.remember.then_some(&session))?;
+                        Ok(session)
+                    }) {
+                        Ok(session) => {
+                            state.session = Some(Arc::new(session));
+                            state.auth_error.clear();
+                            true
+                        }
+                        Err(error) => {
+                            state.auth_error = error;
+                            false
+                        }
+                    }
+                };
+                cloud.publish(&app);
+                if success {
+                    let _ = window.close();
+                    break;
+                }
+            }
+        }
+        let _ = app.emit("cloud-auth-closed", ());
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cloud_request(
+    app: AppHandle,
+    caller: tauri::WebviewWindow,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
+    let cloud = app.state::<Cloud>();
+    let text = |key: &str| args[key].as_str().unwrap_or_default();
+    match action.as_str() {
+        "state" => {
+            let mut result = cloud.snapshot(&app);
+            if caller.label() == "cloud" {
+                result["serial"] = json!(cloud.state.lock().unwrap().initial_serial.take());
+            }
+            Ok(result)
+        }
+        "login" => authorization(app).await.map(|()| json!(true)),
+        "remember" | "logout" => {
+            {
+                let mut state = cloud.state.lock().unwrap();
+                let remember = action == "remember" && args["enabled"] == true;
+                cloud.remember(if remember {
+                    state.session.as_deref()
+                } else {
+                    None
+                })?;
+                state.remember = remember;
+                if action == "logout" {
+                    state.session_epoch += 1;
+                    state.session = None;
+                    state.queried.clear();
+                    state.auth_error.clear();
+                }
+            }
+            if action == "logout"
+                && let Some(window) = app.get_webview_window("cloud-auth")
+            {
+                let _ = window.close();
+            }
+            cloud.publish(&app);
+            Ok(cloud.snapshot(&app))
+        }
+        "query" | "latest" => {
+            if cloud.isolated {
+                return Err("隔离预览禁用生产平台查询。".into());
+            }
+            let latest = action == "latest";
+            let result = query(
+                &app,
+                text("serial"),
+                text("from"),
+                text("to"),
+                if latest { "firmware" } else { text("type") },
+            )
+            .await;
+            cloud.publish(&app);
+            let logs = result?;
+            if latest {
+                let ids: Vec<_> = logs
+                    .into_iter()
+                    .find(Log::firmware)
+                    .map(|log| log.id)
+                    .into_iter()
+                    .collect();
+                begin_batch(&app, &ids, true, false, text("customer"))
+            } else {
+                let state = cloud.state.lock().unwrap();
+                Ok(json!(
+                    logs.into_iter()
+                        .map(|log| {
+                            let downloaded = state.transfers.get(&log.id).and_then(|row| {
+                                existing_download(&app.state::<Desktop>().engine, row)
+                            });
+                            json!({"log":log,"downloaded":downloaded})
+                        })
+                        .collect::<Vec<_>>()
+                ))
+            }
+        }
+        "start" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["ids"].clone()).map_err(|_| "请选择日志。")?;
+            begin_batch(&app, &ids, false, false, text("customer"))
+        }
+        "retry" => begin_batch(&app, &[text("id").into()], false, true, ""),
+        "cancel" | "remove" => {
+            let mut state = cloud.state.lock().unwrap();
+            let id = text("id");
+            let row = state.transfers.get_mut(id).ok_or("下载任务已不存在。")?;
+            if action == "cancel" {
+                if !cloud.active()
+                    || !matches!(
+                        row.stage.as_str(),
+                        "等待下载" | "下载中" | "上传中" | "获取结果" | "等待授权" | "解压中"
+                    )
+                {
+                    return Err("任务已经结束。".into());
+                }
+                state.canceled.insert(id.into());
+            } else {
+                if cloud.active() {
+                    return Err("下载批次尚未结束。".into());
+                }
+                row.hidden = true;
+                if let Err(error) = cloud.save(&state) {
+                    state.transfers.get_mut(id).unwrap().hidden = false;
+                    return Err(error);
+                }
+            }
+            drop(state);
+            cloud.publish(&app);
+            Ok(json!(true))
+        }
+        "open_existing" => {
+            let state = cloud.state.lock().unwrap();
+            let path = state
+                .transfers
+                .get(text("id"))
+                .and_then(|row| existing_download(&app.state::<Desktop>().engine, row))
+                .ok_or("原保存文件已不可用，请刷新后重新下载。")?;
+            drop(state);
+            let directory = path.parent().ok_or("原保存目录无效。")?;
+            app.opener()
+                .open_path(directory.to_string_lossy(), None::<&str>)
+                .map_err(|_| "无法打开原保存目录。")?;
+            Ok(json!(true))
+        }
+        "open_directory" => {
+            let root = download_root(&app.state::<Desktop>().engine)?;
+            let customer = Engine::download_customer(text("customer"))?;
+            let root = if customer.is_empty() {
+                root
+            } else {
+                let directory = root.join(customer);
+                if !directory.is_dir() {
+                    return Err("此目录会在下载新日志时创建。".into());
+                }
+                paths::local_path(&directory.to_string_lossy())?
+            };
+            app.opener()
+                .open_path(root.to_string_lossy(), None::<&str>)
+                .map_err(|_| "无法打开下载目录。")?;
+            Ok(json!(true))
+        }
+        "choose_directory" => {
+            let owner = app.clone();
+            let dir = tauri::async_runtime::spawn_blocking(move || {
+                owner
+                    .dialog()
+                    .file()
+                    .set_parent(&caller)
+                    .set_title("添加下载与监控目录")
+                    .blocking_pick_folder()
+            })
+            .await
+            .map_err(|_| "打开目录选择失败。")?;
+            Ok(json!(dir.and_then(|path| path.into_path().ok())))
+        }
+        _ => Err("未知日志平台操作。".into()),
+    }
+}
+
+pub(crate) fn mobile_checkpoint(
+    app: &AppHandle,
+    id: &str,
+) -> Result<crate::mobile::Checkpoint, String> {
+    let cloud = app.state::<Cloud>();
+    let state = cloud.state.lock().unwrap();
+    Ok(state
+        .transfers
+        .get(id)
+        .ok_or("下载任务已不存在。")?
+        .checkpoint
+        .clone())
+}
+
+pub(crate) fn store_mobile_checkpoint(
+    app: &AppHandle,
+    id: &str,
+    checkpoint: crate::mobile::Checkpoint,
+) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    let mut state = cloud.state.lock().unwrap();
+    state
+        .transfers
+        .get_mut(id)
+        .ok_or("下载任务已不存在。")?
+        .checkpoint = checkpoint;
+    cloud.save(&state)
+}
+
+pub(crate) fn mobile_registration(
+    app: &AppHandle,
+    id: &str,
+    source: &Path,
+    archive: &Path,
+    output: &Path,
+    output_id: &str,
+) -> Result<nasdiag_tauri::engine::MobileResult, String> {
+    let cloud = app.state::<Cloud>();
+    let state = cloud.state.lock().unwrap();
+    let row = state.transfers.get(id).ok_or("下载任务已不存在。")?;
+    let log = &row.log;
+    Ok(nasdiag_tauri::engine::MobileResult {
+        source: source.to_path_buf(),
+        archive: archive.to_path_buf(),
+        output: output.to_path_buf(),
+        output_identity: output_id.to_owned(),
+        serial: log.serial.clone(),
+        log_type: log.label.clone(),
+        customer: row.customer.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, net::TcpListener};
+
+    #[test]
+    fn customer_batches_freeze_destination_and_deduplicate_verified_files() {
+        use nasdiag_tauri::engine::ConfigPatch;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("下载");
+        let fallback = fixture.path().join("其他目录");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&fallback).unwrap();
+        let engine = Engine::start(&fixture.path().join("state"), |_| {}).unwrap();
+        engine
+            .configure(ConfigPatch {
+                cloud_download_dir: Some(root.to_string_lossy().into_owned()),
+                watch_dirs: Some(vec![
+                    root.to_string_lossy().into_owned(),
+                    fallback.to_string_lossy().into_owned(),
+                ]),
+                monitor_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let log = |id: &str| Log {
+            id: id.into(),
+            serial: "SYNTHETIC-NAS".into(),
+            file_path: String::new(),
+            name: format!("{id}.tgz"),
+            kind: "firmware".into(),
+            label: "固件".into(),
+            created: String::new(),
+        };
+        let ids = ["first".into(), "second".into()];
+        let mut state = State {
+            queried: ids
+                .iter()
+                .map(|id: &String| (id.clone(), log(id)))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_batch(&state, &engine, &ids[..1], false, "客户A")
+                .err()
+                .as_deref(),
+            Some(AUTH_REQUIRED)
+        );
+        assert!(!root.join("客户A").exists());
+        state.session = Some(Arc::new(Session {
+            token: String::new(),
+            username: "synthetic".into(),
+            permissions: vec![],
+        }));
+        let (plain, _) = plan_batch(&state, &engine, &ids[..1], false, "").unwrap();
+        assert_eq!(plain[0].root, root);
+        let (mut named, _) = plan_batch(&state, &engine, &ids[..1], false, " 客户A ").unwrap();
+        let mut named = named.pop().unwrap();
+        assert_eq!(named.customer, "客户A");
+        assert_eq!(named.root, root.join("客户A"));
+        let pins = engine.reserve_transfers(&named.root).unwrap();
+        let mut temp = tempfile::NamedTempFile::new_in(&named.root).unwrap();
+        temp.write_all(b"synthetic").unwrap();
+        named.source = publish_file(temp, &named.root, &named.log.name).unwrap();
+        named.identity = Some(paths::report_info(&named.source).unwrap());
+        drop(pins);
+        engine.release_transfers(std::slice::from_ref(&named.root));
+        state.transfers.insert(ids[0].clone(), named.clone());
+
+        let (mixed, existing) = plan_batch(&state, &engine, &ids, false, "客户B").unwrap();
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].root, root.join("客户B"));
+        assert_eq!(existing[0]["path"], json!(named.source));
+        let (empty, existing) = plan_batch(&state, &engine, &ids[..1], false, "客户B").unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(existing.len(), 1);
+        assert!(!root.join("客户B").exists());
+
+        engine
+            .configure(ConfigPatch {
+                cloud_download_dir: Some(fallback.to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (retry, _) = plan_batch(&state, &engine, &ids[..1], true, "").unwrap();
+        assert_eq!(retry[0].root, named.root);
+        assert_eq!(retry[0].customer, named.customer);
+        std::fs::remove_file(&named.source).unwrap();
+        std::fs::write(&named.source, b"replacement").unwrap();
+        let (fresh, existing) = plan_batch(&state, &engine, &ids[..1], false, "客户B").unwrap();
+        assert!(existing.is_empty());
+        assert_eq!(fresh[0].root, fallback.join("客户B"));
+        for invalid in ["..", "a\\b", "a/b", "a.", "NUL.txt", "COM¹", "Temp", "A~1"] {
+            assert!(
+                plan_batch(&state, &engine, &ids[..1], false, invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(
+            engine
+                .reserve_transfers(&root.join("diag_reserved"))
+                .is_err()
+        );
+        assert!(
+            engine
+                .reserve_transfers(&root.join("absent").join("nested"))
+                .is_err()
+        );
+        engine.shutdown();
+    }
+
+    #[test]
+    fn download_path_and_platform_type_preserve_archive_suffixes() {
+        assert!(https_download("http://example.invalid/file").is_err());
+        assert!(https_download("https://user@example.invalid/file").is_err());
+        assert_eq!(label("client", "PC", "WINDOW_CLIENT_LOG"), "Windows");
+        assert_eq!(label("client", "IOS", ""), "iOS");
+        assert_eq!(filename("/system/CON.tgz").unwrap(), "_CON.tgz");
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("diag_test.tar.gz");
+        std::fs::write(&existing, b"keep").unwrap();
+        let mut temp = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        temp.write_all(b"synthetic").unwrap();
+        let published = publish_file(temp, root.path(), "diag_test.tar.gz").unwrap();
+        assert_eq!(published.file_name().unwrap(), "diag_test (1).tar.gz");
+        assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn isolated_api_body_and_http_redirect_are_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            for response in [
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 12\r\n\r\n{\"code\":200}",
+                "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut bytes = [0; 1024];
+                let _ = stream.read(&mut bytes).unwrap();
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let client = http_client(5).unwrap();
+        let url = format!("http://{address}/");
+        let body = json_body(client.get(&url).send().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(field(&body, "code"), "200");
+        assert_eq!(client.get(url).send().await.unwrap().status(), 302);
+        worker.join().unwrap();
+    }
+}

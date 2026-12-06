@@ -80,3 +80,28 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 @media(max-width:900px){.report-tools{gap:10px}.report-search{flex-basis:220px}}
 @media(prefers-reduced-transparency:reduce){.report-tools{background:#fff;backdrop-filter:none}}
 @media(prefers-contrast:more){.report-tools{background:#fff;border-color:#697586;backdrop-filter:none}}
+
+/* Tauri 报告沿用共用控件的色板和间距，窄屏只让宽表格自身滚动。 */
+.tauri-report :is(.report-actions a,.report-actions button,.evidence-copy,#templateCopyButton){
+  display:inline-flex;align-items:center;min-height:30px;padding:4px 8px;border-radius:6px
+}
+.tauri-report :is(.evidence-copy,#templateCopyButton){
+  border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:12px
+}
+.tauri-report :is(.evidence-copy,#templateCopyButton):hover{background:var(--chip);color:var(--acc)}
+.tauri-report :is(.evidence-copy,#templateCopyButton,.template-editor,summary,.table-scroll,.memory-scroll):focus-visible{
+  outline:2px solid var(--acc);outline-offset:-2px
+}
+.tauri-report :is(.disktbl,.smart-table) th{
+  padding:8px 10px;background:#eef2f7;color:var(--txt);border-bottom:1px solid var(--line)
+}
+.tauri-report :is(.disktbl,.smart-table) td{padding:8px 10px;border-bottom-color:var(--line)}
+.tauri-report .template-toolbar{gap:8px;margin:8px 0}
+.tauri-report .template-tabs .btn{min-height:30px;padding:4px 10px}
+.tauri-report .template-editor{padding:10px 12px;font-size:13px;line-height:1.65}
+@media(max-width:600px){
+  .tauri-report .wrap{padding:16px 12px 36px}
+  .tauri-report .report-heading-title{flex-basis:100%;flex-wrap:wrap;gap:4px 12px}
+  .tauri-report .report-tools{flex-wrap:wrap;gap:4px;padding-bottom:4px}
+  .tauri-report :is(.chapter-bar,.report-search){flex:1 1 100%}
+}

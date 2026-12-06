@@ -412,7 +412,7 @@ fn boots(html: &mut String, data: &Structured) {
     let off_count = data.boots.len() - boot_count;
     let _ = write!(
         html,
-        r#"<details class="fold-disk" id="boot-records" data-report-search><summary><span>开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh"><table class="smart-table"><tr><th style="white-space:nowrap">时间</th><th style="white-space:nowrap">事件</th><th>说明</th></tr>"#
+        r#"<details class="fold-disk" id="boot-records" data-report-search><summary><span>开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh"><table class="smart-table"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>"#
     );
     for event in &data.boots {
         let (kind, color) = if event.abnormal {
@@ -439,5 +439,5 @@ fn boots(html: &mut String, data: &Structured) {
             e(detail)
         );
     }
-    html.push_str("</table></div></div></details>");
+    html.push_str("</tbody></table></div></div></details>");
 }

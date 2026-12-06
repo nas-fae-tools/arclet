@@ -46,6 +46,7 @@ pub struct Scan {
 }
 pub struct Analysis {
     pub output: PathBuf,
+    pub serial: String,
     pub report: PathBuf,
     pub files: usize,
     pub issues: usize,
@@ -114,6 +115,7 @@ pub fn is_archive(path: &Path) -> bool {
         .to_string_lossy()
         .to_lowercase();
     name.ends_with(".tgz")
+        || name.ends_with(".zip")
         || name.ends_with(".tar.gz")
         || (name.ends_with(".temp") && name.contains(".tgz"))
 }
@@ -123,7 +125,7 @@ pub fn archive_output(path: &Path) -> PathBuf {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    for suffix in [".temp", ".tgz", ".tar.gz"] {
+    for suffix in [".temp", ".tgz", ".tar.gz", ".zip"] {
         if name.to_lowercase().ends_with(suffix) {
             name.truncate(name.len() - suffix.len());
         }
@@ -280,7 +282,7 @@ pub(crate) fn discover_archives(
         let path = paths::local_path(input)?;
         if path.is_file() {
             if !is_archive(&path) {
-                return Err("请选择 TGZ、TGZ.TEMP 或 TAR.GZ；客户端 ZIP 尚未迁移。".into());
+                return Err("请选择 TGZ、TGZ.TEMP 或 TAR.GZ 或 ZIP。".into());
             }
             result.push(path.to_string_lossy().into_owned());
         } else {
@@ -293,6 +295,9 @@ pub(crate) fn discover_archives(
 }
 
 pub(crate) fn log_archive(path: &Path) -> bool {
+    if crate::client_zip::is_zip(path) {
+        return crate::client_zip::windows_log(path);
+    }
     if !is_archive(path) {
         return false;
     }
@@ -421,14 +426,28 @@ pub fn analyze(
     cancel: &AtomicBool,
     stage: impl Fn(&str),
 ) -> Result<Analysis, String> {
-    analyze_job(input, cancel, &stage).map_err(|e| e.to_string())
+    analyze_job(input, cancel, &stage, None).map_err(|e| e.to_string())
 }
 
 pub(crate) fn analyze_job(
     input: &Path,
     cancel: &AtomicBool,
     stage: &dyn Fn(&str),
+    task_id: Option<&str>,
 ) -> Result<Analysis, AnalysisError> {
+    analyze_output(input, cancel, stage, task_id, None)
+}
+
+pub(crate) fn analyze_output(
+    input: &Path,
+    cancel: &AtomicBool,
+    stage: &dyn Fn(&str),
+    task_id: Option<&str>,
+    reuse: Option<&Path>,
+) -> Result<Analysis, AnalysisError> {
+    if input.is_file() && crate::client_zip::is_zip(input) {
+        return crate::client_zip::extract(input, cancel, stage);
+    }
     let started = Instant::now();
     paths::without_links(input)?;
     check_cancel(cancel)?;
@@ -436,13 +455,13 @@ pub(crate) fn analyze_job(
         None
     } else {
         if !is_archive(input) {
-            return Err("不支持的文件格式，请选择 TGZ、TGZ.TEMP、TAR.GZ 或日志目录。".into());
+            return Err("不支持的文件格式，请选择 TGZ、TGZ.TEMP、TAR.GZ、ZIP 或日志目录。".into());
         }
         stage("正在解压日志包");
         Some(extract(input, cancel)?)
     };
     let root = extracted.as_ref().map_or(input, |e| e.staging.path());
-    let output = extracted.as_ref().map_or(input, |e| e.output.as_path());
+    let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
     stage("正在扫描日志");
     let mut logs = crate::structured::Logs::new(root, cancel)?;
     logs.match_root = output;
@@ -454,7 +473,8 @@ pub(crate) fn analyze_job(
     let structured = crate::structured::collect_logs(&logs, &mut scan)?;
     check_cancel(cancel)?;
     stage("正在生成诊断报告");
-    let report_dir = root.join("report");
+    let report_root = reuse.unwrap_or(root);
+    let report_dir = report_root.join("report");
     if report_dir.exists() {
         paths::without_links(&report_dir)?;
     } else {
@@ -471,6 +491,7 @@ pub(crate) fn analyze_job(
         &scan,
         &structured,
         started.elapsed().as_millis() as u64,
+        task_id,
     );
     check_cancel(cancel)?;
     // create_new 防止覆盖硬链接或正在查看的旧报告。
@@ -485,23 +506,21 @@ pub(crate) fn analyze_job(
     } else {
         report
     };
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&report)
-        .map_err(error)?;
+    let mut file = tempfile::NamedTempFile::new_in(&report_dir).map_err(error)?;
     for chunk in html.as_bytes().chunks(64 * 1024) {
         check_cancel(cancel)?;
         file.write_all(chunk).map_err(error)?;
     }
-    file.sync_all().map_err(error)?;
-    drop(file);
+    file.as_file().sync_all().map_err(error)?;
     check_cancel(cancel)?;
+    file.persist_noclobber(&report).map_err(error)?;
     // 发布前核对报告可读，Windows 句柄全部关闭后再移动目录。
     paths::report_info(&report)?;
-    let relative_report = report.strip_prefix(root).map_err(error)?;
+    let relative_report = report.strip_prefix(report_root).map_err(error)?;
     let report = output.join(relative_report);
-    if let Some(extracted) = &extracted {
+    if let Some(extracted) = &extracted
+        && reuse.is_none()
+    {
         if output.try_exists().map_err(error)? {
             return Err("结果目录在分析期间已被占用，请重试；未覆盖已有文件。".into());
         }
@@ -515,6 +534,7 @@ pub(crate) fn analyze_job(
     }
     Ok(Analysis {
         output: output.to_path_buf(),
+        serial: structured.device.sn.trim().to_owned(),
         report,
         files: scan.files,
         issues: scan.rules.iter().map(|r| r.count).sum(),

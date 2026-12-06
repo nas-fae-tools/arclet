@@ -1,12 +1,76 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAS诊断助手</title><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="runtime.css"></head>
-<body><main class="app-window">
-<header class="titlebar" data-tauri-drag-region><img src="assets/normal.png" width="21" height="21" alt=""><h1 data-tauri-drag-region>NAS诊断助手</h1><div class="title-actions"><button id="settings" class="icon-button" title="设置" aria-label="设置"><svg><use href="assets/symbols.svg#icon-settings"/></svg></button><div class="caption-buttons"><button id="minimize" aria-label="最小化">−</button><button id="maximize" aria-label="最大化或还原">□</button><button id="close" aria-label="退出程序">×</button></div></div></header>
-<div class="workspace"><div class="toolbar"><div class="monitor-wrap"><button id="monitor" class="monitor" title="正在读取监控状态"><i class="dot paused"></i><span>正在读取监控状态</span><svg><use href="assets/symbols.svg#icon-chevron"/></svg></button><div id="monitor-menu" class="popover" hidden><button id="toggle-monitor">暂停自动分析</button><hr><label for="completion">完成后</label><select id="completion"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select><hr><button id="folders">目录管理…</button></div></div><div class="commands"><button id="cloud" class="icon-button" title="云端日志（待迁移）" aria-label="云端日志（待迁移）" disabled><svg><use href="assets/symbols.svg#icon-cloud"/></svg></button><button id="analyze" class="icon-button" title="分析日志包或文件夹" aria-label="分析日志包或文件夹"><svg><use href="assets/symbols.svg#icon-analyze"/></svg></button><button id="selection" class="icon-button" aria-label="选择多个任务" title="选择多个任务" aria-pressed="false"><svg><use href="assets/symbols.svg#icon-select"/></svg></button></div></div>
-<div class="task-area" id="drop-area"><div id="empty" class="empty"><img src="assets/empty-analysis.png" width="80" height="80" alt=""><h2>选择或拖入日志包</h2><div><button class="primary" id="empty-analyze">分析…</button><button id="manage">目录管理</button></div></div><div id="task-list" role="list" aria-label="任务记录" hidden></div><div class="drop-overlay" hidden>松开以选择本地日志输入</div></div>
-<div class="batch" id="batch" hidden><button id="select-all">全选</button><span id="selection-count">已选择 0 项</span><button disabled title="待迁移">归档</button><button id="remove-selected">移除任务</button><button disabled title="待迁移">删除…</button></div>
-<div class="feedback" id="feedback" role="status" hidden><span id="feedback-text"></span><button id="feedback-log" class="text-button">查看运行日志</button><button id="dismiss-feedback" class="icon-button" aria-label="关闭提示">×</button></div></div></main>
-<dialog id="input-dialog"><div class="dialog-header"><h2>分析日志</h2><button data-close class="icon-button" aria-label="关闭">×</button></div><div class="input-actions"><button id="pick-files">选择日志包…</button><button id="pick-folder">扫描文件夹中的日志包…</button><button id="pick-directory">分析已解压目录…</button></div></dialog>
-<dialog id="drop-dialog"><div class="dialog-header"><h2>选择文件夹用途</h2><button data-close class="icon-button" aria-label="关闭">×</button></div><div class="input-actions"><button id="drop-scan">扫描其中的日志包</button><button id="drop-directory">作为已解压日志目录分析</button></div></dialog>
-<dialog id="task-dialog"><div class="dialog-header"><h2>任务操作</h2><button data-close class="icon-button" aria-label="关闭">×</button></div><p id="task-details"></p><div class="input-actions"><button id="copy-reason" hidden>复制失败原因</button><button id="retry">重新分析 / 重试</button><button id="remove">从列表移除（保留文件）</button><button id="delete-pending" disabled hidden>删除…（待迁移）</button></div></dialog>
-<script src="app.js"></script></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NAS诊断助手</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui main-page">
+<main class="app-window">
+  <header class="titlebar" data-tauri-drag-region>
+    <img src="assets/normal.png" width="16" height="16" alt="" data-tauri-drag-region>
+    <h1 data-tauri-drag-region>NAS诊断助手</h1>
+    <div class="title-actions">
+      <button id="settings" class="icon-button" title="设置" aria-label="设置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
+      <div class="caption-buttons">
+        <button id="minimize" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9"/></svg></button>
+        <button id="maximize" aria-label="最大化或还原"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg></button>
+        <button id="close" aria-label="关闭主窗口"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="workspace">
+    <div class="toolbar">
+      <div class="monitor-wrap">
+        <button id="monitor" class="monitor" title="正在读取监控状态" aria-expanded="false" aria-controls="monitor-menu" aria-haspopup="menu"><i class="dot paused" aria-hidden="true"></i><span>正在读取监控状态</span><svg aria-hidden="true"><use href="assets/symbols.svg#icon-chevron"/></svg></button>
+        <div id="monitor-menu" class="popover command-menu" role="menu" aria-label="监控" hidden>
+          <div id="monitor-menu-items" role="presentation">
+            <button id="toggle-monitor" role="menuitem" tabindex="-1"><span class="menu-glyph" aria-hidden="true">Ⅱ</span><span>暂停监控</span></button>
+            <button id="scan-monitor" role="menuitem" tabindex="-1"><span class="menu-glyph" aria-hidden="true">⟳</span><span>立即扫描</span></button>
+            <hr role="separator">
+            <button id="completion" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="completion-menu">
+              <span class="menu-glyph" aria-hidden="true">◷</span><span id="completion-label">完成后：打开报告</span><span class="menu-arrow" aria-hidden="true">›</span>
+            </button>
+            <hr role="separator">
+            <button id="folders" role="menuitem" tabindex="-1"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg><span>管理文件夹…</span></button>
+          </div>
+          <div id="completion-menu" class="popover command-menu" role="menu" aria-label="完成后" hidden>
+            <button id="completion-back" role="menuitem" tabindex="-1" hidden><span aria-hidden="true">‹</span><span>返回监控菜单</span></button>
+            <button data-mode="none" role="menuitemradio" tabindex="-1" aria-checked="false">不自动打开</button>
+            <button data-mode="report" role="menuitemradio" tabindex="-1" aria-checked="true">打开报告</button>
+            <button data-mode="folder" role="menuitemradio" tabindex="-1" aria-checked="false">打开文件夹</button>
+            <button data-mode="both" role="menuitemradio" tabindex="-1" aria-checked="false">打开报告和文件夹</button>
+          </div>
+        </div>
+      </div>
+      <div class="commands" aria-label="分析操作">
+        <button id="cloud" class="icon-button" title="云端日志" aria-label="云端日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-cloud"/></svg></button>
+        <button id="selection" class="icon-button" aria-label="选择多个任务" title="选择多个任务" aria-pressed="false"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-select"/></svg></button>
+        <button id="analyze" class="icon-button" title="分析日志包或文件夹" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
+      </div>
+    </div>
+    <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="text-button">返回全部</button></div>
+    <div class="task-area" id="drop-area">
+      <div id="empty" class="empty">
+        <img src="assets/empty-analysis.png" width="80" height="80" alt="">
+        <h2>拖入日志包或已解压目录</h2>
+      </div>
+      <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
+      <div id="task-list" role="list" aria-label="任务记录" hidden></div>
+      <div class="drop-overlay" hidden>松开以加入本次任务</div>
+    </div>
+    <div class="batch" id="batch" hidden>
+      <button id="select-all">全选</button><span id="selection-count">已选择 0 项</span>
+      <button id="archive-selected" disabled>归档…</button><button id="remove-selected">移除任务</button><button id="delete-selected" disabled>删除…</button>
+    </div>
+    <div class="feedback" id="feedback" role="status" hidden>
+      <span id="feedback-text"></span><button id="feedback-log" class="text-button">查看运行日志</button><button id="dismiss-feedback" class="icon-button" aria-label="关闭提示">×</button>
+    </div>
+  </div>
+</main>
+<div id="task-menu" hidden></div>
+<script src="file-operations.js"></script>
+  <script src="app.js"></script><script src="theme.js"></script></body></html>

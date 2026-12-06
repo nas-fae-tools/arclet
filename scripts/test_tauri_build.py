@@ -11,12 +11,12 @@ import build_release
 class TauriBuildTests(unittest.TestCase):
     def test_rust_build_and_installer_do_not_resolve_go_or_winui_tools(self):
         for extra, installer in (([], False), (['--installer'], True)):
-            with self.subTest(installer=installer), \
+            with self.subTest(installer=installer, release_notes=""), \
                     patch.object(sys, 'argv', ['build_release.py', '--tauri', *extra]), \
                     patch('scripts.tauri_build.build_tauri') as build, \
                     patch.object(build_release, 'resolve_tool', side_effect=AssertionError('触发了旧版工具链')):
                 build_release.build()
-                build.assert_called_once_with(build_release.ROOT, installer=installer)
+                build.assert_called_once_with(build_release.ROOT, installer=installer, release_notes="")
 
     def test_mixed_frontend_build_is_rejected_before_mutation(self):
         for option in ('--winui', '--ui-preview'):

@@ -1,0 +1,652 @@
+use crate::{Desktop, cloud, session_store};
+use nasdiag_tauri::{client_zip, paths};
+use reqwest::{Client, Url, multipart};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use webview2_com::{
+    ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    PermissionRequestedEventHandler,
+};
+
+const ORIGIN: &str = "http://192.168.74.30:8900";
+const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Checkpoint {
+    identity: Option<paths::ReportInfo>,
+    result_id: String,
+    archive: PathBuf,
+    archive_identity: Option<paths::ReportInfo>,
+    output: PathBuf,
+    output_identity: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    remember: bool,
+    token: String,
+}
+
+struct DecodeState {
+    revision: u64,
+    session: SavedSession,
+    restored: bool,
+    error: String,
+}
+
+pub struct DecodeSession {
+    path: PathBuf,
+    current: std::sync::Mutex<DecodeState>,
+    login: tokio::sync::Mutex<()>,
+}
+
+impl DecodeSession {
+    pub fn new(data: &Path, isolated: bool) -> Self {
+        let path = data.join("decode-session.dpapi");
+        let restored = session_store::read(&path).and_then(|bytes| {
+            bytes
+                .map(|bytes| {
+                    serde_json::from_slice::<SavedSession>(&bytes)
+                        .map_err(|_| "解密会话无法恢复，请重新登录。".to_owned())
+                })
+                .transpose()
+        });
+        let mut current = DecodeState {
+            revision: 0,
+            session: SavedSession {
+                remember: true,
+                token: String::new(),
+            },
+            restored: false,
+            error: String::new(),
+        };
+        match restored {
+            Ok(Some(saved)) => {
+                current.session.remember = saved.remember;
+                if saved.remember && !isolated && valid_session_token(&saved.token) {
+                    current.session.token = saved.token;
+                    current.restored = true;
+                }
+            }
+            Err(error) => current.error = error,
+            Ok(None) => {}
+        }
+        Self {
+            path,
+            current: std::sync::Mutex::new(current),
+            login: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn snapshot(&self) -> (u64, String) {
+        let state = self.current.lock().unwrap();
+        (state.revision, state.session.token.clone())
+    }
+
+    fn view(&self) -> serde_json::Value {
+        let state = self.current.lock().unwrap();
+        serde_json::json!({"signed_in": !state.session.token.is_empty(), "remember": state.session.remember,
+            "restored": state.restored, "error": state.error})
+    }
+
+    fn save(&self, remember: bool, token: &str) -> Result<(), String> {
+        if remember && token.is_empty() {
+            return session_store::save(&self.path, None);
+        }
+        let bytes = serde_json::to_vec(&SavedSession {
+            remember,
+            token: if remember {
+                token.to_owned()
+            } else {
+                String::new()
+            },
+        })
+        .map_err(|_| "解密会话格式无效。")?;
+        session_store::save(&self.path, Some(&bytes))
+    }
+
+    fn publish(&self, app: &AppHandle) {
+        let _ = app.emit("mobile-session", self.view());
+    }
+
+    // 授权结果携带版本号，退出或新授权后旧结果不能写回本地会话。
+    fn replace(&self, app: &AppHandle, expected: u64, token: String) -> Result<bool, String> {
+        let mut state = self.current.lock().unwrap();
+        if state.revision != expected {
+            return Ok(false);
+        }
+        let saved = self.save(state.session.remember, &token);
+        if saved.is_ok() || token.is_empty() {
+            state.revision = expected.wrapping_add(1);
+            state.session.token = token;
+            state.restored = false;
+        }
+        state.error = saved.as_ref().err().cloned().unwrap_or_default();
+        drop(state);
+        self.publish(app);
+        saved.map(|()| true)
+    }
+
+    fn verified(&self, app: &AppHandle, revision: u64) {
+        let mut state = self.current.lock().unwrap();
+        if state.revision == revision && state.restored {
+            state.restored = false;
+            drop(state);
+            self.publish(app);
+        }
+    }
+}
+
+pub(crate) fn valid_session_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 16384 && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+#[tauri::command]
+pub async fn decode_account(
+    app: AppHandle,
+    action: String,
+    enabled: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let session = app.state::<DecodeSession>();
+    match action.as_str() {
+        "state" => {}
+        "login" => {
+            if let Some(window) = app.get_webview_window("mobile-auth") {
+                window.set_focus().map_err(|_| "无法聚焦解密授权窗口。")?;
+                return Ok(session.view());
+            }
+            let _guard = session.login.lock().await;
+            let (revision, token) = session.snapshot();
+            if token.is_empty() {
+                let token = official_window(&app, None).await?;
+                if !session.replace(&app, revision, token)? {
+                    return Err("已取消".into());
+                }
+            }
+        }
+        "logout" => {
+            let revision = session.snapshot().0;
+            let saved = session.replace(&app, revision, String::new());
+            if let Some(window) = app.get_webview_window("mobile-auth") {
+                let _ = window.close();
+            }
+            saved?;
+        }
+        "remember" => {
+            let remember = enabled.ok_or("缺少记住解密登录选项。")?;
+            let mut state = session.current.lock().unwrap();
+            session.save(remember, &state.session.token)?;
+            state.session.remember = remember;
+            state.error.clear();
+            drop(state);
+            session.publish(&app);
+        }
+        _ => return Err("未知的解密账号操作。".into()),
+    }
+    Ok(session.view())
+}
+
+async fn reauthorize(app: &AppHandle, id: &str, rejected: u64) -> Result<(u64, String), String> {
+    let session = app.state::<DecodeSession>();
+    let _guard = while_active(app, id, session.login.lock()).await?;
+    let (revision, token) = session.snapshot();
+    if revision != rejected && !token.is_empty() {
+        return Ok((revision, token));
+    }
+    session.replace(app, revision, String::new())?;
+    let revision = session.snapshot().0;
+    cloud::transfer_stage(app, id, "等待授权");
+    let token = official_window(app, Some(id)).await?;
+    if !session.replace(app, revision, token)? {
+        return Err("已取消".into());
+    }
+    Ok(session.snapshot())
+}
+
+// 授权窗口在独立 InPrivate WebView2 中运行，只读取官方页面写入当前源的会话。
+pub fn restrict(window: &WebviewWindow) {
+    let _ = window.with_webview(|view| unsafe {
+        let Ok(webview) = view.controller().CoreWebView2() else {
+            return;
+        };
+        if let Ok(settings) = webview.Settings()
+            && let Ok(settings) = windows_core::Interface::cast::<ICoreWebView2Settings4>(&settings)
+        {
+            let _ = settings.SetIsPasswordAutosaveEnabled(false);
+            let _ = settings.SetIsGeneralAutofillEnabled(false);
+        }
+        let mut registration = 0;
+        let _ = webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                }
+                Ok(())
+            })),
+            &mut registration,
+        );
+    });
+}
+
+async fn official_window(app: &AppHandle, id: Option<&str>) -> Result<String, String> {
+    let origin = Url::parse(ORIGIN).unwrap();
+    let page = origin.join("decode/index.html").unwrap();
+    let allowed = origin.origin();
+    let canceled = || id.is_some_and(|id| cloud::transfer_canceled(app, id));
+    let state = app.state::<Desktop>();
+    if state.isolated {
+        return Err("隔离预览禁用正式解密授权。".into());
+    }
+    let window = WebviewWindowBuilder::new(app, "mobile-auth", WebviewUrl::External(page))
+        .title("移动端日志解密授权 · NAS诊断助手")
+        .visible(false)
+        .inner_size(900., 680.)
+        .min_inner_size(720., 520.)
+        .max_inner_size(1280., 900.)
+        .incognito(true)
+        .data_directory(state.data.join("mobile-webview"))
+        .devtools(false)
+        .on_navigation(move |url| {
+            url.origin() == allowed && url.username().is_empty() && url.password().is_none()
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .build()
+        .map_err(|_| "无法打开官方解密授权窗口，请检查 WebView2。")?;
+    restrict(&window);
+    crate::window_appearance::show_centered(&window)
+        .map_err(|e| format!("显示解密授权失败：{e}"))?;
+    let closed = Arc::new(AtomicBool::new(false));
+    let finished = closed.clone();
+    window.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            finished.store(true, Ordering::Release);
+        }
+    });
+    while !closed.load(Ordering::Acquire) && !canceled() {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        if !window
+            .url()
+            .is_ok_and(|url| url.origin() == origin.origin())
+        {
+            continue;
+        }
+        if let Some(token) = web_session::<String>(&window,
+            "(() => { if (location.origin !== 'http://192.168.74.30:8900') return null; try { return JSON.parse(localStorage.getItem('userInfo') || '{}').userToken || null; } catch { return null; } })()").await
+            && valid_session_token(&token)
+            && !closed.load(Ordering::Acquire)
+            && !canceled()
+        {
+            let _ = window.close();
+            return Ok(token);
+        }
+    }
+    if !closed.load(Ordering::Acquire) {
+        let _ = window.close();
+    }
+    Err("已取消".into())
+}
+
+// 固定脚本只用于应用创建的独立授权窗口，会话数据直接返回 Rust。
+pub(crate) async fn web_session<T: serde::de::DeserializeOwned + Send + 'static>(
+    window: &WebviewWindow,
+    script: &'static str,
+) -> Option<T> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |view| unsafe {
+            if let Ok(webview) = view.controller().CoreWebView2() {
+                let source = windows_core::HSTRING::from(script);
+                let _ = webview.ExecuteScript(
+                    windows_core::PCWSTR(source.as_ptr()),
+                    &ExecuteScriptCompletedHandler::create(Box::new(move |_, value| {
+                        let _ = send.send(serde_json::from_str::<T>(&value).ok());
+                        Ok(())
+                    })),
+                );
+            }
+        })
+        .ok()?;
+    tokio::time::timeout(Duration::from_secs(2), receive)
+        .await
+        .ok()?
+        .ok()?
+}
+
+enum DecodeError {
+    Authorization,
+    Expired,
+    Message(String),
+}
+
+async fn upload(
+    client: &Client,
+    source: &Path,
+    ios: bool,
+    token: &str,
+) -> Result<String, DecodeError> {
+    let file = tokio::fs::File::open(source)
+        .await
+        .map_err(|_| DecodeError::Message("无法打开原包。".into()))?;
+    let size = file
+        .metadata()
+        .await
+        .map_err(|_| DecodeError::Message("无法读取原包。".into()))?
+        .len();
+    if size == 0 || size > LIMIT {
+        return Err(DecodeError::Message(
+            "原包大小超出应用处理范围，请使用官方解密页。".into(),
+        ));
+    }
+    let part = multipart::Part::stream_with_length(reqwest::Body::from(file), size).file_name(
+        source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let mut request = client.post(format!("{ORIGIN}/api/decodeFile")).multipart(
+        multipart::Form::new()
+            .text("type", if ios { "1" } else { "0" })
+            .part("file", part),
+    );
+    request = request.header(
+        reqwest::header::REFERER,
+        format!("{ORIGIN}/decode/index.html"),
+    );
+    if !token.is_empty() {
+        request = request.header("token", token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| DecodeError::Message("上传原包失败，请检查解密服务连接。".into()))?;
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(DecodeError::Authorization);
+    }
+    if !response.status().is_success() {
+        return Err(DecodeError::Message(
+            "解密服务返回上传错误，请重试。".into(),
+        ));
+    }
+    let body = cloud::json_body(response)
+        .await
+        .map_err(DecodeError::Message)?;
+    match cloud::field(&body, "code").as_str() {
+        "1001" | "401" => Err(DecodeError::Authorization),
+        "0" => {
+            let data = &body["data"];
+            let id = if let Some(text) = data.as_str() {
+                text.to_owned()
+            } else if data.is_number() {
+                data.to_string()
+            } else {
+                let id = cloud::field(data, "id");
+                if id.is_empty() {
+                    cloud::field(data, "fileId")
+                } else {
+                    id
+                }
+            };
+            if id.is_empty() || id.len() > 256 {
+                return Err(DecodeError::Message("解密服务未返回有效结果编号。".into()));
+            }
+            Ok(id)
+        }
+        _ => Err(DecodeError::Message(
+            "解密服务无法处理此日志，请核对包类型或重试。".into(),
+        )),
+    }
+}
+
+async fn result(
+    client: &Client,
+    root: &Path,
+    name: &str,
+    id: &str,
+    token: &str,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<PathBuf, DecodeError> {
+    let mut url = Url::parse(&format!("{ORIGIN}/api/downloadFileById")).unwrap();
+    url.query_pairs_mut()
+        .append_pair("id", id)
+        .append_pair("token", token);
+    let mut response = client
+        .get(url)
+        .header(
+            reqwest::header::REFERER,
+            format!("{ORIGIN}/decode/index.html"),
+        )
+        .send()
+        .await
+        .map_err(|_| DecodeError::Message("无法获取解密结果，请重试。".into()))?;
+    match response.status().as_u16() {
+        401 | 403 => return Err(DecodeError::Authorization),
+        404 | 410 => return Err(DecodeError::Expired),
+        200 => (),
+        _ => {
+            return Err(DecodeError::Message(
+                "无法获取解密结果，请稍后重试。".into(),
+            ));
+        }
+    }
+    if response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"))
+    {
+        let body = cloud::json_body(response)
+            .await
+            .map_err(DecodeError::Message)?;
+        return Err(match cloud::field(&body, "code").as_str() {
+            "1001" | "401" | "403" => DecodeError::Authorization,
+            "404" | "410" => DecodeError::Expired,
+            _ => DecodeError::Message("解密服务未返回下载文件，请稍后重试。".into()),
+        });
+    }
+    let expected = response.content_length();
+    let too_large = || DecodeError::Message("解密结果超过 4 GiB，请通过官方网页处理。".into());
+    if expected.is_some_and(|length| length > LIMIT) {
+        return Err(too_large());
+    }
+    paths::without_links(root).map_err(DecodeError::Message)?;
+    let mut staging = tempfile::Builder::new()
+        .prefix(".nasdiag-")
+        .suffix(".part")
+        .tempfile_in(root)
+        .map_err(|_| DecodeError::Message("无法写入解密结果，请检查下载目录。".into()))?;
+    let mut received = 0;
+    let mut last_progress = std::time::Instant::now();
+    progress(0, expected);
+    let mut magic = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| DecodeError::Message("解密结果传输中断，请重试。".into()))?
+    {
+        if magic.len() < 4 {
+            magic.extend_from_slice(&chunk[..chunk.len().min(4 - magic.len())]);
+        }
+        received += chunk.len() as u64;
+        if received > LIMIT {
+            return Err(too_large());
+        }
+        staging
+            .write_all(&chunk)
+            .map_err(|_| DecodeError::Message("保存解密结果失败，请检查磁盘空间。".into()))?;
+        if last_progress.elapsed() >= Duration::from_millis(150) {
+            progress(received, expected);
+            last_progress = std::time::Instant::now();
+        }
+    }
+    if received < 4
+        || expected.is_some_and(|length| length != received)
+        || !magic.starts_with(b"PK")
+    {
+        return Err(DecodeError::Message(
+            "解密结果不是完整的 ZIP，请重试。".into(),
+        ));
+    }
+    staging
+        .as_file()
+        .sync_all()
+        .map_err(|_| DecodeError::Message("保存解密结果失败。".into()))?;
+    cloud::publish_file(staging, root, name).map_err(DecodeError::Message)
+}
+
+async fn while_active<T>(
+    app: &AppHandle,
+    id: &str,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        value = work => Ok(value),
+        () = async {
+            while !cloud::transfer_canceled(app, id) { tokio::time::sleep(Duration::from_millis(150)).await; }
+        } => Err("已取消".into()),
+    }
+}
+
+pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Result<(), String> {
+    let info = paths::report_info(source)?;
+    let mut checkpoint = cloud::mobile_checkpoint(app, id)?;
+    let save =
+        |checkpoint: &Checkpoint| cloud::store_mobile_checkpoint(app, id, checkpoint.clone());
+    if checkpoint.identity.as_ref() != Some(&info) {
+        if checkpoint.archive.exists() || checkpoint.output.exists() {
+            return Err("原包已被替换，已有解密产物仍保留，请先核对原包。".into());
+        }
+        checkpoint = Checkpoint {
+            identity: Some(info),
+            ..Checkpoint::default()
+        };
+    }
+    if checkpoint.archive.exists()
+        && paths::report_info(&checkpoint.archive).ok() != checkpoint.archive_identity
+    {
+        return Err("已下载的解密 ZIP 已变化，请核对产物后重试。".into());
+    }
+    if !checkpoint.archive.is_file() {
+        let root = source.parent().ok_or("原包所在目录无效。")?;
+        let name = format!(
+            "{}-decoded.zip",
+            source.file_stem().unwrap_or_default().to_string_lossy()
+        );
+        let client = cloud::http_client(1800)?;
+        let session = app.state::<DecodeSession>();
+        let (mut revision, mut token) = session.snapshot();
+        let mut authorized_once = false;
+        let mut reupload = false;
+        loop {
+            if checkpoint.result_id.is_empty() {
+                cloud::transfer_stage(app, id, "上传中");
+                match while_active(app, id, upload(&client, source, ios, &token)).await? {
+                    Ok(result) => {
+                        session.verified(app, revision);
+                        checkpoint.result_id = result;
+                        save(&checkpoint)?;
+                    }
+                    Err(DecodeError::Authorization) => {
+                        if authorized_once {
+                            session.replace(app, revision, String::new())?;
+                            return Err("解密服务未接受本次授权，请重新登录后重试。".into());
+                        }
+                        (revision, token) = reauthorize(app, id, revision).await?;
+                        authorized_once = true;
+                        continue;
+                    }
+                    Err(DecodeError::Message(error)) => return Err(error),
+                    Err(_) => return Err("解密服务未接受本次授权，请重新登录后重试。".into()),
+                }
+            }
+            cloud::transfer_stage(app, id, "获取结果");
+            match while_active(
+                app,
+                id,
+                result(
+                    &client,
+                    root,
+                    &name,
+                    &checkpoint.result_id,
+                    &token,
+                    |received, total| {
+                        cloud::transfer_progress(app, id, received, total);
+                    },
+                ),
+            )
+            .await?
+            {
+                Ok(archive) => {
+                    session.verified(app, revision);
+                    checkpoint.archive_identity = Some(paths::report_info(&archive)?);
+                    checkpoint.archive = archive;
+                    save(&checkpoint)?;
+                    break;
+                }
+                Err(DecodeError::Authorization) => {
+                    if authorized_once {
+                        session.replace(app, revision, String::new())?;
+                        return Err("解密服务未接受本次授权，请重新登录后重试。".into());
+                    }
+                    (revision, token) = reauthorize(app, id, revision).await?;
+                    authorized_once = true;
+                }
+                Err(DecodeError::Expired) if !reupload => {
+                    checkpoint.result_id.clear();
+                    save(&checkpoint)?;
+                    reupload = true;
+                }
+                Err(DecodeError::Message(error)) => return Err(error),
+                Err(_) => return Err("解密结果已失效或授权不可用，请重试。".into()),
+            }
+        }
+    }
+    if !checkpoint.output.is_dir() {
+        cloud::transfer_stage(app, id, "解压中");
+        let archive = checkpoint.archive.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let mut job = tauri::async_runtime::spawn_blocking(move || {
+            client_zip::extract_decoded(&archive, &worker_cancel)
+        });
+        let decoded = tokio::select! {
+            value = &mut job => value,
+            () = async {
+                while !cloud::transfer_canceled(app, id) { tokio::time::sleep(Duration::from_millis(150)).await; }
+            } => {
+                cancel.store(true, Ordering::Release);
+                job.await
+            }
+        }.map_err(|_| "解压任务未能完成。")??;
+        checkpoint.output_identity = Some(paths::directory_identity(&decoded.output)?);
+        checkpoint.output = decoded.output;
+        save(&checkpoint)?;
+    }
+    let engine = app.state::<Desktop>().engine.clone();
+    if let Err(error) = engine.register_mobile_result(crate::cloud::mobile_registration(
+        app,
+        id,
+        source,
+        &checkpoint.archive,
+        &checkpoint.output,
+        checkpoint.output_identity.as_deref().unwrap_or_default(),
+    )?) {
+        cloud::transfer_stage(app, id, "已解密 · 待登记");
+        return Err(error);
+    }
+    cloud::transfer_stage(app, id, "已解密");
+    Ok(())
+}

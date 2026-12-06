@@ -59,7 +59,11 @@ fn real_tgz_scan_uses_embedded_rules_and_original_report_assets() {
     assert!(report.contains("空指针引用，内存或者程序bug"));
     assert!(report.contains(SAMPLE.trim()));
     assert!(report.contains("第 1 行"));
-    assert!(report.contains(analyzer::SCOPE));
+    assert!(!report.contains(analyzer::SCOPE));
+    assert!(report.contains(concat!(
+        "</header>\n",
+        r#"<div class="report-tools"><div class="chapter-bar"><nav class="toc""#
+    )));
     let source = include_str!("../../../internal/analyzer/main.go").replace("\r\n", "\n");
     let css = source
         .split_once("<style>\n")

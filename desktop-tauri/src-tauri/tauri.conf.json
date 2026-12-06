@@ -1,35 +1,31 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NAS诊断助手 Tauri",
-  "version": "0.1.0",
+  "productName": "NAS诊断助手",
+  "version": "1.1.0",
   "identifier": "com.ugreen.fae.nasdiag.tauri",
   "build": { "frontendDist": "../../dev-data/tauri/web" },
   "app": {
     "withGlobalTauri": true,
     "windows": [{
       "label": "main",
-      "title": "NAS诊断助手 · Tauri",
-      "width": 680,
+      "title": "NAS诊断助手",
+      "width": 600,
       "height": 360,
-      "minWidth": 600,
-      "minHeight": 300,
-      "maxWidth": 1000,
+      "minWidth": 520,
+      "minHeight": 350,
+      "maxWidth": 1040,
       "maxHeight": 800,
       "decorations": false,
-      "focus": false
+      "dragDropEnabled": false,
+      "focus": false,
+      "visible": false
     }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: http://nasdiag-theme.localhost; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {
-    "active": true,
-    "useLocalToolsDir": true,
-    "targets": ["nsis"],
-    "icon": ["icons/icon.ico"],
-    "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
-      "nsis": { "installMode": "currentUser", "languages": ["SimpChinese"], "displayLanguageSelector": false }
-    }
+    "active": false,
+    "icon": ["icons/icon.ico"]
   }
 }

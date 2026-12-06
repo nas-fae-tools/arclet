@@ -86,6 +86,14 @@ pub struct ReportInfo {
 
 // 沿用现版报告的卷序列号/文件 ID、大小、FILETIME，原子替换也不能冒用旧报告。
 pub fn report_info(path: &Path) -> Result<ReportInfo, String> {
+    item_info(path, false)
+}
+
+pub fn directory_identity(path: &Path) -> Result<String, String> {
+    item_info(path, true).map(|info| info.identity)
+}
+
+fn item_info(path: &Path, directory: bool) -> Result<ReportInfo, String> {
     without_links(path)?;
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -96,7 +104,12 @@ pub fn report_info(path: &Path) -> Result<ReportInfo, String> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT
+                | if directory {
+                    FILE_FLAG_BACKUP_SEMANTICS
+                } else {
+                    0
+                },
             std::ptr::null_mut(),
         );
         if handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -106,8 +119,8 @@ pub fn report_info(path: &Path) -> Result<ReportInfo, String> {
         let ok = GetFileInformationByHandle(handle, &mut info);
         CloseHandle(handle);
         if ok == 0
-            || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                != 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
         {
             return Err("报告不是可确认的普通文件，请重新分析。".into());
         }
@@ -133,4 +146,17 @@ pub fn local_path(value: &str) -> Result<PathBuf, String> {
     let canonical = fs::canonicalize(path).map_err(|e| format!("无法定位文件：{e}"))?;
     let text = canonical.to_string_lossy();
     Ok(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)))
+}
+
+/// 与任务 ID 格式一致，只解析引用，不接受路径、转义或查询参数。
+pub fn valid_report_task_id(id: &str) -> bool {
+    id.strip_prefix("rust-")
+        .and_then(|id| id.split_once('-'))
+        .is_some_and(|(time, sequence)| {
+            [time, sequence].iter().all(|part| {
+                !part.is_empty()
+                    && part.len() <= 20
+                    && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
 }

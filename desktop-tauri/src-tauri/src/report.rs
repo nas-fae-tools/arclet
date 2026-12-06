@@ -1,4 +1,4 @@
-use crate::analyzer::{SCOPE, Scan};
+use crate::analyzer::Scan;
 use std::{fmt::Write, path::Path};
 
 const CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/report.css"));
@@ -21,7 +21,20 @@ pub fn render(
     scan: &Scan,
     data: &crate::structured::Structured,
     elapsed_ms: u64,
+    task_id: Option<&str>,
 ) -> String {
+    let folder_link = task_id
+        .filter(|id| crate::paths::valid_report_task_id(id))
+        .map_or_else(
+            || "../".to_owned(),
+            |id| format!("nasdiag-tauri-report://open-folder/{id}"),
+        );
+    let source_action = task_id
+        .filter(|id| crate::paths::valid_report_task_id(id))
+        .filter(|_| !input.is_dir() && crate::analyzer::is_archive(input))
+        .map_or(String::new(), |id| {
+            format!(r#"<a href="nasdiag-tauri-report://locate-source/{id}">定位日志包</a>"#)
+        });
     let mut categories: Vec<&str> = Vec::new();
     for r in &scan.rules {
         if r.rule.category != "lsblk" && !categories.contains(&r.rule.category.as_str()) {
@@ -41,18 +54,18 @@ pub fn render(
             .unwrap(),
         )
         .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
     let mut overview = String::new();
     crate::report_sections::device(&mut overview, data);
     let mut attention = String::new();
     crate::report_sections::attention(&mut attention, scan, data, &categories);
     let mut html = format!(
         r##"<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>系统日志分析报告 · {title}</title><style>{CSS}</style></head><body><div class="wrap">
-<header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 0.1.0</span><span>生成于 {now}</span></div></div>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>系统日志分析报告 · {title}</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
+<header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div>
 {overview}
 <div id="report-details" class="report-details" hidden><dl><div><dt>分析对象</dt><dd>{}</dd></div><div><dt>日志目录</dt><dd id="folderPath">{}</dd></div><div><dt>过滤噪声</dt><dd>{} 行</dd></div></dl></div>
-<div class="report-insights"><div class="report-statistics"><div class="summary"><span><strong class="num">{}</strong><span>命中分类</span></span><span><strong class="num">{}</strong><span>命中规则</span></span><span><strong class="num">{issues}</strong><span>规则命中记录</span></span></div><div class="scan-meta">扫描 {} 个文件 · 耗时 {:.2} 秒</div></div><div class="report-secondary">{attention}<div class="report-actions"><button type="button" aria-controls="report-details" aria-expanded="false" onclick="toggleReportDetails(this)">查看详情</button><a href="../" title="在浏览器中打开当前日志解包后的文件夹">打开日志目录</a><button type="button" onclick="copyText('folderPath')">复制路径</button></div></div></div></header>
-<p class="hint">{SCOPE}</p>
+<div class="report-insights"><div class="report-statistics"><div class="summary"><span><strong class="num">{}</strong><span>命中分类</span></span><span><strong class="num">{}</strong><span>命中规则</span></span><span><strong class="num">{issues}</strong><span>规则命中记录</span></span></div><div class="scan-meta">扫描 {} 个文件 · 耗时 {:.2} 秒</div></div><div class="report-secondary">{attention}<div class="report-actions"><button type="button" aria-controls="report-details" aria-expanded="false" onclick="toggleReportDetails(this)">查看详情</button><a href="{folder_link}" title="打开当前日志目录">打开日志目录</a>{source_action}<button type="button" onclick="copyText('folderPath')">复制路径</button></div></div></div></header>
 <div class="report-tools"><div class="chapter-bar"><nav class="toc" aria-label="报告章节"><a href="#device-info">设备信息</a>"##,
         escape(&input.to_string_lossy()),
         escape(&root.to_string_lossy()),
@@ -149,13 +162,14 @@ pub fn render(
                 escape(&kw.term),
                 result.count
             );
+            html.push_str(r#"<div class="fold-body">"#);
             if !kw.advice.is_empty() {
                 let _ = write!(html, r#"<p class="hint">{}</p>"#, escape(&kw.advice));
             }
             for evidence in &result.matches {
                 let _ = write!(
                     html,
-                    r#"<div class="match"><div class="evidence-heading"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
+                    r#"<div class="match"><div class="evidence-toolbar"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
                     escape(&evidence.file),
                     evidence.line_no,
                     escape(&evidence.line)
@@ -166,7 +180,7 @@ pub fn render(
                 }
                 html.push_str("</pre></div>");
             }
-            html.push_str("</details>");
+            html.push_str("</div></details>");
         }
         html.push_str("</section>");
     }
@@ -177,7 +191,7 @@ pub fn render(
     }
     let _ = write!(
         html,
-        r#"<div class="foot">NAS诊断助手 0.1.0</div></div><script>{JS}</script></body></html>"#
+        r#"<div class="foot">NAS诊断助手 {version}</div></div><script>{JS}</script></body></html>"#
     );
     html
 }

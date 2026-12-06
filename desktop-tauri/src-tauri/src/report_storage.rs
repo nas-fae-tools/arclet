@@ -3,11 +3,14 @@ use crate::{
     analyzer::Evidence,
     report::escape as e,
     rules::storage::{
-        Storage,
+        Candidate, Identity, Storage,
         database::{self, Database, DiskHistory},
     },
 };
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 fn cell(html: &mut String, text: &str, warning: bool) {
     let class = if warning {
@@ -288,7 +291,7 @@ fn plans(html: &mut String, db: &Database) {
 fn evidence(html: &mut String, hit: &Evidence) {
     let _ = write!(
         html,
-        r#"<div class="match"><div class="evidence-heading"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
+        r#"<div class="match"><div class="evidence-toolbar"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
         e(&hit.file),
         hit.line_no,
         e(&hit.line)
@@ -344,55 +347,191 @@ pub fn groups(
         if !rule.advice.is_empty() {
             let _ = write!(html, r#"<p class="hint">{}</p>"#, e(&rule.advice));
         }
+        let mut rows = Vec::<Vec<_>>::new();
+        let mut unknown = BTreeMap::new();
         for group in groups {
+            if let Some(key) = &group.presentation_key {
+                let index = *unknown.entry(key).or_insert_with(|| {
+                    rows.push(Vec::new());
+                    rows.len() - 1
+                });
+                rows[index].push(group);
+            } else {
+                rows.push(vec![group]);
+            }
+        }
+        for mut row in rows {
+            // 未锚定记录只在报告内折叠，每条原始证据及扫描计数都保留。
+            row.sort_by_key(|g| (&g.first.file, g.first.line_no));
+            let group = row[0];
+            let count: usize = row.iter().map(|g| g.count).sum();
             let _ = write!(
                 html,
-                r#"<div class="loc"><b>×{}</b> · {}</div>"#,
-                group.count,
+                r#"<div class="loc"><b>×{count}</b> · {}</div>"#,
                 e(&group.sources.join("、"))
             );
-            for identity in &group.identities {
-                let label = [
-                    &identity.slot,
-                    &identity.block,
-                    &identity.serial,
-                    &identity.pci,
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(" · ");
-                let _ = write!(
-                    html,
-                    r#"<span class="dsub" title="{}">{}</span>"#,
-                    e(&identity.pools.join("；")),
-                    e(&label)
-                );
+            let first = identity_labels(&group.identities, &group.first.line);
+            let last = identity_labels(&group.last_identities, &group.last.line);
+            if first == last {
+                html.push_str(&first);
+            } else {
+                let _ = write!(html, "首次 {first}；末次 {last}");
             }
-            if !group.candidates.is_empty() {
-                html.push_str(r#"<span class="identity-candidates">"#);
-                for candidate in &group.candidates {
-                    let _ = write!(
-                        html,
-                        r#"<span title="{}">{} SN {}（待确认）</span>"#,
-                        e(&format!(
-                            "{}；型号 {}；{}",
-                            candidate.source,
-                            candidate.model,
-                            candidate.pools.join("；")
-                        )),
-                        e(&candidate.slot),
-                        e(&candidate.serial)
-                    );
+            candidate_labels(html, &group.identities, &group.candidates);
+            for evidence_group in row {
+                evidence(html, &evidence_group.first);
+                if evidence_group.first.line != evidence_group.last.line
+                    || evidence_group.first.context != evidence_group.last.context
+                {
+                    evidence(html, &evidence_group.last);
                 }
-                html.push_str("</span>");
-            }
-            evidence(html, &group.first);
-            if group.first.line != group.last.line || group.first.context != group.last.context {
-                evidence(html, &group.last);
             }
         }
         html.push_str("</div></details>");
     }
+}
+
+fn identity_labels(identities: &[Identity], line: &str) -> String {
+    let mut html = String::new();
+    for identity in identities {
+        let label = identity_label(identity, line);
+        let _ = write!(
+            html,
+            r#"<span class="dsub" title="{}">{}</span>"#,
+            e(&identity.pools.join("；")),
+            e(&label)
+        );
+    }
+    html
+}
+
+fn identity_label(identity: &Identity, line: &str) -> String {
+    if !identity.usb_label.is_empty() {
+        return identity.usb_label.clone();
+    }
+    let mut label = [
+        identity.slot.as_str(),
+        identity.block.as_str(),
+        identity.serial.as_str(),
+        identity.pci.as_str(),
+        identity.backend.as_str(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    if !identity.pools.is_empty() {
+        label.push_str(" · ");
+        label.push_str(&identity.pools.join("；"));
+    }
+    if (identity.block.starts_with("bcache") || identity.block.starts_with("dm-"))
+        && !identity.pools.iter().any(|reference| {
+            matches!(
+                reference.split_whitespace().last(),
+                Some("ext4" | "btrfs" | "xfs")
+            )
+        })
+    {
+        // 文件系统类型可来自故障原文，卷组和挂载点仍只能由拓扑证据定位。
+        let line = line.to_ascii_lowercase();
+        let filesystem = if line.contains("ext4-fs") || line.contains("ext4_") {
+            "EXT4"
+        } else if line.contains("btrfs") {
+            "BTRFS"
+        } else if line.contains("xfs") {
+            "XFS"
+        } else {
+            ""
+        };
+        if !filesystem.is_empty() {
+            let _ = write!(label, " · {filesystem}");
+        }
+    }
+    if let Some(member) = &identity.member {
+        let _ = write!(label, "；盘位 {}（{}", member.slot, member.block);
+        if !member.serial.is_empty() {
+            let _ = write!(label, "，SN {}", member.serial);
+        }
+        label.push('）');
+    }
+    label
+}
+
+fn candidate_labels(html: &mut String, identities: &[Identity], candidates: &[Candidate]) {
+    if !identities
+        .iter()
+        .any(|i| i.serial.is_empty() && i.transport != "usb")
+    {
+        return;
+    }
+    fn field(value: &str) -> &str {
+        match value.trim() {
+            "" | "-" => "未提供/不确定",
+            text => text,
+        }
+    }
+    html.push_str(r#"<span class="identity-candidates">"#);
+    for identity in identities
+        .iter()
+        .filter(|i| i.serial.is_empty() && i.transport != "usb")
+    {
+        let mut compact = BTreeMap::<&str, BTreeSet<&str>>::new();
+        let mut detail = BTreeMap::<String, BTreeSet<&str>>::new();
+        for candidate in candidates.iter().filter(|c| c.block == identity.block) {
+            compact
+                .entry(field(&candidate.slot))
+                .or_default()
+                .insert(field(&candidate.serial));
+            let pools = candidate.pools.join("；");
+            let description = format!(
+                "dev {} ｜ 盘位 {} ｜ SN {} ｜ 型号 {} ｜ 池卷 {}",
+                candidate.block,
+                field(&candidate.slot),
+                field(&candidate.serial),
+                field(&candidate.model),
+                field(&pools)
+            );
+            detail
+                .entry(description)
+                .or_default()
+                .insert(&candidate.source);
+        }
+        if compact.is_empty() {
+            let _ = write!(
+                html,
+                r#" <span title="无可用同源候选；不按同池其它成员推断故障盘">{} ATA/SN 待确认</span>"#,
+                e(&identity.block)
+            );
+            continue;
+        }
+        let compact = compact
+            .into_iter()
+            .map(|(slot, serials)| {
+                format!(
+                    "{slot} SN {}",
+                    serials.into_iter().collect::<Vec<_>>().join(" / ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("；");
+        let details = detail
+            .into_iter()
+            .map(|(description, evidence)| {
+                format!(
+                    "{description}；依据：{}",
+                    evidence.into_iter().collect::<Vec<_>>().join("；")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = write!(
+            html,
+            r#" <span title="{}">{}（待确认）</span>"#,
+            e(&format!(
+                "采集时参考/候选，非故障时已确认；不选择最新或多数候选。\n{details}"
+            )),
+            e(&compact)
+        );
+    }
+    html.push_str("</span>");
 }

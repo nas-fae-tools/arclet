@@ -1,0 +1,56 @@
+:root {
+  --status-font: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+body { margin: 0; background: transparent; }
+button {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+button:active { cursor: grabbing; }
+button:focus { outline: none; }
+[data-keyboard-navigation] button:focus-visible { outline: 1px dashed currentColor; outline-offset: -3px; }
+canvas { width: 64px; height: 64px; pointer-events: none; }
+.ball-status main {
+  position: absolute;
+  inset: 4px 10px 4px 4px;
+  box-sizing: border-box;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--page);
+  color: var(--ink);
+  box-shadow: 0 1px 4px light-dark(#11182730, #0008);
+  font: 13px/20px var(--status-font);
+  pointer-events: none;
+}
+.ball-status main.tail-left { inset-inline: 10px 4px; }
+.ball-status main::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--tail-y, 26px) - 8px);
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--page);
+  transform: rotate(45deg);
+}
+.ball-status main.tail-left::after {
+  right: auto;
+  left: -4px;
+  transform: rotate(225deg);
+}
+.ball-status main > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ball-status main.warning > div:first-child { color: var(--warning); }
+@media (forced-colors: active) {
+  .ball-status main { outline: 1px solid CanvasText; }
+}

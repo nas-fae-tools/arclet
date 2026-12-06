@@ -4,12 +4,15 @@ mod findings;
 pub(crate) mod health;
 pub(super) mod history;
 pub(super) mod time;
+mod topology;
+mod usb;
 use super::grouping::Group;
 use crate::{
     analyzer::Scan,
     structured::{Disk, Logs},
 };
 use history::History;
+pub(crate) use history::{Candidate, Identity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -44,6 +47,11 @@ pub(super) fn parent_disk(value: &str) -> String {
 pub(super) fn devices(line: &str) -> Vec<String> {
     let mut tokens: BTreeSet<_> = crate::parser_regex!(r"(?i)\b(?:ata\d+|nvme\d+n\d+(?:p\d+)?|mmcblk\d+(?:p\d+)?|md\d+|dm-\d+|bcache\d+|sd[a-z]+\d*|nvme\d+)\b")
         .find_iter(line).map(|m| parent_disk(m.as_str())).collect();
+    tokens.extend(
+        crate::parser_regex!(r"(?i)\bHard Drive\s+(\d+)\b")
+            .captures_iter(line)
+            .map(|m| format!("bayata{}", &m[1])),
+    );
     if !tokens.iter().any(|t| t.starts_with("sd"))
         && let Some(m) = crate::parser_regex!(r"\bsd\s+(\d+):\d+:\d+:\d+").captures(line)
     {
@@ -53,6 +61,10 @@ pub(super) fn devices(line: &str) -> Vec<String> {
 }
 pub(super) fn is_storage(line: &str) -> bool {
     !devices(line).is_empty()
+        || crate::parser_regex!(
+            r"(?i)\bpool\d+\b|/?\bvolume\d+\b|\bSN\s+[^\s，）;]+|sn\[[^\]]*\]|slot\[[^\]]*\]"
+        )
+        .is_match(line)
         || line.contains("EXT4-fs")
         || line.contains("BTRFS")
         || line.contains("/dev/mapper/")
@@ -62,6 +74,9 @@ fn root_for(path: &Path) -> Option<PathBuf> {
     let name = name.trim_end_matches(".gz");
     if !(name.starts_with("kern.log")
         || name.starts_with("syslog")
+        || name.starts_with("dmesg")
+        || name.starts_with("messages")
+        || name.starts_with("journal")
         || name.starts_with("storage_serv")
         || name == "sysinfo.json"
         || name == "mdstat.log"
@@ -108,11 +123,14 @@ fn source_paths(logs: &Logs<'_>, root: &Path) -> Vec<PathBuf> {
                     "kern",
                     "syslog",
                     "journal",
+                    "dmesg",
+                    "messages",
                     "storage_serv",
                     "ugvolume",
                     "lsblk",
                     "blkid",
                     "mount",
+                    "df.log",
                 ]
                 .iter()
                 .any(|s| low.starts_with(s))

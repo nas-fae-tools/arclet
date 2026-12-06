@@ -4,6 +4,8 @@
 
 实际 150% 验收发现原生 TitleBar 将系统按钮的物理像素留白再次缩放，导致设置远离最小化。现按 XAML 缩放换算模板留白列，并在缩放变化时更新；保留原生按钮与拖动。新增位置及真实鼠标点击检查，100%/150% 和高对比度均通过。修复前失败记录保留在 `dev-data/winui/installation/display-before-fix`。
 
+Tauri 1.1.0 使用相同安装脚本和产品身份。构建入口为 `python build_release.py --tauri --installer --no-deploy`，安装器打包 Rust 前端和用于 WinUI 1.0.28 升级核对的同版本兼容程序。WebView2 未安装时，新安装使用微软签名的引导程序。隔离升级测试依赖机器已有的 WebView2。详见 [Tauri 更新与升级](../desktop-tauri/DESKTOP.md#更新)。
+
 ## 构建与安装
 
 按 [开发指南](DEVELOPMENT.md) 准备 Windows x64 的 `installer` 范围后运行统一入口；工具链与全部项目依赖采用已核对的最新稳定版：

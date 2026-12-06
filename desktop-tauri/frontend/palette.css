@@ -1,0 +1,45 @@
+/* 应用窗口与悬浮状态共用色板，主题只覆盖底色和强调色。 */
+:root { color-scheme: light dark; }
+:root[data-theme-mode="light"] { color-scheme: light; }
+:root[data-theme-mode="dark"] { color-scheme: dark; }
+
+:is(.desktop-ui, .ball-status, .badge-page) {
+  --system-page: light-dark(#f7f8fa, #1f232b);
+  --page: var(--theme-base, var(--system-page));
+  --surface: light-dark(#fff, #272c35);
+  --ink: light-dark(#202833, #f1f3f7);
+  --muted: light-dark(#515d6d, #b9c3d1);
+  --accent: var(--theme-accent, light-dark(#1d5fc1, #93baff));
+  --on-accent: light-dark(#fff, #122039);
+  --success: light-dark(#216b4a, #9ce0b7);
+  --danger: light-dark(#9d372e, #ffb6ad);
+  --warning: light-dark(#845617, #f3cd8e);
+  --line: color-mix(in srgb, var(--ink) 14%, transparent);
+  --outline: color-mix(in srgb, var(--ink) 36%, transparent);
+  --focus: var(--muted);
+  --selection: color-mix(in srgb, var(--ink) 11%, var(--page));
+  --selection-text: var(--ink);
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, var(--ink));
+  --soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --wash: color-mix(in srgb, var(--ink) 6%, transparent);
+  --control-fill: var(--page);
+  --control-border: color-mix(in srgb, var(--ink) 24%, transparent);
+  --control-hover: color-mix(in srgb, var(--ink) 7%, var(--page));
+  --control-pressed: color-mix(in srgb, var(--ink) 13%, var(--page));
+  --layer-shadow: 0 4px 16px light-dark(#11182738, #0008);
+}
+
+@media (forced-colors: active) {
+  :is(.desktop-ui, .ball-status, .badge-page) {
+    --page: Canvas;
+    --surface: Canvas;
+    --ink: CanvasText;
+    --muted: CanvasText;
+    --accent: Highlight;
+    --selection: Highlight;
+    --selection-text: HighlightText;
+    --on-accent: HighlightText;
+    --danger: LinkText;
+    --layer-shadow: none;
+  }
+}

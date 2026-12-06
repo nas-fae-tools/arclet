@@ -1,0 +1,45 @@
+/* 云端查询小窗沿用原来的紧凑白底布局和本地控件样式。 */
+@media (forced-colors: none) {
+  .cloud-page {
+    --page: light-dark(#fbfcfe, #2b3039);
+    --surface: light-dark(#fff, #333943);
+    --ink: light-dark(#1a1a1a, #f5f5f5);
+    --muted: light-dark(#555, #c7c7c7);
+    --line: light-dark(#17171724, #ffffff28);
+    --outline: light-dark(#17171757, #ffffff61);
+    --accent: light-dark(#0067c0, #60cdff);
+    --on-accent: light-dark(#fff, #08232c);
+    background: var(--surface);
+  }
+}
+.cloud-content { display: flex; flex-direction: column; flex: 1; gap: 8px; min-height: 0; padding: 8px 12px 0; }
+#cloud-form { position: relative; display: flex; flex-direction: column; gap: 8px; }
+.cloud-fields { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 8px; }
+.serial-field { position: relative; min-width: 0; }
+.cloud-fields input { width: 100%; min-width: 0; height: 32px; padding-inline: 9px; }
+.cloud-page .cloud-fields input:focus { border-color: var(--focus); outline: none; }
+#query-progress { position: absolute; left: 0; width: 100%; height: 3px; top: 29px; }
+#filters { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) minmax(108px, auto); gap: 8px; }
+#filters :is(input,select) { min-height: 30px; min-width: 0; }
+.cloud-recent { position: absolute; top: 35px; inset-inline: 0; z-index: 2; display: grid; max-height: 180px; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.cloud-recent button { text-align: left; padding-inline: 9px; }
+#cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 264px; }
+.cloud-log { min-height: 44px; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 2px 4px 2px 0; }
+.cloud-log:hover { background: var(--wash); }
+.cloud-log input, #all { margin: 0; }
+.cloud-log-text { min-width: 0; }
+.cloud-log-name, #download-path > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#download-path { min-width: 0; display: flex; }
+#download-path .path-leaf { flex: 0 0 auto; max-width: 60%; }
+.cloud-log-meta, .cloud-log-downloaded, #selection-summary { color: var(--muted); font-size: 12px; line-height: 20px; }
+#cloud-selection, #cloud-selection label, .cloud-path, #cloud-login-row { display: flex; align-items: center; gap: 8px; }
+#cloud-selection button { margin-inline-start: auto; }
+#cloud-message { margin: 0; }
+.cloud-path { min-height: 36px; margin-top: auto; }
+#folder { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; justify-content: start; padding-inline: 4px; background: transparent; border-color: transparent; color: var(--muted); }
+#folder:hover, .cloud-existing:hover { color: var(--accent); }
+#folder { font-size: 12px; }
+#cloud-message { flex: none; max-height: 100px; overflow: auto; }
+.cloud-existing { display: block; border-color: transparent; background: transparent; color: var(--accent); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#folder svg { width: 16px; height: 16px; flex: none; }
+.cloud-content [hidden] { display: none !important; }

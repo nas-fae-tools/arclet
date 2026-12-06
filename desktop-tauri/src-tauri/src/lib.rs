@@ -1,4 +1,5 @@
 pub mod analyzer;
+pub mod client_zip;
 pub mod engine;
 pub mod paths;
 mod report;

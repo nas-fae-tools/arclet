@@ -1,7 +1,7 @@
 // 在独立、无头 Edge 中验证真实生成报告；不接管鼠标、不使用用户浏览器配置或剪贴板。
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
@@ -59,11 +59,18 @@ try {
     const before = [basic.value, after.value];
     document.getElementById('afterSalesTab').click();
     const switched = document.getElementById('sysinfoPanel').hidden && !document.getElementById('afterSalesPanel').hidden;
-    after.value += '\nLOCAL-EDIT-TEST'; document.getElementById('sysinfoTab').click();
-    return { before, switched, preserved: after.value.endsWith('LOCAL-EDIT-TEST'), restored: !document.getElementById('sysinfoPanel').hidden && document.getElementById('afterSalesPanel').hidden };
+    after.value += '\nLOCAL-EDIT-TEST';
+    let copied = '';
+    const copy = copyReportText;
+    try {
+      copyReportText = value => { copied = value; };
+      document.getElementById('templateCopyButton').click();
+    } finally { copyReportText = copy; }
+    document.getElementById('sysinfoTab').click();
+    return { before, switched, copied: copied === after.value, preserved: after.value.endsWith('LOCAL-EDIT-TEST'), restored: !document.getElementById('sysinfoPanel').hidden && document.getElementById('afterSalesPanel').hidden };
   })()`);
   assert.ok(templates.before[0].includes('固件版本：TEST-FIRMWARE') && templates.before[1].includes('设备SN号：SYNTHETIC-NAS-SN'));
-  assert.ok(templates.switched && templates.preserved && templates.restored);
+  assert.ok(templates.switched && templates.preserved && templates.restored && templates.copied);
   results.push('原工单和售后模板数据、页签切换及临时编辑保持正常');
   assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
   assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
@@ -71,6 +78,13 @@ try {
   results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
   assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
   results.push('查看详情可展开真实分析对象和目录');
+  const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
+  assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
+    ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));
+  await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth && [...document.querySelectorAll('.disk-table')].some(table => table.parentElement.scrollWidth > table.parentElement.clientWidth)"));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
+  results.push('窄屏章节导航和搜索换行，宽表格独立滚动，页首和页尾使用构建版本');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(join(output, 'report.png'), Buffer.from(image.data, 'base64'));

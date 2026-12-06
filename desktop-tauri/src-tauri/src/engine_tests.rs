@@ -76,9 +76,93 @@ fn monitor(engine: &Engine, root: &Path, enabled: bool) {
             watch_dirs: Some(vec![text(root)]),
             monitor_enabled: Some(enabled),
             open_mode: Some("none".into()),
+            ..Default::default()
         })
         .unwrap();
     ready(engine);
+}
+
+#[test]
+fn cloud_customer_attaches_to_monitor_task_and_survives_reanalysis_and_restart() {
+    let fixture = tempfile::tempdir().unwrap();
+    let state = fixture.path().join("state");
+    let source = fixture.path().join("diag_synthetic.tgz");
+    sample(&source, "synthetic log");
+    let owner = Running(engine(&state));
+    owner
+        .0
+        .observed(&source, Signature::read(&source).unwrap())
+        .unwrap();
+    assert!(
+        owner
+            .0
+            .enqueue_download(&text(&source), false, "客户A")
+            .unwrap()
+            .is_empty()
+    );
+    let first = finish(&owner.0, 1);
+    assert_eq!(first["tasks"][0]["customer"], "客户A");
+    let id = first["tasks"][0]["id"].as_str().unwrap();
+    assert!(owner.0.reanalyze(id).unwrap());
+    let updated = finish(&owner.0, 1);
+    assert_ne!(updated["tasks"][0]["report"], first["tasks"][0]["report"]);
+    assert_eq!(updated["tasks"][0]["customer"], "客户A");
+    drop(owner);
+    let reopened = Running(engine(&state));
+    let restored = finish(&reopened.0, 1);
+    assert_eq!(restored["tasks"][0]["id"], id);
+    assert_eq!(restored["tasks"][0]["customer"], "客户A");
+}
+
+#[test]
+fn reanalysis_updates_one_task_and_preserves_report_when_input_is_replaced() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("diag_original.tgz");
+    sample(&source, "synthetic log");
+    let owner = Running(engine(&fixture.path().join("state")));
+    let id = owner.0.enqueue(&[text(&source)]).unwrap().pop().unwrap();
+    let first = finish(&owner.0, 1);
+    let first = &first["tasks"][0];
+    assert_eq!(first["state"], "succeeded");
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let second = finish(&owner.0, 1);
+    let second = &second["tasks"][0];
+    assert_eq!(second["state"], "succeeded");
+    assert_eq!(second["id"], id);
+    assert_eq!(second["output"], first["output"]);
+    assert_ne!(second["report"], first["report"]);
+    for task in [first, second] {
+        assert!(Path::new(task["report"].as_str().unwrap()).is_file());
+    }
+
+    fs::rename(&source, fixture.path().join("previous.tgz")).unwrap();
+    sample(&source, "replacement log");
+    assert!(owner.0.reanalyze(&id).is_err());
+    let restored = finish(&owner.0, 1);
+    assert_eq!(restored["tasks"][0]["report"], second["report"]);
+    assert!(!restored["tasks"][0]["error"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn reanalysis_rebuilds_cleaned_results_for_same_task() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("diag_cleaned.tgz");
+    sample(&source, "synthetic log");
+    let owner = Running(engine(&fixture.path().join("state")));
+    let id = owner.0.enqueue(&[text(&source)]).unwrap().pop().unwrap();
+    let first = finish(&owner.0, 1);
+    assert_eq!(first["tasks"][0]["state"], "succeeded");
+    fs::rename(
+        first["tasks"][0]["output"].as_str().unwrap(),
+        fixture.path().join("cleaned"),
+    )
+    .unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let second = finish(&owner.0, 1);
+    let second = &second["tasks"][0];
+    assert_eq!(second["id"], id);
+    assert_eq!(second["state"], "succeeded");
+    assert!(Path::new(second["report"].as_str().unwrap()).is_file());
 }
 
 #[test]
@@ -214,6 +298,7 @@ fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
         path: &Path,
         cancel: &AtomicBool,
         stage: &dyn Fn(&str),
+        task_id: Option<&str>,
     ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
         if path.file_name().unwrap() == "diag_failure.tgz" {
             FAILS.fetch_add(1, Ordering::SeqCst);
@@ -221,7 +306,7 @@ fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
                 "测试用临时 I/O 异常".into(),
             ))
         } else {
-            analyzer::analyze_job(path, cancel, stage)
+            analyzer::analyze_job(path, cancel, stage, task_id)
         }
     }
     let fixture = tempfile::tempdir().unwrap();
@@ -252,12 +337,13 @@ fn changed_source_keeps_id_and_resets_budget_before_real_reanalysis() {
         path: &Path,
         cancel: &AtomicBool,
         stage: &dyn Fn(&str),
+        task_id: Option<&str>,
     ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
         if RUNS.fetch_add(1, Ordering::SeqCst) == 0 {
             sample(path, "changed source with a different signature");
             Err(analyzer::AnalysisError::Failed("正在写入".into()))
         } else {
-            analyzer::analyze_job(path, cancel, stage)
+            analyzer::analyze_job(path, cancel, stage, task_id)
         }
     }
     let fixture = tempfile::tempdir().unwrap();
@@ -333,6 +419,7 @@ fn timeout_and_shutdown_wait_until_cooperative_work_has_finished() {
         _: &Path,
         cancel: &AtomicBool,
         _: &dyn Fn(&str),
+        _: Option<&str>,
     ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
         while !cancel.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(1));
@@ -601,4 +688,77 @@ fn shutdown_waits_for_registered_read_jobs_and_rejects_new_ones() {
         drop(read);
     });
     assert!(finished.load(Ordering::SeqCst));
+}
+
+#[test]
+fn report_protocol_uses_persisted_identity_and_rejects_replaced_report() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("data");
+    let file = fixture.path().join("diag_report_protocol.tgz");
+    sample(&file, "report protocol");
+    let engine =
+        Running(super::Engine::start_with(&data, |_| {}, timing(), analyzer::analyze_job).unwrap());
+    let id = engine.0.enqueue(&[text(&file)]).unwrap().remove(0);
+    let complete = wait(&engine.0, |state| state["tasks"][0]["state"] == "succeeded");
+    let report = PathBuf::from(complete["tasks"][0]["report"].as_str().unwrap());
+    let output = engine.0.result_path(&id, false).unwrap();
+    assert_eq!(Engine::report_directory(&data, &id).unwrap(), output);
+    assert!(
+        fs::read_to_string(&report)
+            .unwrap()
+            .contains(&format!("nasdiag-tauri-report://open-folder/{id}"))
+    );
+    assert!(
+        fs::read_to_string(&report)
+            .unwrap()
+            .contains(&format!("nasdiag-tauri-report://locate-source/{id}"))
+    );
+    assert_eq!(Engine::report_source(&data, &id).unwrap(), file);
+    let replacement = data.join("replacement.tgz");
+    fs::copy(&file, &replacement).unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert!(Engine::report_source(&data, &id).is_err());
+    assert!(Engine::report_directory(&data, "rust-1-2%2F").is_err());
+    fs::write(&report, b"replaced").unwrap();
+    assert!(Engine::report_directory(&data, &id).is_err());
+}
+
+#[test]
+fn imports_legacy_session_once_and_rechecks_old_report_identity() {
+    let fixture = tempfile::tempdir().unwrap();
+    let old = fixture.path().join("winui");
+    let new = fixture.path().join("rust");
+    let output = fixture.path().join("diag_sample");
+    let source = fixture.path().join("diag_sample.tgz");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(output.join("report")).unwrap();
+    let report = output.join("report/report.html");
+    std::fs::write(&report, "old report").unwrap();
+    std::fs::write(&source, b"old archive").unwrap();
+    let signature = super::watch::Signature::read(&source).unwrap();
+    std::fs::write(
+        old.join("config.json"),
+        r#"{"monitor_enabled":false,"tool_store_url":"","lan_update_source":"http://ignored.invalid"}"#,
+    ).unwrap();
+    let records = serde_json::json!({source.to_string_lossy(): {
+        "status":"ok", "time":1700000000.0, "size":signature.size, "mtime_ns":signature.mtime_ns,
+        "output_dir":output, "report_info":super::paths::report_info(&report).unwrap()
+    }});
+    let history = serde_json::to_vec(&records).unwrap();
+    std::fs::write(old.join("processed.json"), &history).unwrap();
+    let engine = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    assert_eq!(engine.configuration().tool_store_url, "");
+    let id = "rust-1700000000000-1";
+    assert_eq!(engine.result_path(id, true).unwrap(), report);
+    assert_eq!(super::Engine::legacy_report(&old, &output).unwrap(), output);
+    std::fs::write(&report, "replaced old report").unwrap();
+    assert!(engine.result_path(id, true).is_err());
+    assert!(super::Engine::legacy_report(&old, &output).is_err());
+    engine.shutdown();
+    assert_eq!(std::fs::read(old.join("processed.json")).unwrap(), history);
+    std::fs::write(old.join("config.json"), "{}").unwrap();
+    let restarted = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
+    assert_eq!(restarted.configuration().tool_store_url, "");
+    assert!(restarted.result_path(id, false).is_ok());
+    restarted.shutdown();
 }

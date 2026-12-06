@@ -81,15 +81,15 @@ def build():
     parser.add_argument('--no-deploy', action='store_true', help='仅本地构建（默认）')
     parser.add_argument('--ui-preview', action='store_true', help='仅构建第一阶段 WinUI 预览，不替换正式 EXE')
     parser.add_argument('--winui', action='store_true', help='构建 WinUI 前端和 Go 核心到独立目录')
-    parser.add_argument('--tauri', action='store_true', help='构建独立 Rust/Tauri 迁移首版，不使用 Go')
-    parser.add_argument('--installer', action='store_true', help='构建 WinUI 及当前用户安装包')
+    parser.add_argument('--tauri', action='store_true', help='构建独立 Rust/Tauri Windows 程序')
+    parser.add_argument('--installer', action='store_true', help='构建当前用户 Inno 安装包')
     parser.add_argument('--release-notes', default='', help='安装包更新清单的纯文本说明，支持 @文件路径')
     options = parser.parse_args()
     if options.tauri:
         if options.winui or options.ui_preview:
             raise RuntimeError('--tauri 不能与 WinUI 构建选项同时使用')
         from scripts.tauri_build import build_tauri
-        build_tauri(ROOT, installer=options.installer)
+        build_tauri(ROOT, installer=options.installer, release_notes=options.release_notes)
         return
     if options.installer:
         if options.ui_preview: raise RuntimeError('界面预览不能打包为正式安装包')

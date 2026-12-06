@@ -1,5 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis_picker;
+mod appearance;
+mod ball;
+mod ball_drop_target;
+mod cloud;
+mod desktop;
+mod diagnostics;
+mod installer;
+mod mobile;
+mod notifications;
+mod report_open;
+mod session_store;
+mod tickets;
+mod update;
+mod update_apply;
+mod window_appearance;
+
 use nasdiag_tauri::engine::{ConfigPatch, Engine};
 use serde_json::{Value, json};
 use std::{
@@ -18,11 +35,27 @@ struct Desktop {
     engine: Arc<Engine>,
     logs: Arc<Mutex<VecDeque<String>>>,
     exiting: AtomicBool,
+    close_to_tray: AtomicBool,
+    ball_enabled: AtomicBool,
+    ball_menu: AtomicBool,
+    ball_origin: Mutex<Option<tauri::PhysicalPosition<i32>>>,
+    mock_startup: AtomicBool,
+    shortcut_lock: Mutex<()>,
+    shell: Mutex<VecDeque<desktop::ShellRequest>>,
+    shell_sources: Mutex<std::collections::HashSet<String>>,
+    isolated: bool,
+    test_root: Option<PathBuf>,
+    dialog_count: std::sync::atomic::AtomicUsize,
+    data: PathBuf,
 }
 
 #[tauri::command]
 async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Result<Value, String> {
     let engine = app.state::<Desktop>().engine.clone();
+    if method == "archive_cancel" {
+        engine.cancel_archive();
+        return Ok(json!(true));
+    }
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" | "snapshot" => Ok(engine.snapshot()),
         "enqueue" => {
@@ -30,10 +63,35 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
                 .map_err(|_| "请选择有效日志路径。")?;
             engine.enqueue(&inputs).map(|ids| json!(ids))
         }
+        "reanalyze" => engine
+            .reanalyze(args["id"].as_str().ok_or("请选择要重新分析的任务。")?)
+            .map(|queued| json!(queued)),
         "archive_inputs" => {
             let inputs: Vec<String> = serde_json::from_value(args["paths"].clone())
                 .map_err(|_| "请选择有效日志路径。")?;
             engine.archive_inputs(&inputs).map(|paths| json!(paths))
+        }
+        "file_preview" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择任务。")?;
+            match args["kind"].as_str() {
+                Some("archive") => engine.archive_preview(&ids, args["path"].as_str()),
+                Some("delete") => engine.delete_preview(&ids, None),
+                Some("cleanup") => engine
+                    .delete_preview(&[], Some(args["root"].as_str().ok_or("请选择监控目录。")?)),
+                _ => Err("未知文件操作。".into()),
+            }
+        }
+        "file_confirm" | "file_cancel" => {
+            let id = args["id"].as_u64().ok_or("清单已失效，请重新确认。")?;
+            match method.as_str() {
+                "file_cancel" => {
+                    engine.cancel_plan(id);
+                    Ok(json!(true))
+                }
+                _ if args["kind"] == "archive" => engine.archive_confirm(id),
+                _ => engine.delete_confirm(id, args["sources"] == true, args["results"] == true),
+            }
         }
         "config" => engine.configure(
             serde_json::from_value::<ConfigPatch>(args["config"].clone())
@@ -43,6 +101,8 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
             monitor_enabled: Some(args["enabled"].as_bool().ok_or("请选择监控启用状态。")?),
             ..Default::default()
         }),
+        "source_location" => engine.source_location(args["id"].as_str().ok_or("请选择任务。")?),
+        "source_details" => engine.source_details(args["id"].as_str().ok_or("请选择任务。")?),
         "scan" => {
             engine.scan_now();
             Ok(json!(true))
@@ -70,13 +130,40 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
 }
 
 #[tauri::command]
-async fn select_inputs(app: tauri::AppHandle, kind: String) -> Result<Vec<String>, String> {
+async fn select_inputs(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    kind: String,
+) -> Result<Vec<String>, String> {
+    let state = app.state::<Desktop>();
+    let _dialog = update::native_dialog(&state);
+    if kind == "mixed" {
+        let window = app
+            .get_webview_window("main")
+            .ok_or("主窗口已关闭，请重新打开后重试。")?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let owner = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let result = owner
+                    .hwnd()
+                    .map_err(|error| error.to_string())
+                    .and_then(analysis_picker::pick);
+                let _ = send.send(result);
+            })
+            .map_err(|error| format!("无法打开系统选择器：{error}"))?;
+        return tauri::async_runtime::spawn_blocking(move || receive.recv())
+            .await
+            .map_err(|error| format!("选择窗口任务失败：{error}"))?
+            .map_err(|_| "选择窗口已关闭，请重试。")?;
+    }
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let picker = app.dialog().file();
+        let picker = app.dialog().file().set_parent(&window);
         let files = if kind == "files" {
             picker
                 .set_title("选择日志包")
-                .add_filter("NAS 日志包", &["tgz", "gz", "temp"])
+                .add_filter("日志包", &["tgz", "gz", "temp", "zip"])
                 .blocking_pick_files()
         } else {
             picker
@@ -99,9 +186,33 @@ async fn select_inputs(app: tauri::AppHandle, kind: String) -> Result<Vec<String
 }
 
 #[tauri::command]
+async fn open_task_source(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let engine = app.state::<Desktop>().engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let details = engine.source_location(&id)?;
+        let destination = details["location"]
+            .as_str()
+            .ok_or("源位置已不存在或暂不可访问。")?;
+        let result = if details["reveal"] == true {
+            app.opener().reveal_item_in_dir(destination)
+        } else {
+            app.opener().open_path(destination, None::<&str>)
+        };
+        result.map_err(|err| format!("无法打开日志位置：{err}"))
+    })
+    .await
+    .map_err(|err| format!("无法定位日志：{err}"))?
+}
+
+#[tauri::command]
 async fn open_result(app: tauri::AppHandle, id: String, report: bool) -> Result<(), String> {
     let engine = app.state::<Desktop>().engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let path = engine.result_path(&id, report)?;
+        let _gate = report.then(|| report_open::OPEN_GATE.lock().unwrap());
+        if report && report_open::reuse(&path, || engine.result_path(&id, true).map(|_| ()))? {
+            return Ok(());
+        }
         let path = engine.result_path(&id, report)?;
         app.opener()
             .open_path(path.to_string_lossy(), None::<&str>)
@@ -118,12 +229,22 @@ async fn open_auxiliary(
     section: Option<String>,
 ) -> Result<(), String> {
     if section.as_ref().is_some_and(|tab| {
-        label != "settings" || !["general", "folders", "about"].contains(&tab.as_str())
+        label != "settings"
+            || ![
+                "general",
+                "folders",
+                "shortcuts",
+                "about",
+                "cloud",
+                "tickets",
+                "appearance",
+            ]
+            .contains(&tab.as_str())
     }) {
         return Err("未知设置分类。".into());
     }
     let (title, width, height) = match label.as_str() {
-        "settings" => ("设置 · NAS诊断助手", 620.0, 420.0),
+        "settings" => ("设置 · NAS诊断助手", 580.0, 350.0),
         "logs" => ("运行日志 · NAS诊断助手", 600.0, 400.0),
         _ => return Err("未知窗口。".into()),
     };
@@ -136,7 +257,8 @@ async fn open_auxiliary(
             .and_then(|_| window.set_focus())
             .map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {
-        tauri::WebviewWindowBuilder::new(
+        let settings = label == "settings";
+        let window = tauri::WebviewWindowBuilder::new(
             &app,
             &label,
             tauri::WebviewUrl::App(
@@ -150,13 +272,49 @@ async fn open_auxiliary(
         )
         .title(title)
         .inner_size(width, height)
-        .min_inner_size(460.0, 300.0)
-        .max_inner_size(1000.0, 800.0)
+        .min_inner_size(
+            if settings { 480.0 } else { 460.0 },
+            if settings { 340.0 } else { 300.0 },
+        )
+        .max_inner_size(
+            if settings { 840.0 } else { 1000.0 },
+            if settings { 720.0 } else { 800.0 },
+        )
         .decorations(false)
+        .visible(false)
         .build()
         .map_err(|e| format!("打开窗口失败：{e}"))?;
+        if settings {
+            let settings_window = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    window_appearance::size_and_center_window(&settings_window, 580, 350);
+                    let _ = settings_window.show();
+                    let _ = settings_window.set_focus();
+                })
+                .map_err(|e| format!("显示设置失败：{e}"))?;
+        } else {
+            window_appearance::show_centered(&window)
+                .map_err(|e| format!("显示运行日志失败：{e}"))?;
+        }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn open_archive_folder(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = app.state::<Desktop>().engine.configuration();
+        let path = nasdiag_tauri::paths::local_path(&config.archive_dir)?;
+        if !path.is_dir() {
+            return Err("归档文件夹无法访问。".into());
+        }
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(|e| format!("无法打开归档文件夹：{e}"))
+    })
+    .await
+    .map_err(|e| format!("打开归档文件夹任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -177,37 +335,89 @@ fn shutdown(app: &tauri::AppHandle) {
     }
     let engine = state.engine.clone();
     let app = app.clone();
+    let _ = app.run_on_main_thread(|| {
+        ball_drop_target::unregister("main");
+        ball::unwatch_foreground();
+    });
     let _ = app.emit("closing", ());
     std::thread::spawn(move || {
         engine.shutdown();
+        while app.state::<cloud::Cloud>().active() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         app.exit(0);
     });
 }
 
+#[tauri::command]
+fn shell_requests(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<desktop::ShellRequest> {
+    if window.label() != "main" {
+        return Vec::new();
+    }
+    app.state::<Desktop>()
+        .shell
+        .lock()
+        .unwrap()
+        .drain(..)
+        .collect()
+}
+
 fn main() {
-    let app = tauri::Builder::default()
+    if update_apply::route() {
+        return;
+    }
+    if let Some(code) = installer::route() {
+        std::process::exit(code);
+    }
+    if report_open::route_protocol() {
+        return;
+    }
+    let launch = desktop::parse_launch(std::env::args_os().skip(1));
+    let isolated = launch.as_ref().is_ok_and(|args| args.data.is_some());
+    let mut builder = tauri::Builder::default();
+    if !isolated && launch.is_ok() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Ok(launch) = desktop::parse_launch(args.into_iter().skip(1).map(Into::into))
+                && launch.data.is_none()
+                && app.try_state::<Desktop>().is_some()
+            {
+                desktop::route(app, launch);
+            }
+        }));
+    }
+    let app = builder
+        .register_uri_scheme_protocol("nasdiag-theme", |context, request| {
+            appearance::serve(context.app_handle(), request)
+        })
+        .plugin(desktop::shortcut_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let mut arguments = std::env::args_os().skip(1);
-            let data = if let Some(flag) = arguments.next() {
-                if flag != "--data-dir" {
-                    return Err("仅支持 --data-dir 参数；请在主窗口选择日志。".into());
-                }
-                let path = arguments.next().ok_or("--data-dir 需要独立目录")?;
-                if arguments.next().is_some() {
-                    return Err("启动参数过多".into());
-                }
-                std::path::absolute(PathBuf::from(path))?
+        .setup(move |app| {
+            let launch = launch?;
+            if !isolated || launch.test_root.is_some() {
+                app.manage(update_apply::runtime_guard(launch.test_root.as_deref())?);
+            }
+            let legacy = if launch.test_root.is_some() {
+                launch.data.clone()
+            } else if !isolated {
+                Some(installer::legacy_data()?)
             } else {
-                app.path().app_local_data_dir()?.join("rust-v1")
+                None
+            };
+            let data = match &launch.data {
+                Some(data) if launch.test_root.is_some() => data.join("rust-v1"),
+                Some(data) => data.clone(),
+                None => app.path().app_local_data_dir()?.join("rust-v1"),
             };
             let logs = Arc::new(Mutex::new(VecDeque::from([
                 "Rust 分析引擎已启动，无 Go 进程。".to_owned(),
             ])));
             let buffer = logs.clone();
             let handle = app.handle().clone();
-            let engine = Engine::start(&data, move |event| {
+            let engine = Engine::start_with_legacy(&data, legacy.as_deref(), move |event| {
                 if event["event"] == "log"
                     && let Some(text) = event["data"]["text"].as_str()
                 {
@@ -217,28 +427,162 @@ fn main() {
                         lines.pop_front();
                     }
                 }
+                if event["event"] == "config" {
+                    let config = &event["data"];
+                    if let Some(state) = handle.try_state::<Desktop>() {
+                        state
+                            .close_to_tray
+                            .store(config["close_mode"] == "tray", Ordering::SeqCst);
+                        state
+                            .ball_enabled
+                            .store(config["floating_ball"] == true, Ordering::SeqCst);
+                        let app = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            ball::sync(&app);
+                        });
+                    }
+                }
+                notifications::core_event(&handle, &event);
                 let _ = handle.emit("core-event", event);
             })?;
+            if let Some(legacy) = &legacy
+                && let Err(error) = installer::legacy_preferences(&data, legacy)
+            {
+                engine.log_message(&error);
+            }
+            let config = engine.configuration();
+            if let Some(legacy) = &legacy
+                && let Err(error) = cloud::import_legacy(&data, legacy)
+            {
+                engine.log_message(&error);
+            }
+            app.manage(cloud::Cloud::new(&data, isolated)?);
+            app.manage(mobile::DecodeSession::new(&data, isolated));
+            app.manage(tickets::Tickets::new(&data, isolated)?);
             app.manage(Desktop {
-                engine,
+                engine: engine.clone(),
                 logs,
                 exiting: AtomicBool::new(false),
+                close_to_tray: AtomicBool::new(config.close_mode == "tray"),
+                ball_enabled: AtomicBool::new(config.floating_ball),
+                ball_menu: AtomicBool::new(false),
+                ball_origin: Mutex::new(None),
+                mock_startup: AtomicBool::new(false),
+                shortcut_lock: Mutex::new(()),
+                shell: Mutex::new(VecDeque::new()),
+                shell_sources: Mutex::new(Default::default()),
+                isolated,
+                test_root: launch.test_root.clone(),
+                dialog_count: std::sync::atomic::AtomicUsize::new(0),
+                data,
+            });
+            desktop::init(app.handle())?;
+            tickets::start(app.handle());
+            desktop::restore_shortcut(app.handle());
+            if let Some(window) = app.get_webview_window("main") {
+                window_appearance::size_and_center_window(&window, 600, 360);
+            }
+            desktop::route(app.handle(), launch);
+            ball::sync(app.handle());
+            update::init(app.handle(), config.update_check);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let engine = engine.clone();
+                    if !tauri::async_runtime::spawn_blocking(move || engine.poll_cleanup())
+                        .await
+                        .is_ok_and(|running| running)
+                    {
+                        break;
+                    }
+                }
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            core_request,
-            select_inputs,
-            open_result,
-            open_auxiliary,
-            runtime_logs
-        ])
+        .invoke_handler({
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                tickets::ticket_request,
+                cloud::cloud_request,
+                mobile::decode_account,
+                cloud::open_cloud,
+                core_request,
+                select_inputs,
+                open_result,
+                open_task_source,
+                open_auxiliary,
+                open_archive_folder,
+                runtime_logs,
+                appearance::appearance_change,
+                appearance::appearance_state,
+                diagnostics::export_diagnostics,
+                shell_requests,
+                ball::ball_action,
+                ball::ball_status,
+                ball::ball_drop,
+                ball::ball_operation_error,
+                desktop::startup_state,
+                desktop::set_startup,
+                desktop::set_shortcut,
+                update::update_status,
+                update::save_update_source,
+                update::open_update,
+                update::update_dialog_state,
+                update::check_update,
+                update::install_update,
+                update::cancel_update
+            ];
+            move |invoke| {
+                if matches!(
+                    invoke.message.webview_ref().label(),
+                    "cloud-auth" | "mobile-auth" | "ticket-auth"
+                ) {
+                    invoke.resolver.reject("外部授权页面无法调用桌面命令。");
+                    return true;
+                }
+                handler(invoke)
+            }
+        })
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && let Some(window) = webview.app_handle().get_webview_window(webview.label())
+            {
+                window_appearance::scale_content(&window);
+                if window.label() == "main" {
+                    let target = window.clone();
+                    let _ = window.run_on_main_thread(move || {
+                        if !target.state::<Desktop>().exiting.load(Ordering::SeqCst) {
+                            ball_drop_target::register(&target, "main-file-drop");
+                        }
+                    });
+                }
+            }
+        })
+        .on_menu_event(|app, event| desktop::menu_event(app, event.id.as_ref()))
         .on_window_event(|window, event| {
             if window.label() == "main"
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
             {
                 api.prevent_close();
-                shutdown(window.app_handle());
+                let app = window.app_handle();
+                if app.state::<Desktop>().close_to_tray.load(Ordering::SeqCst) {
+                    desktop::hide_main(app);
+                } else {
+                    shutdown(app);
+                }
+            }
+            if window.label() == "update"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                update::cancel_update(window.app_handle().clone());
+            }
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) && let Some(webview) = window.app_handle().get_webview_window(window.label())
+            {
+                window_appearance::scale_content(&webview);
+            }
+            if matches!(event, tauri::WindowEvent::Focused(_)) {
+                ball::sync(window.app_handle());
             }
         })
         .build(tauri::generate_context!());

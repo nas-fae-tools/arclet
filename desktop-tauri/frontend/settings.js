@@ -2,89 +2,764 @@
 const { invoke } = window.__TAURI__.core;
 const $ = selector => document.querySelector(selector);
 const request = (method, args = {}) => invoke('core_request', { method, args });
-let config = { watch_dirs: [] }, monitor = { folders: [] }, scanRoot = '', scanSequence = 0, saving = false;
-const selected = new Set();
-$('#close').onclick = () => window.__TAURI__.window.getCurrentWindow().close();
+let config = { watch_dirs: [] }, monitor = { folders: [] }, scanRoot = '', scanSequence = 0, ready = false;
+const pendingSettings = [];
+const notice = error => { $('#notice').textContent = String(error); };
+const fileOperations = mountFileOperations(request, notice);
+const defaultTicketShifts = ['A1', 'A', 'C', 'B1', 'B'];
+let ticketShifts = [];
+let pickingCloudDirectory = false;
+
+let cleanupRoot = '', startupAllowed = false;
+
+const settingsWindow = window.__TAURI__.window.getCurrentWindow();
+const ticketGap = bindStepper('ticket-gap', 'ticket_gap', 2, 100, '0 关闭接待差值提醒');
+const cloudHistory = bindStepper('cloud-history', 'cloud_serial_history_limit', 5, 10, '0 关闭历史建议', '#cloud-history-error');
+
+let closing = false;
+$('#close').onclick = () => settingsWindow.close();
+settingsWindow.onCloseRequested(async event => {
+  event.preventDefault();
+  if (closing) return;
+  closing = true;
+  if (shortcutTimer) saveShortcut();
+  ticketGap.flush();
+  cloudHistory.flush();
+  await Promise.allSettled([configWrites, shortcutWrite, startupWrite]);
+  await settingsWindow.destroy();
+});
 $('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catch(error => { $('#notice').textContent = error; });
 function showTab(name) {
-  if (!['general', 'folders', 'about'].includes(name)) return;
-  document.querySelectorAll('main section').forEach(section => { section.hidden = section.id !== name; });
-  document.querySelectorAll('[data-tab]').forEach(tab => { if (tab.dataset.tab === name) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current'); });
+  if (!['general', 'appearance', 'folders', 'shortcuts', 'tickets', 'cloud', 'about'].includes(name)) return;
+  const content = $('.settings-content');
+  if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) closeCloudDirectoryMenu();
+  if ($('#' + name).hidden) content.scrollTop = 0;
+  content.querySelectorAll(':scope > section').forEach(section => { section.hidden = section.id !== name; });
+  document.querySelectorAll('[data-tab]').forEach(tab => {
+    if (tab.dataset.tab === name) {
+      tab.setAttribute('aria-current', 'page');
+      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else tab.removeAttribute('aria-current');
+  });
 }
-document.querySelectorAll('[data-tab]').forEach(button => { button.onclick = () => showTab(button.dataset.tab); });
-showTab(new URL(location.href).searchParams.get('tab') || 'about');
-async function save(patch) {
-  if (saving) return;
-  saving = true; render();
-  try { config = await request('config', { config: patch }); $('#notice').textContent = '设置已保存。'; }
-  catch (error) { $('#notice').textContent = error; }
-  finally { saving = false; render(); }
+document.querySelectorAll('[data-tab]').forEach(button => {
+  button.onclick = () => showTab(button.dataset.tab);
+  button.onfocus = () => button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
+showTab(new URL(location.href).searchParams.get('tab') || 'general');
+let configWrites = Promise.resolve();
+function placeSettingsError(control) {
+  const error = $('#settings-error');
+  const row = control?.closest('#watch-folders') || control?.closest('.setting-row, .folder-heading, #archive-row');
+  if (row) row.after(error);
+  else $('.settings-content > section:not([hidden])')?.append(error);
+  return error;
 }
+function save(patch, errorSelector = '#settings-error', control = document.activeElement) {
+  if (!ready) return Promise.resolve();
+  pendingSettings.push(patch);
+  $(errorSelector).textContent = '';
+  configWrites = configWrites.then(async () => {
+    try { config = await request('config', { config: patch }); }
+    catch (error) {
+      const message = errorSelector === '#settings-error' ? placeSettingsError(control) : $(errorSelector);
+      message.textContent = String(error);
+      if ('retention_days' in patch) $('#retention-days').value = Object.assign({}, config, ...pendingSettings.slice(1)).retention_days;
+    }
+    finally { pendingSettings.shift(); render(); }
+  });
+  render();
+  return configWrites;
+}
+function pendingConfig() { return Object.assign({}, config, ...pendingSettings); }
+$('#task-order').onchange = () => save({ task_order: $('#task-order').value });
 $('#open-mode').onchange = () => save({ open_mode: $('#open-mode').value });
+$('#close-mode').onchange = () => save({ close_mode: $('#close-mode').value });
+$('#ball-enabled').onchange = () => save({ floating_ball: $('#ball-enabled').checked });
+$('#cleanup-enabled').onchange = () => save({ cleanup_enabled: $('#cleanup-enabled').checked });
+$('#retention-days').onchange = () => {
+  const control = $('#retention-days');
+  if (!Number.isInteger(control.valueAsNumber) || control.valueAsNumber < 1 || control.valueAsNumber > 90) {
+    control.value = pendingConfig().retention_days;
+    placeSettingsError(control).textContent = '保留天数请输入 1 到 90 的整数。';
+    return;
+  }
+  save({ retention_days: control.valueAsNumber });
+};
+$('#update-check').onchange = () => save({ update_check: $('#update-check').checked });
+async function startupState() {
+  const [allowed, enabled] = await invoke('startup_state');
+  startupAllowed = allowed;
+  $('#autostart').disabled = !startupAllowed;
+  $('#autostart').title = allowed ? '' : '仅安装版可修改系统自启';
+  $('#autostart').checked = enabled;
+}
+let startupWrite;
+$('#autostart').onchange = () => {
+  const enabled = $('#autostart').checked;
+  $('#autostart').disabled = true;
+  $('#settings-error').textContent = '';
+  startupWrite = invoke('set_startup', { enabled })
+    .catch(error => { placeSettingsError($('#autostart')).textContent = String(error); })
+    .finally(() => startupState().catch(notice))
+    .finally(() => { startupWrite = null; });
+};
+const shortcutForm = $('#shortcut-form');
+shortcutForm.onsubmit = event => event.preventDefault();
+const shortcutKey = $('#shortcut-key');
+const shortcutOther = $('#shortcut-other');
+const shortcutModifiers = [...shortcutForm.querySelectorAll('[data-modifier]')];
+const modifierAliases = {
+  CTRL: 'Ctrl', CONTROL: 'Ctrl', ALT: 'Alt', OPTION: 'Alt', SHIFT: 'Shift',
+  SUPER: 'Super', CMD: 'Super', COMMAND: 'Super', WIN: 'Super',
+  CMDORCTRL: 'Ctrl', CMDORCONTROL: 'Ctrl', COMMANDORCTRL: 'Ctrl', COMMANDORCONTROL: 'Ctrl',
+};
+const defaultShortcut = 'Ctrl+Alt+O';
+for (const [label, keys] of [
+  ['字母', Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ')],
+  ['数字', Array.from('0123456789')],
+  ['功能键', Array.from({ length: 24 }, (_, index) => 'F' + (index + 1))],
+]) {
+  const group = document.createElement('optgroup');
+  group.label = label;
+  group.append(...keys.map(key => new Option(key, key)));
+  shortcutKey.append(group);
+}
+shortcutKey.add(new Option('其他按键…', 'other'));
+let shortcutTimer = 0, shortcutWrite = Promise.resolve(), shortcutSequence = 0;
+let preserveShortcutDraft = false;
+
+function resetShortcut() {
+  if (!preserveShortcutDraft) {
+    const parts = (config.hotkey || defaultShortcut).split('+').map(part => part.trim());
+    const key = parts.pop();
+    const modifiers = parts.map(part => modifierAliases[part.toUpperCase()]);
+    shortcutModifiers.forEach(button => button.setAttribute('aria-pressed', String(modifiers.includes(button.dataset.modifier))));
+    const simpleKey = key.toUpperCase().replace(/^(KEY|DIGIT)([A-Z0-9])$/, '$2');
+    shortcutKey.value = [...shortcutKey.options].some(option => option.value === simpleKey) ? simpleKey : 'other';
+    shortcutOther.value = shortcutKey.value === 'other' ? key : '';
+  }
+  $('#shortcut-enabled').checked = Boolean(config.hotkey);
+  $('#shortcut-action').value = config.hotkey_action;
+  renderShortcut();
+}
+function renderShortcut() {
+  const enabled = $('#shortcut-enabled').checked;
+  $('#shortcut-enabled').disabled = !ready;
+  $('#shortcut-other-row').hidden = shortcutKey.value !== 'other';
+  for (const control of [...shortcutModifiers, shortcutKey, shortcutOther, $('#shortcut-action')]) {
+    control.disabled = !ready || !enabled;
+  }
+  const label = config.hotkey?.split('+').map(part => {
+    const key = part.trim();
+    const modifier = modifierAliases[key.toUpperCase()];
+    return modifier === 'Super' ? 'Win' : modifier || key;
+  }).join(' + ');
+  $('#shortcut-applied').textContent = '当前组合：' + (label || '未启用');
+}
+function shortcutError(message = '') {
+  $('#shortcut-error').textContent = message;
+  $('#shortcut-error').hidden = !message;
+}
+function saveShortcut(cause = 'chord') {
+  if (cause !== 'action') {
+    clearTimeout(shortcutTimer);
+    shortcutTimer = 0;
+  }
+  if (!ready) return;
+  const sequence = ++shortcutSequence;
+  const enabled = $('#shortcut-enabled').checked;
+  const key = shortcutKey.value === 'other' ? shortcutOther.value.trim() : shortcutKey.value;
+  const modifiers = shortcutModifiers.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.dataset.modifier);
+  const valid = Boolean(key && !key.includes('+') && modifiers.some(modifier => modifier !== 'Shift'));
+  const action = $('#shortcut-action').value;
+  if (cause !== 'action') shortcutError(enabled && !valid ? '请选择 Ctrl、Alt 或 Win 修饰键，以及一个有效按键。' : '');
+  if (enabled && !valid && cause !== 'action') {
+    if (cause === 'switch') $('#shortcut-enabled').checked = Boolean(config.hotkey);
+    renderShortcut();
+    return;
+  }
+  const combo = cause === 'action' ? null : enabled ? [...modifiers, key].join('+') : '';
+  shortcutWrite = shortcutWrite.then(async () => {
+    if (sequence !== shortcutSequence) return;
+    const chosen = combo ?? config.hotkey;
+    if (chosen === config.hotkey && action === config.hotkey_action) return;
+    // 配置事件刷新已生效组合。编辑状态由最新一轮输入持有。
+    try {
+      await invoke('set_shortcut', { combo: chosen, action });
+      config.hotkey = chosen;
+      config.hotkey_action = action;
+    } catch (error) {
+      try {
+        const { config: applied } = await request('snapshot');
+        config.hotkey = applied.hotkey;
+        config.hotkey_action = applied.hotkey_action;
+      } catch { /* 保留原操作的错误信息。 */ }
+      if (sequence === shortcutSequence) {
+        shortcutError(error);
+        if (cause === 'switch') $('#shortcut-enabled').checked = Boolean(config.hotkey);
+        if (cause === 'action') $('#shortcut-action').value = config.hotkey_action;
+      }
+    }
+  }).finally(() => {
+    renderShortcut();
+  });
+  renderShortcut();
+}
+function editShortcut() {
+  preserveShortcutDraft = true;
+  shortcutSequence++;
+  shortcutError();
+  clearTimeout(shortcutTimer);
+  shortcutTimer = setTimeout(saveShortcut, 250);
+  renderShortcut();
+}
+shortcutModifiers.forEach(button => {
+  button.onclick = () => {
+    button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true'));
+    editShortcut();
+  };
+});
+shortcutKey.onchange = editShortcut;
+shortcutOther.oninput = editShortcut;
+$('#shortcut-enabled').onchange = () => saveShortcut('switch');
+$('#shortcut-action').onchange = () => saveShortcut('action');
+$('#change-archive').onclick = async () => {
+  try {
+    const paths = await invoke('select_inputs', { kind: 'folder' });
+    if (paths.length) await save({ archive_dir: paths[0] });
+  } catch (error) { notice(error); }
+};
+$('#clear-archive').onclick = () => save({ archive_dir: '' });
+$('#open-archive').onclick = () => invoke('open_archive_folder').catch(notice);
 $('#monitor-enabled').onchange = () => save({ monitor_enabled: $('#monitor-enabled').checked });
 $('#add-folder').onclick = async () => {
   try {
     const paths = await invoke('select_inputs', { kind: 'folder' });
-    if (paths.length) await save({ watch_dirs: [...config.watch_dirs, ...paths] });
+    if (paths.length) await save({ watch_dirs: [...pendingConfig().watch_dirs, ...paths] });
   } catch (error) { $('#notice').textContent = error; }
 };
 function render() {
-  $('#open-mode').value = config.open_mode;
-  $('#monitor-enabled').checked = config.monitor_enabled;
-  $('#open-mode').disabled = $('#monitor-enabled').disabled = $('#add-folder').disabled = saving;
-  const list = $('#watch-folders'); list.replaceChildren();
-  if (!config.watch_dirs.length) { const empty = document.createElement('p'); empty.className = 'settings-description'; empty.textContent = '尚未设置监控文件夹。'; list.append(empty); }
-  for (const path of config.watch_dirs) {
+  renderCloudSettings(pendingConfig());
+  renderTicketSettings(pendingConfig());
+  const shown = pendingConfig();
+  $('#task-order').value = shown.task_order || 'newest';
+  $('#open-mode').value = shown.open_mode;
+  $('#monitor-enabled').checked = shown.monitor_enabled;
+  for (const label of ['open-mode', 'close-mode', 'monitor-enabled', 'ball-enabled', 'cleanup-enabled', 'update-check', 'add-folder', 'change-archive']) {
+    $('#' + label).disabled = !ready;
+  }
+  $('#close-mode').value = shown.close_mode;
+  $('#ball-enabled').checked = shown.floating_ball;
+  $('#cleanup-enabled').checked = shown.cleanup_enabled;
+  if (document.activeElement !== $('#retention-days') || document.activeElement.value === '') {
+    $('#retention-days').value = shown.retention_days;
+  }
+  $('#retention-days').disabled = !ready || !shown.cleanup_enabled;
+  $('#update-check').checked = shown.update_check;
+  $('#archive-row').hidden = !shown.archive_dir;
+  $('#archive-empty').hidden = Boolean(shown.archive_dir);
+  $('#watch-empty').hidden = Boolean(shown.watch_dirs.length);
+  $('#archive-path').textContent = shown.archive_dir;
+  $('#archive-path').title = shown.archive_dir || '';
+  $('#open-archive').disabled = $('#clear-archive').disabled = !ready || !shown.archive_dir;
+  if (cleanupRoot && !config.watch_dirs.includes(cleanupRoot)) {
+    cleanupRoot = '';
+    fileOperations.invalidate('cleanup');
+  }
+  const list = $('#watch-folders');
+  const focus = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+  list.replaceChildren();
+  for (const path of shown.watch_dirs) {
     const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
+    row.innerHTML = '<svg class="directory-icon" aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg>';
     const text = document.createElement('div'); text.className = 'watch-folder-text';
-    const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.title = path;
+    const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.title = path; name.tabIndex = 0;
+    name.setAttribute('aria-label', path);
     const status = monitor.folders.find(folder => folder.path.toLowerCase() === path.toLowerCase());
     const state = document.createElement('div'); state.className = 'watch-folder-state';
     state.textContent = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready' ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
     state.title = state.textContent; text.append(name, state); row.append(text);
-    const scan = document.createElement('button'); scan.className = 'icon-button'; scan.title = '扫描已有日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.disabled = saving; scan.onclick = () => scanCandidates(path); row.append(scan);
-    const remove = document.createElement('button'); remove.className = 'icon-button'; remove.title = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.disabled = saving; remove.onclick = () => save({ watch_dirs: config.watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
+    const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.title = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.disabled = !config.watch_dirs.includes(path); scan.onclick = () => scanCandidates(path, scan); row.append(scan);
+    const cleanup = document.createElement('button');
+    cleanup.className = 'icon-button directory-action'; cleanup.title = '清理日志包和解压结果…';
+    cleanup.setAttribute('aria-label', '清理 ' + path);
+    cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
+    cleanup.disabled = !config.watch_dirs.includes(path);
+    cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, undefined, cleanup); };
+    row.append(cleanup);
+    const remove = document.createElement('button'); remove.className = 'icon-button'; remove.title = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
   }
+  if (focus) ([...list.querySelectorAll('[aria-label]')].find(control => control.getAttribute('aria-label') === focus && !control.disabled) || ($('#add-folder').disabled ? null : $('#add-folder')))?.focus();
   if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); $('#notice').textContent = '该监控目录已移除，候选清单已关闭。'; }
 }
-function updateSelection() { $('#scan-submit').textContent = `分析所选（${selected.size}）`; $('#scan-submit').disabled = !selected.size; }
-function cancelScan() { ++scanSequence; scanRoot = ''; selected.clear(); $('#scan-dialog').close(); }
-$('#cancel-scan').onclick = $('#scan-cancel').onclick = cancelScan;
-$('#scan-dialog').addEventListener('cancel', () => { ++scanSequence; scanRoot = ''; selected.clear(); });
-async function scanCandidates(root) {
-  const sequence = ++scanSequence; scanRoot = root; selected.clear();
-  $('#candidate-list').replaceChildren(); $('#scan-description').textContent = '正在扫描…';
-  $('#scan-all').disabled = $('#scan-none').disabled = true; updateSelection(); $('#scan-dialog').showModal();
+const scanTypes = ['TGZ', 'ZIP'];
+const scanGroups = new Map();
+let scanSubmitting = false;
+let scanReturnLabel = '';
+function scanSelection() {
+  return [...$('#candidate-list').querySelectorAll('input:checked')].flatMap(input => scanGroups.get(input.value));
+}
+function updateScanSelection() {
+  const count = scanSelection().length;
+  $('#scan-submit').textContent = scanSubmitting ? '正在加入…' : count ? `分析 ${count} 个` : '分析所选';
+  $('#scan-submit').disabled = scanSubmitting || !count;
+  $('#scan-cancel').disabled = scanSubmitting;
+  $('#candidate-list').querySelectorAll('input').forEach(input => { input.disabled = scanSubmitting; });
+}
+function cancelScan() {
+  ++scanSequence;
+  scanRoot = '';
+  scanGroups.clear();
+  $('#scan-dialog').close();
+  const opener = [...$('#watch-folders').querySelectorAll('button')].find(button => button.getAttribute('aria-label') === scanReturnLabel);
+  (opener || $('#add-folder')).focus({ preventScroll: true });
+}
+$('#scan-cancel').onclick = cancelScan;
+$('#scan-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!scanSubmitting) cancelScan();
+});
+async function scanCandidates(root, opener) {
+  const sequence = ++scanSequence;
+  scanRoot = root;
+  scanReturnLabel = opener.getAttribute('aria-label');
+  scanGroups.clear();
+  const list = $('#candidate-list');
+  const status = $('#scan-description');
+  list.replaceChildren();
+  list.hidden = true;
+  status.textContent = '正在扫描…';
+  $('#scan-error').textContent = '';
+  updateScanSelection();
+  $('#scan-dialog').showModal();
   try {
     const result = await request('scan_candidates', { root });
     if (sequence !== scanSequence || !config.watch_dirs.includes(root)) return;
-    $('#scan-description').textContent = `${result.candidates.length} 个可选 · 已跳过 ${result.skipped} 个`;
-    const fragment = document.createDocumentFragment();
     for (const file of result.candidates) {
-      const label = document.createElement('label'); label.className = 'candidate'; label.title = file.path; label.setAttribute('role', 'listitem');
-      const check = document.createElement('input'); check.type = 'checkbox'; check.dataset.path = file.path; check.setAttribute('aria-label', `选择 ${file.path}`);
-      check.onchange = () => { check.checked ? selected.add(file.path) : selected.delete(file.path); updateSelection(); };
-      const text = document.createElement('div'); const name = document.createElement('div'); name.className = 'candidate-name'; name.textContent = file.path.split(/[\\/]/).pop();
-      const meta = document.createElement('small'); meta.textContent = `${new Date(file.mtime_ns / 1e6).toLocaleString('zh-CN')} · ${(file.size / 1024).toFixed(1)} KB`;
-      text.append(name, meta); label.append(check, text); fragment.append(label);
+      // 候选已由 Rust 识别。固件的三种文件后缀在这里共用一组。
+      const type = file.path.toLowerCase().endsWith('.zip') ? 'ZIP' : 'TGZ';
+      if (!scanGroups.has(type)) scanGroups.set(type, []);
+      scanGroups.get(type).push(file.path);
     }
-    $('#candidate-list').replaceChildren(fragment); $('#scan-all').disabled = $('#scan-none').disabled = !result.candidates.length;
-  } catch (error) { if (sequence === scanSequence) $('#scan-description').textContent = error; }
+    for (const type of scanTypes) {
+      const paths = scanGroups.get(type);
+      if (!paths) continue;
+      list.append(fileCategory(type, type + ' 日志', paths.length, false));
+    }
+    list.hidden = !scanGroups.size;
+    status.textContent = scanGroups.size ? '' : '没有可分析的日志包。';
+  } catch (error) {
+    if (sequence === scanSequence) status.textContent = String(error);
+  }
 }
-$('#scan-all').onclick = () => { $('#candidate-list').querySelectorAll('input').forEach(check => { check.checked = true; selected.add(check.dataset.path); }); updateSelection(); };
-$('#scan-none').onclick = () => { $('#candidate-list').querySelectorAll('input').forEach(check => { check.checked = false; }); selected.clear(); updateSelection(); };
+$('#candidate-list').onchange = updateScanSelection;
 $('#scan-submit').onclick = async () => {
-  if (!selected.size) return;
-  $('#scan-submit').disabled = true;
-  try { const result = await request('scan_folder', { root: scanRoot, mode: 'selected', paths: [...selected] }); cancelScan(); $('#notice').textContent = `已入队 ${result.queued} 个 · 已跳过 ${result.skipped} 个`; }
-  catch (error) { $('#scan-description').textContent = error; updateSelection(); }
+  const paths = scanSelection();
+  if (!paths.length || scanSubmitting) return;
+  scanSubmitting = true;
+  $('#scan-error').textContent = '';
+  updateScanSelection();
+  try {
+    const result = await request('scan_folder', { root: scanRoot, mode: 'selected', paths });
+    cancelScan();
+    $('#notice').textContent = `已入队 ${result.queued} 个 · 已跳过 ${result.skipped} 个`;
+  } catch (error) {
+    $('#scan-error').textContent = String(error);
+  } finally {
+    scanSubmitting = false;
+    if ($('#scan-dialog').open) updateScanSelection();
+  }
 };
-async function refresh() { const snapshot = await request('snapshot'); config = snapshot.config; monitor = snapshot.monitor; render(); }
+let updateBusy = false, savingSource = false;
+const sourceForm = $('#update-source-form');
+const sourceInput = $('#update-source');
+const editSource = $('#edit-update-source');
+const sourceError = $('#update-source-error');
+function updateState(state) {
+  updateBusy = ['checking', 'downloading', 'waiting'].includes(state.state);
+  $('#update-status').textContent = state.message || '尚未检查更新';
+  $('#check-update').disabled = updateBusy || savingSource || state.state === 'unconfigured';
+  editSource.disabled = updateBusy || savingSource;
+  sourceInput.disabled = updateBusy || savingSource;
+  $('#save-update-source').disabled = updateBusy || savingSource;
+}
+editSource.onclick = () => {
+  sourceForm.hidden = !sourceForm.hidden;
+  editSource.setAttribute('aria-expanded', String(!sourceForm.hidden));
+  if (!sourceForm.hidden) {
+    sourceInput.value = config.tool_store_url ?? '';
+    sourceError.textContent = '';
+    sourceInput.focus();
+  }
+};
+sourceForm.onsubmit = async event => {
+  event.preventDefault();
+  if (savingSource || updateBusy) return;
+  const draft = sourceInput.value;
+  savingSource = true;
+  sourceError.textContent = '';
+  editSource.disabled = sourceInput.disabled = $('#save-update-source').disabled = $('#check-update').disabled = true;
+  try {
+    config.tool_store_url = await invoke('save_update_source', { url: draft });
+    sourceForm.hidden = true;
+    editSource.setAttribute('aria-expanded', 'false');
+  } catch (error) {
+    sourceError.textContent = String(error);
+  } finally {
+    savingSource = false;
+    updateState(await invoke('update_status'));
+    if (sourceForm.hidden) editSource.focus();
+    else sourceInput.focus();
+  }
+};
+$('#check-update').onclick = () => invoke('check_update').catch(error => { sourceError.textContent = String(error); });
+async function refresh() {
+  const snapshot = await request('snapshot');
+  config = snapshot.config; monitor = snapshot.monitor;
+  ready = true;
+  render(); resetShortcut();
+  await startupState();
+  $('#app-version').textContent = await window.__TAURI__.app.getVersion();
+  updateState(await invoke('update_status'));
+}
+render();
+renderShortcut();
 (async () => {
+  await window.__TAURI__.event.listen('tauri-update', ({ payload }) => updateState(payload));
   await window.__TAURI__.event.listen('settings-section', ({ payload }) => showTab(payload));
   await window.__TAURI__.event.listen('core-event', ({ payload }) => {
-    if (payload.event === 'config') { config = payload.data; render(); }
+    fileOperations.event(payload);
+    if (payload.event === 'config') {
+      const shortcutChanged = config.hotkey !== payload.data.hotkey || config.hotkey_action !== payload.data.hotkey_action;
+      config = payload.data;
+      render();
+      if (shortcutChanged && !shortcutPending && !shortcutTimer) resetShortcut();
+      else if (shortcutChanged) renderShortcut();
+    }
     if (payload.event === 'monitor_status') { monitor = payload.data; render(); }
   });
   await refresh();
 })().catch(error => { $('#notice').textContent = error; });
+
+$('#export-diagnostics').onclick = async () => {
+  const button = $('#export-diagnostics');
+  button.disabled = true;
+  try {
+    const file = await invoke('export_diagnostics');
+    if (file) notice('诊断日志已导出到 ' + file);
+  } catch (error) { notice(error); }
+  finally { button.disabled = false; }
+};
+
+function renderCloudSettings(config) {
+  const path = config.cloud_download_dir || '';
+  const unavailable = path && !config.watch_dirs.some(root => root.toLowerCase() === path.toLowerCase());
+  const pathLabel = $('#cloud-path');
+  pathLabel.textContent = unavailable ? '已从监控清单移除 · ' + path : path || '尚未设置';
+  pathLabel.title = path;
+  if (path) pathLabel.tabIndex = 0;
+  else pathLabel.removeAttribute('tabindex');
+  $('#cloud-directory').disabled = !ready || pickingCloudDirectory;
+  $('#cloud-open-folder').disabled = !ready || !path || Boolean(unavailable);
+  $('#cloud-days').value = config.cloud_query_days || 1;
+  $('#cloud-type').value = config.cloud_list_type ?? 'firmware';
+  cloudHistory.render(config.cloud_serial_history_limit ?? 5);
+}
+const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, args });
+function cloudAccount(state) {
+  $('#cloud-account').textContent = state.username ? '已登录 · ' + state.username : '未登录';
+  $('#cloud-error').textContent = state.auth_error || '';
+  $('#cloud-login').hidden = Boolean(state.username);
+  $('#cloud-logout').hidden = !state.username;
+  $('#cloud-remember').checked = state.remember;
+}
+async function cloudAccountAction(action, args) {
+  try {
+    const state = await cloudRequest(action, args);
+    if (state && typeof state === 'object') cloudAccount(state);
+  } catch (error) {
+    $('#cloud-error').textContent = String(error);
+    if (action === 'remember') $('#cloud-remember').checked = !args.enabled;
+  }
+}
+$('#cloud-login').onclick = () => cloudAccountAction('login');
+function showDecodeAccount({ signed_in: signedIn, remember, restored, error }) {
+  $('#decode-remember').checked = remember;
+  if (error) $('#decode-error').textContent = error;
+  $('#decode-status').textContent = restored ? '已记住 · 待验证' : signedIn ? '已登录' : '未登录';
+  $('#decode-login').hidden = signedIn;
+  $('#decode-logout').hidden = !signedIn;
+}
+async function decodeAccount(action, enabled = null) {
+  const button = $('#decode-' + action);
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  $('#decode-error').textContent = '';
+  try {
+    showDecodeAccount(await invoke('decode_account', { action, enabled }));
+  } catch (error) {
+    if (action === 'remember') $('#decode-remember').checked = !enabled;
+    if (String(error) !== '已取消') $('#decode-error').textContent = String(error);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+$('#decode-login').onclick = () => decodeAccount('login');
+$('#decode-remember').onchange = event => decodeAccount('remember', event.target.checked);
+$('#decode-logout').onclick = () => decodeAccount('logout');
+window.__TAURI__.event.listen('mobile-session', ({ payload }) => showDecodeAccount(payload))
+  .then(() => decodeAccount('state')).catch(notice);
+$('#cloud-logout').onclick = () => cloudAccountAction('logout');
+$('#cloud-remember').onchange = event => cloudAccountAction('remember', { enabled: event.target.checked });
+$('#cloud-open-folder').onclick = () => {
+  $('#cloud-directory-error').textContent = '';
+  return cloudRequest('open_directory').catch(error => { $('#cloud-directory-error').textContent = String(error); });
+};
+$('#cloud-days').onchange = event => save({ cloud_query_days: Number(event.target.value) });
+$('#cloud-type').onchange = event => save({ cloud_list_type: event.target.value });
+
+const cloudDirectoryButton = $('#cloud-directory');
+const cloudDirectoryMenu = $('#cloud-directory-menu');
+function closeCloudDirectoryMenu(restoreFocus = false) {
+  if (!cloudDirectoryMenu.matches(':popover-open')) return;
+  cloudDirectoryMenu.hidePopover();
+  if (restoreFocus) cloudDirectoryButton.focus();
+}
+function cloudDirectoryItem(label, action, checked = null) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.tabIndex = -1;
+  button.setAttribute('role', checked === null ? 'menuitem' : 'menuitemradio');
+  if (checked !== null) button.setAttribute('aria-checked', String(checked));
+  const mark = document.createElement('span');
+  mark.className = 'cloud-directory-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  mark.textContent = checked === null ? '+' : checked ? '✓' : '';
+  const text = document.createElement('span');
+  text.className = 'cloud-directory-path';
+  text.textContent = button.title = label;
+  button.append(mark, text);
+  button.onclick = () => {
+    closeCloudDirectoryMenu(true);
+    action();
+  };
+  return button;
+}
+async function addCloudDirectory() {
+  pickingCloudDirectory = true;
+  $('#cloud-directory-error').textContent = '';
+  renderCloudSettings(pendingConfig());
+  try {
+    const path = await cloudRequest('choose_directory');
+    if (!path) return;
+    const roots = pendingConfig().watch_dirs;
+    const existing = roots.find(root => root.toLowerCase() === path.toLowerCase());
+    await save(existing ? { cloud_download_dir: existing } : { watch_dirs: [...roots, path], cloud_download_dir: path }, '#cloud-directory-error');
+  } catch (error) { $('#cloud-directory-error').textContent = String(error); }
+  finally {
+    pickingCloudDirectory = false;
+    renderCloudSettings(pendingConfig());
+    if (document.activeElement === document.body && !$('#cloud').hidden) cloudDirectoryButton.focus();
+  }
+}
+function showCloudDirectoryMenu(last = false) {
+  const { watch_dirs: roots, cloud_download_dir: active } = pendingConfig();
+  const items = roots.map(path => cloudDirectoryItem(path, () => {
+    if (path.toLowerCase() !== active?.toLowerCase()) save({ cloud_download_dir: path }, '#cloud-directory-error');
+  }, path.toLowerCase() === active?.toLowerCase()));
+  const add = cloudDirectoryItem('添加下载与监控目录…', addCloudDirectory);
+  cloudDirectoryMenu.replaceChildren(...items);
+  if (items.length) {
+    const divider = document.createElement('hr');
+    divider.setAttribute('role', 'separator');
+    cloudDirectoryMenu.append(divider);
+  }
+  cloudDirectoryMenu.append(add);
+  cloudDirectoryMenu.showPopover();
+  const anchor = cloudDirectoryButton.getBoundingClientRect();
+  const { width } = cloudDirectoryMenu.getBoundingClientRect();
+  const below = innerHeight - anchor.bottom - 12;
+  const above = anchor.top - 12;
+  const openAbove = cloudDirectoryMenu.scrollHeight + 2 > below && above > below;
+  // 弹层在顶层绘制，设置页滚动区不会裁掉菜单。
+  cloudDirectoryMenu.style.left = Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8)) + 'px';
+  cloudDirectoryMenu.style.top = openAbove ? 'auto' : anchor.bottom + 4 + 'px';
+  cloudDirectoryMenu.style.bottom = openAbove ? innerHeight - anchor.top + 4 + 'px' : 'auto';
+  cloudDirectoryMenu.style.maxHeight = (openAbove ? above : below) + 'px';
+  (last ? add : items.find(item => item.getAttribute('aria-checked') === 'true') || items[0] || add).focus();
+}
+cloudDirectoryButton.onclick = () => {
+  if (cloudDirectoryMenu.matches(':popover-open')) closeCloudDirectoryMenu();
+  else showCloudDirectoryMenu();
+};
+cloudDirectoryButton.onkeydown = event => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  if (!cloudDirectoryMenu.matches(':popover-open')) showCloudDirectoryMenu(event.key === 'ArrowUp');
+};
+cloudDirectoryMenu.addEventListener('toggle', event => {
+  cloudDirectoryButton.setAttribute('aria-expanded', String(event.newState === 'open'));
+});
+cloudDirectoryMenu.onkeydown = event => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    if (!event.repeat) document.activeElement.click();
+    return;
+  }
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Escape') event.preventDefault();
+    closeCloudDirectoryMenu(true);
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const items = [...cloudDirectoryMenu.querySelectorAll('button')];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === 'Home') items[0].focus();
+  else if (event.key === 'End') items.at(-1).focus();
+  else items[(index + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length].focus();
+};
+$('.settings-content').addEventListener('scroll', () => closeCloudDirectoryMenu());
+window.addEventListener('resize', () => closeCloudDirectoryMenu(true));
+window.__TAURI__.event.listen('cloud-state', ({ payload }) => cloudAccount(payload)).catch(notice);
+cloudRequest('state').then(cloudAccount).catch(notice);
+
+const ticketRequest = (action, args = {}) => invoke('ticket_request', { action, args });
+
+function bindStepper(id, key, fallback, max, hint, errorSelector = '#settings-error') {
+  const input = $('#' + id);
+  const decrease = $('#' + id + '-decrease');
+  const increase = $('#' + id + '-increase');
+  let editing = false, timer;
+  function value() {
+    const number = input.valueAsNumber;
+    return Number.isInteger(number) && number >= 0 && number <= max ? number : null;
+  }
+  function render(saved) {
+    if (!editing) input.value = saved;
+    const shown = value() ?? saved;
+    input.disabled = !ready;
+    decrease.disabled = !ready || shown === 0;
+    increase.disabled = !ready || shown === max;
+    input.title = hint;
+  }
+  function submit(finish) {
+    clearTimeout(timer);
+    const next = value();
+    const saved = pendingConfig()[key] ?? fallback;
+    if (next === null && !finish) return;
+    editing = false;
+    if (next === null) {
+      render(saved);
+      const message = errorSelector === '#settings-error' ? placeSettingsError(input) : $(errorSelector);
+      message.textContent = '请输入 0 到 ' + max + ' 的整数。';
+    } else if (next !== saved) {
+      if (errorSelector !== '#settings-error') $(errorSelector).textContent = '';
+      save({ [key]: next }, errorSelector, input);
+    } else {
+      render(saved);
+    }
+  }
+  function step(delta, button) {
+    const current = value() ?? pendingConfig()[key] ?? fallback;
+    input.value = Math.max(0, Math.min(max, current + delta));
+    const focused = document.activeElement === button;
+    submit(true);
+    if (focused && button.disabled) input.focus();
+  }
+  input.oninput = () => {
+    editing = true;
+    render(pendingConfig()[key] ?? fallback);
+    clearTimeout(timer);
+    timer = setTimeout(() => submit(false), 350);
+  };
+  input.onchange = () => submit(true);
+  input.onblur = () => { if (editing) submit(true); };
+  input.onkeydown = event => {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      step(event.key === 'ArrowUp' ? 1 : -1);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      submit(true);
+    }
+  };
+  decrease.onclick = () => step(-1, decrease);
+  increase.onclick = () => step(1, increase);
+  return { render, flush: () => { if (editing) submit(true); } };
+}
+
+function renderTicketSettings(config) {
+  ticketGap.render(config.ticket_gap ?? 2);
+  $('#ticket-resume').checked = Boolean(config.ticket_resume);
+  $('#ticket-mode').value = config.ticket_mode || 'same_shift';
+  $('#ticket-excluded-row').hidden = config.ticket_mode !== 'exclude_shifts';
+  const excluded = config.ticket_excluded_shifts || [];
+  const container = $('#ticket-excluded');
+  const shifts = [...new Set([...defaultTicketShifts, ...ticketShifts, ...excluded])];
+  const existing = [...container.children];
+  if (shifts.length !== existing.length || shifts.some((shift, index) => shift !== existing[index].dataset.shift)) {
+    const focused = document.activeElement?.dataset.shift;
+    const buttons = shifts.map(shift => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.shift = shift;
+      button.textContent = shift;
+      button.title = '排除 ' + shift + ' 班';
+      button.setAttribute('aria-label', button.title);
+      button.onclick = () => {
+        // 连续点击读取最新的待保存配置，避免覆盖还在提交中的选择。
+        const previous = pendingConfig().ticket_excluded_shifts || [];
+        save({ ticket_excluded_shifts: previous.includes(shift)
+          ? previous.filter(code => code !== shift) : [...previous, shift] });
+      };
+      return button;
+    });
+    container.replaceChildren(...buttons);
+    buttons.find(button => button.dataset.shift === focused)?.focus();
+  }
+  for (const button of container.children) {
+    button.disabled = !ready;
+    button.setAttribute('aria-pressed', String(excluded.includes(button.dataset.shift)));
+  }
+}
+function ticketAccount(state) {
+  const account = $('#ticket-account');
+  account.textContent = state.username ? '已登录 · ' + state.username : '未登录';
+  account.title = account.textContent;
+  $('#ticket-logout').hidden = !state.username;
+  $('#ticket-login').hidden = Boolean(state.username);
+  $('#ticket-remember').checked = state.remember;
+  $('#ticket-error').textContent = state.error || '';
+  const shifts = [...new Set(state.shifts || [])];
+  if (shifts.join() !== ticketShifts.join()) {
+    ticketShifts = shifts;
+    renderTicketSettings(pendingConfig());
+  }
+}
+async function ticketAccountAction(action, args) {
+  try { ticketAccount(await ticketRequest(action, args)); }
+  catch (error) {
+    $('#ticket-error').textContent = String(error);
+    if (action === 'remember') $('#ticket-remember').checked = !args.enabled;
+  }
+}
+$('#ticket-login').onclick = () => ticketAccountAction('login');
+$('#ticket-logout').onclick = () => ticketAccountAction('logout');
+$('#ticket-remember').onchange = event => ticketAccountAction('remember', { enabled: event.target.checked });
+$('#ticket-resume').onchange = event => save({ ticket_resume: event.target.checked });
+$('#ticket-mode').onchange = event => save({ ticket_mode: event.target.value });
+window.__TAURI__.event.listen('ticket-state', ({ payload }) => ticketAccount(payload)).catch(notice);
+ticketRequest('state').then(ticketAccount).catch(notice);
+
+// 原生更新窗口等待当前文件操作对话框关闭。
+let updateDialogOpen = false;
+const trackUpdateDialogs = new MutationObserver(() => {
+  const active = Boolean(document.querySelector('dialog[open]'));
+  if (active !== updateDialogOpen) {
+    updateDialogOpen = active;
+    invoke('update_dialog_state', { active }).catch(console.error);
+  }
+});
+trackUpdateDialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
