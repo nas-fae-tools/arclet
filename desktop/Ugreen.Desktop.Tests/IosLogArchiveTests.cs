@@ -31,7 +31,7 @@ internal static class IosLogArchiveTests
         Write(source, ("arbitrary-folder/encrypted.txt", string.Concat(Enumerable.Repeat("plain header line\n", 25000)) + Encrypted), ("Log/PlayerLogs/player.log", "player readable log"),
             ("Log/WLChannel/channel_12:00:00.txt", "2026-12-02 12:00:00.123 INFO business payload AAAAAAAAAAAAAAAAAAAAAA=="));
         var before = File.ReadAllBytes(source);
-        using var decoder = new MobileLogDecoder(new Handler(), _ => Task.FromResult<string?>(null));
+        using var decoder = new MobileLogDecoder(new Handler());
         var log = new ProAdminLog("ios-mixed", "synthetic-SN", "original.zip", "client", "IOS", "zip", "");
         var id = await decoder.UploadAsync(source, log, new System.Progress<MobileDecodeProgress>(), default);
         Check(id == "ios-result" && before.SequenceEqual(File.ReadAllBytes(source)) && !Directory.EnumerateFiles(root, "*.part").Any(),

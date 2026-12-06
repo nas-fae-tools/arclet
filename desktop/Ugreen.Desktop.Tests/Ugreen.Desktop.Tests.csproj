@@ -55,7 +55,6 @@
     <Compile Include="../Ugreen.Desktop/CoreTaskJson.cs" Link="CoreTaskJson.cs"/>
     <Compile Include="../Ugreen.Desktop/CloudTransferQueue.cs" Link="CloudTransferQueue.cs"/>
     <Compile Include="../Ugreen.Desktop/MobileLogDecoder.cs" Link="MobileLogDecoder.cs"/>
-    <Compile Include="../Ugreen.Desktop/MobileDecodeSession.cs" Link="MobileDecodeSession.cs"/>
     <Compile Include="../Ugreen.Desktop/IosLogArchive.cs" Link="IosLogArchive.cs"/>
     <Compile Include="../Ugreen.Desktop/CloudPickerLayout.cs" Link="CloudPickerLayout.cs"/>
     <Compile Include="../Ugreen.Desktop/ProAdminRecentSerials.cs" Link="ProAdminRecentSerials.cs"/>

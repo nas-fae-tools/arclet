@@ -34,14 +34,17 @@ public sealed partial class MainWindow
     private readonly CancellationTokenSource _cloudLifetime = new();
     private Task? _cloudRestore, _cloudShutdown;
     private ProAdminLoginWindow? _cloudLogin;
+    private ProAdminLoginWindow? _decodeLoginWindow;
     private Task _cloudLoginWork = Task.CompletedTask;
     private bool _cloudRestoring, _cloudRemember;
     internal string CloudAccountStatus { get; private set; } = "";
     internal bool CloudRemember => _cloudRemember;
     internal bool CloudAccountBusy => _cloudRestoring || _cloudLogin != null || !_cloudLoginWork.IsCompleted;
+    internal bool DecodeLoginOpen => _decodeLoginWindow != null;
+    internal bool DecodeSignedIn => _cloudTransfers?.DecodeSignedIn == true;
     internal bool CloudAccountEditable => !CloudBusy && CloudOperationsReady;
     internal bool CloudOperationsReady => !_exiting && !_updateWaiting && !UpdateHandingOff;
-    private bool CloudBusy => _cloudWindow?.Busy == true || CloudDownloadBusy || CloudAccountBusy;
+    private bool CloudBusy => _cloudWindow?.Busy == true || CloudDownloadBusy || CloudAccountBusy || DecodeLoginOpen;
 
     private CloudTransferQueue CloudTransfers
     {
@@ -49,8 +52,11 @@ public sealed partial class MainWindow
         {
             if (_cloudTransfers != null) return _cloudTransfers;
             _cloudTransfers = new(CloudClient, new(), CloudHistory,
-                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync, activity: SetClientActivityAsync, register: RegisterClientArtifactsAsync, prepare: PrepareClientArtifactsAsync);
+                root => WatchFolders.Contains(root, StringComparer.OrdinalIgnoreCase), EnqueueCloudLogAsync, activity: SetClientActivityAsync, register: RegisterClientArtifactsAsync,
+                prepare: PrepareClientArtifactsAsync, decodeLogin: cancellation => OpenDecodeLoginAsync(this, ShellRoot.ActualTheme, cancellation));
             _cloudTransfers.Changed += CloudTransfersChanged;
+            _cloudTransfers.DecodeSessionChanged += NotifyCloudAccount;
+            _cloudTransfers.CloudSessionExpired += ExpireCloudAccount;
             return _cloudTransfers;
         }
     }
@@ -104,8 +110,7 @@ public sealed partial class MainWindow
                 if (view.Feedback.Observe(job.Attempt, line)) AppendLog($"{job.Name}：{job.Status}；{line}");
         }
         if (reproject) RequestTaskRefresh();
-        if (!CloudClient.SignedIn && _cloudTransfers.Jobs.Any(j => j.Stage == CloudTransferStage.Failed)) ExpireCloudAccount();
-        else if (reproject || _lastCloudBusy != CloudDownloadBusy) NotifyCloudAccount();
+        if (reproject || _lastCloudBusy != CloudDownloadBusy) NotifyCloudAccount();
         _lastCloudBusy = CloudDownloadBusy;
         UpdateFloatingBall();
     }
@@ -145,6 +150,7 @@ public sealed partial class MainWindow
     }
     internal void BeginCloudDownload(string serial, ProAdminLog[]? selected, string root)
     {
+        if (DecodeLoginOpen) throw new IOException("请先完成或关闭日志解密登录窗口。");
         if (!CloudOperationsReady || CloudDownloadBusy) throw new IOException("当前无法开始下载，请完成现有操作后重试。");
         if (IsPreview) Feedback("已模拟交接云端日志下载任务");
         else
@@ -169,6 +175,7 @@ public sealed partial class MainWindow
         if (!job.CanRetry) return;
         try
         {
+            if (DecodeLoginOpen) throw new IOException("请先完成或关闭日志解密登录窗口。");
             if (!CloudOperationsReady) throw new IOException("正在准备更新或退出，请稍后重试。");
             if (!File.Exists(job.LocalPath) && !File.Exists(job.DecodedArchive) && !CloudClient.SignedIn)
             { OpenCloudAccountSettings(); TaskFeedback(task, "等待平台登录", "请先在设置中登录日志平台，再重试下载。"); return; }
@@ -233,6 +240,60 @@ public sealed partial class MainWindow
         catch (Exception) { CloudAccountStatus = "已登录，但无法更新本地加密会话，请检查数据目录权限。"; }
         NotifyCloudAccount();
     }
+    internal async Task LoginDecodeAccountAsync(Window owner, ElementTheme theme)
+    {
+        if (_decodeLoginWindow is { } current) { current.Activate(); return; }
+        if (IsPreview || !CloudAccountEditable || DecodeSignedIn) return;
+        var cancellation = _cloudLifetime.Token;
+        try
+        {
+            var session = await OpenDecodeLoginAsync(owner, theme, cancellation);
+            if (session != null && !cancellation.IsCancellationRequested) CloudTransfers.SetDecodeSession(session);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception) { Feedback("无法打开日志解密登录，请重试。", error: true); }
+    }
+
+    internal void LogoutDecodeAccount()
+    {
+        if (!IsPreview && CloudAccountEditable) _cloudTransfers?.SetDecodeSession(null);
+    }
+
+    private async Task<string?> OpenDecodeLoginAsync(Window owner, ElementTheme theme, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? session = null;
+        var login = new ProAdminLoginWindow(owner, theme, Backgrounds.DataDirectory, (token, windowLifetime) =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            windowLifetime.ThrowIfCancellationRequested();
+            session = token;
+            return Task.CompletedTask;
+        }, mobileDecode: true);
+        login.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_decodeLoginWindow, login)) _decodeLoginWindow = null;
+            completion.TrySetResult(session);
+        };
+        using var closeOnCancellation = cancellation.Register(() => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!completion.Task.IsCompleted) login.Close();
+        }));
+        // 主动登录与队列共用窗口；队列忙时设置仅可切回已打开的登录窗口。
+        _decodeLoginWindow = login;
+        try
+        {
+            login.Activate();
+            NotifyCloudAccount();
+            return await completion.Task;
+        }
+        finally
+        {
+            if (!completion.Task.IsCompleted) login.Close();
+            NotifyCloudAccount();
+        }
+    }
     internal void RememberCloudAccount(bool remember)
     {
         if (CloudBusy || IsPreview) return;
@@ -265,11 +326,12 @@ public sealed partial class MainWindow
     internal void CloseCloudLogin(Window owner)
     {
         if (_cloudLogin is { } login && ReferenceEquals(login.Initiator, owner)) login.Close();
+        if (_decodeLoginWindow is { } decode && ReferenceEquals(decode.Initiator, owner)) decode.Close();
     }
     private Task ShutdownCloudAsync() => _cloudShutdown ??= ShutdownCloudCoreAsync();
     private async Task ShutdownCloudCoreAsync()
     {
-        _cloudLifetime.Cancel(); _cloudLogin?.Close();
+        _cloudLifetime.Cancel(); _cloudLogin?.Close(); _decodeLoginWindow?.Close();
         if (_cloudWindow != null) await _cloudWindow.CloseAsync();
         if (_cloudTransfers != null) await _cloudTransfers.DisposeAsync();
         if (_cloudRestore != null) await _cloudRestore;
