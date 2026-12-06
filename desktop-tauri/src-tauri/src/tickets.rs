@@ -88,6 +88,7 @@ struct State {
     remember: bool,
     epoch: u64,
     auth_error: String,
+    expired: bool,
     data_error: String,
     stats: Option<Realtime>,
     roster: Option<(Vec<User>, Vec<Schedule>, Vec<Definition>)>,
@@ -149,20 +150,15 @@ pub struct Tickets {
 impl Tickets {
     pub fn new(data: &Path, isolated: bool) -> Result<Self, String> {
         let path = data.join("ticket-session.dpapi");
-        let mut state = State::default();
+        let mut state = State {
+            remember: true,
+            ..State::default()
+        };
         if !isolated {
-            match session_store::read(&path).and_then(|bytes| {
-                bytes
-                    .map(|bytes| {
-                        serde_json::from_slice::<Session>(&bytes)
-                            .map(Arc::new)
-                            .map_err(|_| "本地工单会话无法恢复，请重新登录。".into())
-                    })
-                    .transpose()
-            }) {
-                Ok(session) => {
-                    state.remember = session.is_some();
-                    state.session = session;
+            match session_store::read_account::<Session>(&path) {
+                Ok((remember, session)) => {
+                    state.remember = remember;
+                    state.session = session.map(Arc::new);
                 }
                 Err(error) => state.auth_error = error,
             }
@@ -182,15 +178,11 @@ impl Tickets {
             && statistic_rows(state.stats.as_ref(), OffsetDateTime::now_utc()).is_some()
     }
 
-    fn save(&self, session: Option<&Session>) -> Result<(), String> {
+    fn save(&self, remember: bool, session: Option<&Session>) -> Result<(), String> {
         if self.isolated {
             return Ok(());
         }
-        let bytes = session
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| "工单会话格式无效。")?;
-        session_store::save(&self.path, bytes.as_deref())
+        session_store::save_account(&self.path, remember, session)
     }
 
     async fn get<T: serde::de::DeserializeOwned>(
@@ -226,7 +218,7 @@ impl Tickets {
         let view = calculate(&state, &config, OffsetDateTime::now_utc());
         json!({
             "username": state.session.as_ref().map(|session| &session.user.username),
-            "remember": state.remember, "error": if state.auth_error.is_empty() { &state.data_error } else { &state.auth_error },
+            "remember": state.remember, "expired": state.expired, "error": if state.auth_error.is_empty() { &state.data_error } else { &state.auth_error },
             "view":view,
             "shifts":state.roster.as_ref().map_or_else(Vec::new, |(_, _, definitions)| definitions.iter().map(|definition| &definition.shift_code).collect::<Vec<_>>())
         })
@@ -644,14 +636,17 @@ pub fn start(app: &AppHandle) {
                         .is_some_and(|result| result.as_ref().is_err_and(|error| error == EXPIRED));
                 if expired {
                     let error = tickets
-                        .save(None)
+                        .save(state.remember, None)
                         .err()
                         .map_or(EXPIRED.into(), |error| format!("{EXPIRED} {error}"));
                     *state = State {
                         epoch: epoch + 1,
                         auth_error: error,
+                        expired: true,
+                        remember: state.remember,
                         ..State::default()
                     };
+                    crate::notifications::info(&app, "工单登录已过期", EXPIRED);
                 } else {
                     state.data_error = stats.as_ref().err().cloned().unwrap_or_default();
                     state.stats = stats.ok();
@@ -771,7 +766,7 @@ async fn authorize(app: AppHandle) -> Result<(), String> {
                 {
                     break;
                 }
-                match checked.and_then(|_| tickets.save(state.remember.then_some(&session))) {
+                match checked.and_then(|_| tickets.save(state.remember, Some(&session))) {
                     Ok(()) => {
                         *state = State {
                             session: Some(Arc::new(session)),
@@ -804,9 +799,10 @@ pub async fn ticket_request(app: AppHandle, action: String, args: Value) -> Resu
         "login" => authorize(app.clone()).await?,
         "logout" => {
             let mut state = tickets.state.lock().unwrap();
-            tickets.save(None)?;
+            tickets.save(state.remember, None)?;
             *state = State {
                 epoch: state.epoch + 1,
+                remember: state.remember,
                 ..State::default()
             };
             drop(state);
@@ -817,11 +813,7 @@ pub async fn ticket_request(app: AppHandle, action: String, args: Value) -> Resu
         "remember" => {
             let mut state = tickets.state.lock().unwrap();
             let enabled = args["enabled"] == true;
-            tickets.save(if enabled {
-                state.session.as_deref()
-            } else {
-                None
-            })?;
+            tickets.save(enabled, state.session.as_deref())?;
             state.remember = enabled;
         }
         "state" => return Ok(tickets.snapshot(&app)),

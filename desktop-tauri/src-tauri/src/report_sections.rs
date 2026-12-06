@@ -5,6 +5,25 @@ use crate::{
 };
 use std::fmt::Write;
 
+fn uglink_url(value: &str) -> Option<reqwest::Url> {
+    let value = value.trim();
+    // 日志内容只可指向官方入口，避免把采集到的任意地址变成可点击链接。
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return reqwest::Url::parse(&format!("https://ug.link/{value}")).ok();
+    }
+    let url = reqwest::Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && matches!(url.host_str(), Some("ug.link" | "www.ug.link"))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none())
+    .then_some(url)
+}
+
 pub fn device(html: &mut String, data: &Structured) {
     html.push_str(r#"<section id="device-info" class="device-overview" aria-label="设备信息"><dl class="device-primary">"#);
     for (label, value, missing, class) in [
@@ -13,15 +32,25 @@ pub fn device(html: &mut String, data: &Structured) {
         ("设备 SN", &data.device.sn, "未采集", ""),
         ("UGlink ID", &data.device.uglink_id, "未采集", ""),
     ] {
+        let text = e(if value.is_empty() { missing } else { value });
+        let content = if label == "UGlink ID" {
+            uglink_url(value).map_or(text.clone(), |url| {
+                format!(
+                    r#"<a href="{}" target="_blank" rel="noopener noreferrer">{text}</a>"#,
+                    e(url.as_str())
+                )
+            })
+        } else {
+            text
+        };
         let _ = write!(
             html,
-            r#"<div class="device-field{class}"><dt>{label}</dt><dd{}>{}</dd></div>"#,
+            r#"<div class="device-field{class}"><dt>{label}</dt><dd{}>{content}</dd></div>"#,
             if value.is_empty() {
                 r#" class="missing""#
             } else {
                 ""
-            },
-            e(if value.is_empty() { missing } else { value })
+            }
         );
     }
     html.push_str("</dl></section>");
@@ -440,4 +469,34 @@ fn boots(html: &mut String, data: &Structured) {
         );
     }
     html.push_str("</tbody></table></div></div></details>");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uglink_url;
+
+    #[test]
+    fn only_official_uglink_addresses_are_clickable() {
+        assert_eq!(
+            uglink_url("sample-nas_123").unwrap().as_str(),
+            "https://ug.link/sample-nas_123"
+        );
+        assert_eq!(
+            uglink_url("https://www.ug.link/sample-nas?x=1&y=2")
+                .unwrap()
+                .as_str(),
+            "https://www.ug.link/sample-nas?x=1&y=2"
+        );
+        for value in [
+            "",
+            "bad<id>",
+            "javascript:alert(1)",
+            "http://ug.link/sample",
+            "https://ug.link.evil.test/sample",
+            "https://user@ug.link/sample",
+            "https://ug.link:8080/sample",
+        ] {
+            assert!(uglink_url(value).is_none(), "{value}");
+        }
+    }
 }

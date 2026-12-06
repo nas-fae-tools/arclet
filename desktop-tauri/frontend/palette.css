@@ -1,11 +1,15 @@
 /* 应用窗口与悬浮状态共用色板，主题只覆盖底色和强调色。 */
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light;
+  --logo-blue: #2489e8;
+  --logo-action: #1769b8;
+}
 :root[data-theme-mode="light"] { color-scheme: light; }
 :root[data-theme-mode="dark"] { color-scheme: dark; }
 
 :is(.desktop-ui, .ball-status, .badge-page) {
-  --system-page: light-dark(#f7f8fa, #1f232b);
-  --page: var(--theme-base, var(--system-page));
+  --base-page: light-dark(#fff, #1f232b);
+  --page: var(--theme-base, var(--base-page));
   --surface: light-dark(#fff, #272c35);
   --ink: light-dark(#202833, #f1f3f7);
   --muted: light-dark(#515d6d, #b9c3d1);
@@ -27,6 +31,18 @@
   --control-hover: color-mix(in srgb, var(--ink) 7%, var(--page));
   --control-pressed: color-mix(in srgb, var(--ink) 13%, var(--page));
   --layer-shadow: 0 4px 16px light-dark(#11182738, #0008);
+}
+
+@media (forced-colors: none) {
+  :where(:root:not([data-theme-mode])) :is(.desktop-ui, .ball-status, .badge-page) {
+    /* 取应用图标的蓝色，深蓝用于白字按钮和小字号链接。 */
+    --accent: var(--logo-action);
+    --focus: var(--logo-action);
+    --active-tab: var(--logo-blue);
+    --wash: color-mix(in srgb, var(--logo-blue) 7%, transparent);
+    --control-hover: color-mix(in srgb, var(--logo-blue) 8%, var(--page));
+    --control-pressed: color-mix(in srgb, var(--logo-blue) 13%, var(--page));
+  }
 }
 
 @media (forced-colors: active) {

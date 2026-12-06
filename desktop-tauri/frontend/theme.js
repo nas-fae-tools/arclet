@@ -4,7 +4,8 @@
   const root = document.documentElement;
   const forced = matchMedia('(forced-colors: active)');
   const builtin = {
-    system: {name: '跟随系统'},
+    // 沿用已保存的 system 标识，让旧默认主题直接切换到软件白底。
+    system: {name: '默认主题'},
     obsidian: {name: '曜石', mode: 'dark', accent: '#71C7EF', background: '#182331'},
     softlight: {name: '柔光', mode: 'light', accent: '#276D80', background: '#EEF5F8'},
     starry: {name: '星绘', mode: 'dark', accent: '#B8A5F0', background: '#211F38'},
@@ -117,8 +118,7 @@
       choose.setAttribute('aria-pressed', String(id === status.preferences.theme));
       const swatch = document.createElement('span');
       swatch.className = 'theme-swatch';
-      if (id === 'system') swatch.classList.add('theme-swatch-system');
-      else if (forced.matches) swatch.classList.add('theme-swatch-system');
+      if (id === 'system' || forced.matches) swatch.classList.add('theme-swatch-default');
       else {
         swatch.style.backgroundColor = theme.colors?.background || theme.background;
         if (builtin[id]?.mode) swatch.style.backgroundImage = `url("assets/themes/${id}.png")`;

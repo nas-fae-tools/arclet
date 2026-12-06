@@ -15,19 +15,20 @@
     <form id="cloud-form" autocomplete="off">
       <div class="cloud-fields">
         <div class="serial-field">
-          <input id="serial" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
+          <input id="serial" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="recent" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
           <progress id="query-progress" aria-label="正在查询" hidden></progress>
-          <div id="recent" class="cloud-recent" hidden></div>
+          <button id="recent-toggle" type="button" aria-label="最近查询" title="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
         </div>
         <input id="customer" aria-label="企微名称（选填）" placeholder="企微名称（选填）" maxlength="48">
       </div>
+      <div id="recent" class="cloud-recent" role="listbox" aria-label="最近查询" hidden></div>
       <div id="filters" hidden>
         <input id="from" type="date" aria-label="开始日期">
         <input id="to" type="date" aria-label="结束日期">
         <select id="type" aria-label="日志类型"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select>
       </div>
     </form>
-    <div id="cloud-login-row" hidden><span>尚未登录日志平台</span><button id="login">登录</button></div>
+    <div id="cloud-login-row" hidden><span id="cloud-account-status" role="status">未登录</span><button id="login">登录</button></div>
     <div id="cloud-message" role="status" hidden></div>
     <div id="cloud-rows" role="list" hidden></div>
     <footer id="cloud-selection" hidden>
@@ -38,6 +39,6 @@
       <button id="settings" class="icon-button" title="设置下载位置" aria-label="设置下载位置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
     </footer>
   </main>
-  <script src="cloud.js"></script>
+  <script src="theme.js"></script><script src="cloud.js"></script>
 </body>
 </html>

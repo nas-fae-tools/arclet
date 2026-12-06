@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fs, io::Write, path::Path, ptr};
 use windows_sys::Win32::{
     Foundation::LocalFree,
@@ -69,6 +70,46 @@ pub fn save(path: &Path, data: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
+// 旧文件直接存会话。新版也能在没有会话时保存用户明确关闭的偏好。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored<T> {
+    Current { remember: bool, session: Option<T> },
+    Legacy(T),
+}
+
+pub fn read_account<T: DeserializeOwned>(path: &Path) -> Result<(bool, Option<T>), String> {
+    let Some(bytes) = read(path)? else {
+        return Ok((true, None));
+    };
+    match serde_json::from_slice(&bytes).map_err(|_| "本地账号会话格式无效，请重新登录。")?
+    {
+        Stored::Current { remember, session } => Ok((remember, session.filter(|_| remember))),
+        Stored::Legacy(session) => Ok((true, Some(session))),
+    }
+}
+
+pub fn save_account<T: Serialize>(
+    path: &Path,
+    remember: bool,
+    session: Option<&T>,
+) -> Result<(), String> {
+    if remember && session.is_none() {
+        return save(path, None);
+    }
+    #[derive(Serialize)]
+    struct Account<'a, T> {
+        remember: bool,
+        session: Option<&'a T>,
+    }
+    let bytes = serde_json::to_vec(&Account {
+        remember,
+        session: session.filter(|_| remember),
+    })
+    .map_err(|_| "无法保存账号会话。")?;
+    save(path, Some(&bytes))
+}
+
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("本地记录路径无效。")?;
     nasdiag_tauri::paths::without_links(parent)?;
@@ -82,4 +123,29 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.persist(path)
         .map_err(|_| "无法保存本地记录，请检查数据目录权限。")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_preferences_and_legacy_sessions_survive_dpapi_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("login.dpapi");
+        assert_eq!(read_account::<String>(&path).unwrap(), (true, None));
+        let session = String::from("synthetic-session");
+        let legacy = serde_json::to_vec(&session).unwrap();
+        save(&path, Some(&legacy)).unwrap();
+        assert_eq!(read_account(&path).unwrap(), (true, Some(session.clone())));
+
+        save_account(&path, false, Some(&session)).unwrap();
+        assert_eq!(read_account::<String>(&path).unwrap(), (false, None));
+        save_account::<String>(&path, false, None).unwrap();
+        assert_eq!(read_account::<String>(&path).unwrap(), (false, None));
+        save_account(&path, true, Some(&session)).unwrap();
+        assert_eq!(read_account(&path).unwrap(), (true, Some(session)));
+        save_account::<String>(&path, true, None).unwrap();
+        assert_eq!(read_account::<String>(&path).unwrap(), (true, None));
+    }
 }

@@ -100,7 +100,7 @@ function updateTask(task) {
 function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
   const working = active.find(task => task.state === 'running' && !task.waiting_retry);
-  const downloading = downloads.find(item => !['等待下载', '已下载', '等待分析', '已解密', '已解密 · 待登记', '失败', '已取消', '待继续'].includes(item.stage));
+  const downloading = downloads.find(item => !['等待下载', '已下载', '等待分析', '已解密', '已解密 · 待登记', '失败', '已取消', '待继续', '未登录', '授权已过期'].includes(item.stage));
   const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
   const queued = active.length - Number(Boolean(working));
   const unavailable = (monitor.folders || []).some(folder => ['partial', 'unavailable'].includes(folder.state));

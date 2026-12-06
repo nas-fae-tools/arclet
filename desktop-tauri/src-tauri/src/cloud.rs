@@ -23,6 +23,7 @@ use time::{
 
 const ORIGIN: &str = "https://proadmin.ugnas.com/";
 const AUTH_REQUIRED: &str = "尚未登录日志平台，请登录后重试。";
+const AUTH_EXPIRED: &str = "日志平台授权已过期，请重新登录。";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Session {
@@ -86,6 +87,8 @@ struct State {
     remember: bool,
     auth_error: String,
     queried: HashMap<String, Log>,
+    queried_epoch: Option<u64>,
+    expired: bool,
     recent: Vec<String>,
     transfers: HashMap<String, Transfer>,
     canceled: HashSet<String>,
@@ -235,6 +238,8 @@ pub struct Cloud {
     data: PathBuf,
     isolated: bool,
     active: AtomicBool,
+    batch_idle: tokio::sync::Notify,
+    authorization: tokio::sync::Mutex<()>,
 }
 
 pub fn http_client(seconds: u64) -> Result<Client, String> {
@@ -250,20 +255,13 @@ pub fn http_client(seconds: u64) -> Result<Client, String> {
 impl Cloud {
     pub fn new(data: &Path, isolated: bool) -> Result<Self, String> {
         let restored = if isolated {
-            Ok(None)
+            Ok((true, None))
         } else {
-            session_store::read(&data.join("proadmin-session.dpapi")).and_then(|data| {
-                data.map(|bytes| {
-                    serde_json::from_slice::<Session>(&bytes)
-                        .map(Arc::new)
-                        .map_err(|_| "加密的平台会话格式无效，请重新登录。".to_owned())
-                })
-                .transpose()
-            })
+            session_store::read_account::<Session>(&data.join("proadmin-session.dpapi"))
         };
-        let (session, auth_error) = match restored {
-            Ok(session) => (session, String::new()),
-            Err(error) => (None, error),
+        let (remember, session, auth_error) = match restored {
+            Ok((remember, session)) => (remember, session.map(Arc::new), String::new()),
+            Err(error) => (true, None, error),
         };
         let load = |name| {
             let path = data.join(name);
@@ -274,16 +272,18 @@ impl Cloud {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for row in transfers.values_mut() {
-            if !matches!(
-                row.stage.as_str(),
-                "已下载" | "等待分析" | "已解密" | "已解密 · 待登记" | "失败" | "已取消"
-            ) {
+            if !crate::mobile::needs_login(&row.stage)
+                && !matches!(
+                    row.stage.as_str(),
+                    "已下载" | "等待分析" | "已解密" | "已解密 · 待登记" | "失败" | "已取消"
+                )
+            {
                 row.stage = "待继续".into();
             }
         }
         Ok(Self {
             state: Mutex::new(State {
-                remember: session.is_some(),
+                remember,
                 session,
                 auth_error,
                 transfers,
@@ -297,18 +297,16 @@ impl Cloud {
             data: data.to_path_buf(),
             isolated,
             active: AtomicBool::new(false),
+            batch_idle: tokio::sync::Notify::new(),
+            authorization: tokio::sync::Mutex::new(()),
         })
     }
 
-    fn remember(&self, session: Option<&Session>) -> Result<(), String> {
+    fn remember(&self, remember: bool, session: Option<&Session>) -> Result<(), String> {
         if self.isolated {
             return Ok(());
         }
-        let bytes = session
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| "会话格式无效。")?;
-        session_store::save(&self.data.join("proadmin-session.dpapi"), bytes.as_deref())
+        session_store::save_account(&self.data.join("proadmin-session.dpapi"), remember, session)
     }
 
     fn save(&self, state: &State) -> Result<(), String> {
@@ -368,10 +366,12 @@ impl Cloud {
         }
         if result.as_ref().is_err_and(|error| error == AUTH_REQUIRED) {
             state.session = None;
-            state.auth_error = AUTH_REQUIRED.into();
-            if let Err(error) = self.remember(None) {
-                state.auth_error.push_str(&error);
+            state.expired = true;
+            state.auth_error.clear();
+            if let Err(error) = self.remember(state.remember, None) {
+                state.auth_error = error;
             }
+            return Err(AUTH_EXPIRED.into());
         }
         result
     }
@@ -389,12 +389,17 @@ impl Cloud {
         self.active.load(Ordering::Acquire)
     }
 
+    fn finish_batch(&self) {
+        self.active.store(false, Ordering::Release);
+        self.batch_idle.notify_waiters();
+    }
+
     fn snapshot(&self, app: &AppHandle) -> Value {
         let state = self.state.lock().unwrap();
         let config = app.state::<Desktop>().engine.configuration();
         json!({
             "username": state.session.as_ref().map(|s| &s.username),
-            "remember": state.remember, "auth_error": state.auth_error,
+            "remember": state.remember, "expired": state.expired, "auth_error": state.auth_error,
             "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
@@ -491,7 +496,7 @@ async fn query(
     from: &str,
     to: &str,
     kind: &str,
-) -> Result<Vec<Log>, String> {
+) -> Result<(u64, Vec<Log>), String> {
     let serial = serial.trim();
     if serial.is_empty() || serial.len() > 128 || serial.chars().any(char::is_control) {
         return Err("请输入有效的 NAS 序列号。".into());
@@ -581,6 +586,7 @@ async fn query(
         return Err("查询已取消。".into());
     }
     state.queried = found;
+    state.queried_epoch = Some(epoch);
     state.recent.retain(|old| !old.eq_ignore_ascii_case(serial));
     state.recent.insert(0, serial.to_owned());
     state.recent.truncate(limit);
@@ -588,7 +594,7 @@ async fn query(
         &cloud.data.join("tauri-proadmin-recent-serials.json"),
         &serde_json::to_vec(&state.recent).map_err(|_| "无法保存序列号历史。")?,
     )?;
-    Ok(logs)
+    Ok((epoch, logs))
 }
 
 fn https_download(value: &str) -> Result<Url, String> {
@@ -845,7 +851,8 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
             let mut state = cloud.state.lock().unwrap();
             let row = state.transfers.get_mut(&id).unwrap();
             if let Err(error) = result {
-                if row.stage != "已解密 · 待登记" {
+                if row.stage != "已解密 · 待登记" && !crate::mobile::needs_login(&row.stage)
+                {
                     row.stage = if error == "已取消" {
                         "已取消"
                     } else {
@@ -864,7 +871,7 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
     }
     drop(pins);
     engine.release_transfers(&roots);
-    cloud.active.store(false, Ordering::Release);
+    cloud.finish_batch();
 }
 
 fn existing_download(engine: &Engine, row: &Transfer) -> Option<PathBuf> {
@@ -942,29 +949,87 @@ fn plan_batch(
     Ok((batch, existing))
 }
 
-fn begin_batch(
+async fn begin_batch(
     app: &AppHandle,
     ids: &[String],
+    query_epoch: Option<u64>,
     latest: bool,
     retry: bool,
     customer: &str,
+    resume_decode: bool,
 ) -> Result<Value, String> {
     let cloud = app.state::<Cloud>();
-    if ids.is_empty() {
-        return Err(if latest {
-            "没有可下载的固件日志。"
-        } else {
-            "请勾选要下载的日志。"
+    if ids.is_empty() && !latest {
+        return Err("请勾选要下载的日志。".into());
+    }
+    loop {
+        let idle = cloud.batch_idle.notified();
+        if !cloud.active.swap(true, Ordering::AcqRel) {
+            break;
         }
-        .into());
+        if !resume_decode {
+            return Err("已有下载批次正在处理。".into());
+        }
+        idle.await;
     }
-    if cloud.active.swap(true, Ordering::AcqRel) {
-        return Err("已有下载批次正在处理。".into());
-    }
-    let prepare = (|| {
-        let mut state = cloud.state.lock().unwrap();
+    let prepare = async {
         let engine = &app.state::<Desktop>().engine;
-        let (batch, existing) = plan_batch(&state, engine, ids, retry, customer)?;
+        let (batch, existing, session) = {
+            let state = cloud.state.lock().unwrap();
+            if resume_decode
+                && !state
+                    .transfers
+                    .get(&ids[0])
+                    .is_some_and(|row| !row.hidden && crate::mobile::needs_login(&row.stage))
+            {
+                return Err("任务已经继续或已移除。".into());
+            }
+            if query_epoch.is_some_and(|epoch| {
+                state.queried_epoch != Some(epoch) || state.query_epoch != epoch
+            }) {
+                return Err("查询条件已变化，请重新查询。".into());
+            }
+            let latest_id;
+            let ids = if latest {
+                if state.queried.is_empty() {
+                    return Err("下载失败：当前条件下没有日志。".into());
+                }
+                let log = state
+                    .queried
+                    .values()
+                    .filter(|log| log.firmware())
+                    .min_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)))
+                    .ok_or("当前条件下没有可下载的固件日志。")?;
+                latest_id = [log.id.clone()];
+                &latest_id
+            } else {
+                ids
+            };
+            let (batch, existing) = plan_batch(&state, engine, ids, retry, customer)?;
+            let session = batch
+                .iter()
+                .any(|row| !row.complete_file())
+                .then(|| state.session.clone().ok_or(AUTH_REQUIRED))
+                .transpose()?;
+            (batch, existing, session)
+        };
+        if let Some(session) = &session {
+            let verified = cloud.authorized("prod-api/getInfo", &[], session).await;
+            cloud.publish(app);
+            verified?;
+        }
+        let mut state = cloud.state.lock().unwrap();
+        if session.as_ref().is_some_and(|session| {
+            state
+                .session
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, session))
+        }) {
+            return Err(AUTH_REQUIRED.into());
+        }
+        if query_epoch.is_some_and(|epoch| state.query_epoch != epoch) {
+            return Err("查询条件已变化，请重新查询。".into());
+        }
         let Some(first) = batch.first() else {
             return Ok((batch, Vec::new(), existing));
         };
@@ -980,12 +1045,13 @@ fn begin_batch(
             return Err(error);
         }
         Ok((batch, pins, existing))
-    })();
+    }
+    .await;
     match prepare {
         Ok((batch, pins, existing)) => {
             let queued = batch.len();
             if queued == 0 {
-                cloud.active.store(false, Ordering::Release);
+                cloud.finish_batch();
                 return Ok(json!({"queued": queued, "existing": existing}));
             }
             cloud.publish(app);
@@ -999,7 +1065,7 @@ fn begin_batch(
             Ok(json!({"queued": queued, "existing": existing}))
         }
         Err(error) => {
-            cloud.active.store(false, Ordering::Release);
+            cloud.finish_batch();
             Err(error)
         }
     }
@@ -1007,6 +1073,10 @@ fn begin_batch(
 
 #[tauri::command]
 pub async fn open_cloud(app: AppHandle, serial: Option<String>) -> Result<(), String> {
+    show_cloud(&app, serial)
+}
+
+fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("cloud") {
         if let Some(serial) = serial.filter(|s| !s.is_empty()) {
             let _ = window.emit("cloud-device", serial);
@@ -1015,10 +1085,12 @@ pub async fn open_cloud(app: AppHandle, serial: Option<String>) -> Result<(), St
         return crate::window_appearance::show_centered(&window)
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
-    app.state::<Cloud>().state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
-    let window = WebviewWindowBuilder::new(&app, "cloud", WebviewUrl::App("cloud.html".into()))
+    let cloud = app.state::<Cloud>();
+    cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
+    let height = if cloud.session().is_ok() { 120. } else { 156. };
+    let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
         .title("云端日志 · NAS诊断助手")
-        .inner_size(480., 120.)
+        .inner_size(480., height)
         .min_inner_size(480., 120.)
         .max_inner_size(560., 600.)
         .decorations(false)
@@ -1069,8 +1141,12 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
     if cloud.isolated {
         return Err("隔离预览禁用生产平台登录。".into());
     }
+    let _guard = cloud.authorization.lock().await;
     if let Some(window) = app.get_webview_window("cloud-auth") {
         return window.set_focus().map_err(|_| "无法聚焦授权窗口。".into());
+    }
+    if cloud.session().is_ok() {
+        return Ok(());
     }
     let origin = Url::parse(ORIGIN).unwrap();
     let owner = app.clone();
@@ -1116,6 +1192,7 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
             life.store(true, Ordering::Release);
         }
     });
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let cloud = app.state::<Cloud>();
         let mut previous = String::new();
@@ -1160,12 +1237,13 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
                         break;
                     }
                     match checked.and_then(|session| {
-                        cloud.remember(state.remember.then_some(&session))?;
+                        cloud.remember(state.remember, Some(&session))?;
                         Ok(session)
                     }) {
                         Ok(session) => {
                             state.session = Some(Arc::new(session));
                             state.auth_error.clear();
+                            state.expired = false;
                             true
                         }
                         Err(error) => {
@@ -1207,17 +1285,25 @@ pub async fn cloud_request(
         "remember" | "logout" => {
             {
                 let mut state = cloud.state.lock().unwrap();
-                let remember = action == "remember" && args["enabled"] == true;
-                cloud.remember(if remember {
-                    state.session.as_deref()
+                let remember = if action == "remember" {
+                    args["enabled"] == true
                 } else {
+                    state.remember
+                };
+                let session = if action == "logout" {
                     None
-                })?;
+                } else {
+                    state.session.as_deref()
+                };
+                cloud.remember(remember, session)?;
                 state.remember = remember;
                 if action == "logout" {
                     state.session_epoch += 1;
                     state.session = None;
                     state.queried.clear();
+                    state.queried_epoch = None;
+                    state.expired = false;
+                    state.query_epoch += 1;
                     state.auth_error.clear();
                 }
             }
@@ -1229,49 +1315,69 @@ pub async fn cloud_request(
             cloud.publish(&app);
             Ok(cloud.snapshot(&app))
         }
-        "query" | "latest" => {
+        "query" => {
             if cloud.isolated {
                 return Err("隔离预览禁用生产平台查询。".into());
             }
-            let latest = action == "latest";
-            let result = query(
-                &app,
-                text("serial"),
-                text("from"),
-                text("to"),
-                if latest { "firmware" } else { text("type") },
-            )
-            .await;
+            let result = query(&app, text("serial"), text("from"), text("to"), text("type")).await;
             cloud.publish(&app);
-            let logs = result?;
-            if latest {
-                let ids: Vec<_> = logs
-                    .into_iter()
-                    .find(Log::firmware)
-                    .map(|log| log.id)
-                    .into_iter()
-                    .collect();
-                begin_batch(&app, &ids, true, false, text("customer"))
-            } else {
-                let state = cloud.state.lock().unwrap();
-                Ok(json!(
-                    logs.into_iter()
-                        .map(|log| {
-                            let downloaded = state.transfers.get(&log.id).and_then(|row| {
-                                existing_download(&app.state::<Desktop>().engine, row)
-                            });
-                            json!({"log":log,"downloaded":downloaded})
-                        })
-                        .collect::<Vec<_>>()
-                ))
-            }
+            let (epoch, logs) = result?;
+            let state = cloud.state.lock().unwrap();
+            Ok(json!({
+                "epoch": epoch,
+                "rows": logs.into_iter()
+                    .map(|log| {
+                        let downloaded = state.transfers.get(&log.id).and_then(|row| {
+                            existing_download(&app.state::<Desktop>().engine, row)
+                        });
+                        json!({"firmware":log.firmware(),"log":log,"downloaded":downloaded})
+                    })
+                    .collect::<Vec<_>>()
+            }))
+        }
+        "latest" => {
+            begin_batch(
+                &app,
+                &[],
+                Some(args["epoch"].as_u64().ok_or("请先查询当前设备的日志。")?),
+                true,
+                false,
+                text("customer"),
+                false,
+            )
+            .await
         }
         "start" => {
             let ids: Vec<String> =
                 serde_json::from_value(args["ids"].clone()).map_err(|_| "请选择日志。")?;
-            begin_batch(&app, &ids, false, false, text("customer"))
+            let epoch = args["epoch"].as_u64().ok_or("请先查询当前设备的日志。")?;
+            begin_batch(
+                &app,
+                &ids,
+                Some(epoch),
+                false,
+                false,
+                text("customer"),
+                false,
+            )
+            .await
         }
-        "retry" => begin_batch(&app, &[text("id").into()], false, true, ""),
+        "retry" => begin_batch(&app, &[text("id").into()], None, false, true, "", false).await,
+        "decode-login" => {
+            let id = text("id");
+            if !cloud
+                .state
+                .lock()
+                .unwrap()
+                .transfers
+                .get(id)
+                .is_some_and(|row| !row.hidden && crate::mobile::needs_login(&row.stage))
+            {
+                return Err("任务当前无需解密登录。".into());
+            }
+            crate::mobile::sign_in(&app).await?;
+            begin_batch(&app, &[id.into()], None, false, true, "", true).await
+        }
         "cancel" | "remove" => {
             let mut state = cloud.state.lock().unwrap();
             let id = text("id");
@@ -1280,7 +1386,7 @@ pub async fn cloud_request(
                 if !cloud.active()
                     || !matches!(
                         row.stage.as_str(),
-                        "等待下载" | "下载中" | "上传中" | "获取结果" | "等待授权" | "解压中"
+                        "等待下载" | "下载中" | "上传中" | "获取结果" | "解压中"
                     )
                 {
                     return Err("任务已经结束。".into());

@@ -132,7 +132,7 @@ impl Default for Config {
             hotkey_action: "open".into(),
             cloud_download_dir: String::new(),
             cloud_query_days: 1,
-            cloud_list_type: "firmware".into(),
+            cloud_list_type: String::new(),
             cloud_serial_history_limit: 5,
             ticket_gap: 2,
             ticket_mode: "same_shift".into(),

@@ -1,17 +1,3 @@
-/* 云端查询小窗沿用原来的紧凑白底布局和本地控件样式。 */
-@media (forced-colors: none) {
-  .cloud-page {
-    --page: light-dark(#fbfcfe, #2b3039);
-    --surface: light-dark(#fff, #333943);
-    --ink: light-dark(#1a1a1a, #f5f5f5);
-    --muted: light-dark(#555, #c7c7c7);
-    --line: light-dark(#17171724, #ffffff28);
-    --outline: light-dark(#17171757, #ffffff61);
-    --accent: light-dark(#0067c0, #60cdff);
-    --on-accent: light-dark(#fff, #08232c);
-    background: var(--surface);
-  }
-}
 .cloud-content { display: flex; flex-direction: column; flex: 1; gap: 8px; min-height: 0; padding: 8px 12px 0; }
 #cloud-form { position: relative; display: flex; flex-direction: column; gap: 8px; }
 .cloud-fields { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 8px; }
@@ -21,8 +7,17 @@
 #query-progress { position: absolute; left: 0; width: 100%; height: 3px; top: 29px; }
 #filters { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) minmax(108px, auto); gap: 8px; }
 #filters :is(input,select) { min-height: 30px; min-width: 0; }
-.cloud-recent { position: absolute; top: 35px; inset-inline: 0; z-index: 2; display: grid; max-height: 180px; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
-.cloud-recent button { text-align: left; padding-inline: 9px; }
+#recent-toggle { position: absolute; inset: 2px 2px auto auto; width: 28px; height: 28px; min-height: 0; padding: 0; border-color: transparent; background: transparent; color: var(--muted); }
+#recent-toggle:hover { background: var(--wash); }
+#recent-toggle span { display: inline-block; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-2px) rotate(45deg); }
+#recent-toggle[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
+.serial-field:has(#recent-toggle:not([hidden])) input { padding-inline-end: 34px; }
+.cloud-recent { width: calc(100% - 140px); max-height: 150px; overflow-y: auto; background: var(--page); border-radius: 6px; }
+.cloud-recent [role="option"], .cloud-recent-empty { display: block; padding-inline: 9px; line-height: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-recent [role="option"] { cursor: pointer; }
+.cloud-recent [role="option"]:hover, .cloud-recent [aria-selected="true"] { background: var(--wash); }
+.cloud-recent [aria-selected="true"] { outline: 1px solid var(--focus); outline-offset: -2px; }
+.cloud-recent-empty { color: var(--muted); }
 #cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 264px; }
 .cloud-log { min-height: 44px; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 2px 4px 2px 0; }
 .cloud-log:hover { background: var(--wash); }

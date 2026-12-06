@@ -181,6 +181,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .task-reason[hidden] { display: none; }
 #task-menu { position: relative; z-index: 12; }
+#task-menu .task-delete-confirm p { max-width: 264px; margin: 4px 8px; white-space: normal; }
 #task-menu .task-menu-panel {
   position: fixed;
   inset: auto;
@@ -305,7 +306,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   position: absolute;
   height: 2px;
   border-radius: 2px;
-  background: currentColor;
+  background: var(--active-tab, currentColor);
   width: 24px;
   left: calc(50% - 12px);
   bottom: 1px;
@@ -537,6 +538,13 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .device-filter-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; padding-block: 2px 4px; }
 .device-filter-bar select { max-width: 210px; }
 .desktop-ui .task-meta .history-toggle { flex: none; min-height: 20px; padding: 0 4px; font-size: 12px; background: transparent; border-color: transparent; color: var(--accent); }
+.desktop-ui .task-meta .task-login {
+  flex: none;
+  min-height: 20px;
+  padding: 0 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
 .desktop-ui .task-meta .history-toggle:hover { background: var(--wash); }
 .history-more { margin: 3px 12px 5px; }
 
@@ -575,9 +583,16 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
 }
 .settings-page .settings-content .theme-card > button[data-theme]:focus-visible { outline-offset: -2px; }
 .theme-swatch { display: block; height: 44px; border-radius: 4px; background-size: cover; background-position: center; }
-.theme-swatch-system { color-scheme: light dark; background-color: var(--system-page); border: 1px solid var(--line); }
+.theme-swatch-default {
+  background-color: #fff;
+  background-image: url("assets/normal.png"), linear-gradient(90deg, #fff, color-mix(in srgb, var(--logo-blue) 14%, white));
+  background-size: 26px 26px, 100% 100%;
+  background-position: 12px center, center;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line);
+}
 @media (forced-colors: active) {
-  .theme-swatch-system { background-color: Canvas; border-color: CanvasText; }
+  .theme-swatch-default { background-color: Canvas; background-image: none; border-color: CanvasText; }
 }
 .theme-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .theme-remove { position: absolute; right: 4px; top: 4px; }

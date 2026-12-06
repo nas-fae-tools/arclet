@@ -34,7 +34,7 @@ function mountFileOperations(request, feedback) {
   const confirm = dialog.querySelector('.file-confirm');
   const progress = dialog.querySelector('progress');
   let plan = null, busy = false, requestNumber = 0, cleanupOpener;
-  const labels = { archive: '归档原包', delete: '删除任务文件', cleanup: '清理监控文件夹' };
+  const labels = { archive: '归档原包', cleanup: '清理监控文件夹' };
   function dismiss() {
     if (busy) {
       if (plan?.kind === 'archive') {
@@ -113,7 +113,7 @@ function mountFileOperations(request, feedback) {
     if (!busy && dialog.open && (!plan || plan.kind === kind)) dismiss();
   }
 
-  async function open(kind, params, scope, opener) {
+  async function open(kind, params, opener) {
     if (busy) return;
     const sequence = ++requestNumber;
     if (plan) request('file_cancel', { id: plan.id }).catch(feedback);
@@ -136,9 +136,9 @@ function mountFileOperations(request, feedback) {
         return;
       }
       plan = { kind, id: result.id };
-      const items = result.items.filter(item => !scope || item.directory === (scope === 'results'));
+      const items = result.items;
       const valid = items.filter(item => !item.error);
-      const prefix = kind === 'archive' ? '归档后保留原解压目录和报告。' : '仅删除此次确认的文件。';
+      const prefix = '归档后保留原解压目录和报告。';
       status.textContent = valid.length ? (cleanup ? '' : prefix) : '没有符合操作条件的文件。';
       if (kind === 'archive') {
         confirm.disabled = !valid.length;
@@ -146,8 +146,8 @@ function mountFileOperations(request, feedback) {
       } else {
         const outputs = valid.filter(item => item.directory).length;
         const sources = valid.length - outputs;
-        if (scope !== 'results' && (!cleanup || sources)) categories.append(fileCategory('sources', '日志包', sources, true));
-        if (scope !== 'sources' && (!cleanup || outputs)) categories.append(fileCategory('results', '解压结果', outputs, true));
+        if (sources) categories.append(fileCategory('sources', '日志包', sources, true));
+        if (outputs) categories.append(fileCategory('results', '解压结果', outputs, true));
         updateDeleteButton();
       }
       if (cleanup) return;

@@ -36,10 +36,18 @@ struct SavedSession {
     token: String,
 }
 
+pub(crate) const LOGIN_REQUIRED: &str = "未登录";
+pub(crate) const LOGIN_EXPIRED: &str = "授权已过期";
+
+pub(crate) fn needs_login(stage: &str) -> bool {
+    matches!(stage, LOGIN_REQUIRED | LOGIN_EXPIRED)
+}
+
 struct DecodeState {
     revision: u64,
     session: SavedSession,
     restored: bool,
+    expired: bool,
     error: String,
 }
 
@@ -67,6 +75,7 @@ impl DecodeSession {
                 token: String::new(),
             },
             restored: false,
+            expired: false,
             error: String::new(),
         };
         match restored {
@@ -87,15 +96,15 @@ impl DecodeSession {
         }
     }
 
-    fn snapshot(&self) -> (u64, String) {
+    fn snapshot(&self) -> (u64, String, bool) {
         let state = self.current.lock().unwrap();
-        (state.revision, state.session.token.clone())
+        (state.revision, state.session.token.clone(), state.expired)
     }
 
     fn view(&self) -> serde_json::Value {
         let state = self.current.lock().unwrap();
         serde_json::json!({"signed_in": !state.session.token.is_empty(), "remember": state.session.remember,
-            "restored": state.restored, "error": state.error})
+            "restored": state.restored, "expired": state.expired, "error": state.error})
     }
 
     fn save(&self, remember: bool, token: &str) -> Result<(), String> {
@@ -119,7 +128,13 @@ impl DecodeSession {
     }
 
     // 授权结果携带版本号，退出或新授权后旧结果不能写回本地会话。
-    fn replace(&self, app: &AppHandle, expected: u64, token: String) -> Result<bool, String> {
+    fn replace(
+        &self,
+        app: &AppHandle,
+        expected: u64,
+        token: String,
+        expired: bool,
+    ) -> Result<bool, String> {
         let mut state = self.current.lock().unwrap();
         if state.revision != expected {
             return Ok(false);
@@ -129,6 +144,7 @@ impl DecodeSession {
             state.revision = expected.wrapping_add(1);
             state.session.token = token;
             state.restored = false;
+            state.expired = expired;
         }
         state.error = saved.as_ref().err().cloned().unwrap_or_default();
         drop(state);
@@ -160,22 +176,11 @@ pub async fn decode_account(
     match action.as_str() {
         "state" => {}
         "login" => {
-            if let Some(window) = app.get_webview_window("mobile-auth") {
-                window.set_focus().map_err(|_| "无法聚焦解密授权窗口。")?;
-                return Ok(session.view());
-            }
-            let _guard = session.login.lock().await;
-            let (revision, token) = session.snapshot();
-            if token.is_empty() {
-                let token = official_window(&app, None).await?;
-                if !session.replace(&app, revision, token)? {
-                    return Err("已取消".into());
-                }
-            }
+            sign_in(&app).await?;
         }
         "logout" => {
             let revision = session.snapshot().0;
-            let saved = session.replace(&app, revision, String::new());
+            let saved = session.replace(&app, revision, String::new(), false);
             if let Some(window) = app.get_webview_window("mobile-auth") {
                 let _ = window.close();
             }
@@ -195,21 +200,31 @@ pub async fn decode_account(
     Ok(session.view())
 }
 
-async fn reauthorize(app: &AppHandle, id: &str, rejected: u64) -> Result<(u64, String), String> {
+// 账号页和任务行共用授权窗口。关闭后，已在等待同一窗口的调用不会再次弹窗。
+pub(crate) async fn sign_in(app: &AppHandle) -> Result<(), String> {
     let session = app.state::<DecodeSession>();
-    let _guard = while_active(app, id, session.login.lock()).await?;
-    let (revision, token) = session.snapshot();
-    if revision != rejected && !token.is_empty() {
-        return Ok((revision, token));
+    let guard = if let Ok(guard) = session.login.try_lock() {
+        guard
+    } else {
+        if let Some(window) = app.get_webview_window("mobile-auth") {
+            window.set_focus().map_err(|_| "无法聚焦解密授权窗口。")?;
+        }
+        let _guard = session.login.lock().await;
+        return if session.snapshot().1.is_empty() {
+            Err("已取消".into())
+        } else {
+            Ok(())
+        };
+    };
+    let (revision, token, _) = session.snapshot();
+    if token.is_empty() {
+        let token = official_window(app).await?;
+        if !session.replace(app, revision, token, false)? {
+            return Err("已取消".into());
+        }
     }
-    session.replace(app, revision, String::new())?;
-    let revision = session.snapshot().0;
-    cloud::transfer_stage(app, id, "等待授权");
-    let token = official_window(app, Some(id)).await?;
-    if !session.replace(app, revision, token)? {
-        return Err("已取消".into());
-    }
-    Ok(session.snapshot())
+    drop(guard);
+    Ok(())
 }
 
 // 授权窗口在独立 InPrivate WebView2 中运行，只读取官方页面写入当前源的会话。
@@ -237,11 +252,10 @@ pub fn restrict(window: &WebviewWindow) {
     });
 }
 
-async fn official_window(app: &AppHandle, id: Option<&str>) -> Result<String, String> {
+async fn official_window(app: &AppHandle) -> Result<String, String> {
     let origin = Url::parse(ORIGIN).unwrap();
     let page = origin.join("decode/index.html").unwrap();
     let allowed = origin.origin();
-    let canceled = || id.is_some_and(|id| cloud::transfer_canceled(app, id));
     let state = app.state::<Desktop>();
     if state.isolated {
         return Err("隔离预览禁用正式解密授权。".into());
@@ -275,7 +289,7 @@ async fn official_window(app: &AppHandle, id: Option<&str>) -> Result<String, St
             finished.store(true, Ordering::Release);
         }
     });
-    while !closed.load(Ordering::Acquire) && !canceled() {
+    while !closed.load(Ordering::Acquire) && !state.exiting.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(600)).await;
         if !window
             .url()
@@ -287,7 +301,7 @@ async fn official_window(app: &AppHandle, id: Option<&str>) -> Result<String, St
             "(() => { if (location.origin !== 'http://192.168.74.30:8900') return null; try { return JSON.parse(localStorage.getItem('userInfo') || '{}').userToken || null; } catch { return null; } })()").await
             && valid_session_token(&token)
             && !closed.load(Ordering::Acquire)
-            && !canceled()
+            && !state.exiting.load(Ordering::Acquire)
         {
             let _ = window.close();
             return Ok(token);
@@ -547,8 +561,20 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         );
         let client = cloud::http_client(1800)?;
         let session = app.state::<DecodeSession>();
-        let (mut revision, mut token) = session.snapshot();
-        let mut authorized_once = false;
+        let (revision, token, expired) = session.snapshot();
+        if token.is_empty() {
+            // 暂停当前任务，保留检查点，串行批次可以继续处理余下的日志。
+            cloud::transfer_stage(
+                app,
+                id,
+                if expired {
+                    LOGIN_EXPIRED
+                } else {
+                    LOGIN_REQUIRED
+                },
+            );
+            return Ok(());
+        }
         let mut reupload = false;
         loop {
             if checkpoint.result_id.is_empty() {
@@ -560,13 +586,10 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                         save(&checkpoint)?;
                     }
                     Err(DecodeError::Authorization) => {
-                        if authorized_once {
-                            session.replace(app, revision, String::new())?;
-                            return Err("解密服务未接受本次授权，请重新登录后重试。".into());
-                        }
-                        (revision, token) = reauthorize(app, id, revision).await?;
-                        authorized_once = true;
-                        continue;
+                        let saved = session.replace(app, revision, String::new(), true);
+                        cloud::transfer_stage(app, id, LOGIN_EXPIRED);
+                        saved?;
+                        return Ok(());
                     }
                     Err(DecodeError::Message(error)) => return Err(error),
                     Err(_) => return Err("解密服务未接受本次授权，请重新登录后重试。".into()),
@@ -597,12 +620,10 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     break;
                 }
                 Err(DecodeError::Authorization) => {
-                    if authorized_once {
-                        session.replace(app, revision, String::new())?;
-                        return Err("解密服务未接受本次授权，请重新登录后重试。".into());
-                    }
-                    (revision, token) = reauthorize(app, id, revision).await?;
-                    authorized_once = true;
+                    let saved = session.replace(app, revision, String::new(), true);
+                    cloud::transfer_stage(app, id, LOGIN_EXPIRED);
+                    saved?;
+                    return Ok(());
                 }
                 Err(DecodeError::Expired) if !reupload => {
                     checkpoint.result_id.clear();

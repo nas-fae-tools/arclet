@@ -286,7 +286,7 @@ function render() {
     cleanup.setAttribute('aria-label', '清理 ' + path);
     cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
     cleanup.disabled = !config.watch_dirs.includes(path);
-    cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, undefined, cleanup); };
+    cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };
     row.append(cleanup);
     const remove = document.createElement('button'); remove.className = 'icon-button'; remove.title = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove); list.append(row);
   }
@@ -463,12 +463,12 @@ function renderCloudSettings(config) {
   $('#cloud-directory').disabled = !ready || pickingCloudDirectory;
   $('#cloud-open-folder').disabled = !ready || !path || Boolean(unavailable);
   $('#cloud-days').value = config.cloud_query_days || 1;
-  $('#cloud-type').value = config.cloud_list_type ?? 'firmware';
+  $('#cloud-type').value = config.cloud_list_type ?? '';
   cloudHistory.render(config.cloud_serial_history_limit ?? 5);
 }
 const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, args });
 function cloudAccount(state) {
-  $('#cloud-account').textContent = state.username ? '已登录 · ' + state.username : '未登录';
+  $('#cloud-account').textContent = state.username ? '已登录 · ' + state.username : state.expired ? '授权已过期' : '未登录';
   $('#cloud-error').textContent = state.auth_error || '';
   $('#cloud-login').hidden = Boolean(state.username);
   $('#cloud-logout').hidden = !state.username;
@@ -484,10 +484,10 @@ async function cloudAccountAction(action, args) {
   }
 }
 $('#cloud-login').onclick = () => cloudAccountAction('login');
-function showDecodeAccount({ signed_in: signedIn, remember, restored, error }) {
+function showDecodeAccount({ signed_in: signedIn, remember, restored, expired, error }) {
   $('#decode-remember').checked = remember;
   if (error) $('#decode-error').textContent = error;
-  $('#decode-status').textContent = restored ? '已记住 · 待验证' : signedIn ? '已登录' : '未登录';
+  $('#decode-status').textContent = restored ? '已记住 · 待验证' : signedIn ? '已登录' : expired ? '授权已过期' : '未登录';
   $('#decode-login').hidden = signedIn;
   $('#decode-logout').hidden = !signedIn;
 }
@@ -726,7 +726,7 @@ function renderTicketSettings(config) {
 }
 function ticketAccount(state) {
   const account = $('#ticket-account');
-  account.textContent = state.username ? '已登录 · ' + state.username : '未登录';
+  account.textContent = state.username ? '已登录 · ' + state.username : state.expired ? '授权已过期' : '未登录';
   account.title = account.textContent;
   $('#ticket-logout').hidden = !state.username;
   $('#ticket-login').hidden = Boolean(state.username);

@@ -4,11 +4,15 @@ const { listen } = window.__TAURI__.event;
 const { getCurrentWindow, LogicalSize } = window.__TAURI__.window;
 const current = getCurrentWindow();
 const $ = selector => document.querySelector(selector);
-const request = (action, args = {}) => invoke('cloud_request', { action, args });
+function request(action, args = {}) {
+  return invoke('cloud_request', { action, args });
+}
 const input = $('#serial'), customer = $('#customer'), type = $('#type'), from = $('#from'), to = $('#to');
 const picks = new Set();
 let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
 let lastDevice = '', heightWrite = Promise.resolve(), handingOff = false;
+let activeSuggestion = -1, queryResult, runningQuery, queuedEnter;
+const recent = $('#recent'), recentToggle = $('#recent-toggle');
 function existingLink(id, path) {
   const link = document.createElement('button');
   link.type = 'button';
@@ -30,7 +34,7 @@ function resize() {
     + ($('#cloud-login-row').hidden ? 0 : 36)
     + ($('#cloud-message').hidden ? 0 : Math.min(100, $('#cloud-message').scrollHeight) + 8)
     + (rows.length ? 48 + Math.min(rows.length, 6) * 44 : 0)
-    + (suggestions.length ? Math.min(180, suggestions.length * 30) : 0));
+    + (recent.hidden ? 0 : recent.offsetHeight + 8));
   heightWrite = heightWrite.then(async () => {
     const size = await current.innerSize();
     const scale = await current.scaleFactor();
@@ -67,17 +71,34 @@ function updatePath() {
   $('#folder').setAttribute('aria-label', available ? '打开下载目录 ' + path : '设置下载位置');
   return available;
 }
+function renderCloudAccount() {
+  if (!platform) return;
+  $('#cloud-login-row').hidden = Boolean(platform.username);
+  $('#cloud-account-status').textContent = platform.expired ? '授权已过期' : '未登录';
+}
+
 function platformState(state) {
   const signedIn = Boolean(platform?.username);
   platform = state;
   updatePath();
-  $('#cloud-login-row').hidden = Boolean(state.username) || !input.value.trim();
+  recentToggle.hidden = !state.recent?.length;
+  if (recentToggle.hidden) closeSuggestions();
+  renderCloudAccount();
   resize();
-  if (state.auth_error && !state.username && pending) message(state.auth_error);
+  if (state.auth_error && !state.username) message(state.auth_error);
   if (!signedIn && state.username && pending) {
     const next = pending;
     pending = null;
-    run(next.action, next.args);
+    if (next.action === 'query' || next.action === 'latest') {
+      if (next.action === 'latest' || next.downloadAfterLogin) {
+        queryResult = null;
+        downloadLatest(next.args);
+      } else {
+        queryLogs(next.args);
+      }
+    } else {
+      run(next.action, next.args);
+    }
   }
 }
 function selection() {
@@ -85,7 +106,7 @@ function selection() {
   $('#all').checked = rows.length > 0 && count === rows.length;
   $('#all').indeterminate = count > 0 && count < rows.length;
   $('#selection-summary').textContent = rows.length + ' 份 · 已选 ' + count;
-  $('#download').disabled = busy || !count;
+  $('#download').disabled = busy || !queryResult || !count;
 }
 function renderRows() {
   const list = $('#cloud-rows');
@@ -129,9 +150,42 @@ function filters() {
     renderRows();
   }
   $('#filters').hidden = !serial;
-  $('#cloud-login-row').hidden = Boolean(platform?.username) || !serial;
+  renderCloudAccount();
   return { serial, from: from.value, to: to.value, type: type.value };
 }
+function queryKey(args) {
+  return JSON.stringify([args.serial.toLowerCase(), args.from, args.to, args.type]);
+}
+
+function queryLogs(args) {
+  queryResult = null;
+  const key = queryKey(args);
+  const promise = run('query', args);
+  runningQuery = { key, promise };
+  promise.finally(() => { if (runningQuery?.promise === promise) runningQuery = null; });
+  return promise;
+}
+
+async function downloadLatest(args = filters()) {
+  if (!args.serial || handingOff || queuedEnter) return;
+  const key = queryKey(args);
+  const intent = { key };
+  queuedEnter = intent;
+  try {
+    let result = queryResult?.key === key ? queryResult : null;
+    if (!result) {
+      const promise = runningQuery?.key === key ? runningQuery.promise : queryLogs(args);
+      result = await promise;
+    }
+    if (!result || queuedEnter !== intent || queryKey(filters()) !== key) return;
+    if (!result.rows.length) return message('下载失败：当前条件下没有日志。');
+    if (!result.rows.some(row => row.firmware)) return message('当前条件下没有可下载的固件日志。');
+    await run('latest', { ...args, epoch: result.epoch });
+  } finally {
+    if (queuedEnter === intent) queuedEnter = null;
+  }
+}
+
 async function run(action, args) {
   if (handingOff || !args.serial && action !== 'start') return;
   const download = action !== 'query';
@@ -150,11 +204,13 @@ async function run(action, args) {
     const result = await request(action, args);
     if (id !== sequence) return;
     if (action === 'query') {
-      rows = result;
+      rows = result.rows;
+      queryResult = { key: queryKey(args), epoch: result.epoch, rows };
       const present = new Set(rows.map(row => row.log.id));
       for (const key of picks) if (!present.has(key)) picks.delete(key);
       renderRows();
-      if (!rows.length) message('该日期范围内没有日志。');
+      if (!rows.length) message('当前条件下没有日志。');
+      return queryResult;
     } else {
       if (result.queued) {
         customer.value = '';
@@ -170,16 +226,21 @@ async function run(action, args) {
       } else {
         input.value = '';
         filters();
+        queryResult = null;
         defaults();
       }
     }
   } catch (error) {
     if (id !== sequence) return;
-    if (String(error).startsWith('尚未登录日志平台')) {
-      pending = { action, args };
-      $('#cloud-login-row').hidden = false;
+    const reason = String(error);
+    if (reason.startsWith('尚未登录日志平台') || reason.startsWith('日志平台授权已过期')) {
+      pending = { action, args, downloadAfterLogin: action === 'query' && queuedEnter?.key === queryKey(args) };
+      platform = { ...platform, username: null, expired: platform?.expired || reason.startsWith('日志平台授权已过期') };
+      renderCloudAccount();
+      resize();
+    } else {
+      message(reason);
     }
-    message(String(error));
   } finally {
     if (download) {
       handingOff = false;
@@ -192,18 +253,57 @@ async function run(action, args) {
     }
   }
 }
-function closeSuggestions() { $('#recent').hidden = true; suggestions = []; resize(); }
+function closeSuggestions() {
+  if (recent.hidden) return;
+  recent.hidden = true;
+  recentToggle.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-expanded', 'false');
+  input.removeAttribute('aria-activedescendant');
+  activeSuggestion = -1;
+  suggestions = [];
+  resize();
+}
+
+function highlightSuggestion(index) {
+  activeSuggestion = index;
+  for (const [position, option] of suggestions.entries()) {
+    option.setAttribute('aria-selected', String(position === index));
+  }
+  const active = suggestions[index];
+  if (active) {
+    input.setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
+}
+
 function showSuggestions() {
-  const menu = $('#recent');
-  suggestions = (platform?.recent || []).filter(serial => serial.toLowerCase().includes(input.value.toLowerCase())).map(serial => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = serial;
-    button.onclick = () => { input.value = serial; closeSuggestions(); run('query', filters()); input.focus(); };
-    return button;
+  if (recentToggle.hidden || handingOff) return;
+  const needle = input.value.trim().toLowerCase();
+  suggestions = platform.recent.filter(serial => serial.toLowerCase().includes(needle)).map((serial, index) => {
+    const option = document.createElement('div');
+    option.id = 'recent-option-' + index;
+    option.setAttribute('role', 'option');
+    option.textContent = option.title = serial;
+    option.onpointerdown = event => event.preventDefault();
+    option.onclick = () => {
+      input.value = serial;
+      queuedEnter = null;
+      closeSuggestions();
+      input.focus();
+      queryLogs(filters());
+    };
+    return option;
   });
-  menu.replaceChildren(...suggestions);
-  menu.hidden = !suggestions.length;
+  const empty = document.createElement('div');
+  empty.className = 'cloud-recent-empty';
+  empty.textContent = '没有匹配的历史序列号';
+  recent.replaceChildren(...(suggestions.length ? suggestions : [empty]));
+  recent.hidden = false;
+  recentToggle.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-expanded', 'true');
+  highlightSuggestion(-1);
   resize();
 }
 $('#cloud-form').onsubmit = event => event.preventDefault();
@@ -217,45 +317,64 @@ customer.onkeydown = event => {
   event.preventDefault();
   input.focus();
 };
-input.addEventListener('paste', () => setTimeout(() => { closeSuggestions(); run('query', filters()); }, 0));
-input.oninput = () => {
+input.addEventListener('paste', () => setTimeout(() => { closeSuggestions(); queryLogs(filters()); }, 0));
+input.oninput = event => {
   ++sequence;
   pending = null;
   busy = false;
   $('#query-progress').hidden = true;
+  queryResult = null;
+  queuedEnter = null;
   filters();
   message();
-  closeSuggestions();
+  if (!recent.hidden && !composing(event)) showSuggestions();
 };
-input.onclick = showSuggestions;
+input.addEventListener('compositionend', () => { if (!recent.hidden) showSuggestions(); });
+recentToggle.onclick = () => {
+  if (recent.hidden) showSuggestions(); else closeSuggestions();
+  input.focus();
+};
 input.onkeydown = event => {
   if (composing(event)) return;
   if (event.key === 'Enter') {
     event.preventDefault();
     if (!event.repeat) {
-      closeSuggestions();
-      run('latest', filters());
+      if (!recent.hidden && suggestions[activeSuggestion]) {
+        suggestions[activeSuggestion].click();
+      } else {
+        closeSuggestions();
+        downloadLatest();
+      }
     }
   }
-  if (event.key === 'ArrowDown') { event.preventDefault(); showSuggestions(); suggestions[0]?.focus(); }
-  if (event.key === 'Escape') closeSuggestions();
-};
-$('#recent').onkeydown = event => {
-  const index = suggestions.indexOf(document.activeElement);
-  if (event.key === 'Escape') { closeSuggestions(); input.focus(); }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' && !recent.hidden) {
     event.preventDefault();
-    suggestions[(index + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length]?.focus();
+    if (recent.hidden) showSuggestions();
+    if (suggestions.length) {
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      const next = activeSuggestion < 0 ? (direction > 0 ? 0 : suggestions.length - 1)
+        : (activeSuggestion + direction + suggestions.length) % suggestions.length;
+      highlightSuggestion(next);
+    }
   }
+  if (event.key === 'Escape' || event.key === 'Tab') closeSuggestions();
 };
-document.addEventListener('pointerdown', event => { if (event.target !== input && !$('#recent').contains(event.target)) closeSuggestions(); });
-for (const control of [from, to, type]) control.onchange = () => run('query', filters());
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('.serial-field, #recent')) closeSuggestions();
+});
+window.addEventListener('blur', closeSuggestions);
+for (const control of [from, to, type]) control.onchange = () => {
+  queuedEnter = null;
+  queryLogs(filters());
+};
 $('#all').onchange = () => {
   picks.clear();
   if ($('#all').checked) for (const row of rows) picks.add(row.log.id);
   renderRows();
 };
-$('#download').onclick = () => run('start', { ids: [...picks] });
+$('#download').onclick = () => {
+  if (queryResult) run('start', { ids: [...picks], epoch: queryResult.epoch });
+};
 $('#login').onclick = () => request('login').catch(message);
 const settings = () => invoke('open_auxiliary', { label: 'settings', section: 'cloud' }).catch(message);
 $('#settings').onclick = settings;
@@ -269,12 +388,19 @@ function device(serial) {
   }
   input.value = serial;
   defaults();
-  run('query', filters());
+  closeSuggestions();
+  queuedEnter = null;
+  queryLogs(filters());
 }
-listen('cloud-opened', () => input.focus()).catch(message);
+listen('cloud-opened', () => { closeSuggestions(); input.focus(); }).catch(message);
 listen('cloud-closed', () => {
   ++sequence;
   pending = null;
+  queuedEnter = null;
+  queryResult = null;
+  rows = [];
+  picks.clear();
+  renderRows();
   busy = false;
   customer.value = '';
   $('#query-progress').hidden = true;
@@ -283,7 +409,7 @@ listen('cloud-closed', () => {
   message();
   selection();
 }).catch(message);
-listen('cloud-auth-closed', () => { if (!platform?.username) pending = null; }).catch(message);
+listen('cloud-auth-closed', () => { if (!platform?.username && !platform?.auth_error) message('已取消登录，可点击「登录」重试。'); }).catch(message);
 listen('cloud-device', event => device(event.payload)).catch(message);
 request('state').then(state => {
   platformState(state);
