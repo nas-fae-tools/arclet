@@ -1,4 +1,112 @@
-use tauri::WebviewWindow;
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{Manager, WebviewWindow};
+
+#[derive(Default)]
+pub struct FirstFrame(Mutex<HashMap<String, Frame>>);
+
+#[derive(Default)]
+struct Frame {
+    ready: bool,
+    show: Option<bool>,
+}
+
+pub fn ready(window: &WebviewWindow) -> bool {
+    window
+        .state::<FirstFrame>()
+        .0
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .is_some_and(|frame| frame.ready)
+}
+
+pub fn forget(app: &tauri::AppHandle, label: &str) {
+    app.state::<FirstFrame>().0.lock().unwrap().remove(label);
+}
+
+fn show(window: &WebviewWindow, centered: bool) -> tauri::Result<()> {
+    window.show()?;
+    if !centered {
+        window.unminimize()?;
+    }
+    window.set_focus()
+}
+
+pub fn show_themed(window: &WebviewWindow, centered: bool) -> tauri::Result<()> {
+    let state = window.state::<FirstFrame>();
+    let mut frames = state.0.lock().unwrap();
+    let frame = frames.entry(window.label().into()).or_default();
+    if !frame.ready {
+        frame.show = Some(centered);
+        return Ok(());
+    }
+    drop(frames);
+    if centered {
+        show_centered(window)
+    } else {
+        show(window, false)
+    }
+}
+
+pub fn hide_themed(window: &WebviewWindow) {
+    if let Some(frame) = window
+        .state::<FirstFrame>()
+        .0
+        .lock()
+        .unwrap()
+        .get_mut(window.label())
+    {
+        frame.show = None;
+    }
+    let _ = window.hide();
+}
+
+#[tauri::command]
+pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result: tauri::Result<()> = (|| {
+                // 尺寸换算与页面配色都在隐藏时完成，避免展示默认底板。
+                if !ready(&target) {
+                    scale_content(&target);
+                }
+                if let Some([r, g, b]) = color.filter(|_| {
+                    matches!(
+                        target.label(),
+                        "main" | "settings" | "logs" | "update" | "cloud" | "cloud-history"
+                    )
+                }) {
+                    target.set_background_color(Some(tauri::webview::Color(r, g, b, 255)))?;
+                }
+                let frames = target.state::<FirstFrame>();
+                let mut frames = frames.0.lock().unwrap();
+                let frame = frames.entry(target.label().into()).or_default();
+                let first = !frame.ready;
+                frame.ready = true;
+                let pending = frame.show.take();
+                drop(frames);
+                if let Some(centered) = pending {
+                    if centered {
+                        show_centered(&target)?;
+                    } else {
+                        show(&target, false)?;
+                    }
+                }
+                if first && matches!(target.label(), "ball" | "ticket-badge" | "ticket-roster") {
+                    crate::ball::sync(target.app_handle());
+                }
+                Ok(())
+            })();
+            let _ = tx.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    rx.await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::{

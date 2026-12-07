@@ -922,6 +922,77 @@ fn beta_preference_defaults_off_and_rolls_back_failed_save() {
 }
 
 #[test]
+fn legacy_reports_without_identity_are_recovered_once_for_opening() {
+    let fixture = tempfile::tempdir().unwrap();
+    let old = fixture.path().join("winui");
+    let data = fixture.path().join("rust");
+    let output = fixture.path().join("diag_output");
+    let report = output.join("report/report.html");
+    let source = fixture.path().join("diag_input.tgz");
+    let other = fixture.path().join("other.tgz");
+    std::fs::create_dir_all(&old).unwrap();
+    let records = serde_json::json!({
+        source.to_str().unwrap(): { "status":"ok", "time":1700000000, "output_dir":output },
+        other.to_str().unwrap(): { "status":"failed", "time":1699999999, "output_dir":output },
+    });
+    let history_file = old.join("processed.json");
+    std::fs::write(&history_file, records.to_string()).unwrap();
+    let engine = super::Engine::start_with_legacy(&data, Some(&old), |_| {}).unwrap();
+    let id = "rust-1700000000000-1";
+    assert!(engine.result_path(id, true).is_err());
+    assert_eq!(engine.legacy_recovery(&old, false)["reports"], 0);
+
+    // 磁盘重新可用后，较新的失败记录仍禁止接管其目录中的报告。
+    std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+    std::fs::write(&report, "original WinUI report").unwrap();
+    let mut failed = records.clone();
+    failed[other.to_str().unwrap()]["time"] = 1700000001.into();
+    std::fs::write(&history_file, failed.to_string()).unwrap();
+    assert_eq!(engine.legacy_recovery(&old, false)["reports"], 0);
+
+    std::fs::write(&history_file, records.to_string()).unwrap();
+    assert_eq!(engine.legacy_recovery(&old, false)["reports"], 1);
+    assert!(engine.result_path(id, true).is_err());
+    assert_eq!(engine.legacy_recovery(&old, true)["reports"], 1);
+    assert_eq!(engine.snapshot()["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(engine.result_path(id, true).unwrap(), report);
+    assert!(super::Engine::report_directory(&data, id).is_err());
+    engine.shutdown();
+
+    // 更早的 1.1.0 曾保存报告路径，但没有登记文件身份。
+    let early_data = fixture.path().join("early");
+    std::fs::create_dir_all(&early_data).unwrap();
+    let session = std::fs::read(data.join("rust-session.json")).unwrap();
+    let mut early: serde_json::Value = serde_json::from_slice(&session).unwrap();
+    let task = early["tasks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|task| task["id"] == id)
+        .unwrap();
+    task["legacy_report_info"] = serde_json::Value::Null;
+    std::fs::write(early_data.join("rust-session.json"), early.to_string()).unwrap();
+    let upgraded = super::Engine::start_with_legacy(&early_data, Some(&old), |_| {}).unwrap();
+    assert_eq!(upgraded.result_path(id, true).unwrap(), report);
+    upgraded.shutdown();
+
+    let fresh_data = fixture.path().join("fresh");
+    let first = super::Engine::start_with_legacy(&fresh_data, Some(&old), |_| {}).unwrap();
+    assert_eq!(first.result_path(id, true).unwrap(), report);
+    first.shutdown();
+
+    std::fs::write(&report, "replaced WinUI report with different bytes").unwrap();
+    let restarted = super::Engine::start_with_legacy(&data, Some(&old), |_| {}).unwrap();
+    assert!(restarted.result_path(id, true).is_err());
+    assert_eq!(restarted.legacy_recovery(&old, true)["reports"], 0);
+    assert_eq!(
+        std::fs::read_to_string(&history_file).unwrap(),
+        records.to_string()
+    );
+    restarted.shutdown();
+}
+
+#[test]
 fn legacy_recovery_is_confirmed_and_idempotent_after_partial_upgrade() {
     let fixture = tempfile::tempdir().unwrap();
     let old = fixture.path().join("winui");

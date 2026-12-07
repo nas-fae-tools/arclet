@@ -630,6 +630,7 @@ $('#winui-recovery').onclick = async () => {
       ...(preview.archive ? ['归档目录 · ' + preview.archive] : []),
       ...(preview.download ? ['默认下载位置 · ' + preview.download] : []),
       ...(preview.history ? ['处理记录 · ' + preview.history + ' 条'] : []),
+      ...(preview.reports ? ['旧报告入口 · ' + preview.reports + ' 条'] : []),
       ...(preview.cloud_downloads ? ['云端下载记录 · ' + preview.cloud_downloads + ' 条'] : []),
       ...(preview.cloud_serials ? ['序列号历史 · ' + preview.cloud_serials + ' 条'] : []),
       ...preview.accounts.map(account => account + ' · 待验证 WinUI 会话')

@@ -147,6 +147,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   padding: 2px 0 2px var(--row-inset);
   gap: 8px;
   border-radius: 5px;
+  /* 恢复窗口时任务行仍持有焦点，覆盖原型的浅色 focus-within 背景。 */
+  background: transparent;
 }
 .main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; }
 .main-page .task[data-group] {
@@ -154,10 +156,15 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   background: var(--wash);
   box-shadow: inset 2px 0 var(--focus);
 }
-.main-page .task:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.main-page :is(.task, #drop-area):focus { outline: none; }
+[data-keyboard-navigation] .main-page :is(.task, #drop-area):focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
 .main-page .task[data-group].task-history-child .task-name { color: var(--muted); }
 .main-page .task:is(:hover, .task-group-active), [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.selected { background: var(--selection); color: var(--selection-text); }
+.main-page[data-palette="warm-paper"] .task.selected { box-shadow: inset 2px 0 var(--accent); }
 .main-page .task-name { margin-bottom: 1px; font-size: 14px; line-height: 18px; color: var(--ink); font-weight: 550; }
 .main-page .task-meta { gap: 7px; min-height: 18px; line-height: 17px; font-size: 12px; color: var(--muted); }
 .main-page .task-meta .state { min-width: 0; display: block; }
@@ -205,6 +212,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .task-reason[hidden] { display: none; }
 #task-menu { position: relative; z-index: 12; }
 #task-menu .task-menu-panel {
+  background: var(--surface);
   position: fixed;
   inset: auto;
   width: max-content;
@@ -264,7 +272,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   border: 1px solid var(--line);
   border-radius: 7px;
   color: var(--ink);
-  background: var(--page);
+  background: var(--surface);
   box-shadow: var(--layer-shadow);
   font-size: 12px;
 }
@@ -630,16 +638,75 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
 }
 .settings-page .settings-content .theme-card > button[data-theme]:focus-visible { outline-offset: -2px; }
 .theme-swatch { display: block; height: 44px; border-radius: 4px; background-size: cover; background-position: center; }
-.theme-swatch-default {
-  background-color: #fff;
-  background-image: url("assets/normal.png"), linear-gradient(90deg, #fff, color-mix(in srgb, var(--logo-blue) 14%, white));
-  background-size: 26px 26px, 100% 100%;
-  background-position: 12px center, center;
-  background-repeat: no-repeat;
+.theme-preview {
+  display: grid;
+  place-items: end center;
+  height: 85px;
+  padding-inline: 8px;
+  overflow: hidden;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--page) 92%, var(--ink));
   border: 1px solid var(--line);
+  font: 10px/1.2 "Segoe UI", "Microsoft YaHei UI", sans-serif;
 }
+.preview-window {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 230px;
+  height: 72px;
+  padding-bottom: 5px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
+  background: var(--page);
+  box-shadow: var(--layer-shadow);
+}
+.preview-title, .preview-task {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 7px;
+}
+.preview-title {
+  height: 22px;
+  color: var(--muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+.preview-title img { width: 12px; height: 12px; }
+.preview-task { height: 22px; white-space: nowrap; }
+.preview-file {
+  width: 10px;
+  height: 12px;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  color: var(--accent);
+}
+.preview-selected {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 5px;
+  background: var(--selection);
+  color: var(--selection-text);
+}
+.preview-menu {
+  display: grid;
+  position: absolute;
+  inset: 29px 5px auto auto;
+  padding: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: var(--layer-shadow);
+}
+.preview-menu span { padding: 1px 4px; line-height: 13px; }
+.preview-menu span:first-child { border-radius: 2px; background: var(--wash); }
 @media (forced-colors: active) {
-  .theme-swatch-default { background-color: Canvas; background-image: none; border-color: CanvasText; }
+  .theme-preview, .preview-window, .preview-menu { border-color: CanvasText; }
+  .preview-selected, .preview-selected .preview-file { forced-color-adjust: none; color: HighlightText; }
 }
 .theme-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .theme-remove { position: absolute; right: 4px; top: 4px; }

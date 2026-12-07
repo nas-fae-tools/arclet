@@ -4,8 +4,7 @@ const tasks = new Map();
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
 let initialized = false, preparingUpdate = false, availableUpdate = '', desktopAlert = false;
-let background = false, hoverReady = false, hoverTimer = 0, clock = 0;
-const dutyHover = new Set();
+let hoverReady = false, hoverTimer = 0, clock = 0;
 let statusWrite = Promise.resolve(), lastStatus = '';
 const statusMeasure = document.createElement('canvas').getContext('2d');
 statusMeasure.font = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--status-font').trim();
@@ -25,9 +24,8 @@ function setHover(entered) {
 
 function syncHover() {
   clearTimeout(hoverTimer);
-  const overTarget = hover || dutyHover.size > 0;
-  const showing = lastStatus !== '' && lastStatus !== 'null';
-  hoverReady = overTarget && (hoverReady || showing);
+  const overTarget = visible && hover && !pointer && !draggingInput && !menu;
+  hoverReady = overTarget && hoverReady;
   if (overTarget && !hoverReady) {
     hoverTimer = setTimeout(() => { hoverReady = true; reportStatus(); }, 300);
   }
@@ -39,8 +37,11 @@ function dutyLines() {
   const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
   return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean);
 }
-ball.onpointerenter = () => setHover(true);
+ball.onpointerenter = event => { if (event.pointerType === 'mouse') setHover(true); };
 ball.onpointerleave = () => setHover(false);
+function restoreHover() {
+  setHover(ball.matches(':hover'));
+}
 
 function notify(error) {
   invoke('ball_operation_error', { message: String(error) }).catch(console.error);
@@ -61,7 +62,7 @@ ball.addEventListener('pointerdown', event => {
   dragged = false;
   pressed = true;
   ball.setPointerCapture(event.pointerId);
-  reportStatus();
+  syncHover();
 });
 ball.addEventListener('pointermove', event => {
   if (pointer?.id !== event.pointerId) return;
@@ -85,7 +86,7 @@ function finishDrag(event) {
     if (event.type === 'pointerup') flush(); else nextPosition = null;
     queue(event.type === 'pointerup' ? 'drag-end' : 'drag-cancel');
   }
-  operation.finally(reportStatus);
+  operation.finally(restoreHover);
 }
 ball.addEventListener('pointerup', finishDrag);
 ball.addEventListener('pointercancel', finishDrag);
@@ -101,10 +102,10 @@ ball.addEventListener('contextmenu', async event => {
   event.preventDefault();
   if (menu) return;
   menu = true;
-  sendStatus(null);
+  syncHover();
   await action('menu');
   menu = false;
-  reportStatus();
+  restoreHover();
 });
 function updateTask(task) {
   const previousTask = tasks.get(task.id);
@@ -116,7 +117,6 @@ function reportStatus() {
   const working = active.find(task => task.state === 'running' && !task.waiting_retry);
   const downloading = downloads.find(item => ['下载中', '上传中', '获取结果', '解压中'].includes(item.stage));
   const pendingDownloads = downloads.filter(item => ['等待下载', '等待解密'].includes(item.stage)).length;
-  const hasWork = active.length > 0 || Boolean(downloading) || pendingDownloads > 0;
   const queued = active.length - Number(Boolean(working));
   const unavailable = (monitor.folders || []).some(folder => ['partial', 'unavailable'].includes(folder.state));
   const failed = desktopAlert;
@@ -155,13 +155,11 @@ function reportStatus() {
   if (paused && (active.length || !lines.length)) lines.push(active.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
-  const automatic = background && hasWork;
-  const allowed = visible && !pointer && !draggingInput && !menu && (hoverReady || automatic);
-  const ticket = hoverReady && dutyHover.size > 0 && duty.available;
-  const displayed = ticket ? dutyLines() : lines.slice(0, 4);
+  const allowed = visible && hoverReady && !pointer && !draggingInput && !menu;
+  const displayed = lines.slice(0, 4);
   const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
-  sendStatus(allowed ? { lines: displayed, textWidth, warning: !ticket && hasWarning, filename: ticket ? null : filename } : null);
-  const tick = allowed && working && !ticket;
+  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename } : null);
+  const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
 }
@@ -170,7 +168,7 @@ listen('ball-file-drop', async ({ payload }) => {
     const sequence = ++inputSequence;
     draggingInput = true;
     acceptedInput = false;
-    reportStatus();
+    syncHover();
     try {
       await invoke('ball_drop', { inputs: payload.paths, commit: false });
       if (sequence === inputSequence) acceptedInput = true;
@@ -183,27 +181,16 @@ listen('ball-file-drop', async ({ payload }) => {
       try { await invoke('ball_drop', { inputs: payload.paths, commit: true }); }
       catch (error) { notify(error); }
     }
-    reportStatus();
+    restoreHover();
   }
 });
 (async () => {
   await listen('ball-visibility', ({ payload }) => {
-    background = payload.background;
+    const wasVisible = visible;
     setArtworkVisible(payload.visible);
-    if (!payload.visible) {
-      dutyHover.clear();
-      setHover(false);
-    } else {
-      reportStatus();
-    }
+    if (!payload.visible) setHover(false);
+    else if (!wasVisible) restoreHover();
   });
-  const setDutyHover = (surface, entered) => {
-    if (entered) dutyHover.add(surface);
-    else dutyHover.delete(surface);
-    syncHover();
-  };
-  await listen('ball-duty-hover', ({ payload }) => setDutyHover(payload.surface, payload.entered));
-  await listen('ball-duty-hidden', ({ payload }) => setDutyHover(payload, false));
   const updateState = state => {
     preparingUpdate = state.state === 'waiting';
     availableUpdate = state.state === 'available' ? state.candidate?.version || '' : '';

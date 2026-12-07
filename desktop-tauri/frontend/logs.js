@@ -20,6 +20,10 @@ $('#copy').onclick = async () => {
 };
 (async () => {
   // 日志快照与事件之间按单线程前端合并；初始化时暂存新事件，避免遗漏。
+  await window.__TAURI__.event.listen('runtime-logs-latest', () => {
+    const text = $('#text');
+    text.scrollTop = text.scrollHeight;
+  });
   const pending = []; let loading = true;
   await window.__TAURI__.event.listen('core-event', ({ payload }) => {
     if (payload.event !== 'log') return;

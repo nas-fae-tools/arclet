@@ -85,12 +85,34 @@ pub(super) fn installation(exe: &Path, root: Option<&Path>) -> Result<PathBuf, S
         .open_subkey(format!(
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{id}_is1"
         ))
-        .map_err(|_| "当前程序没有安装登记，请先使用安装向导。")?;
+        .map_err(|error| format!("无法读取当前用户安装登记，请重新运行安装向导：{error}"))?;
     let location: String = key
         .get_value("InstallLocation")
-        .map_err(|_| "安装登记缺少安装位置，请重新运行安装向导。")?;
-    if !same(directory, Path::new(&location)) || !directory.join("unins000.exe").is_file() {
-        return Err("安装登记与当前程序不一致，请重新运行安装向导。".into());
+        .map_err(|error| format!("无法读取安装位置：{error}"))?;
+    let command: String = key
+        .get_value("UninstallString")
+        .map_err(|error| format!("无法读取卸载程序登记：{error}"))?;
+    let registered = paths::local_path(&location)?;
+    let current = paths::local_path(&directory.to_string_lossy())?;
+    let uninstaller = crate::installer::command_exe(&command)
+        .ok_or("卸载程序登记格式无效，请重新运行安装向导。")?;
+    let uninstaller = paths::local_path(&uninstaller.to_string_lossy())?;
+    let valid_uninstaller = uninstaller.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name.strip_prefix("unins")
+            .and_then(|suffix| suffix.strip_suffix(".exe"))
+            .is_some_and(|index| {
+                index.len() == 3 && index.bytes().all(|digit| digit.is_ascii_digit())
+            })
+    });
+    if !same(&registered, &current)
+        || !uninstaller
+            .parent()
+            .is_some_and(|parent| same(parent, &current))
+        || !valid_uninstaller
+        || !uninstaller.is_file()
+    {
+        return Err("登记的安装目录或卸载程序与当前程序不一致，请重新运行安装向导。".into());
     }
     paths::without_links(exe)?;
     Ok(directory.to_owned())

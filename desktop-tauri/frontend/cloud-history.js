@@ -22,4 +22,4 @@ listen('cloud-history-items', ({ payload }) => {
   }
   for (const [index, row] of [...list.children].entries()) row.classList.toggle('active', index === active);
   if (active >= 0) list.children[active]?.scrollIntoView({ block: 'nearest' });
-}).then(() => emitTo('cloud', 'cloud-history-ready')).catch(console.error);
+}).then(() => window.nasdiagThemeReady).then(() => emitTo('cloud', 'cloud-history-ready')).catch(console.error);

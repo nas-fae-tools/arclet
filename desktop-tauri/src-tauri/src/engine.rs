@@ -52,6 +52,10 @@ pub struct Task {
     pub historical: bool,
     pub report_info: Option<ReportInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_report_info: Option<ReportInfo>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    report_unavailable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_info: Option<ReportInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_directory_id: Option<String>,
@@ -76,6 +80,17 @@ pub struct Task {
 #[path = "engine_tests.rs"]
 mod tests;
 impl Task {
+    fn needs_legacy_report(&self) -> bool {
+        self.historical
+            && self.state == "succeeded"
+            && self.report_info.is_none()
+            && self.legacy_report_info.is_none()
+            && (self.summary == "原报告不可用"
+                || !self.report.is_empty()
+                    && watch::key(Path::new(&self.report))
+                        == watch::key(&Path::new(&self.output).join(analyzer::REPORT_PATH)))
+    }
+
     pub fn active(&self) -> bool {
         self.waiting_retry || ["waiting", "running", "deferred"].contains(&self.state.as_str())
     }
@@ -391,6 +406,26 @@ impl Engine {
                 Err(error) => migration_messages.push(error),
             }
         }
+        let mut restored_reports = false;
+        if let Some(legacy) =
+            legacy.filter(|_| !fresh && state.tasks.iter().any(Task::needs_legacy_report))
+        {
+            match legacy_import::read_history(legacy) {
+                Ok(Some(history)) => {
+                    let updated = Self::restore_legacy_reports(&mut state, &history.tasks);
+                    restored_reports = !updated.is_empty();
+                    let reports = updated
+                        .iter()
+                        .filter(|task| !task.report.is_empty())
+                        .count();
+                    if reports > 0 {
+                        migration_messages.push(format!("已补回 WinUI 报告入口 {reports} 条。"));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => migration_messages.push(error),
+            }
+        }
         let mut imported_archives = false;
         if let Some(legacy) = legacy.filter(|path| !fresh && path.join("processed.json").exists())
             && !state.legacy_archives_imported
@@ -447,6 +482,7 @@ impl Engine {
             event: Box::new(event),
         });
         if imported_archives
+            || restored_reports
             || fresh && {
                 let state = engine.state.lock().unwrap();
                 state.legacy_config_restored || state.legacy_history_restored
@@ -720,14 +756,18 @@ impl Engine {
         Ok(config)
     }
     pub fn legacy_recovery(&self, dir: &Path, apply: bool) -> Value {
-        let (config_done, history_done) = {
+        let (config_done, history_done, reports_pending) = {
             let state = self.state.lock().unwrap();
-            (state.legacy_config_restored, state.legacy_history_restored)
+            (
+                state.legacy_config_restored,
+                state.legacy_history_restored,
+                state.tasks.iter().any(Task::needs_legacy_report),
+            )
         };
         let config = (!config_done)
             .then(|| legacy_import::read_config(dir))
             .transpose();
-        let history = (!history_done)
+        let history = (!history_done || reports_pending)
             .then(|| legacy_import::read_history(dir))
             .transpose();
         let mut errors = Vec::new();
@@ -792,6 +832,13 @@ impl Engine {
             }
             next.legacy_config_restored = true;
         }
+        let updated = legacy_history.as_ref().map_or_else(Vec::new, |history| {
+            Self::restore_legacy_reports(&mut next, &history.tasks)
+        });
+        let reports = updated
+            .iter()
+            .filter(|task| !task.report.is_empty())
+            .count();
         let mut added = Vec::new();
         if !state.legacy_history_restored
             && let Some(history) = legacy_history
@@ -836,12 +883,16 @@ impl Engine {
             next.legacy_archives_imported = true;
         }
         let count = added.len();
-        let available =
-            !dirs.is_empty() || !archive.is_empty() || !download.is_empty() || count > 0;
+        let available = !dirs.is_empty()
+            || !archive.is_empty()
+            || !download.is_empty()
+            || count > 0
+            || reports > 0;
         let mut applied = false;
         if apply
             && (next.legacy_history_restored != state.legacy_history_restored
-                || next.legacy_config_restored != state.legacy_config_restored)
+                || next.legacy_config_restored != state.legacy_config_restored
+                || !updated.is_empty())
         {
             next.tasks.extend(added.iter().cloned());
             match self.persist(&next) {
@@ -850,12 +901,12 @@ impl Engine {
                     let config = json!(state.config);
                     drop(state);
                     (self.event)(json!({"event":"config","data":config}));
-                    for task in &added {
+                    for task in added.iter().chain(&updated) {
                         self.emit_task(task);
                     }
                     self.wake.signal();
                     self.log(&format!(
-                        "已恢复 WinUI 数据，监控目录 {} 个，处理记录 {count} 条。",
+                        "已恢复 WinUI 数据，监控目录 {} 个，处理记录 {count} 条，补回报告 {reports} 条。",
                         dirs.len()
                     ));
                     applied = true;
@@ -863,7 +914,71 @@ impl Engine {
                 Err(error) => errors.push(error),
             }
         }
-        json!({"available":available,"applied":applied,"directories":dirs,"archive":archive,"download":download,"history":count,"errors":errors})
+        json!({"available":available,"applied":applied,"directories":dirs,"archive":archive,"download":download,"history":count,"reports":reports,"errors":errors})
+    }
+
+    fn restore_legacy_reports(state: &mut State, imported: &[Task]) -> Vec<Task> {
+        let key = |task: &Task| {
+            (
+                watch::key(Path::new(&task.source)),
+                watch::key(Path::new(&task.output)),
+                task.time,
+            )
+        };
+        let reports: std::collections::HashMap<_, _> = imported
+            .iter()
+            .filter(|task| task.state == "succeeded")
+            .map(|task| (key(task), task))
+            .collect();
+        let mut latest = std::collections::HashMap::new();
+        for task in state.tasks.iter().filter(|task| !task.output.is_empty()) {
+            let output = watch::key(Path::new(&task.output));
+            let entry = latest
+                .entry(output)
+                .or_insert((task.time, Some(task.id.clone())));
+            if task.time > entry.0 {
+                *entry = (task.time, Some(task.id.clone()));
+            } else if task.time == entry.0 && entry.1.as_ref() != Some(&task.id) {
+                entry.1 = None;
+            }
+        }
+        let mut updated = Vec::new();
+        for task in state
+            .tasks
+            .iter_mut()
+            .filter(|task| task.needs_legacy_report())
+        {
+            let Some(old) = reports.get(&key(task)) else {
+                continue;
+            };
+            if task.signature != old.signature || task.directory != old.directory {
+                continue;
+            }
+            let is_latest = latest
+                .get(&watch::key(Path::new(&task.output)))
+                .is_some_and(|(_, id)| id.as_ref() == Some(&task.id));
+            if !old.report.is_empty() && (old.legacy_report_info.is_none() || is_latest) {
+                task.report.clone_from(&old.report);
+                task.report_info.clone_from(&old.report_info);
+                task.legacy_report_info.clone_from(&old.legacy_report_info);
+                task.report_unavailable.clear();
+                task.summary.clear();
+            } else {
+                let reason = if !is_latest && old.legacy_report_info.is_some() {
+                    "同一目录有更新或冲突的处理记录，无法确认原报告。"
+                } else {
+                    &old.report_unavailable
+                };
+                if task.report_unavailable == reason && task.report.is_empty() {
+                    continue;
+                }
+                task.report.clear();
+                task.summary = "原报告不可用".into();
+                task.report_unavailable = reason.into();
+            }
+            updated.push(task.clone());
+        }
+        updated
     }
 
     pub fn has_download_analysis(&self, source: &Path, identity: &ReportInfo) -> bool {
@@ -1355,6 +1470,8 @@ impl Engine {
                 saved.report = analysis.report.to_string_lossy().into_owned();
                 saved.output = analysis.output.to_string_lossy().into_owned();
                 saved.report_info = Some(report.clone());
+                saved.legacy_report_info = None;
+                saved.report_unavailable.clear();
                 saved.serial = analysis.serial;
                 saved.log_type = "固件".into();
                 saved.summary = format!(
@@ -1462,6 +1579,8 @@ impl Engine {
             elapsed_ms: 0,
             historical: false,
             report_info: None,
+            legacy_report_info: None,
+            report_unavailable: String::new(),
             source_info: Some(source_info),
             source_directory_id: None,
             client_output_id: Some(output_identity),
@@ -1650,6 +1769,8 @@ impl Engine {
                 elapsed_ms: 0,
                 historical: false,
                 report_info: None,
+                legacy_report_info: None,
+                report_unavailable: String::new(),
                 source_info: None,
                 source_directory_id: None,
                 client_output_id: None,
@@ -2069,6 +2190,8 @@ impl Engine {
                     task.output = result.output.to_string_lossy().into_owned();
                     task.report = result.report.to_string_lossy().into_owned();
                     task.report_info = info;
+                    task.legacy_report_info = None;
+                    task.report_unavailable.clear();
                     task.source_info = source_info;
                     task.source_directory_id = source_directory_id;
                     task.client_output_id = client;
@@ -2269,7 +2392,19 @@ impl Engine {
             .iter()
             .find(|t| t.id == id)
             .ok_or("任务不存在，请刷新列表。")?;
-        Self::checked_result(task, report)
+        if report {
+            if !task.report_unavailable.is_empty() {
+                return Err(task.report_unavailable.clone());
+            }
+            return Self::checked_result_with_info(
+                task,
+                true,
+                task.report_info
+                    .as_ref()
+                    .or(task.legacy_report_info.as_ref()),
+            );
+        }
+        Self::checked_result(task, false)
     }
 
     // 协议短进程仅查已持久化的记录，不启动监控或占用会话锁。
@@ -2367,10 +2502,24 @@ impl Engine {
             .ok()
             .and_then(|output| capture_directory(&output, &self.stopping).ok().flatten())
             .map_or(Value::Null, |path| json!(path));
+        let state = self.state.lock().unwrap();
+        details["reanalyze"] = json!(state.tasks.iter().find(|task| task.id == id).is_some_and(
+            |task| task.state == "succeeded"
+                && task.client_output_id.is_none()
+                && Self::reanalysis_input(&state, task).is_ok()
+        ));
         Ok(details)
     }
 
     fn checked_result(task: &Task, report: bool) -> Result<PathBuf, String> {
+        Self::checked_result_with_info(task, report, task.report_info.as_ref())
+    }
+
+    fn checked_result_with_info(
+        task: &Task,
+        report: bool,
+        expected: Option<&ReportInfo>,
+    ) -> Result<PathBuf, String> {
         if task.state != "succeeded" {
             return Err("任务尚未成功完成，请先查看失败原因。".into());
         }
@@ -2395,7 +2544,7 @@ impl Engine {
             }
         }
         paths::without_links(&path)?;
-        if report && task.report_info.as_ref() != Some(&paths::report_info(&path)?) {
+        if report && expected != Some(&paths::report_info(&path)?) {
             return Err("报告已变化，请重新分析后再打开。".into());
         }
         Ok(path)

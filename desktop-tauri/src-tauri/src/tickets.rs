@@ -919,7 +919,7 @@ pub async fn ticket_request(
             state.remember = enabled;
         }
         "state" => return Ok(tickets.snapshot(&app)),
-        "roster" | "roster_measure" => {
+        "roster" | "roster_measure" | "roster_hover" | "roster_leave" => {
             crate::ball::roster_action(&app, &caller, &action, &args)?;
             return Ok(json!(true));
         }

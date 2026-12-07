@@ -307,9 +307,31 @@ pub(super) fn read_history_matching(
         Err(error) => return Err(format!("无法访问 WinUI 处理记录：{error}")),
     }
     let records: BTreeMap<String, Record> = read_file(&path)?;
+    // 先比较同一输出的所有记录。隐藏、失败及筛选外的记录也可能更新过该目录。
+    let mut latest = BTreeMap::new();
+    for (source, record) in &records {
+        let Some(dir) = local_drive(source).and_then(|source| output(Path::new(&source), record))
+        else {
+            continue;
+        };
+        if !record.time.is_finite() || record.time <= 0.0 {
+            continue;
+        }
+        let entry = latest
+            .entry(watch::key(&dir))
+            .or_insert((record.time, Some(source.clone())));
+        if record.time > entry.0 {
+            *entry = (record.time, Some(source.clone()));
+        } else if record.time == entry.0
+            && entry.1.as_ref().is_some_and(|previous| previous != source)
+        {
+            entry.1 = None;
+        }
+    }
     let mut state = State::default();
     for (index, (source, record)) in records.into_iter().enumerate() {
-        let Some(source) = local_drive(&source) else {
+        let record_key = source;
+        let Some(source) = local_drive(&record_key) else {
             continue;
         };
         let source_path = Path::new(&source);
@@ -339,14 +361,36 @@ pub(super) fn read_history_matching(
         let report = output
             .as_ref()
             .map(|dir| dir.join("report").join("report.html"));
-        // 仅复用旧记录已经保存、且仍能通过 Rust 复核的报告身份。
-        // 原包签名与结果身份分别核对，避免把替换文件纳入操作范围。
-        let report_info = record.report_info.filter(|identity| {
-            succeeded
-                && report
-                    .as_ref()
-                    .is_some_and(|path| paths::report_info(path).ok().as_ref() == Some(identity))
-        });
+        let mut report_info = None;
+        let mut legacy_report_info = None;
+        let mut report_unavailable = String::new();
+        if succeeded {
+            let checked = (|| {
+                let report = report.as_ref().ok_or("旧记录未保存可核验的报告目录。")?;
+                let actual = paths::report_info(report)?;
+                if let Some(expected) = record.report_info {
+                    if actual != expected {
+                        return Err("报告文件已修改或被替换，请重新分析。".into());
+                    }
+                    report_info = Some(expected);
+                } else {
+                    // WinUI 旧记录没有报告身份时，只将最新成功输出用于打开报告。
+                    let output = output.as_ref().unwrap();
+                    if latest
+                        .get(&watch::key(output))
+                        .and_then(|entry| entry.1.as_ref())
+                        != Some(&record_key)
+                    {
+                        return Err("同一目录有更新或冲突的处理记录，无法确认原报告。".into());
+                    }
+                    legacy_report_info = Some(actual);
+                }
+                Ok::<(), String>(())
+            })();
+            if let Err(reason) = checked {
+                report_unavailable = reason;
+            }
+        }
         let client = record.client.filter(|_| record.status == "client");
         let client_output_id = client
             .as_ref()
@@ -395,7 +439,7 @@ pub(super) fn read_history_matching(
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             report: report
-                .filter(|_| report_info.is_some())
+                .filter(|_| report_info.is_some() || legacy_report_info.is_some())
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             state: state_name.into(),
@@ -405,7 +449,7 @@ pub(super) fn read_history_matching(
             } else {
                 "旧版任务未完成，请重新分析。".into()
             },
-            summary: if succeeded && report_info.is_none() {
+            summary: if !report_unavailable.is_empty() {
                 "原报告不可用".into()
             } else {
                 String::new()
@@ -415,6 +459,8 @@ pub(super) fn read_history_matching(
             elapsed_ms: 0,
             historical: true,
             report_info,
+            legacy_report_info,
+            report_unavailable,
             source_info,
             source_directory_id: None,
             client_output_id,

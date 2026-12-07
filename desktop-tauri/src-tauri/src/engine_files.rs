@@ -216,6 +216,7 @@ struct Deletion {
     path: PathBuf,
     tree: Vec<(PathBuf, Identity)>,
     directory: bool,
+    parent_identity: Option<Identity>,
 }
 
 impl Deletion {
@@ -232,10 +233,18 @@ impl Deletion {
         {
             return Err("目标类型已变化，请重新确认。".into());
         }
+        let parent = tree[0].0.parent();
+        let parent_identity = pins
+            .0
+            .iter()
+            .find(|(path, _)| Some(path.as_path()) == parent)
+            .map(|(_, file)| identity(file))
+            .transpose()?;
         Ok(Self {
             path,
             tree,
             directory,
+            parent_identity,
         })
     }
 
@@ -258,6 +267,26 @@ impl Deletion {
         }
         Ok(())
     }
+}
+
+fn remove_empty_cleanup_child(path: &Path, expected: &Identity) -> Result<(), String> {
+    let _parents = pin_parents(path)?;
+    let file = open(path, true, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+    let actual = identity(&file)?;
+    if !actual.directory || actual.number != expected.number || actual.volume != expected.volume {
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(path).map_err(|error| format!("无法检查二级目录：{error}"))?;
+    if entries
+        .next()
+        .transpose()
+        .map_err(|error| format!("无法检查二级目录：{error}"))?
+        .is_none()
+    {
+        drop(entries);
+        mark_deleted(&file)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -743,6 +772,27 @@ impl Engine {
         }))
     }
 
+    /// 删除命令可能在身份校验、停止任务或实际删除时失败，返回前统一记录结果。
+    pub fn log_deletion(&self, operation: &str, outcome: &Result<Value, String>) {
+        match outcome {
+            Ok(result) => {
+                let completed = result["completed"].as_u64().unwrap_or(0);
+                let failures = result["failures"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                self.log(&format!(
+                    "{operation}：已删除 {completed} 项，失败 {} 项。",
+                    failures.len()
+                ));
+                for failure in failures.iter().filter_map(Value::as_str) {
+                    self.log(&format!("{operation}失败：{failure}"));
+                }
+            }
+            Err(error) => self.log(&format!("{operation}失败：{error}")),
+        }
+    }
+
     pub fn delete_tasks(
         &self,
         ids: &[String],
@@ -1204,6 +1254,7 @@ impl Engine {
         };
         let mut last_progress = delete_started;
         let mut pins = ParentPins::default();
+        let mut empty_children = BTreeMap::new();
         let mut deleted = 0;
         progress(0, 0);
         for (index, target) in targets.into_iter().enumerate() {
@@ -1213,6 +1264,20 @@ impl Engine {
             match target.delete_with_pins(&mut pins) {
                 Ok(()) => {
                     deleted += 1;
+                    if let (Some(root), Some(parent), Some(identity)) = (
+                        root.as_deref(),
+                        target.path.parent(),
+                        target.parent_identity,
+                    ) && parent
+                        .parent()
+                        .is_some_and(|directory| key(directory) == key(Path::new(root)))
+                        && watch::allowed(Path::new(root), parent)
+                        && let Some(exact) = target.tree[0].0.parent()
+                    {
+                        empty_children
+                            .entry(parent.to_owned())
+                            .or_insert((exact.to_owned(), identity));
+                    }
                     if target.directory {
                         state.tasks.retain(|task| {
                             if !task.output.is_empty()
@@ -1245,6 +1310,19 @@ impl Engine {
             }
         }
         drop(pins);
+        for (path, (exact, expected)) in empty_children {
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            if protected(&state, &self.data, &path, false) || pending_archive(&state, &path) {
+                continue;
+            }
+            // 按预览时固定的父目录身份收尾。只请求删除空目录，Windows 会拒绝
+            // 删除这一刻仍含预留文件或并发新增文件的目录。
+            if let Err(error) = remove_empty_cleanup_child(&exact, &expected) {
+                failures.push(format!("{}：{error}", path.display()));
+            }
+        }
         let delete_ms = delete_started.elapsed().as_secs_f64() * 1000.;
         let save = if automatic && removed.is_empty() {
             Ok(())

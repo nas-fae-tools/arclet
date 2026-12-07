@@ -57,12 +57,9 @@ function resize() {
         const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
         const gap = parseFloat(style.rowGap) * Math.max(0, visible.length - 1);
         const height = Math.ceil($('.titlebar').offsetHeight + count + padding + gap);
-        measurement.fillStyle = getComputedStyle(document.body).backgroundColor;
-        measurement.fillRect(0, 0, 1, 1);
-        const color = Array.from(measurement.getImageData(0, 0, 1, 1).data).slice(0, 3);
-        const key = JSON.stringify([height, color, innerWidth]);
+        const key = JSON.stringify([height, innerWidth]);
         if (key !== lastLayout) {
-          await request('window_layout', { height, color });
+          await request('window_layout', { height });
           lastLayout = key;
         }
       }
@@ -80,11 +77,13 @@ function fitPath() {
   const arrow = $('.cloud-directory-chevron');
   const width = $('.cloud-title-path').clientWidth - arrow.offsetWidth
     - parseFloat(getComputedStyle(arrow).marginInlineEnd) - parseFloat(getComputedStyle(directoryButton).columnGap);
-  const fits = text => measurement.measureText(text).width <= width;
-  if (fits(fullPath)) {
-    label.textContent = fullPath;
-    return;
-  }
+  const fits = text => {
+    if (measurement.measureText(text).width > width) return false;
+    label.textContent = text;
+    // 画布只预估字宽，缩放和字体回退时以按钮内的实际布局为准。
+    return label.scrollWidth <= label.clientWidth;
+  };
+  if (fits(fullPath)) return;
   const parts = Array.from(graphemes.segment(fullPath), part => part.segment);
   const disk = /^[A-Za-z]:[\\/]/.test(fullPath) ? 3 : 1;
   const leaf = fullPath.split(/[\\/]/).filter(Boolean).at(-1) || '';
@@ -92,10 +91,7 @@ function fitPath() {
   for (let kept = parts.length - 1; kept >= disk; kept--) {
     const tail = Math.min(kept - disk, Math.max(suffix, Math.floor(kept / 2)));
     const text = parts.slice(0, kept - tail).join('') + '…' + parts.slice(parts.length - tail).join('');
-    if (fits(text)) {
-      label.textContent = text;
-      return;
-    }
+    if (fits(text)) return;
   }
   label.textContent = parts.slice(0, disk).join('') + '…';
 }
@@ -177,7 +173,7 @@ function selection() {
   $('#all').checked = rows.length > 0 && count === rows.length;
   $('#all').indeterminate = count > 0 && count < rows.length;
   $('#selection-summary').textContent = rows.length + ' 份 · 已选 ' + count;
-  $('#download').disabled = busy || !queryResult || !count;
+  $('#download').disabled = busy || queryResult?.key !== queryKey(currentFilters()) || !count;
 }
 function renderRows() {
   const list = $('#cloud-rows');
@@ -213,8 +209,12 @@ function renderRows() {
   selection();
   resize();
 }
+function currentFilters() {
+  return { serial: input.value.trim(), from: from.value, to: to.value, type: type.value };
+}
 function filters() {
-  const serial = input.value.trim();
+  const args = currentFilters();
+  const { serial } = args;
   if (lastDevice !== serial.toLowerCase()) {
     picks.clear();
     rows = [];
@@ -223,15 +223,24 @@ function filters() {
   }
   $('#filters').hidden = !serial;
   renderCloudAccount();
-  return { serial, from: from.value, to: to.value, type: type.value };
+  return args;
 }
 function queryKey(args) {
   return JSON.stringify([args.serial.toLowerCase(), args.from, args.to, args.type]);
 }
 
 function queryLogs(args) {
-  queryResult = null;
+  if (!args.serial || handingOff) return;
   const key = queryKey(args);
+  if (runningQuery?.key === key) return runningQuery.promise;
+  if (queryResult?.key !== key) {
+    if (queryResult || runningQuery) {
+      rows = [];
+      picks.clear();
+      renderRows();
+    }
+  }
+  queryResult = null;
   const promise = run('query', args);
   runningQuery = { key, promise };
   promise.finally(() => { if (runningQuery?.promise === promise) runningQuery = null; });
@@ -265,6 +274,7 @@ async function run(action, args) {
     args = { ...args, customer: args.customer ?? customer.value.trim() };
     handingOff = true;
     input.readOnly = customer.readOnly = true;
+    for (const control of [from, to, type]) control.disabled = true;
   }
   const id = ++sequence;
   pending = null;
@@ -273,8 +283,8 @@ async function run(action, args) {
   selection();
   message();
   try {
-    const result = await request(action, args);
-    if (id !== sequence) return;
+    const result = await request(action, download ? args : { ...args, revision: id });
+    if (id !== sequence || !download && queryKey(args) !== queryKey(currentFilters())) return;
     if (action === 'query') {
       rows = result.rows;
       queryResult = { key: queryKey(args), epoch: result.epoch, rows };
@@ -318,6 +328,7 @@ async function run(action, args) {
     if (download) {
       handingOff = false;
       input.readOnly = customer.readOnly = false;
+      for (const control of [from, to, type]) control.disabled = false;
     }
     if (id === sequence || download && !runningQuery) {
       busy = false;
@@ -415,13 +426,17 @@ input.addEventListener('paste', () => {
   if (recent.hidden) setTimeout(() => queryLogs(filters()), 0);
 });
 input.oninput = event => {
+  const hadQuery = runningQuery || queryResult;
   ++sequence;
+  if (hadQuery) request('cancel_query', { revision: sequence }).catch(() => {});
   pending = null;
+  runningQuery = null;
   busy = false;
   $('#query-progress').hidden = true;
   queryResult = null;
   queuedEnter = null;
   filters();
+  selection();
   message();
   if (!recent.hidden && !composing(event)) showSuggestions(input.value);
 };
@@ -479,7 +494,7 @@ $('#all').onchange = () => {
   renderRows();
 };
 $('#download').onclick = () => {
-  if (queryResult) run('start', { ids: [...picks], epoch: queryResult.epoch });
+  if (!busy && queryResult?.key === queryKey(currentFilters())) run('start', { ids: [...picks], epoch: queryResult.epoch });
 };
 $('#login').onclick = () => request('login').catch(message);
 listen('cloud-history-ready', () => {
@@ -512,11 +527,13 @@ function repositionHistory() {
   if (!recent.hidden) syncHistoryPopup();
 }
 window.addEventListener('resize', () => { repositionHistory(); resize(); });
+new MutationObserver(resize).observe(document.body, { attributes: true, attributeFilter: ['data-palette', 'style'] });
 current.listen('tauri://move', repositionHistory).catch(message);
 window.addEventListener('theme-artwork', resize);
 listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); directoryMenu.close(); input.focus(); resize(); }).catch(message);
 listen('cloud-closed', () => {
   ++sequence;
+  runningQuery = null;
   pending = null;
   queuedEnter = null;
   queryResult = null;

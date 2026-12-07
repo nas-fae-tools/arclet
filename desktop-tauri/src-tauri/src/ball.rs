@@ -17,12 +17,12 @@ use tauri::{
     WebviewWindowBuilder, menu::Menu,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     UI::{
         Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
         WindowsAndMessaging::{
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-            GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect,
+            GA_ROOTOWNER, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
             GetWindowThreadProcessId, IsIconic, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
             WINEVENT_OUTOFCONTEXT,
@@ -35,6 +35,7 @@ const SIZE: f64 = 64.0;
 #[derive(Default)]
 struct DutyOverlay {
     expanded: bool,
+    hovered: bool,
     drop_inside: bool,
     width: f64,
     people: usize,
@@ -217,6 +218,9 @@ pub(crate) fn foreground(app: &AppHandle) -> bool {
 
 // 球体和气泡都由 Win32 无激活显隐。Tao 的可见标志不会随原生调用同步。
 fn set_visible_no_activate(window: &WebviewWindow, visible: bool) {
+    if visible && !super::window_appearance::ready(window) {
+        return;
+    }
     let visibility = if visible {
         SWP_SHOWWINDOW
     } else {
@@ -273,11 +277,7 @@ pub fn sync(app: &AppHandle) {
         }
         set_visible_no_activate(&ball, show);
     }
-    // 球体保持可见时，前后台切换也要更新任务气泡的常驻资格。
-    let _ = ball.emit(
-        "ball-visibility",
-        serde_json::json!({ "visible": show, "background": !front }),
-    );
+    let _ = ball.emit("ball-visibility", serde_json::json!({ "visible": show }));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,9 +377,12 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
     };
     let (expanded, drop_inside, width, people) = {
         let overlay = app.state::<Mutex<DutyOverlay>>();
-        let overlay = overlay.lock().unwrap();
+        let mut overlay = overlay.lock().unwrap();
+        if !show || overlay.drop_inside {
+            overlay.hovered = false;
+        }
         (
-            overlay.expanded,
+            overlay.expanded || overlay.hovered,
             overlay.drop_inside,
             overlay.width,
             overlay.people,
@@ -420,9 +423,6 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
     for (window, show) in [(&badge, show_badge), (&roster, show_panel)] {
         if window.is_visible().unwrap_or(false) != show {
             set_visible_no_activate(window, show);
-            if !show {
-                let _ = ball.emit("ball-duty-hidden", window.label());
-            }
         }
     }
 }
@@ -433,22 +433,56 @@ pub(super) fn roster_action(
     action: &str,
     args: &serde_json::Value,
 ) -> Result<(), String> {
-    if caller.label() != "ticket-badge" {
+    let badge = caller.label() == "ticket-badge";
+    if !badge && !(action == "roster_leave" && caller.label() == "ticket-roster") {
         return Err("请从悬浮球的工单标记查看名单。".into());
+    }
+    let handle = app.clone();
+    if action == "roster_leave" {
+        tauri::async_runtime::spawn(async move {
+            // 标记和名单是两个无激活窗口，中间的空隙要允许鼠标自然经过。
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            let ui = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let mut cursor = POINT::default();
+                let inside = unsafe { GetCursorPos(&mut cursor) } != 0
+                    && ["ticket-badge", "ticket-roster"].iter().any(|label| {
+                        ui.get_webview_window(label).is_some_and(|window| {
+                            window.is_visible().unwrap_or(false)
+                                && window_bounds(&window).is_some_and(|bounds| {
+                                    (bounds.x..bounds.x + bounds.width).contains(&cursor.x)
+                                        && (bounds.y..bounds.y + bounds.height).contains(&cursor.y)
+                                })
+                        })
+                    });
+                if !inside {
+                    ui.state::<Mutex<DutyOverlay>>().lock().unwrap().hovered = false;
+                    sync(&ui);
+                }
+            });
+        });
+        return Ok(());
     }
     let reset = {
         let state = app.state::<Mutex<DutyOverlay>>();
         let mut overlay = state.lock().unwrap();
-        if action == "roster_measure" {
-            overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
-            overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
-            false
-        } else {
-            overlay.expanded = !overlay.expanded;
-            overlay.expanded
+        match action {
+            "roster_measure" => {
+                overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
+                overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
+                false
+            }
+            "roster_hover" => {
+                overlay.hovered = true;
+                false
+            }
+            _ => {
+                overlay.expanded = !overlay.expanded;
+                overlay.hovered = false;
+                overlay.expanded
+            }
         }
     };
-    let handle = app.clone();
     app.run_on_main_thread(move || {
         if reset && let Some(roster) = handle.get_webview_window("ticket-roster") {
             let _ = roster.emit("ticket-roster-reset", ());
@@ -599,11 +633,11 @@ pub async fn ball_action(
                 .map_err(|e| e.to_string())?;
         }
         "show" => {
-            hide_status(&app);
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.emit("ball-restore-main", ());
             }
             show_main(&app);
+            hide_status(&app);
         }
         "drag-start" => {
             sync_badge(&app, &window, false);

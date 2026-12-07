@@ -1,11 +1,13 @@
 use crate::{session_store, update_apply};
 use nasdiag_tauri::paths;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
-    io::Write,
+    io::{self, Write},
+    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
 };
+use windows::core::{Interface, PCWSTR};
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 pub(super) const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -44,7 +46,7 @@ pub(super) fn startup_command(exe: &Path, root: Option<&Path>) -> String {
     command
 }
 
-fn command_exe(command: &str) -> Option<&Path> {
+pub(super) fn command_exe(command: &str) -> Option<&Path> {
     let command = command.trim();
     let path = if let Some(rest) = command.strip_prefix('"') {
         rest.split_once('"')?.0
@@ -81,6 +83,163 @@ pub(super) fn set_startup(exe: &Path, root: Option<&Path>, enabled: bool) -> Res
     if enabled {
         key.set_value(name, &startup_command(exe, root))
             .map_err(|e| format!("无法保存自启项：{e}"))?;
+    }
+    Ok(())
+}
+
+fn startup_link(root: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(root) = root {
+        return Ok(root.join("startup.lnk"));
+    }
+    use windows_sys::Win32::UI::Shell::{CSIDL_STARTUP, SHGetFolderPathW};
+    let mut folder = [0u16; 260];
+    let result = unsafe {
+        SHGetFolderPathW(
+            std::ptr::null_mut(),
+            CSIDL_STARTUP as i32,
+            std::ptr::null_mut(),
+            0,
+            folder.as_mut_ptr(),
+        )
+    };
+    if result < 0 {
+        return Err(format!(
+            "无法读取当前用户的启动文件夹（HRESULT 0x{result:08X}）。"
+        ));
+    }
+    let length = folder
+        .iter()
+        .position(|&ch| ch == 0)
+        .unwrap_or(folder.len());
+    Ok(PathBuf::from(OsString::from_wide(&folder[..length])).join(format!("{RUN_NAME}.lnk")))
+}
+
+fn shortcut_target(path: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => paths::without_links(path)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法读取旧启动快捷方式：{error}")),
+    }
+    use windows::Win32::{
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize, IPersistFile, STGM_READ,
+        },
+        UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink},
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|error| format!("无法初始化快捷方式读取：{error}"))?;
+        let result = (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.cast::<IPersistFile>()?
+                .Load(PCWSTR(update_apply::wide(path).as_ptr()), STGM_READ)?;
+            let mut target = [0u16; 32768];
+            link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+            let length = target
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(target.len());
+            Ok((length != 0).then(|| PathBuf::from(OsString::from_wide(&target[..length]))))
+        })();
+        CoUninitialize();
+        result.map_err(|error: windows::core::Error| format!("无法核对旧启动快捷方式：{error}"))
+    }
+}
+
+fn migrate_startup(exe: &Path, root: Option<&Path>) -> Result<(), String> {
+    let config = root
+        .map(|path| path.join("data"))
+        .map_or_else(legacy_data, Ok)?
+        .join("config.json");
+    let configured = match fs::symlink_metadata(&config) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("无法读取旧自启偏好：{error}")),
+        Ok(_) => {
+            paths::without_links(&config)?;
+            let bytes = fs::read(config).map_err(|error| format!("无法读取旧自启偏好：{error}"))?;
+            #[derive(serde::Deserialize)]
+            struct StartupPreference {
+                autostart: Option<bool>,
+            }
+            serde_json::from_slice::<StartupPreference>(
+                bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+            )
+            .map_err(|error| format!("旧配置中的自启偏好无效，请检查 config.json：{error}"))?
+            .autostart
+        }
+    };
+
+    let owns = |target: &Path| {
+        target
+            .parent()
+            .zip(exe.parent())
+            .is_some_and(|(parent, expected)| update_apply::same(parent, expected))
+            && target.file_name().is_some_and(|name| {
+                [
+                    "UGREEN-NasDiag.exe",
+                    "NasDiag.exe",
+                    "ugreen-NAS-Diag-Tools.exe",
+                ]
+                .iter()
+                .any(|old| name.to_string_lossy().eq_ignore_ascii_case(old))
+            })
+    };
+    let link = startup_link(root)?;
+    let linked = shortcut_target(&link)?.is_some_and(|target| owns(&target));
+    let (path, name) = run_entry(root);
+    let hive = RegKey::predef(HKEY_CURRENT_USER);
+    let key = match hive.open_subkey(&path) {
+        Ok(key) => Some(key),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("无法读取当前用户自启项：{error}")),
+    };
+    let entry = match key.as_ref().map(|key| key.get_value::<String, _>(name)) {
+        Some(Ok(value)) => Some(value),
+        Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("无法读取当前用户自启命令：{error}"));
+        }
+        _ => None,
+    };
+    let owned = entry.as_deref().and_then(command_exe).is_some_and(owns);
+    let enabled = configured.unwrap_or(owned || linked);
+    if enabled && entry.is_some() && !owned {
+        return Err("现有自启项由另一安装使用，请通过该安装修改。".into());
+    }
+    if !enabled && !owned && !linked {
+        return Ok(());
+    }
+
+    // 成功写入 Run 后才移除同一安装的旧快捷方式。快捷方式移除失败时恢复旧命令。
+    let key = if enabled || owned {
+        Some(
+            hive.create_subkey(&path)
+                .map_err(|error| format!("无法写入当前用户自启项：{error}"))?
+                .0,
+        )
+    } else {
+        None
+    };
+    if let Some(key) = &key {
+        if enabled {
+            key.set_value(name, &startup_command(exe, root))
+        } else {
+            key.delete_value(name)
+        }
+        .map_err(|error| format!("无法保存当前用户自启项：{error}"))?;
+    }
+    if linked && let Err(error) = fs::remove_file(&link) {
+        if let Some(key) = &key {
+            let restored = match entry {
+                Some(value) => key.set_value(name, &value),
+                None => key.delete_value(name),
+            };
+            restored.map_err(|restore| {
+                format!("无法移除旧启动快捷方式：{error}，恢复原自启项失败：{restore}")
+            })?;
+        }
+        return Err(format!("无法移除旧启动快捷方式：{error}"));
     }
     Ok(())
 }
@@ -128,21 +287,7 @@ fn integration(action: &str, exe: &Path, root: Option<&Path>) -> Result<(), Stri
         format!("\"{}\" {flag} \"%1\"{isolation}", exe.display())
     };
     match action {
-        "--installer-migrate" => {
-            // 同一 Inno AppId 的当前 WinUI 启动项已指向本 EXE，原样承接其启用状态。
-            let (path, name) = run_entry(root);
-            let entry = RegKey::predef(HKEY_CURRENT_USER)
-                .open_subkey(path)
-                .ok()
-                .and_then(|key| key.get_value::<String, _>(name).ok());
-            if entry
-                .as_deref()
-                .and_then(command_exe)
-                .is_some_and(|old| update_apply::same(old, exe))
-            {
-                set_startup(exe, root, true)?;
-            }
-        }
+        "--installer-migrate" => migrate_startup(exe, root)?,
         "--installer-remove-startup" => set_startup(exe, root, false)?,
         "--installer-add-report-protocol" | "--installer-remove-report-protocol" => {
             let enabled = action == "--installer-add-report-protocol";
@@ -226,17 +371,13 @@ pub(super) fn route() -> Option<i32> {
     let Ok(exe) = std::env::current_exe() else {
         return Some(1);
     };
-    if let Some(root) = &root {
-        if !exe
-            .parent()
-            .is_some_and(|parent| update_apply::same(parent, &root.join("安装 程序")))
-        {
-            return Some(1);
-        }
-    } else if update_apply::installation(&exe, None).is_err() {
-        return Some(1);
-    }
-    let result = integration(args[0].to_str().unwrap(), &exe, root.as_deref());
+    let (code, message) = match update_apply::installation(&exe, root.as_deref()) {
+        Err(error) => (2, format!("安装归属核验失败：{error}")),
+        Ok(_) => match integration(args[0].to_str().unwrap(), &exe, root.as_deref()) {
+            Ok(()) => (0, "系统入口已处理。".into()),
+            Err(error) => (3, format!("系统入口写入或迁移失败：{error}")),
+        },
+    };
     let logs = root
         .map(|root| root.join("data"))
         .or_else(|| legacy_data().ok());
@@ -248,15 +389,10 @@ pub(super) fn route() -> Option<i32> {
         if (!log.exists() || paths::without_links(&log).is_ok())
             && let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log)
         {
-            let message = result
-                .as_ref()
-                .err()
-                .map(String::as_str)
-                .unwrap_or("系统入口已处理。");
-            let _ = writeln!(file, "{} {message}", args[0].to_string_lossy());
+            let _ = writeln!(file, "{} [{code}] {message}", args[0].to_string_lossy());
         }
     }
-    Some(i32::from(result.is_err()))
+    Some(code)
 }
 
 pub(super) fn legacy_preferences(data: &Path, legacy: &Path) -> Result<(), String> {

@@ -1,15 +1,10 @@
 'use strict';
 const { invoke } = window.__TAURI__.core;
-const { emitTo, listen } = window.__TAURI__.event;
+const { listen } = window.__TAURI__.event;
 const list = document.querySelector('#roster');
 const content = document.querySelector('.roster-content');
 const status = document.querySelector('#status');
 let peopleKey = '';
-for (const type of ['pointerenter', 'pointerleave']) {
-  content.addEventListener(type, () => emitTo('ball', 'ball-duty-hover', {
-    surface: 'ticket-roster', entered: type === 'pointerenter'
-  }).catch(console.error));
-}
 
 function render(state) {
   const people = state.view.people;
@@ -40,6 +35,9 @@ function render(state) {
   status.hidden = Boolean(people.length);
   status.textContent = people.length ? '' : state.error || '当前无值班人员';
 }
+content.addEventListener('pointerleave', event => {
+  if (event.pointerType === 'mouse') invoke('ticket_request', { action: 'roster_leave', args: {} }).catch(console.error);
+});
 listen('ticket-roster-reset', () => { content.scrollTop = 0; }).catch(console.error);
 listen('ticket-state', ({ payload }) => render(payload)).catch(console.error);
 invoke('ticket_request', { action: 'state', args: {} }).then(render).catch(error => {

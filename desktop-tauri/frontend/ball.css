@@ -10,6 +10,7 @@ button {
   padding: 0;
   border: 0;
   border-radius: 50%;
+  clip-path: circle(50%);
   appearance: none;
   background: transparent;
   -webkit-tap-highlight-color: transparent;
@@ -27,7 +28,7 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   box-sizing: border-box;
   padding: 12px;
   border-radius: 12px;
-  background: var(--page);
+  background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 4px light-dark(#11182730, #0008);
   font: 13px/20px var(--status-font);
@@ -41,7 +42,7 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   right: -4px;
   width: 8px;
   height: 8px;
-  background: var(--page);
+  background: var(--surface);
   transform: rotate(45deg);
 }
 .ball-status main.tail-left::after {

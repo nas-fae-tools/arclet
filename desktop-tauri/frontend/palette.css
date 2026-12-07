@@ -1,4 +1,4 @@
-/* 应用窗口与悬浮状态共用色板，主题只覆盖底色和强调色。 */
+/* 应用窗口与悬浮状态共用色板，内置主题和设置预览使用同一套变量。 */
 :root {
   color-scheme: light;
   --logo-blue: #2489e8;
@@ -7,7 +7,7 @@
 :root[data-theme-mode="light"] { color-scheme: light; }
 :root[data-theme-mode="dark"] { color-scheme: dark; }
 
-:is(.desktop-ui, .ball-status, .badge-page) {
+:is(.desktop-ui, .ball-status, .badge-page, .theme-preview) {
   --base-page: light-dark(#fff, #1f232b);
   --page: var(--theme-base, var(--base-page));
   --surface: light-dark(#fff, #272c35);
@@ -34,19 +34,56 @@
 }
 
 @media (forced-colors: none) {
-  :where(:root:not([data-theme-mode])) :is(.desktop-ui, .ball-status, .badge-page) {
-    /* 取应用图标的蓝色，深蓝用于白字按钮和小字号链接。 */
-    --accent: var(--logo-action);
-    --focus: var(--logo-action);
+  [data-palette="system"] {
+    --builtin-page: #fff;
+    --builtin-surface: #f3f6fa;
+  }
+  [data-palette="system"] {
+    --focus: #1d5fc1;
     --active-tab: var(--logo-blue);
     --wash: color-mix(in srgb, var(--logo-blue) 7%, transparent);
-    --control-hover: color-mix(in srgb, var(--logo-blue) 8%, var(--page));
-    --control-pressed: color-mix(in srgb, var(--logo-blue) 13%, var(--page));
+  }
+  [data-palette="warm-paper"] {
+    --builtin-page: #f4efe5;
+    --builtin-surface: #fff9ef;
+    --ink: #332b24;
+    --muted: #63574c;
+    --accent: #855021;
+    --selection: #ebd9bc;
+  }
+  [data-palette="mist-blue"] {
+    --builtin-page: #23303b;
+    --builtin-surface: #2e3d49;
+    --ink: #edf3f5;
+    --muted: #b7c8cf;
+    --accent: #9ad9d3;
+    --selection: #364e58;
+    --on-accent: #132e31;
+  }
+  [data-palette="midnight"] {
+    --builtin-page: #000;
+    --builtin-surface: #141414;
+    --ink: #f0f0f0;
+    --muted: #aeb5bf;
+    --accent: #77aeff;
+    --selection: #14243b;
+    --on-accent: #071b37;
+  }
+  :is(body, .theme-preview)[data-palette]:is([data-palette="system"], [data-palette="warm-paper"], [data-palette="mist-blue"], [data-palette="midnight"]) {
+    --page: var(--builtin-page);
+    --surface: var(--builtin-surface);
+    --control-fill: var(--surface);
+    --focus: var(--accent);
+  }
+  :root[data-palette="midnight"] :is(.version, #serial, .task-time, .task-duration, .log-content pre) {
+    font-family: Consolas, "Cascadia Mono", monospace;
   }
 }
 
 @media (forced-colors: active) {
-  :is(.desktop-ui, .ball-status, .badge-page) {
+  :is(.desktop-ui, .ball-status, .badge-page, .theme-preview) {
+    --control-fill: Canvas;
+    --focus: Highlight;
     --page: Canvas;
     --surface: Canvas;
     --ink: CanvasText;

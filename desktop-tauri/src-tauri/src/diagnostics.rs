@@ -61,8 +61,9 @@ fn export(path: &Path, logs: &[String], settings: &str) -> Result<(), String> {
     let clock =
         time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     let system = format!(
-        "NAS诊断助手 Tauri {}\nWindows {}\n架构 {}\n导出时间 {clock}\n",
+        "NAS诊断助手 Tauri {}\n打包提交 {}\nWindows {}\n架构 {}\n导出时间 {clock}\n",
         env!("CARGO_PKG_VERSION"),
+        option_env!("NASDIAG_BUILD_REVISION").unwrap_or("未记录"),
         webview_windows_version(),
         std::env::consts::ARCH
     );

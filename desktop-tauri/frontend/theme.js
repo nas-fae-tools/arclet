@@ -5,12 +5,28 @@
   const forced = matchMedia('(forced-colors: active)');
   const builtin = {
     // 沿用已保存的 system 标识，让旧默认主题直接切换到软件白底。
-    system: {name: '默认主题'},
-    obsidian: {name: '曜石', mode: 'dark', accent: '#71C7EF', background: '#182331'},
-    softlight: {name: '柔光', mode: 'light', accent: '#276D80', background: '#EEF5F8'},
-    starry: {name: '星绘', mode: 'dark', accent: '#B8A5F0', background: '#211F38'},
+    system: {name: '默认主题', mode: 'light'},
+    'warm-paper': {name: '暖纸', mode: 'light'},
+    'mist-blue': {name: '雾蓝', mode: 'dark'},
+    midnight: {name: '暗夜模式', mode: 'dark'},
   };
   let state, access = 0, assetRevision = 0;
+  const solid = document.body.classList.contains('desktop-ui');
+  const pixel = solid ? document.createElement('canvas').getContext('2d') : null;
+  let painted = Promise.resolve();
+
+  function syncBackground() {
+    let color = null;
+    if (pixel) {
+      const background = getComputedStyle(document.body).backgroundColor;
+      root.style.backgroundColor = background;
+      pixel.fillStyle = background;
+      pixel.fillRect(0, 0, 1, 1);
+      color = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }
+    painted = painted.catch(console.error).then(() => invoke('appearance_ready', { color }));
+    return painted;
+  }
   const localAsset = key => `http://nasdiag-theme.localhost/${key}?r=${assetRevision}`;
 
   function artworkSources() {
@@ -26,17 +42,19 @@
     const body = document.body;
     if (appearance.mode) root.dataset.themeMode = appearance.mode;
     else delete root.dataset.themeMode;
+    body.dataset.palette = forced.matches ? '' : preferences.theme;
+    root.dataset.palette = body.dataset.palette;
     const base = appearance.background;
     if (base) body.style.setProperty('--theme-base', base);
     else body.style.removeProperty('--theme-base');
     if (appearance.accent) body.style.setProperty('--theme-accent', appearance.accent);
     else body.style.removeProperty('--theme-accent');
-    const background = forced.matches ? null : preferences.custom ? localAsset('custom')
-      : assets.includes('background') ? localAsset('background')
-      : builtin[preferences.theme]?.mode ? `assets/themes/${preferences.theme}.png` : null;
+    const background = forced.matches || preferences.theme === 'midnight' ? null : preferences.custom ? localAsset('custom')
+      : assets.includes('background') ? localAsset('background') : null;
     if (background) body.style.setProperty('--theme-image', `url("${background}")`);
     else body.style.removeProperty('--theme-image');
     body.style.setProperty('--theme-image-opacity', String(preferences.opacity / 100));
+    syncBackground();
     root.toggleAttribute('data-theme-image', Boolean(background));
     const frameSettings = { sources: artworkSources(), themed: !forced.matches && assets.includes('ball-idle') };
     window.dispatchEvent(new CustomEvent('theme-artwork', { detail: frameSettings }));
@@ -118,10 +136,19 @@
       choose.setAttribute('aria-pressed', String(id === status.preferences.theme));
       const swatch = document.createElement('span');
       swatch.className = 'theme-swatch';
-      if (id === 'system' || forced.matches) swatch.classList.add('theme-swatch-default');
-      else {
-        swatch.style.backgroundColor = theme.colors?.background || theme.background;
-        if (builtin[id]?.mode) swatch.style.backgroundImage = `url("assets/themes/${id}.png")`;
+      if (builtin[id]) {
+        swatch.classList.add('theme-preview');
+        swatch.dataset.palette = id;
+        swatch.setAttribute('aria-hidden', 'true');
+        swatch.innerHTML = `
+          <span class="preview-window">
+            <span class="preview-title"><img src="assets/normal.png" alt="">日志列表</span>
+            <span class="preview-task"><span class="preview-file" aria-hidden="true"></span>diag_1207.tgz</span>
+            <span class="preview-task preview-selected"><span class="preview-file" aria-hidden="true"></span>diag_1206.tgz</span>
+            <span class="preview-menu"><span>打开报告</span><span>打开目录</span></span>
+          </span>`;
+      } else {
+        swatch.style.backgroundColor = theme.colors?.background;
       }
       const name = document.createElement('span');
       name.className = 'theme-name';
@@ -188,9 +215,14 @@
   });
   if (document.body.classList.contains('desktop-ui')) observer.observe(document.body, {childList: true, subtree: true});
   forced.addEventListener('change', apply);
-  listen('appearance-changed', ({payload}) => { access++; assetRevision++; setState(payload); }).then(async () => {
+  window.nasdiagThemeReady = listen('appearance-changed', ({payload}) => { access++; assetRevision++; setState(payload); }).then(async () => {
     const started = access;
     const current = await invoke('appearance_state');
     if (started === access) setState(current);
-  }).catch(error => { if (grid) notify(error); });
+    await painted;
+  }).catch(async error => {
+    if (grid) notify(error);
+    console.error(error);
+    await syncBackground();
+  });
 })();

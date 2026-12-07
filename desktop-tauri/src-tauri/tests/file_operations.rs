@@ -400,3 +400,73 @@ fn cleanup_discovers_client_logs_and_automatic_scope_preserves_other_files() {
     );
     restored.shutdown();
 }
+
+#[test]
+fn folder_cleanup_removes_empty_second_level_directories_in_both_modes() {
+    use nasdiag_tauri::engine::CleanupKind;
+    use std::time::SystemTime;
+
+    let dir = tempfile::tempdir().unwrap();
+    let watch = dir.path().join("watch");
+    let manual = watch.join("手动客户");
+    let automatic = watch.join("自动客户");
+    let mixed = watch.join("保留其它文件");
+    let untouched = watch.join("原有空目录");
+    for parent in [&manual, &automatic, &mixed, &untouched] {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let engine = Engine::start(&dir.path().join("data"), |_| {}).unwrap();
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![string(&watch)]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let original = manual.join("diag_manual.tgz");
+    let result = manual.join("diag_manual");
+    archive(&original);
+    fs::create_dir(&result).unwrap();
+
+    let plan = engine.cleanup_preview(&string(&watch), 1).unwrap();
+    assert_eq!(plan["counts"], serde_json::json!({"sources":1,"results":1}));
+    let completed = engine
+        .delete_confirm(confirm_id(&plan), false, true)
+        .unwrap();
+    assert_eq!(completed["completed"], 1);
+    assert!(original.is_file() && !result.exists());
+
+    let plan = engine.cleanup_preview(&string(&watch), 2).unwrap();
+    let completed = engine
+        .delete_confirm(confirm_id(&plan), true, false)
+        .unwrap();
+    assert_eq!(completed["completed"], 1);
+    assert!(!manual.exists(), "{completed}");
+
+    let marker = mixed.join("notes.txt");
+    fs::write(&marker, "用户文件").unwrap();
+    for parent in [&automatic, &mixed] {
+        let package = parent.join("diag_expired.tgz");
+        archive(&package);
+        fs::File::options()
+            .write(true)
+            .open(&package)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(5 * 86_400))
+            .unwrap();
+    }
+    engine
+        .configure(ConfigPatch {
+            cleanup_enabled: Some(true),
+            cleanup_kinds: Some(vec![CleanupKind::Firmware]),
+            ..Default::default()
+        })
+        .unwrap();
+    engine.cleanup_expired().unwrap();
+    assert!(!automatic.exists());
+    assert!(!mixed.join("diag_expired.tgz").exists());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "用户文件");
+    assert!(watch.is_dir() && untouched.is_dir());
+    engine.shutdown();
+}

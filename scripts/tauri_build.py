@@ -28,10 +28,6 @@ def prepare(root):
                         ('offline', 4), ('reception', 4), ('information', 4)):
         for frame in range(1, count + 1):
             shutil.copy2(artwork / f'{stem}-{frame:02}.png', ball)
-    themes = web / 'assets/themes'
-    themes.mkdir(exist_ok=True)
-    for name in ('obsidian', 'softlight', 'starry'):
-        shutil.copy2(root / f'desktop/Ugreen.Desktop/Assets/Themes/{name}.png', themes)
     # 复用已确认的图标、列表尺寸和控件样式，产品页不载入原型脚本与示例状态。
     source = (prototype / 'index.html').read_text(encoding='utf-8')
     symbols = source[source.index('<svg class="symbols"'):source.index('</svg>') + len('</svg>')]

@@ -659,7 +659,8 @@ fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
     {
         return Ok(());
     }
-    crate::window_appearance::show_centered(&window).map_err(|e| format!("显示更新窗口失败：{e}"))
+    crate::window_appearance::show_themed(&window, true)
+        .map_err(|e| format!("显示更新窗口失败：{e}"))
 }
 
 #[tauri::command]
@@ -809,7 +810,7 @@ pub async fn save_beta_preference(app: AppHandle, enabled: bool) -> Result<(), S
                 .as_ref()
                 .is_some_and(Manifest::is_beta);
             if had_beta && let Some(window) = app.get_webview_window("update") {
-                let _ = window.hide();
+                crate::window_appearance::hide_themed(&window);
             }
         }
         let source = updates.source.lock().unwrap().clone();

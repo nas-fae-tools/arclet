@@ -159,7 +159,10 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
             if method == "task_delete_options" {
                 engine.task_delete_options(&ids)
             } else {
-                engine.delete_tasks(&ids, args["sources"] == true, args["results"] == true)
+                let outcome =
+                    engine.delete_tasks(&ids, args["sources"] == true, args["results"] == true);
+                engine.log_deletion("删除任务文件", &outcome);
+                outcome
             }
         }
         "file_preview" => {
@@ -190,7 +193,12 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
                     Ok(json!(true))
                 }
                 _ if args["kind"] == "archive" => engine.archive_confirm(id),
-                _ => engine.delete_confirm(id, args["sources"] == true, args["results"] == true),
+                _ => {
+                    let outcome =
+                        engine.delete_confirm(id, args["sources"] == true, args["results"] == true);
+                    engine.log_deletion("手动清理", &outcome);
+                    outcome
+                }
             }
         }
         "config" => engine.configure(
@@ -337,19 +345,22 @@ async fn open_auxiliary(
     label: String,
     section: Option<String>,
 ) -> Result<(), String> {
-    if section.as_ref().is_some_and(|tab| {
-        label != "settings"
-            || ![
-                "general",
-                "folders",
-                "shortcuts",
-                "about",
-                "cloud",
-                "tickets",
-                "appearance",
-            ]
-            .contains(&tab.as_str())
-    }) {
+    let latest_logs = label == "logs" && section.as_deref() == Some("latest");
+    if !latest_logs
+        && section.as_ref().is_some_and(|tab| {
+            label != "settings"
+                || ![
+                    "general",
+                    "folders",
+                    "shortcuts",
+                    "about",
+                    "cloud",
+                    "tickets",
+                    "appearance",
+                ]
+                .contains(&tab.as_str())
+        })
+    {
         return Err("未知设置分类。".into());
     }
     let (title, width, height) = match label.as_str() {
@@ -358,20 +369,19 @@ async fn open_auxiliary(
         _ => return Err("未知窗口。".into()),
     };
     if let Some(window) = app.get_webview_window(&label) {
-        if let Some(section) = &section {
+        if latest_logs {
+            let _ = window.emit("runtime-logs-latest", ());
+        } else if let Some(section) = &section {
             let _ = window.emit("settings-section", section);
         }
-        window
-            .show()
-            .and_then(|_| window.set_focus())
-            .map_err(|e| format!("显示窗口失败：{e}"))?;
+        window_appearance::show_themed(&window, false).map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {
         let settings = label == "settings";
         let window = tauri::WebviewWindowBuilder::new(
             &app,
             &label,
             tauri::WebviewUrl::App(
-                if let Some(section) = section {
+                if let Some(section) = section.filter(|_| settings) {
                     format!("{label}.html?tab={section}")
                 } else {
                     format!("{label}.html")
@@ -398,12 +408,11 @@ async fn open_auxiliary(
             window
                 .run_on_main_thread(move || {
                     window_appearance::size_and_center_window(&settings_window, 580, 350);
-                    let _ = settings_window.show();
-                    let _ = settings_window.set_focus();
+                    let _ = window_appearance::show_themed(&settings_window, false);
                 })
                 .map_err(|e| format!("显示设置失败：{e}"))?;
         } else {
-            window_appearance::show_centered(&window)
+            window_appearance::show_themed(&window, true)
                 .map_err(|e| format!("显示运行日志失败：{e}"))?;
         }
     }
@@ -612,6 +621,7 @@ fn main() {
                 dialog_count: std::sync::atomic::AtomicUsize::new(0),
                 data,
             });
+            app.manage(window_appearance::FirstFrame::default());
             let can_check_updates = channel_reset_error.is_none();
             update::init(app.handle(), channel_reset_error);
             desktop::init(app.handle())?;
@@ -664,6 +674,7 @@ fn main() {
                 runtime_logs,
                 appearance::appearance_change,
                 appearance::appearance_state,
+                window_appearance::appearance_ready,
                 diagnostics::export_diagnostics,
                 winui_recovery,
                 shell_requests,
@@ -712,6 +723,9 @@ fn main() {
         })
         .on_menu_event(|app, event| desktop::menu_event(app, event.id.as_ref()))
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window_appearance::forget(window.app_handle(), window.label());
+            }
             if window.label() == "main"
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
             {

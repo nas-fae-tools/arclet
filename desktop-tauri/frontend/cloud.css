@@ -34,8 +34,8 @@
 #cloud-message { margin: 0; }
 #cloud-selection { flex: none; padding-top: 6px; border-top: 1px solid var(--line); }
 #cloud-form { flex: none; }
-html:has(.cloud-page) { background: #fff; }
-html[data-theme-mode="dark"]:has(.cloud-page) { background: #1f232b; }
+html:has(.cloud-page) { background: var(--builtin-page, light-dark(#fff, #1f232b)); }
+@media (forced-colors: active) { html:has(.cloud-page) { background: Canvas; } }
 .cloud-existing:hover { color: var(--accent); }
 #cloud-message { flex: none; max-height: 100px; overflow: auto; }
 .cloud-existing { display: block; border-color: transparent; background: transparent; color: var(--accent); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

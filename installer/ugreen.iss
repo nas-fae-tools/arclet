@@ -246,14 +246,41 @@ begin
 #endif
 end;
 
+var
+  InstallerActionError: String;
+
+#ifdef TauriProduct
+function GetCustomSetupExitCode: Integer;
+begin
+  { 静默安装的步骤异常可能被 Inno 抑制。更新助手仍需要收到失败退出码。 }
+  if InstallerActionError <> '' then Result := 12
+  else Result := 0;
+end;
+#endif
+
 function RunStartupAction(Action: String): Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
-    InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  InstallerActionError := '';
+  if not Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
+    InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    InstallerActionError := '无法启动安装维护程序（Windows 错误 ' + IntToStr(Code) + '）：' + SysErrorMessage(Code)
+  else if Code <> 0 then
+  begin
+#ifdef TauriProduct
+    if Code = 2 then
+      InstallerActionError := '安装归属核验失败，请核对当前用户的安装登记'
+    else if Code = 3 then
+      InstallerActionError := '无法迁移或写入系统入口，请核对当前用户的权限和旧配置'
+    else
+#endif
+      InstallerActionError := '安装维护程序失败';
+    InstallerActionError := InstallerActionError + '（退出码 ' + IntToStr(Code) + '）';
+  end;
+  Result := InstallerActionError = '';
   if not Result then
-    Log('安装入口处理失败，请检查用户数据目录中的 installer.log。');
+    Log(Action + '：' + InstallerActionError + '。详细信息见用户数据目录中的 installer.log。');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -262,7 +289,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     if not RunStartupAction('--installer-migrate') then
-      RaiseException('自启迁移失败。请检查用户数据目录中的 installer.log，修复路径或权限后重新安装。已有数据已保留。');
+      RaiseException(InstallerActionError + '。请检查用户数据目录中的 installer.log 后重新安装。已有数据已保留。');
     if not RunStartupAction('--installer-add-report-protocol') then
       RaiseException('报告日志目录协议注册失败，请检查 installer.log 后重新安装。');
     if WizardIsTaskSelected('contextmenu') then

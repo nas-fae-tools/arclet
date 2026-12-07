@@ -17,7 +17,16 @@ use tauri_plugin_dialog::DialogExt;
 use zip::ZipArchive;
 
 const MB: u64 = 1024 * 1024;
-const BUILTINS: [&str; 4] = ["system", "obsidian", "softlight", "starry"];
+const BUILTINS: [&str; 4] = ["system", "warm-paper", "mist-blue", "midnight"];
+fn renamed_theme(theme: &str) -> &str {
+    match theme {
+        "softlight" => "warm-paper",
+        "starry" => "mist-blue",
+        "obsidian" => "midnight",
+        _ => theme,
+    }
+}
+
 const ICONS: [&str; 17] = [
     "window-logo",
     "settings",
@@ -209,7 +218,7 @@ pub(super) fn import_legacy(data: &Path, legacy: &Path, config: &Value) -> Resul
     }
     let old_root = legacy.join("themes");
     let old_background = config["ui_background"].as_str().unwrap_or_default();
-    let old_theme = config["ui_theme"].as_str().unwrap_or("system");
+    let old_theme = renamed_theme(config["ui_theme"].as_str().unwrap_or("system"));
     let mut preference = Preferences {
         opacity: 100
             - config["ui_background_transparency"]
@@ -347,8 +356,13 @@ fn prefs(root: &Path) -> Result<Preferences, String> {
     let path = root.join("appearance.json");
     match path.symlink_metadata() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
-        _ => serde_json::from_slice(&read_small(&path, 64 * 1024)?)
-            .map_err(|err| format!("外观设置无法读取：{err}")),
+        _ => {
+            let mut preferences: Preferences =
+                serde_json::from_slice(&read_small(&path, 64 * 1024)?)
+                    .map_err(|err| format!("外观设置无法读取：{err}"))?;
+            preferences.theme = renamed_theme(&preferences.theme).into();
+            Ok(preferences)
+        }
     }
 }
 fn store(root: &Path, prefs: &Preferences) -> Result<(), String> {
@@ -514,10 +528,14 @@ pub fn serve(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
 pub async fn appearance_state(app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = OPERATIONS.lock().unwrap();
-        status(&checked_root(&app)?)
+        let result = checked_root(&app).and_then(|root| status(&root));
+        result.unwrap_or_else(|error| {
+            app.state::<super::Desktop>().engine.log_message(&format!("外观加载失败，已使用默认主题：{error}"));
+            json!({"preferences":Preferences::default(), "catalog":{}, "manifest":null, "assets":[]})
+        })
     })
     .await
-    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

@@ -101,20 +101,28 @@ async function waitSnapshot(cdp, condition) {
 async function verifySettingsAppearance(settings) {
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
   for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 4; i++) await delay(50);
-  const previews = await settings.evaluate(`[...document.querySelectorAll('.theme-swatch')].map(swatch => ({
-    height: swatch.offsetHeight, width: swatch.offsetWidth, cardWidth: swatch.parentElement.clientWidth,
-    image: getComputedStyle(swatch).backgroundImage
+  const previews = await settings.evaluate(`[...document.querySelectorAll('.theme-preview')].map(preview => ({
+    name: preview.nextElementSibling.textContent,
+    height: preview.offsetHeight,
+    width: preview.offsetWidth,
+    cardWidth: preview.parentElement.clientWidth,
+    base: getComputedStyle(preview.querySelector('.preview-window')).backgroundColor,
+    menu: getComputedStyle(preview.querySelector('.preview-menu')).backgroundColor,
+    selected: preview.querySelectorAll('.preview-selected').length
   }))`);
-  assert.equal(previews.length, 4);
-  assert.ok(previews.every(item => item.height === 44 && item.width >= item.cardWidth - 17), JSON.stringify(previews));
-  assert.ok(previews[0].image.includes('assets/normal.png'));
-  assert.ok(previews.slice(1).every(item => item.image.includes('assets/themes/')));
+  assert.deepEqual(previews.map(item => [item.name, item.base, item.menu]), [
+    ['默认主题', 'rgb(255, 255, 255)', 'rgb(243, 246, 250)'],
+    ['暖纸', 'rgb(244, 239, 229)', 'rgb(255, 249, 239)'],
+    ['雾蓝', 'rgb(35, 48, 59)', 'rgb(46, 61, 73)'],
+    ['暗夜模式', 'rgb(0, 0, 0)', 'rgb(20, 20, 20)'],
+  ]);
+  assert.ok(previews.every(item => item.height === 85 && item.width >= item.cardWidth - 17 && item.selected === 1), JSON.stringify(previews));
   assert.equal(await settings.evaluate(`getComputedStyle(
     document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
   await settings.screenshot('17-appearance.png');
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   assert.deepEqual(await settings.evaluate(`({
-    swatch: getComputedStyle(document.querySelector('.theme-swatch-default')).backgroundColor,
+    swatch: getComputedStyle(document.querySelector('.theme-preview[data-palette="system"] .preview-window')).backgroundColor,
     title: document.querySelector('.theme-card .theme-name').textContent,
     page: getComputedStyle(document.body).backgroundColor,
     mode: getComputedStyle(document.documentElement).colorScheme
@@ -134,7 +142,7 @@ async function verifySettingsAppearance(settings) {
   assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
-  results.push('主题预览铺满双列卡片，默认主题使用图标蓝色，Windows 深色模拟下保持白底，设置下拉框宽度一致');
+  results.push('四套主题对照预览、默认主题在深色模拟下保持白底、高对比度系统色和设置下拉宽度');
 }
 async function verifyTicketLogin(settings) {
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
@@ -555,6 +563,16 @@ async function close(cdp) {
   cdp.ws.close();
 }
 
+async function nativeClick(target, selector) {
+  const [x, y] = await target.evaluate(`(async () => {
+    const origin = await __TAURI__.window.getCurrentWindow().innerPosition();
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return [Math.round(origin.x + (r.left + r.width / 2) * devicePixelRatio),
+      Math.round(origin.y + (r.top + r.height / 2) * devicePixelRatio)];
+  })()`);
+  execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
+}
+
 async function verifyWindowCenter(cdp, name) {
   const startupPlacement = await cdp.evaluate(`(async () => {
     const {getCurrentWindow, currentMonitor} = window.__TAURI__.window;
@@ -594,7 +612,7 @@ try {
   })()`);
   assert.deepEqual(await mainInsets(), [8, 8, 5, 0, 0]);
   const versionVisible = "(async () => { const version = document.querySelector('#main-version'); " +
-    "return version.textContent === 'v' + await window.__TAURI__.app.getVersion() " +
+    "return version.textContent === 'v' + (await window.__TAURI__.core.invoke('desktop_build_info')).version " +
     "&& version.getBoundingClientRect().right <= document.querySelector('.title-actions').getBoundingClientRect().left; })()";
   for (let i = 0; i < 60 && !await main.evaluate(versionVisible); i++) await delay(50);
   assert.equal(await main.evaluate(versionVisible), true);
@@ -704,9 +722,9 @@ try {
     const panel = document.querySelector('#task-menu > .task-menu-panel');
     const bounds = panel.getBoundingClientRect();
     const menuLabels = [...panel.querySelectorAll('button')].map(item => item.querySelector('.task-menu-label').textContent);
-    const copy = [...panel.querySelectorAll('button')].find(item => item.querySelector('.task-menu-label').textContent === '复制');
-    copy.focus();
-    copy.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const operations = [...panel.querySelectorAll('button')].find(item => item.querySelector('.task-menu-label').textContent === '日志操作');
+    operations.focus();
+    operations.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     const submenu = document.querySelector('.task-submenu:not([hidden])');
     return { menuLabels, submenu: !!submenu, width: bounds.width, menuRight: bounds.right,
       submenuLeft: submenu?.getBoundingClientRect().left, submenuRight: submenu?.getBoundingClientRect().right,
@@ -715,7 +733,7 @@ try {
   assert.ok(menuGeometry.submenu && menuGeometry.submenuFocus);
   assert.ok(menuGeometry.width < 174, JSON.stringify(menuGeometry));
   assert.ok(Math.abs(menuGeometry.submenuLeft - menuGeometry.menuRight) < 2 && menuGeometry.submenuRight <= menuGeometry.viewport, JSON.stringify(menuGeometry));
-  assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '重新分析', '定位日志包', '同设备日志', '复制', '归档原包…', '从列表移除', '删除文件']);
+  assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '相关日志', '日志操作', '删除文件']);
   await main.screenshot('31-task-menu.png');
   assert.equal(await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
@@ -922,14 +940,19 @@ try {
     assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
   };
   await ball.evaluate("setHover(false); updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic.tgz'}); updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await delay(350);
+  await waitBubble(false);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
   await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
   await ball.evaluate("desktopAlert = true; reportStatus()");
   await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
   await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
+  await waitBubble(true, /就绪|监控已暂停/);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(false);
-  results.push('真实最小化窗口配合合成任务事件验证工作气泡常驻、下载和分析并行、异常优先和任务结束');
+  results.push('主窗最小化时气泡仅由球体悬停触发，下载和分析并行、异常优先，任务结束切换为空闲');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   for (let i = 0; i < 30 && !(await bubble.evaluate(bubbleVisible)); i++) await delay(100);
   assert.equal(await bubble.evaluate(bubbleVisible), true);
@@ -972,13 +995,37 @@ try {
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 30, y: 30, button: 'left', clickCount: 1 });
   for (let i = 0; i < 30 && (await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
+  await main.evaluate("document.querySelector('#settings').click()");
+  const themeSettings = await connect('settings');
+  await themeSettings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
+  for (let i = 0; i < 30 && await main.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
+  assert.equal(await main.evaluate("document.body.dataset.palette"), 'midnight');
+  await themeSettings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
+  themeSettings.ws.close();
+  await delay(200);
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 130, y: 40 });
+  const restoreTask = await main.evaluate("document.querySelector('.task').id");
+  await main.evaluate("document.getElementById(" + JSON.stringify(restoreTask) + ").focus()");
   await main.evaluate("document.querySelector('#close').click()");
   for (let i = 0; i < 30 && await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), false);
   assert.equal(child.exitCode, null);
-  await ball.evaluate("document.querySelector('#ball').click()");
+  if (process.env.NASDIAG_NATIVE_HISTORY_TEST === '1') {
+    await nativeClick(ball, '#ball');
+  } else {
+    await ball.evaluate("document.querySelector('#ball').click()");
+  }
   for (let i = 0; i < 30 && !(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), true);
+  const focus = await main.evaluate("({id:document.activeElement.id, outline:getComputedStyle(document.activeElement).outlineStyle})");
+  assert.deepEqual(focus, {id:restoreTask, outline:'none'});
+  const restoreRowColors = await main.evaluate("'[' + [getComputedStyle(document.activeElement).backgroundColor, getComputedStyle(document.body).backgroundColor].join('|') + ']'");
+  assert.equal(restoreRowColors, '[rgba(0, 0, 0, 0)|rgb(0, 0, 0)]');
+  results.push('暗夜模式鼠标恢复后，焦点任务行使用透明底，窗口保持纯黑');
+  await main.screenshot('56-ball-restore-main.png');
+  await main.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+  await main.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+  assert.equal(await main.evaluate("document.documentElement.hasAttribute('data-keyboard-navigation')"), true);
   await ball.screenshot('14-floating-ball.png').catch(() => {});
   ball.ws.close();
   results.push('WebView 指针拖动实际改变悬浮球窗口位置并保存，最小化后点击恢复、关闭隐藏及再次恢复');
@@ -986,6 +1033,7 @@ try {
   await main.evaluate("document.getElementById('settings').click()");
   const reopened = await connect('settings');
   const reopenedSettingsPlacement = await verifyWindowCenter(reopened, '重新打开设置窗口');
+  await reopened.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
   results.push('设置窗口首次打开及关闭重开均居中于显示器工作区');
   assert.equal(await reopened.evaluate("document.querySelector('[data-tab=general]').getAttribute('aria-current')"), 'page');
   const initialStartup = await reopened.evaluate("window.__TAURI__.core.invoke('startup_state')");
@@ -1107,6 +1155,7 @@ try {
   const openArchiveFromMenu = `(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     row.querySelector('[data-action=more]').click();
+    [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '日志操作').closest('button').click();
     const archive = [...document.querySelectorAll('.task-menu-label')].find(item => item.textContent === '归档原包…');
     archive.closest('button').click();
   })()`;
@@ -1128,6 +1177,7 @@ try {
   await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${archivedTask.id}"]');
     row.querySelector('[data-action=more]').click();
+    [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '日志操作').closest('button').click();
     [...document.querySelectorAll('.task-menu-label')].find(item => item.textContent === '重新分析').closest('button').click();
   })()`);
   const regenerated = await waitSnapshot(main, s => s.tasks.some(t => t.id === archivedTask.id && t.state === 'succeeded'
@@ -1212,7 +1262,7 @@ try {
   await reopened.send('Input.dispatchKeyEvent', {type:'keyUp', code:'Tab', key:'Tab', windowsVirtualKeyCode:9});
   assert.equal(await reopened.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(scanControl)})`), true);
   assert.deepEqual(await reopened.evaluate("['content', 'backgroundColor'].map(key => getComputedStyle(document.activeElement, '::after')[key])"),
-    ['""', 'rgb(23, 105, 184)']);
+    ['""', 'rgb(29, 95, 193)']);
   await reopened.screenshot('45-directory-actions-keyboard.png');
   await reopened.evaluate('document.activeElement.click()');
   assert.ok(await reopened.evaluate("document.querySelector('#scan-dialog').open"));
@@ -1420,6 +1470,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await assert.rejects(readFile(agedTask.report), { code: 'ENOENT' });
   for (const file of [aged, recent, recentTask.report]) assert.ok(await readFile(file));
   const mobileRow = `document.getElementById(${JSON.stringify('task-cloud-' + mobileId)})`;
+  for (let i = 0; i < 60 && !await expired.evaluate(`Boolean(${mobileRow})`); i++) await delay(50);
+  assert.ok(await expired.evaluate(`Boolean(${mobileRow})`), '历史数据加载后应显示等待授权的任务');
   assert.deepEqual(await expired.evaluate(`[ ${mobileRow}.querySelector('.state').textContent,
     ${mobileRow}.querySelector('.task-login').textContent ]`), ['授权已过期', '登录']);
   assert.equal((await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).some(target => target.url.includes('/decode/index.html')), false);
@@ -1588,10 +1640,6 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
   assert.equal(await cloud.evaluate("recent.hidden && document.activeElement === input"), true);
   if (process.env.NASDIAG_NATIVE_HISTORY_TEST === '1') {
-    const nativeClick = async (target, selector) => {
-      const [x, y] = await target.evaluate("(async () => { const origin = await __TAURI__.window.getCurrentWindow().innerPosition(); const r = document.querySelector(" + JSON.stringify(selector) + ").getBoundingClientRect(); return [Math.round(origin.x + (r.left + r.width / 2) * devicePixelRatio), Math.round(origin.y + (r.top + r.height / 2) * devicePixelRatio)]; })()");
-      execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
-    };
     const waitVisible = async (wanted) => {
       for (let i = 0; i < 60 && await cloudHistory.evaluate(visibleHistory) !== wanted; i++) await delay(50);
       assert.equal(await cloudHistory.evaluate(visibleHistory), wanted);
@@ -1689,7 +1737,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       platformState({...platform, username:'验收账号', expired:false});
       await runningQuery.promise;
       return {beforeLogin, afterCancel, actions:actions.map(entry => entry.action),
-        sameFilters: JSON.stringify(actions.at(-1).args) === JSON.stringify(args)};
+        sameFilters: Object.keys(args).every(key => actions.at(-1).args[key] === args[key])};
     } finally {
       request = originalRequest;
       input.value = customer.value = '';
@@ -1704,6 +1752,47 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     actions:['query','login','login','query'], sameFilters:true
   });
   results.push('模拟日志平台过期时显示状态，点击才请求授权，取消保留输入，再登录续接原查询');
+  const supersededQuery = await cloud.evaluate(`(async () => {
+    const original = request, pendingRequests = [], actions = [];
+    const fixture = id => ({firmware:true,log:{id,name:id+'.tgz',label:'固件',created:''}});
+    request = async (action, args) => {
+      if (['window_layout', 'history_layout'].includes(action)) return original(action, args);
+      actions.push({action,args});
+      if (action === 'query') return new Promise(resolve => pendingRequests.push(resolve));
+      if (action === 'cancel_query') return true;
+      throw Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SUPERSEDED-NAS';
+      type.value = '';
+      const a = queryLogs(filters());
+      const samePromise = a === queryLogs(filters());
+      type.value = 'firmware';
+      const b = queryLogs(filters());
+      pendingRequests[1]({epoch:12, rows:[fixture('new')]});
+      await b;
+      pendingRequests[0]({epoch:11, rows:[fixture('old')]});
+      await a;
+      const newestSurvived = queryResult.epoch === 12 && rows[0].log.id === 'new';
+      input.value = 'SUPERSEDED-NAS-2';
+      input.dispatchEvent(new Event('input'));
+      const cancelRevision = actions.at(-1).args.revision;
+      const c = queryLogs(filters());
+      await window.__TAURI__.event.emit('cloud-closed');
+      for (let i = 0; runningQuery && i < 30; i++) await new Promise(resolve => setTimeout(resolve,10));
+      pendingRequests[2]({epoch:13, rows:[fixture('closed')]});
+      await c;
+      return {samePromise, newestSurvived, cancelled:actions[2].action === 'cancel_query',
+        ordered:cancelRevision < actions[3].args.revision, closedRows:rows.length};
+    } finally {
+      request = original;
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      type.value = '';
+    }
+  })()`);
+  assert.deepEqual(supersededQuery, {samePromise:true, newestSurvived:true, cancelled:true, ordered:true, closedRows:0});
+  results.push('连续查询复用同条件，过期及关窗后的响应不会改写结果，取消与新查询按编号排序');
   const duplicateDownload = await cloud.evaluate(`(async () => {
     const original = request;
     const root = platform.directory;
@@ -1809,6 +1898,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       toggle.click();
       const row = list.querySelector('[data-id=a1]');
       ${opener};
+      [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '相关日志').closest('button').click();
       [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该客户的日志').closest('button').click();
       return { visible: [...list.querySelectorAll('.task')].map(task => task.dataset.id),
         grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
@@ -1836,6 +1926,21 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('源日志包和解压结果')}?.disabled === false`); i++) await delay(50);
   assert.equal(await expired.evaluate(`getComputedStyle(${deleteOption('源日志包和解压结果')}).display`), 'flex');
   await expired.screenshot('47-task-delete-menu.png');
+  // 菜单打开后撤走原包，制造实际执行时的身份变化。日志必须早于错误提示可读取。
+  await rename(recent, heldSource);
+  await expired.evaluate(`${deleteOption('仅源日志包')}.click()`);
+  for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent.includes('所选文件已移除')"); i++) await delay(50);
+  assert.match(await expired.evaluate("$('#feedback-text').textContent"), /所选文件已移除/);
+  await expired.evaluate("$('#feedback-log').click()");
+  const deletionLogs = await connect('logs');
+  for (let i = 0; i < 30 && !await deletionLogs.evaluate("document.querySelector('#text').textContent.includes('删除任务文件失败')"); i++) await delay(50);
+  assert.match(await deletionLogs.evaluate("document.querySelector('#text').textContent"), /删除任务文件失败：所选文件已移除/);
+  await deletionLogs.screenshot('47-task-delete-runtime-log.png');
+  await deletionLogs.evaluate("void setTimeout(() => document.querySelector('#close').click(), 50)");
+  deletionLogs.ws.close();
+  await rename(heldSource, recent);
+  await expired.evaluate("$('#delete-selected').click()");
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
   await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}.click()`);
   for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent === '已删除。'"); i++) await delay(50);
   assert.equal(await expired.evaluate("$('#feedback-text').textContent"), '已删除。');

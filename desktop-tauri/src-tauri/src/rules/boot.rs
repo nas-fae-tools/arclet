@@ -586,14 +586,32 @@ pub fn collect(
             lines_since: 1 << 30,
             ..SourceState::default()
         });
+        let relative = logs.relative(path);
+        let times = all_times.entry(source.clone()).or_default();
+        let mut last_prefix = String::new();
+        let mut last_time = 0;
         if let Err(e) = logs.lines(path, |n, line| {
-            let reference = format!("{}:{n}", logs.relative(path));
             if line.starts_with('\0') && state.shutdown_start != 0 {
                 state.nul_at = state.last_at;
                 state.nul_next = 0;
-                state.nul_ref = format!("{reference}（截断前末条：{}）", state.last_ref);
+                state.nul_ref = format!("{relative}:{n}（截断前末条：{}）", state.last_ref);
             }
-            let Some((stamp, at)) = iso(line) else {
+            // 同一秒常有多条 syslog。只有行首时间戳和边界相同才复用解析。
+            let timestamp = if !last_prefix.is_empty()
+                && line.starts_with(&last_prefix)
+                && line.as_bytes().get(last_prefix.len()) == Some(&b' ')
+            {
+                Some((&line[..last_prefix.len()], last_time))
+            } else {
+                iso(line).inspect(|(stamp, at)| {
+                    if line.starts_with(stamp) {
+                        last_prefix.clear();
+                        last_prefix.push_str(stamp);
+                        last_time = *at;
+                    }
+                })
+            };
+            let Some((stamp, at)) = timestamp else {
                 if P.complete.is_match(line) {
                     state.complete = true;
                 }
@@ -606,13 +624,15 @@ pub fn collect(
                 state.nul_next = at;
             }
             state.last_at = at;
-            state.last_ref = reference.clone();
+            state.last_ref.clear();
+            use std::fmt::Write as _;
+            let _ = write!(state.last_ref, "{relative}:{n}");
             let off = P.off.is_match(line);
             let contradiction = P.contradict.is_match(line);
             let tail = P.tail.is_match(line);
             if off && P.start.is_match(line) && state.shutdown_start == 0 {
                 state.shutdown_start = at;
-                state.start_ref = reference.clone();
+                state.start_ref.clone_from(&state.last_ref);
             }
             if off && P.complete.is_match(line) {
                 state.complete = true;
@@ -677,7 +697,7 @@ pub fn collect(
                 recoveries
                     .entry(source.clone())
                     .or_default()
-                    .push((at, format!("{reference}（{}）", &m[0])));
+                    .push((at, format!("{}（{}）", state.last_ref, &m[0])));
             }
             if let Some(m) = P.user.captures(line.trim_start_matches(stamp).trim())
                 && !["kernel", "shutdown", "poweroff", "reboot", "systemctl"]
@@ -688,7 +708,7 @@ pub fn collect(
             {
                 state
                     .users
-                    .push_back((at, format!("{reference}（{stamp} {}）", &m[1])));
+                    .push_back((at, format!("{}（{stamp} {}）", state.last_ref, &m[1])));
                 if state.users.len() > 512 {
                     state.users.pop_front();
                 }
@@ -697,11 +717,15 @@ pub fn collect(
             if state.recent.len() > 512 {
                 state.recent.pop_front();
             }
-            state.text.push_back(line.into());
-            if state.text.len() > 64 {
-                state.text.pop_front();
-            }
-            all_times.entry(source.clone()).or_default().push(at);
+            let mut recent = if state.text.len() == 64 {
+                state.text.pop_front().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            recent.clear();
+            recent.push_str(line);
+            state.text.push_back(recent);
+            times.push(at);
             state.lines_since += 1;
         }) {
             warnings.push(e);

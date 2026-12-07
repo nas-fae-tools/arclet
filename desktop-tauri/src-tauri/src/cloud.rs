@@ -98,7 +98,33 @@ struct State {
     canceled: HashSet<String>,
     session_epoch: u64,
     query_epoch: u64,
+    query_revision: u64,
+    cancel_query: Option<tokio::sync::oneshot::Sender<()>>,
     initial_serial: Option<String>,
+}
+
+impl State {
+    fn invalidate_query(&mut self) {
+        self.query_epoch += 1;
+        self.queried_epoch = None;
+        self.queried.clear();
+        // 丢弃发送端会唤醒正在等待 HTTP 响应的查询。
+        self.cancel_query = None;
+    }
+
+    fn start_query(
+        &mut self,
+        revision: u64,
+    ) -> Result<(u64, tokio::sync::oneshot::Receiver<()>), String> {
+        if revision <= self.query_revision {
+            return Err("查询已取消。".into());
+        }
+        self.query_revision = revision;
+        self.invalidate_query();
+        let (cancel, receiver) = tokio::sync::oneshot::channel();
+        self.cancel_query = Some(cancel);
+        Ok((self.query_epoch, receiver))
+    }
 }
 
 #[derive(Deserialize)]
@@ -596,6 +622,7 @@ async fn query(
     from: &str,
     to: &str,
     kind: &str,
+    revision: u64,
 ) -> Result<(u64, Vec<Log>), String> {
     let serial = serial.trim();
     if serial.is_empty() || serial.len() > 128 || serial.chars().any(char::is_control) {
@@ -612,12 +639,8 @@ async fn query(
         return Err("请选择有效的日志类型。".into());
     }
     let cloud = app.state::<Cloud>();
+    let (epoch, mut cancel) = cloud.state.lock().unwrap().start_query(revision)?;
     let session = cloud.session()?;
-    let epoch = {
-        let mut state = cloud.state.lock().unwrap();
-        state.query_epoch += 1;
-        state.query_epoch
-    };
     let from = format!("{} 00:00:00", from.format(api_date).unwrap());
     let to = format!("{} 23:59:59", to.format(api_date).unwrap());
     let mut found = HashMap::new();
@@ -637,9 +660,11 @@ async fn query(
         if !kind.is_empty() {
             args.push(("logType", kind));
         }
-        let body = cloud
-            .authorized("prod-api/oss/log/list", &args, &session)
-            .await?;
+        let body = tokio::select! {
+            biased;
+            _ = &mut cancel => return Err("查询已取消。".into()),
+            result = cloud.authorized("prod-api/oss/log/list", &args, &session) => result?,
+        };
         let rows = body["data"]["data"]
             .as_array()
             .ok_or("日志平台未返回有效列表。")?;
@@ -1377,7 +1402,7 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
             let _ = window.emit("cloud-device", serial);
         }
         let _ = window.emit("cloud-opened", ());
-        return crate::window_appearance::show_centered(&window)
+        return crate::window_appearance::show_themed(&window, true)
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
     cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
@@ -1387,7 +1412,6 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
         .min_inner_size(480., 76.)
         .max_inner_size(560., 600.)
         .decorations(false)
-        .background_color(tauri::webview::Color(255, 255, 255, 255))
         .visible(false)
         .build()
         .map_err(|e| format!("打开云端日志失败：{e}"))?;
@@ -1419,12 +1443,13 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
                 .state
                 .lock()
                 .unwrap()
-                .query_epoch += 1;
+                .invalidate_query();
             let _ = other.emit("cloud-closed", ());
             let _ = other.hide();
         }
     });
-    crate::window_appearance::show_centered(&window).map_err(|e| format!("显示云端日志失败：{e}"))
+    crate::window_appearance::show_themed(&window, true)
+        .map_err(|e| format!("显示云端日志失败：{e}"))
 }
 
 pub(crate) fn decode_cookie(value: &str) -> String {
@@ -1709,12 +1734,7 @@ pub async fn cloud_request(
             ))
         }
         "window_layout" if caller.label() == "cloud" => {
-            let [red, green, blue]: [u8; 3] = serde_json::from_value(args["color"].clone())
-                .map_err(|_| "云端日志窗口颜色无效。")?;
             let height = args["height"].as_u64().unwrap_or(76).clamp(76, 600);
-            caller
-                .set_background_color(Some(tauri::webview::Color(red, green, blue, 255)))
-                .map_err(|error| error.to_string())?;
             crate::window_appearance::fit_cloud_height(&caller, height as f64);
             Ok(json!(true))
         }
@@ -1737,10 +1757,8 @@ pub async fn cloud_request(
                 if action == "logout" {
                     state.session_epoch += 1;
                     state.session = None;
-                    state.queried.clear();
-                    state.queried_epoch = None;
+                    state.invalidate_query();
                     state.expired = false;
-                    state.query_epoch += 1;
                     state.auth_error.clear();
                 }
             }
@@ -1752,12 +1770,32 @@ pub async fn cloud_request(
             cloud.publish(&app);
             Ok(cloud.snapshot(&app))
         }
-        "query" => {
+        "cancel_query" if caller.label() == "cloud" => {
+            let revision = args["revision"].as_u64().ok_or("查询编号无效。")?;
+            let mut state = cloud.state.lock().unwrap();
+            if revision > state.query_revision {
+                state.query_revision = revision;
+                state.invalidate_query();
+            }
+            Ok(json!(true))
+        }
+        "query" if caller.label() == "cloud" => {
             if cloud.isolated {
                 return Err("隔离预览禁用生产平台查询。".into());
             }
-            let result = query(&app, text("serial"), text("from"), text("to"), text("type")).await;
-            cloud.publish(&app);
+            let revision = args["revision"].as_u64().ok_or("查询编号无效。")?;
+            let result = query(
+                &app,
+                text("serial"),
+                text("from"),
+                text("to"),
+                text("type"),
+                revision,
+            )
+            .await;
+            if !result.as_ref().is_err_and(|error| error == "查询已取消。") {
+                cloud.publish(&app);
+            }
             let (epoch, logs) = result?;
             let state = cloud.state.lock().unwrap();
             Ok(json!({
@@ -1816,6 +1854,7 @@ pub async fn cloud_request(
             begin_batch(&app, &[id.into()], None, false, true, "", true).await
         }
         "delete_options" | "delete" | "remove_task" => {
+            let outcome = async {
             let id = text("id").to_owned();
             let row = cloud
                 .state
@@ -1915,6 +1954,13 @@ pub async fn cloud_request(
             cloud.finish_batch();
             cloud.publish(&app);
             result
+            }.await;
+            if action == "delete" {
+                app.state::<Desktop>()
+                    .engine
+                    .log_deletion("删除云端下载文件", &outcome);
+            }
+            outcome
         }
         "cancel" | "remove" => {
             let mut state = cloud.state.lock().unwrap();
@@ -2050,6 +2096,28 @@ pub(crate) fn mobile_registration(
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener};
+
+    #[test]
+    fn replacing_or_closing_a_cloud_query_cancels_its_pending_request() {
+        let mut state = State::default();
+        let (first, mut canceled) = state.start_query(1).unwrap();
+        let (second, mut closed) = state.start_query(2).unwrap();
+        assert!(matches!(
+            canceled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert_ne!(first, second);
+        assert!(state.start_query(1).is_err());
+        assert!(state.start_query(2).is_err());
+        state.queried_epoch = Some(second);
+        state.invalidate_query();
+        assert!(matches!(
+            closed.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(state.queried_epoch.is_none());
+        assert!(state.start_query(3).is_ok());
+    }
 
     #[test]
     fn customer_batches_freeze_destination_and_deduplicate_verified_files() {
