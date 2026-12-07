@@ -38,7 +38,6 @@ function render(state) {
 content.addEventListener('pointerleave', event => {
   if (event.pointerType === 'mouse') invoke('ticket_request', { action: 'roster_leave', args: {} }).catch(console.error);
 });
-listen('ticket-roster-reset', () => { content.scrollTop = 0; }).catch(console.error);
 listen('ticket-state', ({ payload }) => render(payload)).catch(console.error);
 invoke('ticket_request', { action: 'state', args: {} }).then(render).catch(error => {
   status.hidden = false;

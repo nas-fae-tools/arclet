@@ -1,4 +1,5 @@
 use crate::{Desktop, cloud, session_store};
+use futures_util::TryStreamExt;
 use nasdiag_tauri::{client_zip, paths};
 use reqwest::{Client, Url, multipart};
 use serde::{Deserialize, Serialize};
@@ -351,6 +352,7 @@ async fn upload(
     source: &Path,
     ios: bool,
     token: &str,
+    mut progress: impl FnMut(u64, u64) + Send + 'static,
 ) -> Result<String, DecodeError> {
     let file = tokio::fs::File::open(source)
         .await
@@ -365,13 +367,27 @@ async fn upload(
             "原包大小超出应用处理范围，请使用官方解密页。".into(),
         ));
     }
-    let part = multipart::Part::stream_with_length(reqwest::Body::from(file), size).file_name(
-        source
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-    );
+    let mut sent = 0;
+    let mut last = std::time::Instant::now();
+    progress(0, size);
+    // 统计 HTTP 正文实际读取的原包字节，保持原包直传且不把整包载入内存。
+    let stream =
+        tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024).map_ok(move |chunk| {
+            sent += chunk.len() as u64;
+            if sent == size || last.elapsed() >= Duration::from_millis(150) {
+                progress(sent, size);
+                last = std::time::Instant::now();
+            }
+            chunk
+        });
+    let part = multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), size)
+        .file_name(
+            source
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
     let mut request = client.post(format!("{origin}/api/decodeFile")).multipart(
         multipart::Form::new()
             .text("type", if ios { "1" } else { "0" })
@@ -433,7 +449,7 @@ async fn result(
     name: &str,
     id: &str,
     token: &str,
-    progress: impl Fn(u64, Option<u64>),
+    mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, DecodeError> {
     let mut url = Url::parse(&format!("{origin}/api/downloadFileById")).unwrap();
     url.query_pairs_mut()
@@ -507,6 +523,7 @@ async fn result(
     if expected.is_some_and(|length| length != received) {
         return Err(DecodeError::Message("解密结果传输中断，请重试。".into()));
     }
+    progress(received, expected);
     staging
         .as_file()
         .sync_all()
@@ -575,7 +592,12 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         loop {
             if checkpoint.result_id.is_empty() {
                 cloud::transfer_stage(app, id, "上传中");
-                match while_active(app, id, upload(&client, ORIGIN, source, ios, &token)).await? {
+                let handle = app.clone();
+                let transfer_id = id.to_owned();
+                let upload = upload(&client, ORIGIN, source, ios, &token, move |sent, total| {
+                    cloud::transfer_progress(&handle, &transfer_id, sent, Some(total));
+                });
+                match while_active(app, id, upload).await? {
                     Ok(result) => {
                         session.verified(app, revision);
                         checkpoint.result_id = result;
@@ -592,6 +614,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                 }
             }
             cloud::transfer_stage(app, id, "获取结果");
+            let mut started = false;
             match while_active(
                 app,
                 id,
@@ -603,6 +626,10 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     &checkpoint.result_id,
                     &token,
                     |received, total| {
+                        if !started {
+                            started = true;
+                            cloud::transfer_stage(app, id, "下载结果");
+                        }
                         cloud::transfer_progress(app, id, received, total);
                     },
                 ),
@@ -747,11 +774,20 @@ mod tests {
                 }
             });
             let client = cloud::http_client(4).unwrap();
-            let id = upload(&client, &origin, &input, ios, "test")
-                .await
-                .ok()
-                .unwrap();
+            let (progress, uploaded) = std::sync::mpsc::channel();
+            let id = upload(&client, &origin, &input, ios, "test", move |sent, size| {
+                progress.send((sent, size)).unwrap();
+            })
+            .await
+            .ok()
+            .unwrap();
+            let size = original.len() as u64;
+            assert_eq!(
+                uploaded.try_iter().collect::<Vec<_>>(),
+                [(0, size), (size, size)]
+            );
             let output_name = format!("{name}-decoded.zip");
+            let mut downloaded = Vec::new();
             let archive = result(
                 &client,
                 &origin,
@@ -759,11 +795,14 @@ mod tests {
                 &output_name,
                 &id,
                 "test",
-                |_, _| {},
+                |bytes, total| downloaded.push((bytes, total)),
             )
             .await
             .ok()
             .unwrap();
+            let size = result_zip.len() as u64;
+            assert_eq!(downloaded.first(), Some(&(0, Some(size))));
+            assert_eq!(downloaded.last(), Some(&(size, Some(size))));
             assert_eq!(std::fs::read(&archive).unwrap(), result_zip);
             if ios {
                 let decoded =

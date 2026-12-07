@@ -471,6 +471,7 @@ pub(super) fn read_history_matching(
             attempt: 0,
             runs: 0,
             waiting_retry: false,
+            completion_feedback: false,
         });
     }
     Ok(Some(state))

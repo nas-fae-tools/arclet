@@ -7,7 +7,7 @@ const status = $('#update-message');
 let working = false, candidate = null;
 function render(state) {
   candidate = state.candidate;
-  working = ['downloading', 'waiting'].includes(state.state);
+  working = ['downloading', 'verifying', 'waiting'].includes(state.state);
   const channel = candidate?.channel === 'beta' ? 'Beta' : '正式版';
   $('#update-version').textContent = candidate ? '发现' + channel + ' ' + candidate.version : 'NAS诊断助手更新';
   $('#update-size').textContent = candidate ? (candidate.size / 1048576).toFixed(1) + ' MiB · 工具商店' : '';

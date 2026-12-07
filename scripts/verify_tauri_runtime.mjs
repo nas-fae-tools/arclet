@@ -61,7 +61,7 @@ async function connect(label = 'main') {
   while (Date.now() < until) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      const target = targets.find(t => t.type === 'page' && (label === 'main' ? /tauri\.localhost\/?(?:index\.html)?$/.test(t.url) : t.url.split('?')[0].endsWith(`${label}.html`)));
+      const target = targets.find(t => t.type === 'page' && (label === 'main' ? /tauri\.localhost\/?(?:index\.html)?$/.test(t.url) : t.url.split('?')[0].endsWith(`/${label}.html`)));
       if (target) {
         const socket = new WebSocket(target.webSocketDebuggerUrl); await once(socket, 'open'); const cdp = new CDP(socket); await cdp.send('Runtime.enable');
         while (Date.now() < until) {
@@ -573,6 +573,253 @@ async function nativeClick(target, selector) {
   execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
 }
 
+async function verifyBallTransferArtwork(ball) {
+  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
+  const cases = [
+    ['0%', {stage:'下载中', received:0, total:100}, 'download', 0],
+    ['50%', {stage:'下载中', received:50, total:100}, 'download', .5],
+    ['63%', {stage:'下载中', received:63, total:100}, 'download', .63],
+    ['100%', {stage:'下载中', received:100, total:100}, 'download', 1],
+    ['上传 42%', {stage:'上传中', received:42, total:100}, 'download', .42],
+    ['未知总量', {stage:'下载结果', received:10}, 'download', null],
+    ['获取结果', {stage:'获取结果'}, 'download', null],
+    ['核验', {stage:'核验中'}, 'download', null],
+    ['解压', {stage:'解压中'}, 'download', null],
+    ['待登录', {stage:'授权已过期'}, 'authorization', null],
+  ];
+  const images = [];
+  // 记录相同姿态的静态帧，避免过渡时间影响对照。
+  await ball.send('Emulation.setEmulatedMedia', {
+    features: [{name:'prefers-reduced-motion', value:'reduce'}],
+  });
+  try {
+    for (const [label, fixture, state, fraction] of cases) {
+      const image = await ball.evaluate(`(async () => {
+        updateTransfers([{${JSON.stringify(fixture).slice(1,-1)}, log:{id:'test-progress',name:'test.zip'}}]);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { state: requested, fraction: transfer?.fraction ?? null, animation, image: canvas.toDataURL() };
+      })()`);
+      assert.equal(image.state, state, label);
+      assert.equal(image.fraction, fraction, label);
+      assert.equal(image.animation, 0, label);
+      images.push([label, image.image]);
+    }
+    assert.equal(new Set(images.map(([,image]) => image)).size, images.length, '每个阶段的机器人画面应有区别');
+    const chart = await ball.evaluate(`(async () => {
+      const entries = ${JSON.stringify(images)};
+      const comparison = document.createElement('canvas');
+      comparison.width = entries.length * 92 + 80;
+      comparison.height = 234;
+      const paint = comparison.getContext('2d');
+      paint.textAlign = 'center';
+      paint.font = '13px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+      for (const [size, top, title] of [[64, 0, '100%'], [80, 112, '125%']]) {
+        paint.fillStyle = top ? '#182532' : '#eef4fb';
+        paint.fillRect(0, top, comparison.width, top ? 122 : 112);
+        paint.fillStyle = top ? '#eef4fb' : '#182532';
+        paint.fillText(title, 36, top + 49);
+        for (const [index, [label, data]] of entries.entries()) {
+          const portrait = new Image();
+          portrait.src = data;
+          await portrait.decode();
+          const x = 92 * index + 80 + (92 - size) / 2;
+          paint.drawImage(portrait, x, top + 10, size, size);
+          paint.fillText(label, x + size / 2, top + 29 + size);
+        }
+      }
+      return comparison.toDataURL().split(',')[1];
+    })()`);
+    await writeFile(join(output, '悬浮球进度与阶段.png'), Buffer.from(chart, 'base64'));
+
+    assert.equal(await ball.evaluate(`(() => {
+      downloads = [];
+      update = {state:'downloading', bytes:29, candidate:{size:100}};
+      reportStatus();
+      return transfer.percent === 29 && transfer.installer;
+    })()`), true);
+    assert.equal(await ball.evaluate(`(() => {
+      updateTransfers([{stage:'下载中',received:63,total:100,log:{id:'cloud-priority',name:'test.zip'}}]);
+      return transfer.percent === 63 && !transfer.installer;
+    })()`), true);
+    assert.equal(await ball.evaluate(`(() => {
+      update = {state:'waiting'};
+      reportStatus();
+      return requested;
+    })()`), 'paused', '准备安装优先于传输');
+    assert.equal(await ball.evaluate(`(() => {
+      downloads = [];
+      update = {state:'available',candidate:{version:'99.0.0'}};
+      config = {...config,monitor_enabled:false};
+      duty = {available:true,self_online:true};
+      reportStatus();
+      return requested;
+    })()`), 'paused', '监控暂停优先于值班及候选更新');
+    assert.equal(await ball.evaluate(`(() => {
+      updateTask({id:'ball-feedback',state:'running',source:'manual.tgz'});
+      updateTask({id:'ball-feedback',state:'succeeded',source:'manual.tgz',completion_feedback:true});
+      reportStatus();
+      return requested;
+    })()`), 'complete');
+    await delay(760);
+    assert.equal(await ball.evaluate('requested'), 'paused');
+    assert.equal(await ball.evaluate(`(() => {
+      updateTask({id:'ball-feedback',state:'running',source:'automatic.tgz'});
+      updateTask({id:'ball-feedback',state:'succeeded',source:'automatic.tgz'});
+      reportStatus();
+      return requested;
+    })()`), 'paused');
+  } finally {
+    await ball.evaluate(`(() => {
+      ({downloads, update, config, duty, desktopAlert} = ${original});
+      tasks.delete('ball-feedback');
+      stopCompletion();
+      reportStatus();
+    })()`);
+    await ball.send('Emulation.setEmulatedMedia', {features:[]});
+  }
+  results.push('Windows WebView2 验证整机进度遮罩、面罩圆环、等比例对照、解密授权、更新优先级和手动完成回执');
+}
+
+async function verifyBallCloudShortcut(ball) {
+  const shortcut = await connect('ball-cloud');
+  const effect = await connect('ball-cloud-effect');
+  const { x, y, size, gap, scale } = await ball.evaluate(`(async () => {
+    const ballWindow = __TAURI__.window.getCurrentWindow();
+    const {x,y} = await ballWindow.innerPosition();
+    const scale = await ballWindow.scaleFactor();
+    return {x,y,scale,size:Math.round(64 * scale),gap:Math.round(4 * scale)};
+  })()`);
+  const native = (point = [], click = false) => JSON.parse(execFileSync('python', ['-c', `
+from ctypes import windll, wintypes, byref
+import sys, json
+u = windll.user32
+u.SetProcessDPIAware()
+if len(sys.argv) > 1:
+    u.SetCursorPos(int(sys.argv[1]), int(sys.argv[2]))
+    if len(sys.argv) > 3:
+        u.mouse_event(2, 0, 0, 0, 0)
+        u.mouse_event(4, 0, 0, 0, 0)
+shortcut = u.FindWindowW(None, '云端日志')
+effect = u.FindWindowW(None, '云端日志悬停动效')
+bounds = wintypes.RECT()
+u.GetWindowRect(shortcut, byref(bounds))
+print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisible(shortcut)),
+    effect=bool(u.IsWindowVisible(effect)), edges=[bounds.left,bounds.top,bounds.right,bounds.bottom])))
+`, ...point.map(String), ...(click ? ['click'] : [])], {encoding:'utf8'}));
+  const wait = async (test, message) => {
+    for (let index=0; index<60; index++) {
+      if (await test()) return;
+      await delay(25);
+    }
+    assert.fail(message);
+  };
+  const center = [x + Math.floor(size / 2), y + Math.floor(size / 2)];
+  const outside = [x - size, center[1]];
+  const focus = native(outside).focus;
+  native(center);
+  native(outside);
+  await delay(160);
+  assert.equal(native().visible, false, '快速经过球体时不显示云朵');
+  native(center);
+  await wait(() => native().visible, '悬停球体后应显示云朵');
+  const { edges: [left, top, right, bottom] } = native();
+  assert.equal(bottom + gap, y, '常规位置应在球体上方');
+  assert.deepEqual([right-left,bottom-top], [Math.round(44*scale),Math.round(36*scale)]);
+  assert.ok(Math.abs((left + right) / 2 - (x + size / 2)) < 1);
+  const cloudPoint = [Math.floor((left + right)/2), Math.floor((top + bottom)/2)];
+  const downloadMark = "document.querySelector('.cloud-download')";
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'cloud-download-pulse');
+  const canvasActive = 'Boolean(frame && geometry)';
+  native(cloudPoint);
+  await wait(() => effect.evaluate("!label.hidden && label.textContent === '云端日志'"), '悬停时应立即显示云端日志文字');
+  await wait(() => effect.evaluate(canvasActive), '从球体移到云朵应启动汇聚动画');
+  await wait(() => ball.evaluate('Boolean(cloudCue)'), '机器人应与光片同步进入接收姿态');
+  const cue = await effect.evaluate('geometry');
+  assert.equal(await ball.evaluate('cloudCue?.start'), cue.start, '两层应共用同一个开始时间');
+  assert.ok(Math.abs(cue.direction[0]) < .02 && cue.direction[1] > .99);
+  assert.equal(native().focus, focus, '悬停云朵不应激活应用窗口');
+  native(outside);
+  await wait(async () => !await effect.evaluate(canvasActive), '离开云朵后动效应结束');
+  await wait(() => ball.evaluate('!cloudCue'), '离开云朵后机器人应恢复原状');
+  assert.equal(await effect.evaluate('label.hidden'), true);
+  await wait(() => !native().visible, '鼠标离开后应收起云朵');
+
+  await shortcut.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion', value:'reduce'}]});
+  native(center);
+  await wait(() => native().visible, '再次停在球体上应恢复云朵');
+  native(cloudPoint);
+  await wait(() => shortcut.evaluate("document.querySelector('button').matches(':hover')"), '减少动画模式下云朵应收到原生鼠标悬停');
+  await wait(() => effect.evaluate('!label.hidden'), '减少动画模式下也应显示文字');
+  assert.equal(await effect.evaluate(canvasActive), false, '减少动画模式不应播放阶梯动画');
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'none');
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).opacity`), '1');
+  assert.equal(await shortcut.evaluate("getComputedStyle(document.querySelector('button')).outlineStyle"), 'solid');
+  native(outside);
+  await wait(() => !native().visible, '结束减少动画测试后应收起云朵');
+  await shortcut.send('Emulation.setEmulatedMedia', {features:[]});
+  native(center);
+  await wait(() => native().visible, '退出减少动画后应能再次打开快捷入口');
+  // 在真实鼠标触发的一次完整播放中记录两层各自绘制过的阶段。
+  await effect.evaluate(`(() => {
+    window.cloudSteps = new Set();
+    const render = draw;
+    draw = now => {
+      const state = cloudMotion.sample(geometry.start, firstFade, performance.timeOrigin + now);
+      if (state?.step >= 0 && state.step < 7) {
+        const step = Math.floor(state.step);
+        cloudSteps.add((state.descending ? '下行' : '上行') + step);
+      }
+      render(now);
+    };
+  })()`);
+  await ball.evaluate(`(() => {
+    window.cloudPoses = new Set();
+    const render = drawCloudReception;
+    drawCloudReception = (state, direction) => {
+      if (state.open > .5) cloudPoses.add('展开耳罩');
+      if (state.finish > .5) cloudPoses.add('接收完成');
+      render(state, direction);
+    };
+  })()`);
+  await shortcut.evaluate(`(() => {
+    window.cloudAbsorbed = false;
+    const animate = shape.animate;
+    shape.animate = function(frames, options) {
+      cloudAbsorbed = frames.some(frame => frame.transform === 'scale(1.085)')
+        && options.delay > 0 && options.duration > 0;
+      return animate.call(this, frames, options);
+    };
+  })()`);
+  native(cloudPoint);
+  await wait(() => ball.evaluate("cloudPoses.has('接收完成') && !cloudCue"), '机器人应完整变形后恢复原状');
+  assert.equal(await shortcut.evaluate('cloudAbsorbed'), true, '上行结束时云朵应出现吸收反馈');
+  const steps = await effect.evaluate("[...cloudSteps]");
+  for (const direction of ['上行', '下行']) {
+    const ranks = steps.filter(step => step.startsWith(direction)).map(step => Number(step.slice(2)));
+    assert.ok(ranks.length >= 3 && ranks.every((rank, i) => i === 0 || rank > ranks[i-1]), JSON.stringify(steps));
+  }
+  assert.ok(steps.findIndex(step => step.startsWith('下行')) > steps.findLastIndex(step => step.startsWith('上行')));
+  assert.deepEqual(await effect.evaluate(`Array.from({length:7}, (_, rank) => {
+    const up = cloudMotion.sample(0, null, (20 + (rank + .5) * 222 / 7) * cloudMotion.durationScale);
+    const down = cloudMotion.sample(0, null, (cloudMotion.uplinkEnd + 42 + (rank + .5) * 278 / 7) * cloudMotion.durationScale);
+    return [Math.floor(up.step), Math.floor(down.step)];
+  })`), Array.from({length:7}, (_, rank) => [rank, rank]));
+  assert.deepEqual(await ball.evaluate("[...cloudPoses]"), ['展开耳罩','接收完成']);
+  native(center);
+  await wait(() => shortcut.evaluate("!document.querySelector('button').matches(':hover')"), '移回球体后云朵应退出悬停');
+  native(cloudPoint, true);
+  const cloud = await connect('cloud');
+  await wait(() => cloud.evaluate("document.hasFocus() && document.activeElement.id === 'serial'"), '点击云朵后应聚焦序列号');
+  assert.equal(await cloud.evaluate("document.querySelector('#serial').value"), '');
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(page => page.url.endsWith('/cloud.html')).length, 1);
+  assert.equal(native().visible || native().effect, false, '直接点击时应立即清除浮层');
+  await cloud.evaluate("document.querySelector('#close').click()");
+  shortcut.ws.close();
+  effect.ws.close();
+  cloud.ws.close();
+  results.push('Windows 原生鼠标验证云朵跨窗、下载箭头、七级上下行、机器人的接收形态、动画中断、减少动画和点击聚焦序列号');
+}
+
 async function verifyWindowCenter(cdp, name) {
   const startupPlacement = await cdp.evaluate(`(async () => {
     const {getCurrentWindow, currentMonitor} = window.__TAURI__.window;
@@ -929,6 +1176,8 @@ try {
     const { width, height } = await window.innerSize();
     return { width: Math.round(width / scale), height: Math.round(height / scale) };
   })()`), { width: 64, height: 64 });
+  await verifyBallTransferArtwork(ball);
+  if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
   const bubble = await connect('ball-status');
   const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   const bubbleText = "document.querySelector('main').textContent";

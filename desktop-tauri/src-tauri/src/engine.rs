@@ -74,6 +74,13 @@ pub struct Task {
     pub runs: u32,
     #[serde(default)]
     pub waiting_retry: bool,
+    // 完成回执只属于本次进程中实际提交的任务，加载历史时舍弃旗标。
+    #[serde(
+        skip_deserializing,
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub completion_feedback: bool,
 }
 
 #[cfg(test)]
@@ -1374,6 +1381,7 @@ impl Engine {
         let task = &mut state.tasks[index];
         task.state = "waiting".into();
         task.stage = "等待重新分析".into();
+        task.completion_feedback = true;
         task.error.clear();
         task.elapsed_ms = 0;
         task.attempt = 0;
@@ -1591,6 +1599,7 @@ impl Engine {
             attempt: 0,
             runs: 0,
             waiting_retry: false,
+            completion_feedback: false,
         };
         let previous =
             existing.map(|index| std::mem::replace(&mut state.tasks[index], task.clone()));
@@ -1782,6 +1791,7 @@ impl Engine {
                 attempt: 0,
                 runs: 0,
                 waiting_retry: false,
+                completion_feedback: !new_only || root.is_some() || download.is_some(),
             };
             if task.directory {
                 state.directory_inputs.insert(task.source.clone());
@@ -2263,6 +2273,7 @@ impl Engine {
             }
         }
         if let Err(error) = saved {
+            task.completion_feedback = false;
             self.log(&error);
         }
         drop(state);

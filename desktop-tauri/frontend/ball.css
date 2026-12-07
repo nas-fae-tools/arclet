@@ -55,3 +55,77 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
 @media (forced-colors: active) {
   .ball-status main { outline: 1px solid CanvasText; }
 }
+
+.ball-cloud button {
+  width: 100vw;
+  height: 100vh;
+  clip-path: none;
+  cursor: pointer;
+}
+.cloud-shape {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 28px;
+  filter: drop-shadow(0 1px 1px #3657816b);
+  transition: filter 80ms ease-out;
+}
+.cloud-shape::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: linear-gradient(180deg, #fff 40%, #e3eefc 73%, #a3bad7);
+  mask: radial-gradient(ellipse 9.5px 8.5px at 10px 18px, #000 95%, transparent),
+        radial-gradient(ellipse 11.5px 12px at 19.5px 12.5px, #000 96%, transparent),
+        radial-gradient(ellipse 10px 9px at 29.5px 17.5px, #000 95%, transparent),
+        radial-gradient(ellipse 14px 6.5px at 20px 20px, #000 95%, transparent);
+}
+.cloud-download {
+  position: absolute;
+  inset: 9px 0 auto;
+  margin-inline: auto;
+  width: 12px;
+  height: 12px;
+  background: #124a9a;
+  clip-path: polygon(40% 0, 60% 0, 60% 63%, 85% 38%, 100% 53%, 50% 100%, 0 53%, 15% 38%, 40% 63%);
+  animation: cloud-download-pulse 1.6s ease-in-out infinite;
+}
+@keyframes cloud-download-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .62; }
+}
+.ball-cloud button:hover .cloud-shape { filter: drop-shadow(0 1px 1px #36578183) brightness(1.08); }
+.ball-cloud button:active .cloud-shape { transform: scale(.94); }
+.ball-cloud-effect canvas { display: block; width: 100vw; height: 100vh; }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .cloud-shape { transition: none; }
+  .cloud-download { animation: none; }
+  .ball-cloud button:hover { outline: 1px solid currentColor; outline-offset: -2px; }
+  .ball-cloud button:active .cloud-shape { transform: none; }
+}
+@media (forced-colors: active) {
+  .ball-cloud button { color: CanvasText; }
+  .cloud-shape { filter: none; }
+  .cloud-shape::before { forced-color-adjust: none; background: CanvasText; }
+  .ball-cloud button:hover .cloud-shape::before { background: Highlight; }
+  .cloud-download { forced-color-adjust: none; background: Canvas; }
+  .ball-cloud button:hover .cloud-download { background: HighlightText; }
+}
+
+.cloud-label {
+  position: absolute;
+  box-sizing: border-box;
+  width: 70px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid #c5d7eb;
+  background: #f6faff;
+  color: #1b3859;
+  font: 12px/1 var(--status-font);
+}
+.cloud-label[hidden] { display: none; }
+@media (forced-colors: active) {
+  .cloud-label { border-color: CanvasText; background: Canvas; color: CanvasText; }
+}

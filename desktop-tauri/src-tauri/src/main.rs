@@ -680,6 +680,7 @@ fn main() {
                 shell_requests,
                 ball::ball_action,
                 ball::ball_status,
+                ball::cloud_shortcut::ball_cloud_action,
                 ball::ball_drop,
                 ball::ball_operation_error,
                 desktop::startup_state,

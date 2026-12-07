@@ -97,6 +97,9 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
                 if first && matches!(target.label(), "ball" | "ticket-badge" | "ticket-roster") {
                     crate::ball::sync(target.app_handle());
                 }
+                if first && target.label() == "ball-cloud" {
+                    crate::ball::cloud_shortcut::ready(target.app_handle());
+                }
                 Ok(())
             })();
             let _ = tx.send(result);

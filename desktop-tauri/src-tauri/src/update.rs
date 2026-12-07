@@ -546,6 +546,15 @@ pub(crate) fn waiting_for_install(app: &AppHandle) -> bool {
         .is_some_and(|updates| updates.status.lock().unwrap().state == "waiting")
 }
 
+pub(crate) fn available_from_ball(app: &AppHandle) -> bool {
+    app.try_state::<Updates>().is_some_and(|updates| {
+        matches!(
+            updates.status.lock().unwrap().state,
+            "available" | "downloading" | "verifying" | "waiting"
+        )
+    })
+}
+
 #[tauri::command]
 pub fn update_status(app: AppHandle) -> Result<Status, String> {
     let updates = app.try_state::<Updates>().ok_or("更新服务正在启动。")?;
@@ -881,6 +890,15 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
                 updates.status.lock().unwrap().bytes = bytes;
                 let _ = app.emit("tauri-update-progress", bytes);
             })?;
+            updates.publish(
+                &app,
+                Status {
+                    state: "verifying",
+                    message: "正在核验安装包…".into(),
+                    candidate: Some(candidate.clone()),
+                    bytes: candidate.size,
+                },
+            );
             let mut handle = OpenOptions::new()
                 .read(true)
                 .share_mode(FILE_SHARE_READ)

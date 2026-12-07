@@ -30,6 +30,9 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "ball_cloud.rs"]
+pub(super) mod cloud_shortcut;
+
 const SIZE: f64 = 64.0;
 
 #[derive(Default)]
@@ -116,6 +119,7 @@ pub fn unwatch_foreground() {
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Mutex::new(DutyOverlay::default()));
+    cloud_shortcut::init(app);
     WebviewWindowBuilder::new(
         app,
         "ticket-roster",
@@ -271,11 +275,16 @@ pub fn sync(app: &AppHandle) {
         &ball,
         show && duty && state.ball_origin.lock().unwrap().is_none(),
     );
+    if !show {
+        hide_status(app);
+        cloud_shortcut::hide(app);
+    }
     if show != ball.is_visible().unwrap_or(false) {
-        if !show {
-            hide_status(app);
-        }
         set_visible_no_activate(&ball, show);
+    }
+    if show && super::window_appearance::ready(&ball) {
+        cloud_shortcut::prepare(app);
+        cloud_shortcut::avoid_duty(app);
     }
     let _ = ball.emit("ball-visibility", serde_json::json!({ "visible": show }));
 }
@@ -463,33 +472,25 @@ pub(super) fn roster_action(
         });
         return Ok(());
     }
-    let reset = {
+    {
         let state = app.state::<Mutex<DutyOverlay>>();
         let mut overlay = state.lock().unwrap();
         match action {
             "roster_measure" => {
                 overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
                 overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
-                false
             }
             "roster_hover" => {
                 overlay.hovered = true;
-                false
             }
             _ => {
                 overlay.expanded = !overlay.expanded;
                 overlay.hovered = false;
-                overlay.expanded
             }
         }
-    };
-    app.run_on_main_thread(move || {
-        if reset && let Some(roster) = handle.get_webview_window("ticket-roster") {
-            let _ = roster.emit("ticket-roster-reset", ());
-        }
-        sync(&handle);
-    })
-    .map_err(|error| error.to_string())
+    }
+    app.run_on_main_thread(move || sync(&handle))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn drop_presence(app: &AppHandle, inside: bool) {
@@ -499,6 +500,7 @@ pub(super) fn drop_presence(app: &AppHandle, inside: bool) {
     overlay.lock().unwrap().drop_inside = inside;
     if inside {
         hide_status(app);
+        cloud_shortcut::hide(app);
     }
     sync(app);
 }
@@ -633,6 +635,7 @@ pub async fn ball_action(
                 .map_err(|e| e.to_string())?;
         }
         "show" => {
+            cloud_shortcut::hide(&app);
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.emit("ball-restore-main", ());
             }
@@ -640,6 +643,7 @@ pub async fn ball_action(
             hide_status(&app);
         }
         "drag-start" => {
+            cloud_shortcut::hide(&app);
             sync_badge(&app, &window, false);
             hide_status(&app);
             *state.ball_origin.lock().unwrap() =
@@ -670,16 +674,17 @@ pub async fn ball_action(
                 return Ok(());
             }
             hide_status(&app);
+            cloud_shortcut::hide(&app);
             sync_badge(&app, &window, false);
             let result = (|| {
-                let menu = Menu::with_items(
-                    &app,
-                    &[
-                        &item(&app, "cloud-open", "云端日志")?,
-                        &item(&app, "show-main", "打开主窗口")?,
-                        &item(&app, "ball-disable", "关闭悬浮球")?,
-                    ],
-                )?;
+                let cloud = item(&app, "cloud-open", "云端日志")?;
+                let main = item(&app, "show-main", "打开主窗口")?;
+                let disable = item(&app, "ball-disable", "关闭悬浮球")?;
+                let menu = Menu::with_items(&app, &[&cloud, &main])?;
+                if super::update::available_from_ball(&app) {
+                    menu.append(&item(&app, "ball-update", "查看更新")?)?;
+                }
+                menu.append(&disable)?;
                 window.popup_menu(&menu)
             })();
             state.ball_menu.store(false, Ordering::SeqCst);
@@ -749,7 +754,7 @@ pub async fn ball_status(
     let mut y = (pos.y + (size - height) / 2).clamp(top + gap, bottom - gap - height);
     let mut left_edge = pos.x - gap;
     let mut right_edge = pos.x + size + gap;
-    let occupied: Vec<_> = ["ticket-badge", "ticket-roster"]
+    let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]
         .into_iter()
         .filter_map(|label| app.get_webview_window(label))
         .filter(|window| window.is_visible().unwrap_or(false))

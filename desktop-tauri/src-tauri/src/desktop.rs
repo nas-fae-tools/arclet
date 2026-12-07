@@ -190,6 +190,14 @@ pub fn menu_event(app: &AppHandle, id: &str) {
                 }
             });
         }
+        "ball-update" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = super::update::open_update(app.clone()).await {
+                    super::ball::ball_operation_error(app, error);
+                }
+            });
+        }
         "show-main" => show_main(app),
         "show-settings" => {
             let app = app.clone();

@@ -814,6 +814,7 @@ async fn stream(app: &AppHandle, log: &Log, root: &Path, mut url: Url) -> Result
     let mut received = 0_u64;
     let mut prefix = Vec::new();
     let mut last = Instant::now();
+    transfer_progress(app, &log.id, 0, total);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -837,6 +838,8 @@ async fn stream(app: &AppHandle, log: &Log, root: &Path, mut url: Url) -> Result
     if received == 0 || total.is_some_and(|size| size != received) {
         return Err("日志下载不完整，请重试。".into());
     }
+    transfer_progress(app, &log.id, received, total);
+    transfer_stage(app, &log.id, "核验中");
     if String::from_utf8_lossy(&prefix)
         .trim_start_matches(['\u{feff}', ' ', '\r', '\n', '\t'])
         .starts_with(['<', '{'])
@@ -1970,7 +1973,14 @@ pub async fn cloud_request(
                 if !cloud.active()
                     || !matches!(
                         row.stage.as_str(),
-                        "等待下载" | "等待解密" | "下载中" | "上传中" | "获取结果" | "解压中"
+                        "等待下载"
+                            | "等待解密"
+                            | "下载中"
+                            | "上传中"
+                            | "获取结果"
+                            | "下载结果"
+                            | "核验中"
+                            | "解压中"
                     )
                 {
                     return Err("任务已经结束。".into());

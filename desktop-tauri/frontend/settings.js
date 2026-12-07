@@ -518,7 +518,7 @@ const sourceInput = $('#update-source');
 const editSource = $('#edit-update-source');
 const sourceError = $('#update-source-error');
 function updateState(state) {
-  updateBusy = ['checking', 'downloading', 'waiting'].includes(state.state);
+  updateBusy = ['checking', 'downloading', 'verifying', 'waiting'].includes(state.state);
   $('#update-status').textContent = state.message || '尚未检查更新';
   $('#check-update').disabled = updateBusy || savingSource || state.state === 'unconfigured';
   renderBetaPreference();
