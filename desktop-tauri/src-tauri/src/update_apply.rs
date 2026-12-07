@@ -200,6 +200,7 @@ struct Request {
     data: PathBuf,
     package: PathBuf,
     manifest: Manifest,
+    receive_beta_updates: bool,
 }
 
 pub(super) fn handoff(
@@ -207,6 +208,7 @@ pub(super) fn handoff(
     exe: &Path,
     package: &Path,
     manifest: &Manifest,
+    receive_beta_updates: bool,
 ) -> Result<(), String> {
     let request = Request {
         parent: std::process::id(),
@@ -215,6 +217,7 @@ pub(super) fn handoff(
         data: state.data.clone(),
         package: package.to_owned(),
         manifest: manifest.clone(),
+        receive_beta_updates,
     };
     let helper = package.with_file_name("nasdiag-update-helper.exe");
     fs::copy(exe, &helper).map_err(|e| format!("无法准备更新助手：{e}"))?;
@@ -280,10 +283,14 @@ fn apply(request: &Request, ready: &mut bool) -> Result<(), String> {
     {
         return Err("隔离升级的数据目录不匹配。".into());
     }
-    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("构建版本");
-    verify_pe(&request.exe, &current, None)?;
-    if request.manifest.version <= current {
-        return Err("目标版本必须高于当前版本。".into());
+    let current = Version::parse(update::build_version()).expect("构建版本");
+    verify_pe(&request.exe, &update::base_version(&current), None)?;
+    if !update::newer(
+        &request.manifest.version,
+        &current,
+        request.receive_beta_updates,
+    ) {
+        return Err("当前更新通道或版本不允许安装该更新。".into());
     }
     let parent = unsafe {
         OpenProcess(
@@ -334,18 +341,37 @@ fn apply(request: &Request, ready: &mut bool) -> Result<(), String> {
     if !status.success() {
         return Err(format!("安装程序退出码为 {status}，请查看安装日志。"));
     }
-    verify_pe(&request.exe, &request.manifest.version, None)?;
-    verify_pe(
-        &directory.join("ugreen-diag-core.exe"),
-        &request.manifest.version,
-        None,
-    )?;
+    let base = update::base_version(&request.manifest.version);
+    verify_pe(&request.exe, &base, None)?;
+    verify_pe(&directory.join("ugreen-diag-core.exe"), &base, None)?;
+    // PE 版本为纯数字，需再核对主程序实际内嵌的渠道及完整版本。
+    let output = Command::new(&request.exe)
+        .creation_flags(CREATE_NO_WINDOW)
+        .arg("--build-info")
+        .output()
+        .map_err(|e| format!("无法读取安装后的程序版本：{e}"))?;
+    let identity: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|_| "安装后的程序未提供有效的构建身份。")?;
+    let channel = if request.manifest.is_beta() {
+        "beta"
+    } else {
+        "stable"
+    };
+    if !output.status.success()
+        || identity["version"] != request.manifest.version.to_string()
+        || identity["channel"] != channel
+    {
+        return Err("安装后的程序版本或渠道不符，请核对安装包。".into());
+    }
     drop(guard);
     let mut launch = Command::new(&request.exe);
     launch
         .current_dir(&directory)
         .arg("--after-update")
         .arg(request.manifest.version.to_string());
+    if update::build_channel() == "beta" && !request.manifest.is_beta() {
+        launch.arg("--reset-beta-updates");
+    }
     if let Some(root) = &request.test_root {
         launch
             .arg("--data-dir")

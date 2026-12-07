@@ -20,6 +20,7 @@ pub struct Launch {
     pub data: Option<PathBuf>,
     pub silent: bool,
     pub after_update: bool,
+    pub reset_beta_updates: bool,
     pub test_root: Option<PathBuf>,
     pub shell: Option<ShellRequest>,
 }
@@ -37,10 +38,13 @@ pub fn parse_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> Resul
             }
             Some("--after-update") if !launch.after_update => {
                 let version = args.next().ok_or("缺少更新版本。")?;
-                if version != env!("CARGO_PKG_VERSION") {
+                if version != crate::update::build_version() {
                     return Err("更新交接版本与当前程序不一致。".into());
                 }
                 launch.after_update = true;
+            }
+            Some("--reset-beta-updates") if !launch.reset_beta_updates => {
+                launch.reset_beta_updates = true;
             }
             Some("--installer-test-root") if launch.test_root.is_none() => {
                 launch.test_root = Some(PathBuf::from(args.next().ok_or("缺少安装验证目录。")?));
@@ -64,6 +68,11 @@ pub fn parse_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> Resul
             }
             _ => return Err("启动参数无效，请通过主窗口选择日志。".into()),
         }
+    }
+    if launch.reset_beta_updates
+        && (!launch.after_update || crate::update::build_channel() != "stable")
+    {
+        return Err("只有转正更新交接可以重置 Beta 通道。".into());
     }
     if launch.test_root.is_none()
         && launch.after_update

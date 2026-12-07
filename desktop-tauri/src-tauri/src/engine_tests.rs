@@ -886,6 +886,42 @@ fn imports_legacy_session_once_and_rechecks_old_report_identity() {
 }
 
 #[test]
+fn beta_preference_defaults_off_and_rolls_back_failed_save() {
+    let fixture = tempfile::tempdir().unwrap();
+    let session = fixture.path().join("rust-session.json");
+    std::fs::write(
+        &session,
+        r#"{"config":{"update_check":false,"monitor_enabled":false},"tasks":[]}"#,
+    )
+    .unwrap();
+    let engine = super::Engine::start(fixture.path(), |_| {}).unwrap();
+    assert!(!engine.configuration().receive_beta_updates);
+    let patch: super::ConfigPatch =
+        serde_json::from_str(r#"{"receive_beta_updates":true}"#).unwrap();
+    assert!(patch.receive_beta_updates.is_none());
+    let enable = |enabled| super::ConfigPatch {
+        receive_beta_updates: Some(enabled),
+        ..Default::default()
+    };
+    engine.configure(enable(true)).unwrap();
+    assert!(!engine.configuration().update_check);
+    engine.shutdown();
+
+    let restarted = super::Engine::start(fixture.path(), |_| {}).unwrap();
+    assert!(restarted.configuration().receive_beta_updates);
+    let pending = fixture.path().join("rust-session-0.next.json");
+    std::fs::create_dir(&pending).unwrap();
+    assert!(restarted.configure(enable(false)).is_err());
+    assert!(restarted.configuration().receive_beta_updates);
+    std::fs::remove_dir(&pending).unwrap();
+    restarted.configure(enable(false)).unwrap();
+    restarted.shutdown();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(session).unwrap()).unwrap();
+    assert_eq!(saved["config"]["receive_beta_updates"], false);
+}
+
+#[test]
 fn legacy_recovery_is_confirmed_and_idempotent_after_partial_upgrade() {
     let fixture = tempfile::tempdir().unwrap();
     let old = fixture.path().join("winui");

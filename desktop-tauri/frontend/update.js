@@ -4,14 +4,15 @@ const windowHandle = window.__TAURI__.window.getCurrentWindow();
 const $ = selector => document.querySelector(selector);
 const progress = $('#update-progress');
 const status = $('#update-message');
-let working = false;
+let working = false, candidate = null;
 function render(state) {
-  const candidate = state.candidate;
+  candidate = state.candidate;
   working = ['downloading', 'waiting'].includes(state.state);
-  $('#update-version').textContent = candidate ? '发现新版本 ' + candidate.version : 'NAS诊断助手更新';
+  const channel = candidate?.channel === 'beta' ? 'Beta' : '正式版';
+  $('#update-version').textContent = candidate ? '发现' + channel + ' ' + candidate.version : 'NAS诊断助手更新';
   $('#update-size').textContent = candidate ? (candidate.size / 1048576).toFixed(1) + ' MiB · 工具商店' : '';
   $('#update-notes').textContent = candidate?.notes || '暂无更新说明';
-  status.textContent = state.state === 'available' ? '' : state.message;
+  status.textContent = state.message;
   progress.hidden = !working;
   progress.max = candidate?.size || 1;
   progress.value = state.bytes || 0;
@@ -23,7 +24,7 @@ $('#update-later').onclick = () => (working ? invoke('cancel_update') : windowHa
   .catch(error => { status.textContent = String(error); });
 $('#update-install').onclick = async () => {
   $('#update-install').disabled = true;
-  try { await invoke('install_update'); }
+  try { await invoke('install_update', { version: candidate.version, sha256: candidate.sha256 }); }
   catch (error) {
     render(await invoke('update_status'));
     status.textContent = String(error);

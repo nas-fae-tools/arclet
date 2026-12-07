@@ -116,6 +116,7 @@ pub struct Config {
     pub close_mode: String,
     pub update_check: bool,
     pub tool_store_url: String,
+    pub receive_beta_updates: bool,
     pub hotkey: String,
     pub hotkey_action: String,
     pub cloud_download_dir: String,
@@ -142,6 +143,7 @@ impl Default for Config {
             close_mode: "tray".into(),
             update_check: true,
             tool_store_url: "http://192.168.101.104:9863".into(),
+            receive_beta_updates: false,
             hotkey: String::new(),
             hotkey_action: "open".into(),
             cloud_download_dir: String::new(),
@@ -170,6 +172,8 @@ pub struct ConfigPatch {
     pub update_check: Option<bool>,
     #[serde(skip_deserializing)]
     pub tool_store_url: Option<String>,
+    #[serde(skip_deserializing)]
+    pub receive_beta_updates: Option<bool>,
     pub hotkey: Option<String>,
     pub hotkey_action: Option<String>,
     pub cloud_download_dir: Option<String>,
@@ -664,6 +668,9 @@ impl Engine {
         }
         if let Some(url) = patch.tool_store_url {
             state.config.tool_store_url = url;
+        }
+        if let Some(enabled) = patch.receive_beta_updates {
+            state.config.receive_beta_updates = enabled;
         }
         if let Some(value) = patch.cloud_download_dir {
             state.config.cloud_download_dir = value;

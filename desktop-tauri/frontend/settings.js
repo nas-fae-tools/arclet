@@ -505,7 +505,14 @@ $('#scan-submit').onclick = async () => {
     if ($('#scan-dialog').open) updateScanSelection();
   }
 };
-let updateBusy = false, savingSource = false;
+let updateBusy = false, savingSource = false, savingBeta = false;
+const betaSwitch = $('#receive-beta-updates');
+const channelLabel = $('#update-channel');
+function renderBetaPreference() {
+  if (!savingBeta) betaSwitch.checked = Boolean(config.receive_beta_updates);
+  channelLabel.textContent = config.receive_beta_updates ? 'Beta 通道' : '正式通道';
+  betaSwitch.disabled = !ready || updateBusy || savingSource || savingBeta;
+}
 const sourceForm = $('#update-source-form');
 const sourceInput = $('#update-source');
 const editSource = $('#edit-update-source');
@@ -514,6 +521,7 @@ function updateState(state) {
   updateBusy = ['checking', 'downloading', 'waiting'].includes(state.state);
   $('#update-status').textContent = state.message || '尚未检查更新';
   $('#check-update').disabled = updateBusy || savingSource || state.state === 'unconfigured';
+  renderBetaPreference();
   editSource.disabled = updateBusy || savingSource;
   sourceInput.disabled = updateBusy || savingSource;
   $('#save-update-source').disabled = updateBusy || savingSource;
@@ -532,6 +540,7 @@ sourceForm.onsubmit = async event => {
   if (savingSource || updateBusy) return;
   const draft = sourceInput.value;
   savingSource = true;
+  renderBetaPreference();
   sourceError.textContent = '';
   editSource.disabled = sourceInput.disabled = $('#save-update-source').disabled = $('#check-update').disabled = true;
   try {
@@ -547,6 +556,22 @@ sourceForm.onsubmit = async event => {
     else sourceInput.focus();
   }
 };
+betaSwitch.onchange = async () => {
+  const enabled = betaSwitch.checked;
+  savingBeta = true;
+  renderBetaPreference();
+  sourceError.textContent = '';
+  try {
+    await invoke('save_beta_preference', { enabled });
+    config.receive_beta_updates = enabled;
+  } catch (error) {
+    sourceError.textContent = String(error);
+  } finally {
+    savingBeta = false;
+    renderBetaPreference();
+  }
+};
+renderBetaPreference();
 $('#check-update').onclick = () => invoke('check_update').catch(error => { sourceError.textContent = String(error); });
 async function refresh() {
   const snapshot = await request('snapshot');
@@ -554,7 +579,10 @@ async function refresh() {
   ready = true;
   render(); resetShortcut();
   await startupState();
-  $('#app-version').textContent = await window.__TAURI__.app.getVersion();
+  const build = await invoke('desktop_build_info');
+  const version = $('#app-version');
+  version.textContent = build.revision ? build.version + ' · ' + build.revision.slice(0, 7) : build.version;
+  if (build.revision) version.title = build.revision;
   updateState(await invoke('update_status'));
 }
 render();
@@ -569,6 +597,7 @@ renderShortcut();
       const retentionOnly = Object.keys(payload.data).every(key => key === 'retention_days'
         || JSON.stringify(config[key]) === JSON.stringify(payload.data[key]));
       config = payload.data;
+      renderBetaPreference();
       if (retentionOnly) renderCleanupSettings();
       else render();
       if (shortcutChanged && !shortcutPending && !shortcutTimer) resetShortcut();

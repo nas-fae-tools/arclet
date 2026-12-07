@@ -41,6 +41,8 @@ def validate_manifest(manifest):
     if not isinstance(manifest, dict):
         raise ValueError('更新清单必须是 JSON 对象')
     version(manifest.get('version'))
+    if manifest.get('channel') is not None:
+        raise ValueError('正式发布清单不能包含测试渠道')
     name = f"UGREEN-NasDiag-{manifest['version']}-Setup.exe"
     if manifest.get('package') != f"{manifest['version']}/{name}":
         raise ValueError('清单安装包路径与版本不一致')
@@ -63,6 +65,8 @@ def canonical(manifest: dict) -> bytes:
         raise SystemExit(f'清单缺少字段：{", ".join(missing)}')
     parts = [str(manifest['version']), str(manifest['package']), str(manifest['size']),
              str(manifest['sha256']), str(manifest['notes'])]
+    if manifest.get('channel') == 'beta':
+        parts.insert(0, 'nasdiag-beta')
     return '\n'.join(parts).encode('utf-8')
 
 
@@ -149,6 +153,8 @@ def sign(args) -> None:
         raise ValueError('签名私钥与客户端内置公钥不匹配，拒绝修改清单')
     path = Path(args.manifest)
     manifest = json.loads(path.read_text(encoding='utf-8'))
+    if manifest.get('channel') is not None:
+        raise ValueError('正式签名工具不能给 Beta 清单签名，请通过 --beta 构建')
     # 历史签名如仍存在，必须有效；不能给带有失效旧签名的清单再签名，使旧客户端被阻断。
     if manifest.get('sig'):
         verify_signature(manifest, 'sig', builtin_public_key(legacy=True))

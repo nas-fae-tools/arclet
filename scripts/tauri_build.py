@@ -77,18 +77,19 @@ def webview_bootstrap(root):
     return path
 
 
-def build_installer(root, binaries, version, notes, *, verification_root=None):
+def build_installer(root, binaries, version, notes, *, verification_root=None, beta_key=None):
     from scripts.dev import resolve_tool
 
     output = root / 'dev-data/tauri/installer' / version
     output.mkdir(parents=True, exist_ok=True)
     bootstrap = webview_bootstrap(root)
+    numeric = version.partition('-')[0]
     with tempfile.TemporaryDirectory(prefix='nasdiag-payload-', dir=output) as stage:
         stage = Path(stage)
         for source, name in [('nasdiag-tauri.exe', 'UGREEN-NasDiag.exe'),
                              ('ugreen-diag-core.exe', 'ugreen-diag-core.exe')]:
             shutil.copy2(binaries / source, stage / name)
-        command = [resolve_tool('ISCC'), '/Q', '/DTauriProduct=1', f'/DAppVersion={version}',
+        command = [resolve_tool('ISCC'), '/Q', '/DTauriProduct=1', f'/DAppVersion={numeric}', f'/DAppDisplayVersion={version}',
                    f'/DAppSource={stage}', f'/DOutputPath={output}', f'/DWebViewBootstrap={bootstrap}']
         if verification_root:
             command += [f'/DVerificationId={verification_root.name.removeprefix("ugreen-installer-")}',
@@ -101,34 +102,73 @@ def build_installer(root, binaries, version, notes, *, verification_root=None):
         digest = hashlib.file_digest(file, 'sha256').hexdigest()
     manifest = dict(version=version, package=f'{version}/{package.name}', size=package.stat().st_size,
                     sha256=digest, notes=notes)
+    if beta_key:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from scripts.sign_manifest import canonical, to_raw
+
+        manifest['channel'] = 'beta'
+        signature = beta_key.sign(canonical(manifest), ec.ECDSA(hashes.SHA256()))
+        manifest['sig_v2'] = base64.b64encode(to_raw(signature)).decode('ascii')
     (output / 'latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return package
 
 
-def build_tauri(root: Path, *, installer=False, release_notes=''):
+def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     if os.name != 'nt':
         raise RuntimeError('本轮 Tauri 产品仅验证 Windows x64，请在 Windows 构建')
     project = root / 'desktop-tauri'
     for tool in ('cargo', 'rustc', 'node', 'npm.cmd'):
         if not shutil.which(tool):
             raise RuntimeError(f'缺少 {tool}；请准备稳定版工具链，不修改系统设置')
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    env = {**os.environ, 'NASDIAG_BUILD_REVISION': revision}
+    env.pop('NASDIAG_BETA_KEY_PATH', None)
+    for name in ('NASDIAG_BETA_VERSION', 'NASDIAG_BETA_PUBLIC_KEY'):
+        env.pop(name, None)
+    native = project / 'src-tauri'
+    version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    notes = Path(release_notes[1:]).read_text(encoding='utf-8') if release_notes.startswith('@') else release_notes
+    beta_key = None
+    display_version = version
+    if beta is not None:
+        if not notes.strip():
+            raise RuntimeError('Beta 构建请通过 --release-notes 填写本版更新说明')
+        from scripts.sign_manifest import builtin_public_key, load_private_key, public_key_base64, version as stable_version
+
+        if any(part > 65535 for part in stable_version(version)):
+            raise RuntimeError('Beta 的基础版本超出 Windows 文件版本范围')
+        path = os.environ.get('NASDIAG_BETA_KEY_PATH')
+        if not path:
+            raise RuntimeError('请设置 NASDIAG_BETA_KEY_PATH，指向独立的 ECDSA P-256 私钥')
+        path = Path(path).resolve(strict=True)
+        if path.is_relative_to(root.resolve()):
+            raise RuntimeError('Beta 私钥须保存在仓库外')
+        beta_key = load_private_key(path)
+        public = public_key_base64(beta_key)
+        if public in (builtin_public_key(), builtin_public_key(legacy=True)):
+            raise RuntimeError('Beta 须使用独立签名密钥')
+        display_version = f'{version}-beta.{beta}'
+        env['NASDIAG_BETA_VERSION'] = display_version
+        env['NASDIAG_BETA_PUBLIC_KEY'] = public
     prepare(root)
     npm = shutil.which('npm.cmd')
-    subprocess.run([npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=project, check=True)
+    subprocess.run([npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=project, check=True, env=env)
     cargo = shutil.which('cargo')
-    native = project / 'src-tauri'
-    subprocess.run([cargo, 'fmt', '--check'], cwd=native, check=True)
-    subprocess.run([cargo, 'test', '--locked'], cwd=native, check=True)
-    subprocess.run([cargo, 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], cwd=native, check=True)
+    subprocess.run([cargo, 'fmt', '--check'], cwd=native, check=True, env=env)
+    subprocess.run([cargo, 'test', '--locked'], cwd=native, check=True, env=env)
+    subprocess.run([cargo, 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], cwd=native, check=True, env=env)
     tauri_config = json.loads((native / 'tauri.conf.json').read_text(encoding='utf-8'))
-    version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
     if any(version != other for other in [tauri_config['version'],
                 json.loads((project / 'package.json').read_text(encoding='utf-8'))['version']]):
         raise RuntimeError('Tauri 构建版本不一致')
-    bins = native / 'target/release'
-    subprocess.run([npm, 'exec', '--', 'tauri', 'build', '--no-bundle', '--', '--locked'], cwd=project, check=True)
+    target = Path(env['CARGO_TARGET_DIR']) if env.get('CARGO_TARGET_DIR') else native / 'target'
+    bins = (native / target).resolve() / 'release'
+    subprocess.run([npm, 'exec', '--', 'tauri', 'build', '--no-bundle', '--', '--locked'], cwd=project, check=True, env=env)
+    identity = json.loads(subprocess.check_output([bins / 'nasdiag-tauri.exe', '--build-info'], text=True, encoding='utf-8', timeout=10))
+    if identity['version'] != display_version or identity['revision'] != revision or identity['channel'] != ('beta' if beta_key else 'stable'):
+        raise RuntimeError('主程序内嵌版本或 Git 提交与当前构建不一致')
     if installer:
-        subprocess.run([cargo, 'build', '--release', '--locked', '--bin', 'ugreen-diag-core'], cwd=native, check=True)
-        notes = Path(release_notes[1:]).read_text(encoding='utf-8') if release_notes.startswith('@') else release_notes
-        print(f'Inno 安装候选：{build_installer(root, bins, version, notes)}')
-    print(f'已构建 {version}：{bins / "nasdiag-tauri.exe"}')
+        subprocess.run([cargo, 'build', '--release', '--locked', '--bin', 'ugreen-diag-core'], cwd=native, check=True, env=env)
+        print(f'Inno 安装候选：{build_installer(root, bins, display_version, notes, beta_key=beta_key)}')
+    print(f'已构建 {display_version}：{bins / "nasdiag-tauri.exe"}')

@@ -553,6 +553,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .settings-page .update-summary strong { font-size: 14px; font-weight: 650; }
 .settings-page .version { margin-left: 5px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .settings-page .update-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 14px; }
+.settings-page .update-actions:has(.update-channel) { align-items: center; gap: 10px; }
+.settings-page .update-channel { color: var(--muted); font-size: 12px; }
 .settings-page .update-details { padding: 0 var(--row-inset); }
 .settings-page .update-details:not(:has(> :not([hidden]))) { display: none; }
 .settings-page .update-notes { padding: 8px; background: var(--wash); border-radius: 6px; font: inherit; }

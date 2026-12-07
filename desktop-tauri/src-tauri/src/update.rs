@@ -27,6 +27,8 @@ const KEYS: [&str; 2] = [env!("ManifestPublicKey"), env!("ManifestPublicKeyV2")]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Manifest {
     pub version: Version,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
     package: String,
     pub size: u64,
     sha256: String,
@@ -88,7 +90,53 @@ pub(super) fn normalize(value: &str) -> Result<String, String> {
 }
 
 #[derive(Clone)]
-struct Source(Url);
+struct Source(Url, bool);
+
+pub(super) fn build_version() -> &'static str {
+    option_env!("NASDIAG_BETA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub(super) fn build_channel() -> &'static str {
+    if option_env!("NASDIAG_BETA_VERSION").is_some() {
+        "beta"
+    } else {
+        "stable"
+    }
+}
+
+pub(super) fn base_version(version: &Version) -> Version {
+    Version::new(version.major, version.minor, version.patch)
+}
+
+fn beta(version: &Version) -> bool {
+    stable(&base_version(version))
+        && version.build.is_empty()
+        && version
+            .pre
+            .as_str()
+            .strip_prefix("beta.")
+            .is_some_and(|number| {
+                number.bytes().all(|byte| byte.is_ascii_digit())
+                    && number.parse::<u64>().is_ok_and(|value| value > 0)
+            })
+}
+
+pub(super) fn newer(candidate: &Version, current: &Version, receive_beta: bool) -> bool {
+    candidate > current && (stable(candidate) || (receive_beta && beta(candidate)))
+}
+
+fn release_keys(beta: bool) -> [&'static str; 2] {
+    if beta {
+        // 正式版也需要信任商店的 Beta 签名。隔离构建可注入测试公钥。
+        const BETA_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExyuRsdnR5/r97AnKU4U9LAQrPLffxpLMvu6Y0vx4j4+NV+qib5k1uJdSgQJMJgiyEOKKMpBoJ050tral+aAIsQ==";
+        [
+            "",
+            option_env!("NASDIAG_BETA_PUBLIC_KEY").unwrap_or(BETA_KEY),
+        ]
+    } else {
+        KEYS
+    }
+}
 
 impl Source {
     fn new(value: &str) -> Result<Option<Self>, String> {
@@ -98,7 +146,11 @@ impl Source {
         }
         let root = Url::parse(&format!("{value}/api/updates/v1/nasdiag/"))
             .map_err(|_| "工具商店地址无效。")?;
-        Ok(Some(Self(root)))
+        Ok(Some(Self(root, false)))
+    }
+
+    fn for_beta(&self) -> Self {
+        Self(self.url("../nasdiag-beta/"), true)
     }
 
     fn url(&self, path: &str) -> Url {
@@ -108,28 +160,58 @@ impl Source {
     fn client(timeout: u64) -> Result<Client, String> {
         Client::builder()
             .redirect(Policy::none())
-            .user_agent(concat!("UGREEN-NasDiag/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("UGREEN-NasDiag/{}", build_version()))
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(timeout))
             .build()
             .map_err(|_| "无法建立更新连接。".into())
     }
 
-    fn check(&self) -> Result<Option<Manifest>, String> {
-        let manifest = self.read_manifest(&Self::client(5)?, &KEYS)?;
-        let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("构建版本");
-        Ok((manifest.version > current).then_some(manifest))
+    fn check(&self, receive_beta: bool) -> Result<Option<Manifest>, String> {
+        let current = Version::parse(build_version()).expect("构建版本");
+        let client = Self::client(5)?;
+        select_update(&current, receive_beta, self.available(&client), || {
+            self.for_beta().available(&client)
+        })
     }
 
+    fn available(&self, client: &Client) -> Result<Option<Manifest>, String> {
+        let response = send(client, self.url("latest?platform=windows&arch=x64"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        self.read_discovery(
+            client,
+            &release_keys(self.1),
+            read_response(ok(response)?, LIMIT)?,
+        )
+        .map(Some)
+    }
+
+    #[cfg(test)]
     fn read_manifest(&self, client: &Client, keys: &[&str; 2]) -> Result<Manifest, String> {
         let body = read_small(client, self.url("latest?platform=windows&arch=x64"), LIMIT)?;
+        self.read_discovery(client, keys, body)
+    }
+
+    fn read_discovery(
+        &self,
+        client: &Client,
+        keys: &[&str; 2],
+        body: Vec<u8>,
+    ) -> Result<Manifest, String> {
         let metadata: Discovery =
             serde_json::from_slice(&body).map_err(|_| "工具商店发现响应格式无效。")?;
-        if metadata.app_id != "nasdiag"
+        let app_id = if self.1 { "nasdiag-beta" } else { "nasdiag" };
+        if metadata.app_id != app_id
             || metadata.platform != "windows"
             || metadata.arch != "x64"
             || metadata.verification.protocol != "ecdsa-p256-sha256"
-            || !stable(&metadata.version)
+            || !(if self.1 {
+                beta(&metadata.version)
+            } else {
+                stable(&metadata.version)
+            })
         {
             return Err("工具商店返回的软件、平台、版本或签名协议不匹配。".into());
         }
@@ -149,6 +231,9 @@ impl Source {
         let manifest: Manifest = serde_json::from_slice(&read_small(client, original, LIMIT)?)
             .map_err(|_| "原始更新清单格式无效。")?;
         authenticate(&manifest, keys)?;
+        if manifest.is_beta() != self.1 {
+            return Err("更新清单与请求渠道不一致。".into());
+        }
         let installer = metadata.installer;
         if manifest.version != metadata.version
             || installer.asset.name != manifest.filename()
@@ -225,11 +310,39 @@ impl Source {
     }
 }
 
+fn select_update(
+    current: &Version,
+    receive_beta: bool,
+    official: Result<Option<Manifest>, String>,
+    preview: impl FnOnce() -> Result<Option<Manifest>, String>,
+) -> Result<Option<Manifest>, String> {
+    let official = official.map(|manifest| manifest.filter(|m| newer(&m.version, current, false)));
+    if !receive_beta || (beta(current) && matches!(&official, Ok(Some(_)))) {
+        return official;
+    }
+    let preview = preview().map(|manifest| manifest.filter(|m| newer(&m.version, current, true)));
+    match (official, preview) {
+        (Ok(Some(official)), Ok(Some(preview))) if preview.version > official.version => {
+            Ok(Some(preview))
+        }
+        (Ok(Some(official)), _) => Ok(Some(official)),
+        (_, Ok(Some(preview))) => Ok(Some(preview)),
+        (official, preview) => official.and(preview),
+    }
+}
+
 fn request(client: &Client, url: Url) -> Result<reqwest::blocking::Response, String> {
-    let response = client
+    ok(send(client, url)?)
+}
+
+fn send(client: &Client, url: Url) -> Result<reqwest::blocking::Response, String> {
+    client
         .get(url)
         .send()
-        .map_err(|_| "无法访问工具商店，请检查网络、地址及 HTTPS 证书。")?;
+        .map_err(|_| "无法访问工具商店，请检查网络、地址及 HTTPS 证书。".into())
+}
+
+fn ok(response: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
     if response.status() != reqwest::StatusCode::OK {
         return Err(format!(
             "更新源返回 HTTP {}，已停止。",
@@ -240,7 +353,10 @@ fn request(client: &Client, url: Url) -> Result<reqwest::blocking::Response, Str
 }
 
 fn read_small(client: &Client, url: Url, limit: u64) -> Result<Vec<u8>, String> {
-    let response = request(client, url)?;
+    read_response(request(client, url)?, limit)
+}
+
+fn read_response(response: reqwest::blocking::Response, limit: u64) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     response
         .take(limit + 1)
@@ -265,20 +381,32 @@ impl Manifest {
         format!("UGREEN-NasDiag-{}-Setup.exe", self.version)
     }
 
+    pub(super) fn is_beta(&self) -> bool {
+        self.channel.as_deref() == Some("beta")
+    }
+
     fn payload(&self) -> String {
+        let prefix = if self.is_beta() { "nasdiag-beta\n" } else { "" };
         format!(
-            "{}\n{}\n{}\n{}\n{}",
+            "{prefix}{}\n{}\n{}\n{}\n{}",
             self.version, self.package, self.size, self.sha256, self.notes
         )
     }
 }
 
 pub(super) fn authenticate_release(manifest: &Manifest) -> Result<(), String> {
-    authenticate(manifest, &KEYS)
+    authenticate(manifest, &release_keys(manifest.is_beta()))
 }
 
 fn authenticate(manifest: &Manifest, keys: &[&str; 2]) -> Result<(), String> {
-    if !stable(&manifest.version)
+    let valid_channel = match manifest.channel.as_deref() {
+        None => stable(&manifest.version),
+        Some("beta") => {
+            beta(&manifest.version) && manifest.sig.is_none() && !manifest.notes.trim().is_empty()
+        }
+        _ => false,
+    };
+    if !valid_channel
         || manifest.package != format!("{}/{}", manifest.version, manifest.filename())
         || !(1..=MAX_INSTALLER).contains(&manifest.size)
         || manifest.sha256.len() != 64
@@ -336,11 +464,15 @@ pub(super) fn verify_installer(
     {
         return Err("安装包 SHA-256 或长度校验失败，未启动安装。".into());
     }
-    crate::update_apply::verify_pe(path, &manifest.version, Some("NAS诊断助手安装包"))
+    crate::update_apply::verify_pe(
+        path,
+        &base_version(&manifest.version),
+        Some("NAS诊断助手安装包"),
+    )
 }
 
 #[derive(Clone, Serialize)]
-struct Status {
+pub struct Status {
     state: &'static str,
     message: String,
     candidate: Option<Manifest>,
@@ -364,7 +496,7 @@ impl Updates {
     }
 }
 
-pub fn init(app: &AppHandle, automatic: bool) {
+pub fn init(app: &AppHandle, channel_reset_error: Option<String>) {
     let isolated = app.state::<Desktop>().isolated;
     let source = if isolated && app.state::<Desktop>().test_root.is_none() {
         None
@@ -378,19 +510,30 @@ pub fn init(app: &AppHandle, automatic: bool) {
         generation: std::sync::atomic::AtomicU64::new(0),
         dialogs: Mutex::new(Default::default()),
         status: Mutex::new(Status {
-            state: if configured { "ready" } else { "unconfigured" },
-            message: if configured {
-                String::new()
+            state: if channel_reset_error.is_some() {
+                "error"
+            } else if configured {
+                "ready"
             } else {
-                "尚未配置工具商店。".into()
+                "unconfigured"
             },
+            message: channel_reset_error.unwrap_or_else(|| {
+                if configured {
+                    String::new()
+                } else {
+                    "尚未配置工具商店。".into()
+                }
+            }),
             candidate: None,
             bytes: 0,
         }),
         busy: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
     });
-    if configured && automatic {
+}
+
+pub fn start_check(app: &AppHandle) {
+    if app.state::<Updates>().source.lock().unwrap().is_some() {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let _ = check_update(app, Some(true)).await;
@@ -404,8 +547,9 @@ pub(crate) fn waiting_for_install(app: &AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub fn update_status(app: AppHandle) -> impl Serialize {
-    app.state::<Updates>().status.lock().unwrap().clone()
+pub fn update_status(app: AppHandle) -> Result<Status, String> {
+    let updates = app.try_state::<Updates>().ok_or("更新服务正在启动。")?;
+    Ok(updates.status.lock().unwrap().clone())
 }
 
 fn can_show(app: &AppHandle) -> bool {
@@ -457,9 +601,7 @@ pub fn update_dialog_state(app: AppHandle, window: tauri::WebviewWindow, active:
     }
 }
 
-fn schedule_prompt(app: &AppHandle, version: Version, automatic: bool) {
-    let updates = app.state::<Updates>();
-    let generation = updates.generation.load(Ordering::SeqCst);
+fn schedule_prompt(app: &AppHandle, version: Version, automatic: bool, generation: u64) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let pending = || {
@@ -477,7 +619,7 @@ fn schedule_prompt(app: &AppHandle, version: Version, automatic: bool) {
         };
         while pending() {
             if !automatic || can_show(&app) {
-                match show_window(&app) {
+                match show_window(&app, generation) {
                     Ok(()) => {
                         app.state::<Updates>()
                             .prompted
@@ -494,7 +636,7 @@ fn schedule_prompt(app: &AppHandle, version: Version, automatic: bool) {
     });
 }
 
-fn show_window(app: &AppHandle) -> Result<(), String> {
+fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("update") {
         window
     } else {
@@ -511,6 +653,12 @@ fn show_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|e| format!("无法打开更新窗口：{e}"))?
     };
+    let updates = app.state::<Updates>();
+    if updates.generation.load(Ordering::SeqCst) != generation
+        || updates.status.lock().unwrap().candidate.is_none()
+    {
+        return Ok(());
+    }
     crate::window_appearance::show_centered(&window).map_err(|e| format!("显示更新窗口失败：{e}"))
 }
 
@@ -520,12 +668,12 @@ pub async fn open_update(app: AppHandle) -> Result<(), String> {
     if updates.status.lock().unwrap().candidate.is_none() {
         return Err("请先检查可用更新。".into());
     }
-    show_window(&app)
+    show_window(&app, updates.generation.load(Ordering::SeqCst))
 }
 
 fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
     let updates = app.state::<Updates>();
-    updates.generation.fetch_add(1, Ordering::SeqCst);
+    let generation = updates.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let status = if let Some(source) = source {
         updates.publish(
             app,
@@ -536,10 +684,24 @@ fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
                 bytes: 0,
             },
         );
-        match source.check() {
+        let receive_beta = app
+            .state::<Desktop>()
+            .engine
+            .configuration()
+            .receive_beta_updates;
+        match source.check(receive_beta) {
             Ok(Some(candidate)) => Status {
                 state: "available",
-                message: format!("发现新版本 {} · 工具商店", candidate.version),
+                message: if build_channel() == "beta" && !candidate.is_beta() {
+                    format!("发现正式版 {}，安装后将接收正式版更新。", candidate.version)
+                } else {
+                    let channel = if candidate.is_beta() {
+                        "Beta"
+                    } else {
+                        "正式版"
+                    };
+                    format!("发现{channel} {} · 工具商店", candidate.version)
+                },
                 candidate: Some(candidate),
                 bytes: 0,
             },
@@ -574,14 +736,14 @@ fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
     updates.publish(app, status);
     updates.busy.store(false, Ordering::SeqCst);
     if let Some(version) = version {
-        schedule_prompt(app, version, automatic);
+        schedule_prompt(app, version, automatic, generation);
     }
 }
 
 #[tauri::command]
 pub async fn check_update(app: AppHandle, automatic: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let updates = app.state::<Updates>();
+        let updates = app.try_state::<Updates>().ok_or("更新服务正在启动。")?;
         if updates.busy.swap(true, Ordering::SeqCst) {
             return Err("更新操作正在运行。".into());
         }
@@ -623,12 +785,48 @@ pub async fn save_update_source(app: AppHandle, url: String) -> Result<String, S
 }
 
 #[tauri::command]
+pub async fn save_beta_preference(app: AppHandle, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let updates = app.state::<Updates>();
+        if updates.busy.swap(true, Ordering::SeqCst) {
+            return Err("请等待当前更新操作结束后再切换通道。".into());
+        }
+        if let Err(error) = state.engine.configure(nasdiag_tauri::engine::ConfigPatch {
+            receive_beta_updates: Some(enabled),
+            ..Default::default()
+        }) {
+            updates.busy.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+        if !enabled {
+            updates.generation.fetch_add(1, Ordering::SeqCst);
+            let had_beta = updates
+                .status
+                .lock()
+                .unwrap()
+                .candidate
+                .as_ref()
+                .is_some_and(Manifest::is_beta);
+            if had_beta && let Some(window) = app.get_webview_window("update") {
+                let _ = window.hide();
+            }
+        }
+        let source = updates.source.lock().unwrap().clone();
+        run_check(&app, source, false);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("切换更新通道失败：{e}"))?
+}
+
+#[tauri::command]
 pub fn cancel_update(app: AppHandle) {
     app.state::<Updates>().cancel.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(app: AppHandle, version: String, sha256: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
         let updates = app.state::<Updates>();
@@ -650,6 +848,15 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                 .clone()
                 .ok_or("尚未配置工具商店。")?;
             let candidate = candidate.as_ref().ok_or("请先检查可用的 Tauri 更新。")?;
+            let receive_beta = state.engine.configuration().receive_beta_updates;
+            let current = Version::parse(build_version()).expect("构建版本");
+            if candidate.version.to_string() != version || candidate.sha256 != sha256 {
+                return Err("可用更新已变化，请核对版本后再安装。".into());
+            }
+            if !newer(&candidate.version, &current, receive_beta) {
+                return Err("当前更新通道或版本不允许安装该更新。".into());
+            }
+            authenticate_release(candidate)?;
             let directory = tempfile::Builder::new()
                 .prefix("nasdiag-update-")
                 .tempdir_in(&state.data)
@@ -664,6 +871,11 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                     bytes: 0,
                 },
             );
+            let source = if candidate.is_beta() {
+                source.for_beta()
+            } else {
+                source
+            };
             source.download(candidate, &package, &updates.cancel, |bytes| {
                 updates.status.lock().unwrap().bytes = bytes;
                 let _ = app.emit("tauri-update-progress", bytes);
@@ -695,8 +907,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
+            if updates.cancel.load(Ordering::SeqCst) {
+                state.engine.release_update();
+                return Err("已取消更新。".into());
+            }
             if let Err(error) =
-                crate::update_apply::handoff(&state, &executable, &package, candidate)
+                crate::update_apply::handoff(&state, &executable, &package, candidate, receive_beta)
             {
                 state.engine.release_update();
                 return Err(error);
@@ -717,7 +933,9 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                 },
             );
         }
-        updates.busy.store(false, Ordering::SeqCst);
+        if result.is_err() {
+            updates.busy.store(false, Ordering::SeqCst);
+        }
         result
     })
     .await
@@ -749,6 +967,7 @@ mod tests {
     fn signed(legacy: &EcdsaKeyPair, current: &EcdsaKeyPair, bytes: &[u8]) -> Manifest {
         let mut candidate = Manifest {
             version: Version::new(1, 1, 1),
+            channel: None,
             package: "1.1.1/UGREEN-NasDiag-1.1.1-Setup.exe".into(),
             size: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(bytes)),
@@ -786,6 +1005,101 @@ mod tests {
         assert!(
             KEYS.iter()
                 .all(|key| STANDARD.decode(key).unwrap().starts_with(SPKI_PREFIX))
+        );
+    }
+
+    #[test]
+    fn beta_order_and_signed_release_notes() {
+        let parse = |value| Version::parse(value).unwrap();
+        let installed = parse("1.1.1-beta.2");
+        assert!(!newer(&parse("1.1.0"), &installed, true));
+        assert!(newer(&parse("1.1.1"), &installed, false));
+        assert!(newer(&parse("1.1.1-beta.10"), &installed, true));
+        assert!(!newer(&parse("1.1.1-beta.10"), &installed, false));
+        assert!(!newer(&parse("1.1.1-beta.1"), &installed, true));
+        assert!(!newer(&parse("1.1.1-beta.1"), &parse("1.1.1"), true));
+        assert!(!newer(&parse("1.1.2-rc.1"), &parse("1.1.1"), true));
+        assert!(newer(&parse("1.1.2-beta.1"), &parse("1.1.1"), true));
+
+        let (official, official_key) = test_key();
+        let (preview, preview_key) = test_key();
+        let mut manifest = signed(&official, &official, b"MZ");
+        manifest.version = parse("1.1.1-beta.10");
+        manifest.channel = Some("beta".into());
+        manifest.package = format!("{}/{}", manifest.version, manifest.filename());
+        manifest.sig = None;
+        manifest.sig_v2 = Some(
+            STANDARD.encode(
+                preview
+                    .sign(&SystemRandom::new(), manifest.payload().as_bytes())
+                    .unwrap(),
+            ),
+        );
+        authenticate(&manifest, &["", &preview_key]).unwrap();
+        assert!(authenticate(&manifest, &["", &official_key]).is_err());
+        manifest.notes.push('。');
+        assert!(authenticate(&manifest, &["", &preview_key]).is_err());
+    }
+
+    #[test]
+    fn selects_opted_in_updates_and_uses_the_available_channel() {
+        let (key, _) = test_key();
+        let release = |version: &str| {
+            let mut candidate = signed(&key, &key, b"MZ");
+            candidate.version = Version::parse(version).unwrap();
+            Some(candidate)
+        };
+        let stable = Version::parse("1.1.0").unwrap();
+        let installed_beta = Version::parse("1.1.1-beta.1").unwrap();
+        assert!(
+            select_update(&stable, false, Ok(None), || panic!("不应请求 Beta"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            select_update(
+                &stable,
+                true,
+                Err("正式通道暂不可用".into()),
+                || { Ok(release("1.1.1-beta.2")) }
+            )
+            .unwrap()
+            .unwrap()
+            .version,
+            Version::parse("1.1.1-beta.2").unwrap()
+        );
+        assert_eq!(
+            select_update(&stable, true, Ok(release("1.1.1")), || {
+                Err("Beta 验签失败".into())
+            })
+            .unwrap()
+            .unwrap()
+            .version,
+            Version::parse("1.1.1").unwrap()
+        );
+        assert_eq!(
+            select_update(&stable, true, Ok(release("1.1.1")), || {
+                Ok(release("1.2.0-beta.1"))
+            })
+            .unwrap()
+            .unwrap()
+            .version,
+            Version::parse("1.2.0-beta.1").unwrap()
+        );
+        assert_eq!(
+            select_update(&installed_beta, true, Ok(release("1.1.1")), || {
+                panic!("此时已找到符合条件的正式版")
+            })
+            .unwrap()
+            .unwrap()
+            .version,
+            Version::parse("1.1.1").unwrap()
+        );
+        assert!(
+            select_update(&stable, true, Ok(None), || {
+                Err("Beta 验签失败".into())
+            })
+            .is_err()
         );
     }
 

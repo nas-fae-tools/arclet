@@ -3,6 +3,9 @@
 #ifndef AppVersion
   #error AppVersion is required
 #endif
+#ifndef AppDisplayVersion
+  #define AppDisplayVersion AppVersion
+#endif
 #ifndef AppSource
   #error AppSource is required
 #endif
@@ -32,15 +35,16 @@ AppId={{92F5D547-7D7E-40D1-A724-3FC2D11A97B0}
 AppName=NAS诊断助手
 DefaultDirName={localappdata}\Programs\NasDiag
 DefaultGroupName=NAS诊断助手
-OutputBaseFilename=UGREEN-NasDiag-{#AppVersion}-Setup
+OutputBaseFilename=UGREEN-NasDiag-{#AppDisplayVersion}-Setup
 #endif
-AppVersion={#AppVersion}
+AppVersion={#AppDisplayVersion}
 AppPublisher=UGREEN FAE Tools
 AppComments=NAS 日志诊断；卸载保留设置、规则和诊断文件。
 UninstallDisplayName=NAS诊断助手
 UninstallDisplayIcon={app}\UGREEN-NasDiag.exe
 VersionInfoDescription=NAS诊断助手安装包
 VersionInfoVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppDisplayVersion}
 PrivilegesRequired=lowest
 ; Inno 7 原生 x64 安装器与应用架构一致，并启用高熵 ASLR；沿用原 AppId 和安装模式。
 SetupArchitecture=x64

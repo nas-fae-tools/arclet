@@ -474,7 +474,18 @@ fn shell_requests(
         .collect()
 }
 
+#[tauri::command]
+fn desktop_build_info() -> serde_json::Value {
+    let version = update::build_version();
+    let revision = option_env!("NASDIAG_BUILD_REVISION");
+    serde_json::json!({"version":version, "channel":update::build_channel(), "revision":revision})
+}
+
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+        println!("{}", desktop_build_info());
+        return;
+    }
     if update_apply::route() {
         return;
     }
@@ -558,6 +569,22 @@ fn main() {
             {
                 engine.log_message(&error);
             }
+            let channel_reset_error =
+                if launch.reset_beta_updates && engine.configuration().receive_beta_updates {
+                    engine
+                        .configure(ConfigPatch {
+                            receive_beta_updates: Some(false),
+                            ..Default::default()
+                        })
+                        .err()
+                        .map(|error| {
+                            let message = format!("已安装正式版，但关闭 Beta 更新失败：{error}");
+                            engine.log_message(&message);
+                            message
+                        })
+                } else {
+                    None
+                };
             let config = engine.configuration();
             if first_legacy_upgrade && let Some(legacy) = &legacy {
                 for message in cloud::import_legacy(&data, legacy) {
@@ -585,6 +612,8 @@ fn main() {
                 dialog_count: std::sync::atomic::AtomicUsize::new(0),
                 data,
             });
+            let can_check_updates = channel_reset_error.is_none();
+            update::init(app.handle(), channel_reset_error);
             desktop::init(app.handle())?;
             tickets::start(app.handle());
             if first_legacy_upgrade
@@ -604,7 +633,9 @@ fn main() {
             }
             desktop::route(app.handle(), launch);
             ball::sync(app.handle());
-            update::init(app.handle(), config.update_check);
+            if config.update_check && can_check_updates {
+                update::start_check(app.handle());
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     let engine = engine.clone();
@@ -643,8 +674,10 @@ fn main() {
                 desktop::startup_state,
                 desktop::set_startup,
                 desktop::set_shortcut,
+                desktop_build_info,
                 update::update_status,
                 update::save_update_source,
+                update::save_beta_preference,
                 update::open_update,
                 update::update_dialog_state,
                 update::check_update,
