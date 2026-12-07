@@ -84,6 +84,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .desktop-ui .caption-buttons button { border: 0; border-radius: 0; }
 .desktop-ui .caption-buttons button:focus-visible { outline-offset: -3px; }
 .desktop-ui .caption-buttons #close:hover { color: white; background: #b52423; }
+.main-page[data-restored-by-ball] .caption-buttons #close:hover { color: inherit; background: transparent; }
 .desktop-ui .icon-button[aria-pressed="true"] { color: var(--ink); background: var(--selection); }
 .desktop-ui .primary {
   color: var(--on-accent);
@@ -140,7 +141,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .empty img { width: 88px; height: 88px; object-fit: contain; }
 .main-page .empty h2 { margin: 0; font-size: 16px; font-weight: 600; text-align: center; }
 
-.main-page #task-list { min-height: 0; overflow: auto; scrollbar-color: var(--outline) transparent; }
+.main-page #task-list { min-height: 0; overflow: auto; }
 .main-page .task {
   min-height: 42px;
   padding: 2px 0 2px var(--row-inset);
@@ -182,10 +183,9 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .main-page .task-actions-visible .task-actions { visibility: visible; }
 .main-page .task-actions-visible .task-text {
-  /* 只裁切绘制区域，列表文本保留完整的排版宽度。 */
-  clip-path: inset(-3px var(--action-width, 0px) -3px -3px);
+  padding-inline-end: calc(var(--action-width, 0px) + 4px);
 }
-.main-page .task:has(.task-text :focus-visible) .task-text { clip-path: none; }
+.main-page .task:has(.task-text :focus-visible) .task-text { padding-inline-end: 0; }
 .main-page .task:has(.task-text :focus-visible) .task-actions { opacity: 0; pointer-events: none; }
 .main-page .task-actions button:not(:disabled):active { background: var(--control-pressed); }
 .task-reason {
@@ -254,7 +254,28 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   font-size: 16px;
   pointer-events: none;
 }
-.main-page .feedback { color: var(--muted); }
+.desktop-ui .toast {
+  position: fixed;
+  inset: 42px 0 auto;
+  margin: 0 auto;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 5px 8px 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--page);
+  box-shadow: var(--layer-shadow);
+  font-size: 12px;
+}
+.desktop-ui .toast:popover-open { display: flex; align-items: center; gap: 8px; }
+.toast-message { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.desktop-ui .toast button { flex: none; min-height: 26px; padding: 0 3px; }
+.desktop-ui .toast .toast-dismiss { width: 26px; height: 26px; font-size: 16px; font-weight: 400; }
+.settings-page .toast { padding: 7px 10px; pointer-events: none; }
+@media (forced-colors: active) {
+  .desktop-ui .toast { border-color: CanvasText; }
+}
 .desktop-ui :is(dialog,.popover) {
   color: var(--ink);
   background: var(--page);
@@ -341,11 +362,11 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 @media (forced-colors: none) {
   /* 对齐 WinUI 设置窗的 2 像素指示条。悬停只改变可见宽度，滚动区保持稳定。 */
   /* 分类栏预留同样的滚动条宽度，首末标签与正文两侧对齐。 */
-  .desktop-ui :is(.settings-tabs, .settings-content)::-webkit-scrollbar { width: 12px; }
+  .desktop-ui :is(.settings-tabs, .settings-content, #task-list)::-webkit-scrollbar { width: 12px; }
   .desktop-ui .settings-tabs::-webkit-scrollbar { height: 5px; }
-  .desktop-ui .settings-content::-webkit-scrollbar-button { display: none; }
-  .desktop-ui .settings-content::-webkit-scrollbar-track { margin-block: 6px 8px; }
-  .desktop-ui .settings-content::-webkit-scrollbar-thumb {
+  .desktop-ui :is(.settings-content, #task-list)::-webkit-scrollbar-button { display: none; }
+  .desktop-ui :is(.settings-content, #task-list)::-webkit-scrollbar-track { margin-block: 6px 8px; }
+  .desktop-ui :is(.settings-content, #task-list)::-webkit-scrollbar-thumb {
     min-height: 32px;
     background: color-mix(in srgb, var(--ink) 40%, transparent);
     background-clip: padding-box;
@@ -353,8 +374,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
     border-width: 0 5px;
     border-radius: 8px;
   }
-  .desktop-ui .settings-content::-webkit-scrollbar-thumb:hover,
-  .desktop-ui .settings-content::-webkit-scrollbar-thumb:active { border-inline-width: 2px; }
+  .desktop-ui :is(.settings-content, #task-list)::-webkit-scrollbar-thumb:hover,
+  .desktop-ui :is(.settings-content, #task-list)::-webkit-scrollbar-thumb:active { border-inline-width: 2px; }
 }
 .settings-page .settings-content > section {
   padding-block: 0 3px;
@@ -377,13 +398,16 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .settings-page .setting-row > :is(button,select,input) { flex: none; }
 .settings-page .setting-row.align-end { justify-content: flex-end; }
 .settings-page :is(select,input:not([type="checkbox"])) { min-height: 30px; padding: 3px 8px; }
-/* 保留系统下拉键盘行为，短选项与长选项共用内边距和右侧对齐。 */
+/* 设置页共用控件右边线和下拉宽度。 */
 .settings-page .settings-content select {
-  width: min(104px, 48%);
+  width: min(144px, 48%);
   min-width: 0;
   padding: 3px 8px;
 }
-.settings-page .settings-content select.wide-choice { width: min(144px, 48%); }
+.settings-page .setting-row > :is(.theme-commands, .update-actions, .action-link) {
+  margin-inline-start: auto;
+}
+.settings-page .setting-row button.action-link { padding-inline: 0; }
 
 /* WebView2 的可定制选择器沿用 select 的键盘、表单和无障碍语义。 */
 @supports (appearance: base-select) and selector(::picker(select)) {
@@ -528,8 +552,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .settings-page #update-status { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
 .settings-page .update-summary strong { font-size: 14px; font-weight: 650; }
 .settings-page .version { margin-left: 5px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.settings-page .update-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
-.settings-page .update-actions button { padding-inline: 9px; }
+.settings-page .update-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 14px; }
 .settings-page .update-details { padding: 0 var(--row-inset); }
 .settings-page .update-details:not(:has(> :not([hidden]))) { display: none; }
 .settings-page .update-notes { padding: 8px; background: var(--wash); border-radius: 6px; font: inherit; }
@@ -625,8 +648,7 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
 
 .settings-page .cloud-location { min-height: 48px; }
 .cloud-location .setting-description { flex: 1; min-width: 0; }
-.cloud-location .theme-commands { flex: none; }
-.cloud-location .theme-commands button { min-height: 30px; padding-inline: 9px; }
+.cloud-location .theme-commands { flex: none; gap: 14px; }
 #cloud-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 #cloud-path[tabindex] { user-select: text; }
 #cloud-path:focus-visible { outline: 1px solid var(--focus); outline-offset: 2px; }
@@ -648,7 +670,6 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
   pointer-events: none;
   font-size: 12px;
 }
-#settings-feedback-popup { inset: auto 8px 8px auto; }
 @media (forced-colors: active) {
   .settings-page .settings-floating-tip { border-color: CanvasText; }
 }
@@ -679,12 +700,21 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
 #ticket-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ticket-error, #cloud-history-error { margin: 0 var(--row-inset) 4px; color: var(--danger); overflow-wrap: anywhere; }
 #ticket-error:empty, #cloud-history-error:empty { display: none; }
-#ticket-excluded-label { flex: none; }
-#ticket-excluded { display: flex; min-width: 0; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-#ticket-excluded button { min-width: 32px; max-width: 100%; min-height: 30px; padding-inline: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-page #ticket-excluded button[aria-pressed="true"] { color: var(--ink); border-color: var(--focus); background: var(--selection); }
+#ticket-excluded-label, #cleanup-kinds-label { flex: none; }
+.setting-toggle-group { display: flex; min-width: 0; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.setting-toggle-group button { min-width: 32px; max-width: 100%; min-height: 30px; padding-inline: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: none; }
+.settings-page .setting-toggle-group button[aria-pressed="true"] {
+  color: var(--on-accent);
+  border-color: var(--accent);
+  background: var(--accent);
+}
 @media (forced-colors: active) {
-  .settings-page #ticket-excluded button[aria-pressed="true"] { border-color: Highlight; color: Highlight; }
+  .settings-page .setting-toggle-group button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    color: HighlightText;
+    background: Highlight;
+  }
 }
 
 #device-filter-bar { justify-content: space-between; }

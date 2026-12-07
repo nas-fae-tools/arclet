@@ -66,13 +66,14 @@ pub fn normalize_model(s: &str) -> String {
         .unwrap_or(s)
         .to_owned()
 }
-pub fn timestamp(line: &str) -> String {
+pub(super) fn timestamp_text(line: &str) -> Option<&str> {
     static STAMP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         re(r"20\d\d[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
     });
-    STAMP
-        .find(line)
-        .map_or(String::new(), |m| m.as_str().replace('/', "-"))
+    STAMP.find(line).map(|stamp| stamp.as_str())
+}
+pub fn timestamp(line: &str) -> String {
+    timestamp_text(line).map_or(String::new(), |stamp| stamp.replace('/', "-"))
 }
 // ISO 带偏移按实际时刻比较；无偏移快照按本机时区，与现版保持一致。
 pub fn time_key(s: &str) -> i128 {
@@ -687,6 +688,9 @@ pub fn disk_usage(value: &str) -> String {
     let value = value.trim();
     if value.eq_ignore_ascii_case("Unused") {
         return "未使用".into();
+    }
+    if value.eq_ignore_ascii_case("External Storage") {
+        return "外部存储".into();
     }
     if let Some(m) =
         crate::parser_regex!(r"(?i)^(Storage Pool|SSD Cache)\s+([0-9]+)$").captures(value)

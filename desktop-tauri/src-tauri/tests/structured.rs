@@ -72,6 +72,7 @@ fn smart_raw_priority_nvme_array_and_thresholds_match_existing_core() {
     assert_eq!(disk.smart[0].text, "80%");
     assert_eq!(structured::disk_label("Hard Drive 2"), "硬盘2");
     assert_eq!(structured::disk_usage("Storage Pool 1"), "存储池1");
+    assert_eq!(structured::disk_usage(" external storage "), "外部存储");
     assert_eq!(structured::disk_label("My Hard Drive 2"), "My Hard Drive 2");
     let attrs: Vec<SmartAttr> = serde_json::from_str(r#"[{"id":null,"name":"percentage_used","raw":null,"raw_string":null,"status":null,"value":12},{"name":"temperature_sensors","value":[55,74]}]"#).unwrap();
     let info: DiskInfo =

@@ -1,4 +1,4 @@
-.cloud-content { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; padding: 8px 12px; }
+.cloud-content { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; padding: 6px 12px; }
 #cloud-form { position: relative; display: flex; flex-direction: column; gap: 8px; }
 .cloud-fields { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 8px; }
 .serial-field { position: relative; min-width: 0; }

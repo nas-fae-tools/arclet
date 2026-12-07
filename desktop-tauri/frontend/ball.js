@@ -1,11 +1,11 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const current = window.__TAURI__.window.getCurrentWindow();
 const tasks = new Map();
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
 let initialized = false, preparingUpdate = false, availableUpdate = '', desktopAlert = false;
-let hoverReady = false, hoverTimer = 0, clock = 0;
+let background = false, hoverReady = false, hoverTimer = 0, clock = 0;
+const dutyHover = new Set();
 let statusWrite = Promise.resolve(), lastStatus = '';
 const statusMeasure = document.createElement('canvas').getContext('2d');
 statusMeasure.font = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--status-font').trim();
@@ -19,11 +19,25 @@ function sendStatus(status) {
 
 function setHover(entered) {
   hover = entered;
-  hoverReady = false;
-  clearTimeout(hoverTimer);
-  if (entered) hoverTimer = setTimeout(() => { hoverReady = true; reportStatus(); }, 300);
   idleExpression();
+  syncHover();
+}
+
+function syncHover() {
+  clearTimeout(hoverTimer);
+  const overTarget = hover || dutyHover.size > 0;
+  const showing = lastStatus !== '' && lastStatus !== 'null';
+  hoverReady = overTarget && (hoverReady || showing);
+  if (overTarget && !hoverReady) {
+    hoverTimer = setTimeout(() => { hoverReady = true; reportStatus(); }, 300);
+  }
   reportStatus();
+}
+
+function dutyLines() {
+  if (!duty.available) return [];
+  const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
+  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean);
 }
 ball.onpointerenter = () => setHover(true);
 ball.onpointerleave = () => setHover(false);
@@ -100,15 +114,16 @@ function updateTask(task) {
 function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
   const working = active.find(task => task.state === 'running' && !task.waiting_retry);
-  const downloading = downloads.find(item => !['等待下载', '已下载', '等待分析', '已解密', '已解密 · 待登记', '失败', '已取消', '待继续', '未登录', '授权已过期'].includes(item.stage));
-  const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
+  const downloading = downloads.find(item => ['下载中', '上传中', '获取结果', '解压中'].includes(item.stage));
+  const pendingDownloads = downloads.filter(item => ['等待下载', '等待解密'].includes(item.stage)).length;
+  const hasWork = active.length > 0 || Boolean(downloading) || pendingDownloads > 0;
   const queued = active.length - Number(Boolean(working));
   const unavailable = (monitor.folders || []).some(folder => ['partial', 'unavailable'].includes(folder.state));
   const failed = desktopAlert;
   const paused = config.monitor_enabled === false;
   const hasWarning = unavailable || failed;
   const downloadProgress = downloading?.total ? Math.min(1, downloading.received / downloading.total) : null;
-  const state = acceptedInput ? 'drop' : !initialized ? 'idle' : hasWarning ? 'warning' : downloading ? 'download' : active.length || pendingDownloads ? 'work' : availableUpdate && !preparingUpdate ? 'update' : duty.available && duty.self_online === false ? 'offline' : duty.available && duty.fact ? 'information' : duty.available && duty.self_online === true ? 'reception' : paused ? 'paused' : 'idle';
+  const state = acceptedInput ? 'drop' : !initialized ? 'idle' : hasWarning ? 'warning' : downloading ? 'download' : active.length || pendingDownloads ? 'work' : availableUpdate && !preparingUpdate ? 'update' : duty.available && duty.self_online === false ? 'offline' : duty.available && duty.self_online === true && ['gap', 'alone'].includes(duty.reason) ? 'information' : duty.available && duty.self_online === true ? 'reception' : paused ? 'paused' : 'idle';
   setArtwork(state, Boolean(working), hasWarning, downloadProgress);
   const lines = [];
   let filename = null;
@@ -126,25 +141,29 @@ function reportStatus() {
     const workingName = working.source.split(/[\\/]/).pop();
     const seconds = Math.floor(((working.elapsed_ms || 0) + performance.now() - working.measured) / 1000);
     filename ||= workingName;
-    lines.push('分析：' + workingName, [working.stage || '正在分析', '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued : ''].filter(Boolean).join(' · '));
+    const progress = [working.stage || '正在分析', '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued : ''].filter(Boolean).join(' · ');
+    if (lines.length > 2) lines.push('分析：' + progress + ' · ' + workingName);
+    else lines.push('分析：' + workingName, progress);
   } else if (queued) {
     lines.push('等待分析 · ' + queued + ' 个任务');
   }
   if (!lines.length && state === 'update') lines.push('发现新版本 ' + availableUpdate, '点击立即更新');
   if (!lines.length && preparingUpdate) lines.push('准备更新 · 暂停接收');
   if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
-    const dutyStatus = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
-    lines.push(...[[duty.shift, dutyStatus].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean));
+    lines.push(...dutyLines());
   }
   if (paused && (active.length || !lines.length)) lines.push(active.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
-  const allowed = visible && !pointer && !draggingInput && !menu && hoverReady;
-  const displayed = lines.slice(0, 4);
+  const automatic = background && hasWork;
+  const allowed = visible && !pointer && !draggingInput && !menu && (hoverReady || automatic);
+  const ticket = hoverReady && dutyHover.size > 0 && duty.available;
+  const displayed = ticket ? dutyLines() : lines.slice(0, 4);
   const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
-  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename } : null);
-  if (allowed && working && !clock) clock = setInterval(reportStatus, 1000);
-  if ((!allowed || !working) && clock) { clearInterval(clock); clock = 0; }
+  sendStatus(allowed ? { lines: displayed, textWidth, warning: !ticket && hasWarning, filename: ticket ? null : filename } : null);
+  const tick = allowed && working && !ticket;
+  if (tick && !clock) clock = setInterval(reportStatus, 1000);
+  if (!tick && clock) { clearInterval(clock); clock = 0; }
 }
 listen('ball-file-drop', async ({ payload }) => {
   if (payload.type === 'enter') {
@@ -169,10 +188,22 @@ listen('ball-file-drop', async ({ payload }) => {
 });
 (async () => {
   await listen('ball-visibility', ({ payload }) => {
-    if (!payload) setHover(false);
-    setArtworkVisible(payload);
-    reportStatus();
+    background = payload.background;
+    setArtworkVisible(payload.visible);
+    if (!payload.visible) {
+      dutyHover.clear();
+      setHover(false);
+    } else {
+      reportStatus();
+    }
   });
+  const setDutyHover = (surface, entered) => {
+    if (entered) dutyHover.add(surface);
+    else dutyHover.delete(surface);
+    syncHover();
+  };
+  await listen('ball-duty-hover', ({ payload }) => setDutyHover(payload.surface, payload.entered));
+  await listen('ball-duty-hidden', ({ payload }) => setDutyHover(payload, false));
   const updateState = state => {
     preparingUpdate = state.state === 'waiting';
     availableUpdate = state.state === 'available' ? state.candidate?.version || '' : '';
@@ -196,6 +227,5 @@ listen('ball-file-drop', async ({ payload }) => {
   for (const task of snapshot.tasks) if (!tasks.has(task.id)) updateTask(task);
   config = snapshot.config; monitor = snapshot.monitor;
   initialized = true;
-  setArtworkVisible(await current.isVisible());
-  reportStatus();
+  await action('sync-status');
 })().catch(console.error);

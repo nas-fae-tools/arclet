@@ -24,10 +24,10 @@ const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 pub(crate) struct Checkpoint {
     identity: Option<paths::ReportInfo>,
     result_id: String,
-    archive: PathBuf,
-    archive_identity: Option<paths::ReportInfo>,
-    output: PathBuf,
-    output_identity: Option<String>,
+    pub(crate) archive: PathBuf,
+    pub(crate) archive_identity: Option<paths::ReportInfo>,
+    pub(crate) output: PathBuf,
+    pub(crate) output_identity: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -347,6 +347,7 @@ enum DecodeError {
 
 async fn upload(
     client: &Client,
+    origin: &str,
     source: &Path,
     ios: bool,
     token: &str,
@@ -371,14 +372,14 @@ async fn upload(
             .to_string_lossy()
             .into_owned(),
     );
-    let mut request = client.post(format!("{ORIGIN}/api/decodeFile")).multipart(
+    let mut request = client.post(format!("{origin}/api/decodeFile")).multipart(
         multipart::Form::new()
             .text("type", if ios { "1" } else { "0" })
             .part("file", part),
     );
     request = request.header(
         reqwest::header::REFERER,
-        format!("{ORIGIN}/decode/index.html"),
+        format!("{origin}/decode/index.html"),
     );
     if !token.is_empty() {
         request = request.header("token", token);
@@ -427,13 +428,14 @@ async fn upload(
 
 async fn result(
     client: &Client,
+    origin: &str,
     root: &Path,
     name: &str,
     id: &str,
     token: &str,
     progress: impl Fn(u64, Option<u64>),
 ) -> Result<PathBuf, DecodeError> {
-    let mut url = Url::parse(&format!("{ORIGIN}/api/downloadFileById")).unwrap();
+    let mut url = Url::parse(&format!("{origin}/api/downloadFileById")).unwrap();
     url.query_pairs_mut()
         .append_pair("id", id)
         .append_pair("token", token);
@@ -441,7 +443,7 @@ async fn result(
         .get(url)
         .header(
             reqwest::header::REFERER,
-            format!("{ORIGIN}/decode/index.html"),
+            format!("{origin}/decode/index.html"),
         )
         .send()
         .await
@@ -485,15 +487,11 @@ async fn result(
     let mut received = 0;
     let mut last_progress = std::time::Instant::now();
     progress(0, expected);
-    let mut magic = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| DecodeError::Message("解密结果传输中断，请重试。".into()))?
     {
-        if magic.len() < 4 {
-            magic.extend_from_slice(&chunk[..chunk.len().min(4 - magic.len())]);
-        }
         received += chunk.len() as u64;
         if received > LIMIT {
             return Err(too_large());
@@ -506,13 +504,8 @@ async fn result(
             last_progress = std::time::Instant::now();
         }
     }
-    if received < 4
-        || expected.is_some_and(|length| length != received)
-        || !magic.starts_with(b"PK")
-    {
-        return Err(DecodeError::Message(
-            "解密结果不是完整的 ZIP，请重试。".into(),
-        ));
+    if expected.is_some_and(|length| length != received) {
+        return Err(DecodeError::Message("解密结果传输中断，请重试。".into()));
     }
     staging
         .as_file()
@@ -535,6 +528,9 @@ async fn while_active<T>(
 }
 
 pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Result<(), String> {
+    if !(client_zip::is_zip(source) || !ios && client_zip::is_xlog(source)) {
+        return Err("iOS 支持 ZIP，安卓和鸿蒙支持 ZIP 或 XLOG。".into());
+    }
     let info = paths::report_info(source)?;
     let mut checkpoint = cloud::mobile_checkpoint(app, id)?;
     let save =
@@ -579,7 +575,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         loop {
             if checkpoint.result_id.is_empty() {
                 cloud::transfer_stage(app, id, "上传中");
-                match while_active(app, id, upload(&client, source, ios, &token)).await? {
+                match while_active(app, id, upload(&client, ORIGIN, source, ios, &token)).await? {
                     Ok(result) => {
                         session.verified(app, revision);
                         checkpoint.result_id = result;
@@ -601,6 +597,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                 id,
                 result(
                     &client,
+                    ORIGIN,
                     root,
                     &name,
                     &checkpoint.result_id,
@@ -641,7 +638,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let mut job = tauri::async_runtime::spawn_blocking(move || {
-            client_zip::extract_decoded(&archive, &worker_cancel)
+            client_zip::extract_decoded(&archive, &worker_cancel, ios)
         });
         let decoded = tokio::select! {
             value = &mut job => value,
@@ -670,4 +667,114 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
     }
     cloud::transfer_stage(app, id, "已解密");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Cursor, Read},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn mobile_service_receives_original_files_and_returns_extractable_zip() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "Log/Channel,09:12:35.573.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"synthetic result").unwrap();
+        let result_zip = zip.finish().unwrap().into_inner();
+        for (name, ios) in [
+            ("ios.zip", true),
+            ("android.zip", false),
+            ("harmony.xlog", false),
+        ] {
+            let input = directory.path().join(name);
+            let original = b"unique synthetic original file bytes\x00\xfe";
+            std::fs::write(&input, original).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let zip = result_zip.clone();
+            let server = std::thread::spawn(move || {
+                for request in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(4)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut first = String::new();
+                    reader.read_line(&mut first).unwrap();
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header == "\r\n" || header.is_empty() {
+                            break;
+                        }
+                        if let Some(value) =
+                            header.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    if request == 0 {
+                        assert!(first.starts_with("POST /api/decodeFile "));
+                        let mut body = vec![0; length];
+                        reader.read_exact(&mut body).unwrap();
+                        let has = |needle: &[u8]| {
+                            body.windows(needle.len()).any(|window| window == needle)
+                        };
+                        assert!(has(original));
+                        assert!(has(name.as_bytes()));
+                        let kind = if ios { b"1" } else { b"0" };
+                        assert!(has(
+                            &[b"name=\"type\"\r\n\r\n".as_slice(), kind, b"\r\n"].concat()
+                        ));
+                        let json = br#"{"code":0,"data":"result-1"}"#;
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len()).unwrap();
+                        stream.write_all(json).unwrap();
+                    } else {
+                        assert!(
+                            first.starts_with("GET /api/downloadFileById?id=result-1&token=test ")
+                        );
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", zip.len()).unwrap();
+                        stream.write_all(&zip).unwrap();
+                    }
+                }
+            });
+            let client = cloud::http_client(4).unwrap();
+            let id = upload(&client, &origin, &input, ios, "test")
+                .await
+                .ok()
+                .unwrap();
+            let output_name = format!("{name}-decoded.zip");
+            let archive = result(
+                &client,
+                &origin,
+                directory.path(),
+                &output_name,
+                &id,
+                "test",
+                |_, _| {},
+            )
+            .await
+            .ok()
+            .unwrap();
+            assert_eq!(std::fs::read(&archive).unwrap(), result_zip);
+            if ios {
+                let decoded =
+                    client_zip::extract_decoded(&archive, &AtomicBool::new(false), true).unwrap();
+                assert_eq!(
+                    std::fs::read(decoded.output.join("Log/Channel,09_12_35.573.txt")).unwrap(),
+                    b"synthetic result"
+                );
+            }
+            assert_eq!(std::fs::read(input).unwrap(), original);
+            server.join().unwrap();
+        }
+    }
 }

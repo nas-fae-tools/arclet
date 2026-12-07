@@ -288,19 +288,34 @@ fn plans(html: &mut String, db: &Database) {
         );
     }
 }
-fn evidence(html: &mut String, hit: &Evidence) {
-    let _ = write!(
-        html,
-        r#"<div class="match"><div class="evidence-toolbar"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
-        e(&hit.file),
-        hit.line_no,
-        e(&hit.line)
-    );
+fn evidence_body(html: &mut String, hit: &Evidence) {
+    let _ = write!(html, r#"<span class="hl">{}</span>"#, e(&hit.line));
     for line in &hit.context {
         html.push('\n');
         html.push_str(&e(line));
     }
-    html.push_str("</pre></div>");
+}
+
+fn evidence_time(hit: &Evidence) -> String {
+    let stamp = crate::structured::timestamp(&hit.line);
+    if !stamp.is_empty() {
+        return stamp;
+    }
+    crate::parser_regex!(r"^[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}")
+        .find(&hit.line)
+        .map_or_else(|| "时间未知".into(), |stamp| stamp.as_str().into())
+}
+
+fn same_context(first: &Evidence, last: &Evidence) -> bool {
+    let timed = crate::parser_regex!(
+        r"^(?:[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}|[A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2})"
+    );
+    first.line == last.line
+        && first
+            .context
+            .iter()
+            .filter(|line| !timed.is_match(line))
+            .eq(last.context.iter().filter(|line| !timed.is_match(line)))
 }
 pub fn groups(
     html: &mut String,
@@ -365,26 +380,55 @@ pub fn groups(
             row.sort_by_key(|g| (&g.first.file, g.first.line_no));
             let group = row[0];
             let count: usize = row.iter().map(|g| g.count).sum();
-            let _ = write!(
-                html,
-                r#"<div class="loc"><b>×{count}</b> · {}</div>"#,
-                e(&group.sources.join("、"))
-            );
-            let first = identity_labels(&group.identities, &group.first.line);
-            let last = identity_labels(&group.last_identities, &group.last.line);
-            if first == last {
-                html.push_str(&first);
-            } else {
-                let _ = write!(html, "首次 {first}；末次 {last}");
+            if row.len() > 1 {
+                let _ = write!(
+                    html,
+                    r#"<div class="loc"><b>×{count}</b> · {}</div>"#,
+                    e(&group.sources.join("、"))
+                );
             }
-            candidate_labels(html, &group.identities, &group.candidates);
             for evidence_group in row {
-                evidence(html, &evidence_group.first);
-                if evidence_group.first.line != evidence_group.last.line
-                    || evidence_group.first.context != evidence_group.last.context
-                {
-                    evidence(html, &evidence_group.last);
+                let first = &evidence_group.first;
+                let last = &evidence_group.last;
+                let _ = write!(
+                    html,
+                    r#"<div class="match"><div class="evidence-toolbar"><div class="loc"><b>×{}</b> ｜ 首现 {} : 第 {} 行 ｜ 首次 <b>{}</b>"#,
+                    evidence_group.count,
+                    e(&first.file),
+                    first.line_no,
+                    e(&evidence_time(first))
+                );
+                if evidence_group.count > 1 {
+                    let _ = write!(
+                        html,
+                        " ｜ 末次 {} : 第 {} 行 · <b>{}</b>",
+                        e(&last.file),
+                        last.line_no,
+                        e(&evidence_time(last))
+                    );
                 }
+                let first_labels = identity_labels(&evidence_group.identities, &first.line);
+                let last_labels = identity_labels(&evidence_group.last_identities, &last.line);
+                if first_labels == last_labels {
+                    if !first_labels.is_empty() {
+                        let _ = write!(html, " ｜ {first_labels}");
+                    }
+                } else {
+                    let _ = write!(html, " ｜ 首次 {first_labels}；末次 {last_labels}");
+                }
+                candidate_labels(html, &evidence_group.identities, &evidence_group.candidates);
+                html.push_str(r#"</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre>"#);
+                evidence_body(html, first);
+                if !same_context(first, last) {
+                    let _ = write!(
+                        html,
+                        "\n【末次 · 第 {} 次 · {}】\n",
+                        evidence_group.count,
+                        e(&evidence_time(last))
+                    );
+                    evidence_body(html, last);
+                }
+                html.push_str("</pre></div>");
             }
         }
         html.push_str("</div></details>");
@@ -397,7 +441,7 @@ fn identity_labels(identities: &[Identity], line: &str) -> String {
         let label = identity_label(identity, line);
         let _ = write!(
             html,
-            r#"<span class="dsub" title="{}">{}</span>"#,
+            r#"<span class="storage-location" title="{}">{}</span>"#,
             e(&identity.pools.join("；")),
             e(&label)
         );

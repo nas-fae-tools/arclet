@@ -13,7 +13,7 @@ let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
 let lastDevice = '', handingOff = false;
 let layoutFrame = 0, layoutPending = false, layoutWriting = false, lastLayout = '';
 let fullPath = '', savingDirectory = false;
-let historyReady = false, historyLayout = Promise.resolve();
+let historyReady = false, historyLayout = Promise.resolve(), historyRevision = 0;
 const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 const measurement = document.createElement('canvas').getContext('2d');
 let activeSuggestion = -1, queryResult, runningQuery, queuedEnter;
@@ -53,7 +53,10 @@ function resize() {
         const visible = [...content.children].filter(child => !child.hidden);
         const count = visible.reduce((height, child) => height + (child.id === 'cloud-rows'
           ? Math.min(336, child.scrollHeight) : child.getBoundingClientRect().height), 0);
-        const height = Math.max(112, Math.ceil($('.titlebar').offsetHeight + count + 16 + 6 * (visible.length - 1)));
+        const style = getComputedStyle(content);
+        const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+        const gap = parseFloat(style.rowGap) * Math.max(0, visible.length - 1);
+        const height = Math.ceil($('.titlebar').offsetHeight + count + padding + gap);
         measurement.fillStyle = getComputedStyle(document.body).backgroundColor;
         measurement.fillRect(0, 0, 1, 1);
         const color = Array.from(measurement.getImageData(0, 0, 1, 1).data).slice(0, 3);
@@ -323,25 +326,28 @@ async function run(action, args) {
     }
   }
 }
-function syncHistoryPopup() {
+function syncHistoryPopup(restoreFocus = false) {
   if (!historyReady) return;
+  const revision = ++historyRevision;
   historyLayout = historyLayout.then(async () => {
+    if (revision !== historyRevision) return;
     const visible = !recent.hidden;
     if (!visible) {
-      await request('history_layout', { visible: false });
+      await request('history_layout', { visible: false, restore_focus: restoreFocus });
+      if (restoreFocus && revision === historyRevision) input.focus();
       return;
     }
     const bounds = input.getBoundingClientRect();
     const anchor = [bounds.left, bounds.top, bounds.width, bounds.height]
       .map(value => Math.round(value * devicePixelRatio));
     await emitTo('cloud-history', 'cloud-history-items', {
-      items: suggestions.map(option => option.textContent), active: activeSuggestion
+      items: suggestions.map(option => option.textContent), active: activeSuggestion, revision
     });
-    if (!recent.hidden) await request('history_layout', { visible, anchor, rows: suggestions.length || 1 });
+    if (revision === historyRevision) await request('history_layout', { visible, anchor, rows: suggestions.length || 1 });
   }).catch(message);
 }
 
-function closeSuggestions() {
+function closeSuggestions(restoreFocus = false) {
   if (recent.hidden) return;
   recent.hidden = true;
   recentToggle.setAttribute('aria-expanded', 'false');
@@ -349,7 +355,7 @@ function closeSuggestions() {
   input.removeAttribute('aria-activedescendant');
   activeSuggestion = -1;
   suggestions = [];
-  syncHistoryPopup();
+  syncHistoryPopup(restoreFocus === true);
 }
 
 function highlightSuggestion(index) {
@@ -367,9 +373,9 @@ function highlightSuggestion(index) {
   syncHistoryPopup();
 }
 
-function showSuggestions() {
+function showSuggestions(filter = '') {
   if (recentToggle.hidden || handingOff) return;
-  const needle = input.value.trim().toLowerCase();
+  const needle = filter.trim().toLowerCase();
   suggestions = platform.recent.filter(serial => serial.toLowerCase().includes(needle)).map((serial, index) => {
     const option = document.createElement('div');
     option.id = 'recent-option-' + index;
@@ -379,7 +385,7 @@ function showSuggestions() {
     option.onclick = () => {
       input.value = serial;
       queuedEnter = null;
-      closeSuggestions();
+      closeSuggestions(true);
       input.focus();
       queryLogs(filters());
     };
@@ -405,7 +411,9 @@ customer.onkeydown = event => {
   event.preventDefault();
   input.focus();
 };
-input.addEventListener('paste', () => setTimeout(() => { closeSuggestions(); queryLogs(filters()); }, 0));
+input.addEventListener('paste', () => {
+  if (recent.hidden) setTimeout(() => queryLogs(filters()), 0);
+});
 input.oninput = event => {
   ++sequence;
   pending = null;
@@ -415,9 +423,10 @@ input.oninput = event => {
   queuedEnter = null;
   filters();
   message();
-  if (!recent.hidden && !composing(event)) showSuggestions();
+  if (!recent.hidden && !composing(event)) showSuggestions(input.value);
 };
-input.addEventListener('compositionend', () => { if (!recent.hidden) showSuggestions(); });
+input.addEventListener('compositionend', () => { if (!recent.hidden) showSuggestions(input.value); });
+recentToggle.onpointerdown = event => event.preventDefault();
 recentToggle.onclick = () => {
   if (recent.hidden) showSuggestions(); else closeSuggestions();
   input.focus();
@@ -450,7 +459,16 @@ input.onkeydown = event => {
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('.serial-field, #recent')) closeSuggestions();
 });
-window.addEventListener('blur', () => { closeSuggestions(); directoryMenu.close(); });
+current.listen('tauri://blur', () => {
+  directoryMenu.close();
+  // 点击原生下拉时 WebView 可短暂失焦，只有切到其他窗口才收起。
+  if (!recent.hidden) {
+    const revision = historyRevision;
+    request('history_foreground').then(foreground => {
+      if (!foreground && revision === historyRevision) closeSuggestions();
+    }).catch(message);
+  }
+}).catch(message);
 for (const control of [from, to, type]) control.onchange = () => {
   queuedEnter = null;
   queryLogs(filters());
@@ -469,7 +487,9 @@ listen('cloud-history-ready', () => {
   if (!recent.hidden) syncHistoryPopup();
 }).catch(message);
 listen('cloud-history-choice', ({ payload }) => {
-  if (!recent.hidden) suggestions.find(option => option.textContent === payload)?.click();
+  if (!recent.hidden && payload.revision === historyRevision) {
+    suggestions.find(option => option.textContent === payload.serial)?.click();
+  }
 }).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
@@ -487,8 +507,12 @@ function device(serial) {
   queuedEnter = null;
   queryLogs(filters());
 }
-window.addEventListener('resize', () => { closeSuggestions(); resize(); });
-listen('tauri://move', closeSuggestions).catch(message);
+// 输入时筛选区可能改变小窗高度，历史下拉继续贴着序列号框。
+function repositionHistory() {
+  if (!recent.hidden) syncHistoryPopup();
+}
+window.addEventListener('resize', () => { repositionHistory(); resize(); });
+current.listen('tauri://move', repositionHistory).catch(message);
 window.addEventListener('theme-artwork', resize);
 listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); directoryMenu.close(); input.focus(); resize(); }).catch(message);
 listen('cloud-closed', () => {

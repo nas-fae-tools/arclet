@@ -167,7 +167,11 @@ pub fn disks(html: &mut String, data: &Structured) {
                     e(&structured::dash(&info.slot)),
                     e(&disk.raw_json)
                 );
-                cell(html, &structured::dash(&info.dev_name));
+                let _ = write!(
+                    html,
+                    "<td><code>{}</code></td>",
+                    e(&structured::dash(&info.dev_name))
+                );
                 if nvme {
                     cell(
                         html,

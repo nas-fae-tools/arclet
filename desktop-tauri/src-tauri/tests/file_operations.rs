@@ -250,3 +250,153 @@ fn cleanup_preserves_trailing_dot_in_verified_windows_paths() {
     assert_eq!(fs::read(&retained).unwrap(), b"outside");
     engine.shutdown();
 }
+
+#[test]
+fn cleanup_discovers_client_logs_and_automatic_scope_preserves_other_files() {
+    use nasdiag_tauri::{
+        engine::{CLOUD_DOWNLOADS_FILE, CleanupKind},
+        paths,
+    };
+    use std::{io::Write, time::SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let watch = dir.path().join("watch");
+    let data = dir.path().join("data");
+    fs::create_dir(&watch).unwrap();
+    let engine = Engine::start(&data, |_| {}).unwrap();
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![string(&watch)]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        engine.configuration().cleanup_kinds,
+        vec![CleanupKind::Results]
+    );
+
+    let zip = |name: &str, entries: &[(&str, &str)]| {
+        let path = watch.join(name);
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, content) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(content.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    };
+    let ios = zip(
+        "TEST000000000000_user_iPhone Pro_01234567-abcd-1234-9876-0123456789ab_2026-12-05_17_37_14_Logs (1).zip",
+        &[("Log/UgLogs/day.txt", "log")],
+    );
+    let harmony = zip(
+        "TEST000000000000_user_HUAWEI_01234567-abcd-1234-9876-0123456789ab_2026-12-05_09_59_20.zip",
+        &[("device.txt", "log")],
+    );
+    let decoded = zip(
+        "TEST000000000000_user_iPhone Pro_01234567-abcd-1234-9876-0123456789ab_2026-12-05_17_37_14_Logs (1)-decoded.zip",
+        &[("decoded.txt", "log")],
+    );
+    let pc = zip(
+        "pc.zip",
+        &[
+            ("MainProcess_win32_101.log", "UGREEN NAS"),
+            ("UgreenNasPro_win32_101.log", "UGREEN NAS"),
+        ],
+    );
+    let player = zip("output.zip", &[("UGNPlayer.log", "player log")]);
+    let cloud_player = zip("download.zip", &[("opaque.bin", "provider data")]);
+    let replaced = zip("replaced.zip", &[("UGNPlayer.log", "previous file")]);
+    let ordinary = zip(
+        "ordinary-player-decoded.zip",
+        &[("README.txt", "unrelated")],
+    );
+    let fresh = zip("fresh.zip", &[("Log/UgLogs/day.xlog", "log")]);
+    let firmware = watch.join("diag_firmware.tgz");
+    archive(&firmware);
+    let result_dir = watch.join("diag_prior");
+    fs::create_dir(&result_dir).unwrap();
+    let xlog = watch.join("android.xlog");
+    fs::write(&xlog, b"mobile log").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(5 * 86_400);
+    let age = |file: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap()
+    };
+    for path in [
+        &ios,
+        &harmony,
+        &decoded,
+        &xlog,
+        &pc,
+        &player,
+        &cloud_player,
+        &replaced,
+        &ordinary,
+        &firmware,
+    ] {
+        age(path);
+    }
+    fs::write(data.join(CLOUD_DOWNLOADS_FILE), serde_json::to_vec(&serde_json::json!({
+        "player": {"log":{"kind":"player"}, "source":cloud_player, "identity": paths::report_info(&cloud_player).unwrap()},
+        "replaced": {"log":{"kind":"player"}, "source":replaced, "identity": paths::report_info(&replaced).unwrap()},
+    })).unwrap()).unwrap();
+    let original = watch.join("moved.original");
+    fs::rename(&replaced, &original).unwrap();
+    fs::copy(&original, &replaced).unwrap();
+    age(&replaced);
+
+    let preview = engine.cleanup_preview(&string(&watch), 1).unwrap();
+    assert_eq!(
+        preview["counts"],
+        serde_json::json!({"sources": 9, "results": 1})
+    );
+    engine.cancel_plan(confirm_id(&preview));
+    engine
+        .configure(ConfigPatch {
+            cleanup_enabled: Some(true),
+            cleanup_kinds: Some(vec![CleanupKind::Mobile, CleanupKind::Player]),
+            ..Default::default()
+        })
+        .unwrap();
+    engine.cleanup_expired().unwrap();
+    for path in [&ios, &harmony, &decoded, &xlog, &player, &cloud_player] {
+        assert!(!path.exists(), "not cleaned: {path:?}");
+    }
+    for path in [
+        &pc,
+        &ordinary,
+        &fresh,
+        &firmware,
+        &result_dir,
+        &replaced,
+        &original,
+    ] {
+        assert!(path.exists(), "unexpected deletion: {path:?}");
+    }
+    let preview = engine.cleanup_preview(&string(&watch), 2).unwrap();
+    assert_eq!(
+        preview["counts"],
+        serde_json::json!({"sources": 3, "results": 1})
+    );
+    let manual = engine
+        .delete_confirm(confirm_id(&preview), true, false)
+        .unwrap();
+    assert_eq!(manual["completed"], 3);
+    assert!(!pc.exists() && !fresh.exists() && !firmware.exists());
+    assert!(ordinary.exists() && replaced.exists() && result_dir.exists());
+    engine.shutdown();
+    let restored = Engine::start(&data, |_| {}).unwrap();
+    assert_eq!(
+        restored.configuration().cleanup_kinds,
+        vec![CleanupKind::Mobile, CleanupKind::Player]
+    );
+    restored.shutdown();
+}

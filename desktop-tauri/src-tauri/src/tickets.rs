@@ -418,7 +418,6 @@ struct View {
     self_online: Option<bool>,
     #[serde(skip)]
     shift_end: Option<OffsetDateTime>,
-    #[serde(skip)]
     reason: &'static str,
     #[serde(skip)]
     comparison: bool,

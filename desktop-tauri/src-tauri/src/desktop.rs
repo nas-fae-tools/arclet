@@ -110,7 +110,7 @@ pub fn route(app: &AppHandle, launch: Launch) {
                             .filter(|key| sources.insert(key.clone()))
                             .collect()
                     };
-                    match state.engine.enqueue_background(&paths) {
+                    match crate::cloud::enqueue_inputs(&app, &paths, true, None, None) {
                         Ok(ids) if !ids.is_empty() => Ok(ids.len()),
                         result => {
                             let mut sources = state.shell_sources.lock().unwrap();

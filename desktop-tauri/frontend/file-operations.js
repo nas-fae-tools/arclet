@@ -39,19 +39,19 @@ function mountFileOperations(request, feedback) {
     if (busy) {
       if (plan?.kind === 'archive') {
         cancel.disabled = true;
-        request('archive_cancel').catch(feedback);
+        request('archive_cancel').catch(error => feedback(error, 'error'));
       }
       return;
     }
     ++requestNumber;
     if (cleanupRequest !== undefined) {
-      request('cleanup_cancel_preview', { request: cleanupRequest }).catch(feedback);
+      request('cleanup_cancel_preview', { request: cleanupRequest }).catch(error => feedback(error, 'error'));
       cleanupRequest = undefined;
     }
     const dismissed = plan;
     plan = null;
     closeDialog();
-    if (dismissed) request('file_cancel', { id: dismissed.id }).catch(feedback);
+    if (dismissed) request('file_cancel', { id: dismissed.id }).catch(error => feedback(error, 'error'));
   }
   cancel.onclick = dismiss;
   dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
@@ -90,9 +90,9 @@ function mountFileOperations(request, feedback) {
       if (outcome.failures.length) {
         const messages = outcome.failures.join('\n');
         status.textContent = '已完成 ' + outcome.completed + ' 项。\n' + messages;
-        feedback('部分文件操作未完成，请查看确认窗口中的原因。');
+        feedback('部分文件操作未完成，请查看确认窗口中的原因。', 'error');
       } else {
-        feedback('已完成 ' + outcome.completed + ' 项。');
+        feedback('已完成 ' + outcome.completed + ' 项。', 'success');
         closeDialog();
       }
     } catch (error) { status.textContent = String(error); }
@@ -131,7 +131,7 @@ function mountFileOperations(request, feedback) {
   async function open(kind, params, opener) {
     if (busy) return;
     const sequence = ++requestNumber;
-    if (plan) request('file_cancel', { id: plan.id }).catch(feedback);
+    if (plan) request('file_cancel', { id: plan.id }).catch(error => feedback(error, 'error'));
     plan = null;
     const cleanup = kind === 'cleanup';
     // WebView 重开后时间编号仍递增，旧搜索的取消信号不会影响新请求。

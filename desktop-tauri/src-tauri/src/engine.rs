@@ -1,5 +1,6 @@
 #[path = "engine_files.rs"]
 mod file_operations;
+pub use file_operations::CLOUD_DOWNLOADS_FILE;
 #[path = "legacy_import.rs"]
 mod legacy_import;
 
@@ -80,6 +81,7 @@ impl Task {
     }
 }
 pub struct MobileResult {
+    pub task_id: Option<String>,
     pub source: PathBuf,
     pub archive: PathBuf,
     pub output: PathBuf,
@@ -87,6 +89,16 @@ pub struct MobileResult {
     pub serial: String,
     pub log_type: String,
     pub customer: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupKind {
+    Firmware,
+    Mobile,
+    Pc,
+    Player,
+    Results,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -98,6 +110,7 @@ pub struct Config {
     pub watch_dirs: Vec<String>,
     pub archive_dir: String,
     pub cleanup_enabled: bool,
+    pub cleanup_kinds: Vec<CleanupKind>,
     pub retention_days: u32,
     pub floating_ball: bool,
     pub close_mode: String,
@@ -123,6 +136,7 @@ impl Default for Config {
             watch_dirs: Vec::new(),
             archive_dir: String::new(),
             cleanup_enabled: false,
+            cleanup_kinds: vec![CleanupKind::Results],
             retention_days: 3,
             floating_ball: true,
             close_mode: "tray".into(),
@@ -149,6 +163,7 @@ pub struct ConfigPatch {
     pub watch_dirs: Option<Vec<String>>,
     pub archive_dir: Option<String>,
     pub cleanup_enabled: Option<bool>,
+    pub cleanup_kinds: Option<Vec<CleanupKind>>,
     pub retention_days: Option<u32>,
     pub floating_ball: Option<bool>,
     pub close_mode: Option<String>,
@@ -238,7 +253,7 @@ pub struct Engine {
     worker: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
     wake: Arc<watch::Wake>,
-    active_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    active_cancel: Mutex<Option<(String, Arc<AtomicBool>)>>,
     read_jobs: Mutex<usize>,
     reads_done: Condvar,
     session_lock: Mutex<Option<fs::File>>,
@@ -251,6 +266,16 @@ pub struct Engine {
     legacy_data: Option<PathBuf>,
     event: Box<dyn Fn(Value) + Send + Sync>,
 }
+// 删除需等待当前分析结束并释放写入，取消标记始终绑定本次任务。
+struct WorkerRun<'a>(&'a Engine);
+impl Drop for WorkerRun<'_> {
+    fn drop(&mut self) {
+        let _state = self.0.state.lock().unwrap();
+        self.0.active_cancel.lock().unwrap().take();
+        self.0.ready.notify_all();
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -599,6 +624,18 @@ impl Engine {
         }
         if let Some(enabled) = patch.cleanup_enabled {
             state.config.cleanup_enabled = enabled;
+        }
+        if let Some(kinds) = patch.cleanup_kinds {
+            state.config.cleanup_kinds = [
+                CleanupKind::Firmware,
+                CleanupKind::Mobile,
+                CleanupKind::Pc,
+                CleanupKind::Player,
+                CleanupKind::Results,
+            ]
+            .into_iter()
+            .filter(|kind| kinds.contains(kind))
+            .collect();
         }
         if let Some(days) = patch.retention_days {
             state.config.retention_days = days;
@@ -977,6 +1014,67 @@ impl Engine {
         Ok(pins)
     }
 
+    pub fn reserve_local_transfers(
+        &self,
+        inputs: &[(PathBuf, ReportInfo)],
+    ) -> Result<Vec<fs::File>, String> {
+        let _operation = self
+            .file_operations
+            .try_lock()
+            .map_err(|_| "请等待文件操作结束后再解密。")?;
+        let mut state = self.state.lock().unwrap();
+        if self.stopping.load(Ordering::SeqCst) || self.updating.load(Ordering::SeqCst) {
+            return Err("程序正在退出或准备更新。".into());
+        }
+        let mut pins = Vec::new();
+        let mut roots = Vec::new();
+        for (source, expected) in inputs {
+            if state.tasks.iter().any(|task| {
+                task.active() && file_operations::overlaps(source, Path::new(&task.source))
+            }) || state
+                .transfer_roots
+                .iter()
+                .any(|root| file_operations::overlaps(root, source))
+                || file_operations::pending_archive(&state, source)
+            {
+                return Err("原包正在使用，请等待当前任务结束。".into());
+            }
+            pins.extend(file_operations::pin_parents(source)?);
+            let pin = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(source)
+                .map_err(|e| format!("无法打开原日志包：{e}"))?;
+            if paths::report_info(source).as_ref() != Ok(expected) {
+                return Err("原包已变化，请重新选择。".into());
+            }
+            pins.push(pin);
+            roots.push(source.parent().ok_or("原包目录无效。")?.to_path_buf());
+        }
+        state.transfer_roots.extend(roots);
+        Ok(pins)
+    }
+
+    pub fn mobile_input(&self, id: &str) -> Result<PathBuf, String> {
+        let state = self.state.lock().unwrap();
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| task.id == id && !task.active() && !task.directory)
+            .ok_or("请选择已结束的日志包任务。")?;
+        let path = paths::local_path(&task.source)?;
+        if task.signature.is_none()
+            || Signature::read(&path).ok() != task.signature
+            || task
+                .source_info
+                .as_ref()
+                .is_some_and(|expected| paths::report_info(&path).as_ref() != Ok(expected))
+        {
+            return Err("原包已变化，请重新选择。".into());
+        }
+        Ok(path)
+    }
+
     pub fn archived_download(&self, source: &Path, identity: &ReportInfo) -> Option<PathBuf> {
         self.state
             .lock()
@@ -1206,9 +1304,7 @@ impl Engine {
         let reuse = Self::checked_result(original, true).ok().map(|_| output);
         // 报告发布期间锁住已核验目录的父链，链接与被替换的目标会在入口被拒绝。
         let _output_parents = reuse
-            .map(|directory| {
-                file_operations::pin_parents(&directory.join("report").join("report-rust.html"))
-            })
+            .map(|directory| file_operations::pin_parents(&directory.join(analyzer::REPORT_PATH)))
             .transpose()?;
         if reuse.is_some() {
             Self::checked_result(original, true)?;
@@ -1222,8 +1318,10 @@ impl Engine {
         result: Result<analyzer::Analysis, analyzer::AnalysisError>,
         timed_out: bool,
     ) {
-        let result = result.and_then(|analysis| {
+        let mut replacement = None;
+        let result = result.and_then(|mut analysis| {
             let report = paths::report_info(&analysis.report)?;
+            replacement = analysis.replacement.take();
             Ok((analysis, report))
         });
         let mut state = self.state.lock().unwrap();
@@ -1271,8 +1369,14 @@ impl Engine {
             state.tasks[index] = previous;
             state.tasks[index].error = format!("重新分析结果未保存：{error}");
         }
-        // 只回收本次新建且身份一致的报告。旧入口和源日志始终可恢复。
-        if let Some((path, info)) = published
+        if let Some(replacement) = replacement {
+            let task = &mut state.tasks[index];
+            if task.error.is_empty() {
+                replacement.commit();
+            } else if let Err(error) = replacement.rollback() {
+                task.error.push_str(&format!(" {error}"));
+            }
+        } else if let Some((path, info)) = published
             && !state.tasks[index].error.is_empty()
             && let Ok(_parents) = file_operations::pin_parents(&path)
             && paths::report_info(&path).as_ref() == Ok(&info)
@@ -1286,6 +1390,7 @@ impl Engine {
 
     pub fn register_mobile_result(&self, result: MobileResult) -> Result<(), String> {
         let MobileResult {
+            task_id,
             source,
             archive,
             output,
@@ -1316,11 +1421,25 @@ impl Engine {
             return Ok(());
         }
         let time = now();
+        let existing = task_id.as_ref().and_then(|id| {
+            state.tasks.iter().position(|task| {
+                task.id == *id
+                    && !task.active()
+                    && task.signature == Some(signature)
+                    && task.source.eq_ignore_ascii_case(&source)
+                    && task.output.is_empty()
+            })
+        });
+        let source_info = paths::report_info(Path::new(&source))?;
         let task = Task {
-            id: format!(
-                "rust-{time}-{}",
-                self.sequence.fetch_add(1, Ordering::SeqCst)
-            ),
+            id: existing
+                .map(|index| state.tasks[index].id.clone())
+                .unwrap_or_else(|| {
+                    format!(
+                        "rust-{time}-{}",
+                        self.sequence.fetch_add(1, Ordering::SeqCst)
+                    )
+                }),
             source,
             serial,
             log_type,
@@ -1336,7 +1455,7 @@ impl Engine {
             elapsed_ms: 0,
             historical: false,
             report_info: None,
-            source_info: None,
+            source_info: Some(source_info),
             source_directory_id: None,
             client_output_id: Some(output_identity),
             client_archive: Some((archive, archive_info)),
@@ -1347,9 +1466,17 @@ impl Engine {
             runs: 0,
             waiting_retry: false,
         };
-        state.tasks.push(task.clone());
+        let previous =
+            existing.map(|index| std::mem::replace(&mut state.tasks[index], task.clone()));
+        if existing.is_none() {
+            state.tasks.push(task.clone());
+        }
         if let Err(error) = self.persist(&state) {
-            state.tasks.pop();
+            if let Some((index, previous)) = existing.zip(previous) {
+                state.tasks[index] = previous;
+            } else {
+                state.tasks.pop();
+            }
             return Err(error);
         }
         self.emit_task(&task);
@@ -1714,6 +1841,9 @@ impl Engine {
                 break;
             }
             let id = state.queue.pop_front().unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            *self.active_cancel.lock().unwrap() = Some((id.clone(), cancel.clone()));
+            let _run = WorkerRun(self);
             let task = state.tasks.iter().find(|t| t.id == id).unwrap().clone();
             let reanalysis = state.reanalysis.get(&id).cloned();
             drop(state);
@@ -1753,8 +1883,6 @@ impl Engine {
             drop(state);
             let started = Instant::now();
             self.log("开始本地 Rust 日志扫描与结构化诊断。");
-            let cancel = Arc::new(AtomicBool::new(false));
-            *self.active_cancel.lock().unwrap() = Some(cancel.clone());
             if self.stopping.load(Ordering::SeqCst) {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -1796,7 +1924,6 @@ impl Engine {
                 let _ = done.send(());
                 result
             });
-            self.active_cancel.lock().unwrap().take();
             self.update(
                 &id,
                 |t| t.elapsed_ms = task.elapsed_ms + started.elapsed().as_millis() as u64,
@@ -1912,12 +2039,14 @@ impl Engine {
         source_directory_id: Option<String>,
     ) {
         let bad_archive = matches!(result, Err(analyzer::AnalysisError::Incomplete(_)));
-        let result = result.and_then(|result| {
+        let mut replacement = None;
+        let result = result.and_then(|mut result| {
             let (report, client) = if result.report.as_os_str().is_empty() {
                 (None, Some(paths::directory_identity(&result.output)?))
             } else {
                 (Some(paths::report_info(&result.report)?), None)
             };
+            replacement = result.replacement.take();
             Ok((result, report, client))
         });
         let mut state = self.state.lock().unwrap();
@@ -1967,7 +2096,7 @@ impl Engine {
                 }
             }
         }
-        let task = task.clone();
+        let mut task = task.clone();
         if task.waiting_retry {
             state.pending.insert(
                 id.into(),
@@ -1984,7 +2113,26 @@ impl Engine {
                 .processed
                 .insert(watch::key(Path::new(&task.source)), signature);
         }
-        if let Err(error) = self.persist(&state) {
+        let saved = self.persist(&state);
+        if let Some(replacement) = replacement {
+            if saved.is_ok() && task.state == "succeeded" {
+                replacement.commit();
+            } else {
+                let restored = replacement.rollback();
+                task.report.clear();
+                task.report_info = None;
+                if let Err(error) = &saved {
+                    task.state = "failed".into();
+                    task.error = error.clone();
+                    state.processed.remove(&watch::key(Path::new(&task.source)));
+                }
+                if let Err(error) = restored {
+                    task.error.push_str(&format!(" {error}"));
+                }
+                *state.tasks.iter_mut().find(|entry| entry.id == id).unwrap() = task.clone();
+            }
+        }
+        if let Err(error) = saved {
             self.log(&error);
         }
         drop(state);
@@ -2231,10 +2379,10 @@ impl Engine {
         }
         if report {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            // WinUI 历史使用固定文件名；下方仍要求已登记的报告文件身份完全匹配。
+            // 旧 Tauri 报告和正式报告均要求已登记的文件身份完全匹配。
             if path.parent() != Some(output.join("report").as_path())
                 || path.extension().is_none_or(|ext| ext != "html")
-                || !(name.starts_with("report-rust") || task.historical && name == "report.html")
+                || !(name.starts_with("report-rust") || name == "report.html")
             {
                 return Err("报告路径与任务结果不符，请重新分析。".into());
             }
@@ -2245,13 +2393,68 @@ impl Engine {
         }
         Ok(path)
     }
-    pub fn remove(&self, ids: &[String]) -> Result<(), String> {
+    fn stop_task(&self, id: &str) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
-        if state.tasks.iter().any(|t| {
-            ids.contains(&t.id)
-                && (t.active() || !["succeeded", "interrupted"].contains(&t.state.as_str()))
-        }) {
-            return Err("只有成功或中断任务可从列表移除，失败项可通过删除操作处理。".into());
+        loop {
+            let running =
+                self.active_cancel
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(current, cancel)| {
+                        if current != id {
+                            return false;
+                        }
+                        cancel.store(true, Ordering::SeqCst);
+                        true
+                    });
+            if !running {
+                break;
+            }
+            state = self.ready.wait(state).unwrap();
+        }
+        let Some(index) = state
+            .tasks
+            .iter()
+            .position(|task| task.id == id && task.active())
+        else {
+            return Ok(());
+        };
+        let previous = state.tasks[index].clone();
+        let reanalysis = state.reanalysis.remove(id);
+        if let Some(original) = &reanalysis {
+            state.tasks[index] = original.clone();
+        } else {
+            let task = &mut state.tasks[index];
+            task.state = "interrupted".into();
+            task.waiting_retry = false;
+            task.stage.clear();
+            task.error = "任务已停止。".into();
+        }
+        if let Err(error) = self.persist(&state) {
+            state.tasks[index] = previous;
+            if let Some(original) = reanalysis {
+                state.reanalysis.insert(id.into(), original);
+            }
+            return Err(error);
+        }
+        state.pending.remove(id);
+        state.queue.retain(|queued| queued != id);
+        self.emit_task(&state.tasks[index]);
+        Ok(())
+    }
+
+    pub fn remove(&self, ids: &[String]) -> Result<(), String> {
+        for id in ids {
+            self.stop_task(id)?;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state
+            .tasks
+            .iter()
+            .any(|task| ids.contains(&task.id) && task.active())
+        {
+            return Err("任务仍在使用，请重试。".into());
         }
         let original = state.tasks.clone();
         state.tasks.retain(|t| !ids.contains(&t.id));
@@ -2268,7 +2471,7 @@ impl Engine {
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.archive_cancel.store(true, Ordering::SeqCst);
-        if let Some(cancel) = &*self.active_cancel.lock().unwrap() {
+        if let Some((_, cancel)) = &*self.active_cancel.lock().unwrap() {
             cancel.store(true, Ordering::SeqCst);
         }
         self.ready.notify_all();

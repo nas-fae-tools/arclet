@@ -1,9 +1,11 @@
 'use strict';
 const { emitTo, listen } = window.__TAURI__.event;
 const list = document.querySelector('#history-items');
-let lastItems;
+let lastItems, revision;
 
-listen('cloud-history-items', ({ payload: { items, active } }) => {
+listen('cloud-history-items', ({ payload }) => {
+  const { items, active } = payload;
+  revision = payload.revision;
   const key = JSON.stringify(items);
   if (key !== lastItems) {
     lastItems = key;
@@ -13,8 +15,7 @@ listen('cloud-history-items', ({ payload: { items, active } }) => {
       if (items.length) {
         row.type = 'button';
         row.title = serial;
-        row.onpointerdown = event => event.preventDefault();
-        row.onclick = () => emitTo('cloud', 'cloud-history-choice', serial).catch(console.error);
+        row.onclick = () => emitTo('cloud', 'cloud-history-choice', { serial, revision }).catch(console.error);
       }
       return row;
     }));

@@ -1,4 +1,4 @@
-// 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序，不接管鼠标，不替换核心结果。
+// 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序。原生历史鼠标用例需显式启用。
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes } from 'node:fs/promises';
@@ -13,7 +13,7 @@ const good = join(output, 'diag_真实规则样本.tgz');
 const bad = join(output, 'diag_损坏包.tgz');
 const fixture = {
   'log/kern.log': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: DMI: UGREEN DXP4800 Plus/Default string\n2026-10-05T10:00:01+08:00 NAS-TEST kernel: BUG: kernel NULL pointer dereference\n',
-  'sysinfo.json': JSON.stringify({ sn: 'SYNTHETIC-NAS-SN', systemVersion: 'TEST-FIRMWARE', disk: { devices: [{ disk_info: { name: 'sda', dev_name: '/dev/sda', slot: 'ata1', model: 'TEST-HDD', serial: 'SYNTHETIC-DISK-SN', size: 4000000000000 }, smart_info: { report: [{ id: 5, raw: 393216, raw_string: '0 (0 6)' }] } }] } }),
+  'sysinfo.json': JSON.stringify({ sn: 'SYNTHETIC-NAS-SN', systemVersion: 'TEST-FIRMWARE', disk: { devices: [{ disk_info: { name: 'sda', dev_name: '/dev/sda', slot: 'ata1', used_for: 'External Storage', model: 'TEST-HDD', serial: 'SYNTHETIC-DISK-SN', size: 4000000000000 }, smart_info: { report: [{ id: 5, raw: 393216, raw_string: '0 (0 6)' }] } }] } }),
   'cmd/dmidecode.log': '# dmidecode 3.6\nHandle 0x01, DMI type 17, 92 bytes\nMemory Device\n Size: 16 GB\n Manufacturer: Test\n Part Number: M425R2GA3BB0-CQKOL\n Serial Number: SYNTHETIC-DIMM\n Type: DDR5\n',
   'log/syslog': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n2026-10-05T10:00:01+08:00 前mcu_ver:13後\n',
   'appLog/ctl_serv.slog': '2026-10-05 10:00:00 {"uglink":"synthetic-uglink"}\n',
@@ -131,10 +131,10 @@ async function verifySettingsAppearance(settings) {
   })()`), true);
   await settings.send('Emulation.setEmulatedMedia', { features: [] });
   await settings.evaluate("document.querySelector('[data-tab=general]').click()");
-  assert.equal(await settings.evaluate("document.querySelector('#open-mode').offsetWidth"), 144);
+  assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
-  assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 104);
-  results.push('主题预览铺满双列卡片，默认主题使用图标蓝色，Windows 深色模拟下保持白底，下拉框按选项长度紧凑排列');
+  assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
+  results.push('主题预览铺满双列卡片，默认主题使用图标蓝色，Windows 深色模拟下保持白底，设置下拉框宽度一致');
 }
 async function verifyTicketLogin(settings) {
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
@@ -200,8 +200,8 @@ async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
   assert.equal(await settings.evaluate("document.querySelector('#cloud-path').textContent"), '尚未设置');
   assert.ok(await settings.evaluate("document.querySelector('#cloud-open-folder').disabled"));
-  assert.equal(await settings.evaluate("document.querySelector('#cloud-days').offsetWidth"), 104);
-  assert.equal(await settings.evaluate("document.querySelector('#cloud-type').offsetWidth"), 104);
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-days').offsetWidth"), 144);
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-type').offsetWidth"), 144);
   await settings.screenshot('19-cloud-directory-empty.png');
   const first = join(output, '默认下载目录');
   const second = join(output, '测试下载目录_这里包含较长的中文名称以验证窄窗时不会遮挡右侧按钮');
@@ -261,6 +261,42 @@ async function verifyCloudDirectory(settings) {
   }
   await settings.evaluate("save({watch_dirs:[], monitor_enabled:true})");
   results.push('下载位置菜单键盘选择与 Esc 返回焦点，真实保存路径，监控目录移除后禁用打开，最窄窗口长路径浮层保持正文高度');
+}
+
+async function verifySettingsAlignment(settings) {
+  for (const tab of ['general', 'tickets', 'cloud']) {
+    const geometry = await settings.evaluate(`(() => {
+      document.querySelector('[data-tab=${tab}]').click();
+      const section = document.getElementById('${tab}');
+      const controls = [...section.querySelectorAll('.setting-row :is(button.action-link, select, .switch, .setting-stepper, #ticket-excluded)')]
+        .filter(control => control.getClientRects().length && !control.matches('#cloud-directory'));
+      return {
+        ends: controls.map(control => control.getBoundingClientRect().right),
+        widths: controls.filter(control => control.tagName === 'SELECT').map(control => control.offsetWidth)
+      };
+    })()`);
+    assert.ok(geometry.ends.length >= 3 && Math.max(...geometry.ends) - Math.min(...geometry.ends) < 1, JSON.stringify(geometry));
+    assert.ok(geometry.widths.length && geometry.widths.every(width => width === 144), JSON.stringify(geometry));
+    await settings.screenshot('settings-aligned-' + tab + '.png');
+  }
+  const toastGeometry = await settings.evaluate(`(async () => {
+    const layout = () => [...document.querySelectorAll('#cloud .setting-row')].map(row => row.getBoundingClientRect().toJSON());
+    const before = layout();
+    notice('设置操作反馈预览');
+    await new Promise(requestAnimationFrame);
+    const popup = document.querySelector('#settings-feedback-popup');
+    const bounds = popup.getBoundingClientRect();
+    return { before, after: layout(), shown: popup.matches(':popover-open'),
+      centered: Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) <= 1,
+      upper: bounds.top >= document.querySelector('.titlebar').getBoundingClientRect().bottom && bounds.top < innerHeight / 3 };
+  })()`);
+  assert.equal(toastGeometry.shown, true);
+  assert.equal(toastGeometry.centered && toastGeometry.upper, true);
+  assert.deepEqual(toastGeometry.after, toastGeometry.before);
+  await settings.screenshot('settings-toast.png');
+  await settings.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
+  assert.equal(await settings.evaluate("$('#settings-feedback-popup').matches(':popover-open')"), false);
+  results.push('常规、工单、日志平台右边线对齐，下拉宽度统一，设置 Toast 出现时各行的位置与尺寸保持稳定');
 }
 async function verifyMonitoring(main, settings) {
   const root = join(output, 'watch'); await mkdir(root, { recursive: true });
@@ -407,6 +443,20 @@ async function verifyMonitoring(main, settings) {
   await settings.evaluate("save({cleanup_enabled:true})");
   assert.equal(await settings.evaluate("$('#cleanup-next').textContent"),
     await settings.evaluate(`localCheckTime.format(${plan.next_check})`));
+  const scopeButtons = "Array.from(document.querySelectorAll('#cleanup-kinds button'))";
+  assert.deepEqual(await settings.evaluate(scopeButtons + ".map(button => [button.textContent, button.getAttribute('aria-pressed')])"),
+    [['固件','false'], ['移动端','false'], ['PC','false'], ['播放器','false'], ['解压结果','true']]);
+  await settings.evaluate("const scope = $('#cleanup-kinds'); scope.querySelector('[data-cleanup-kind=mobile]').click(); scope.querySelector('[data-cleanup-kind=player]').click(); configWrites");
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.cleanup_kinds, ['mobile','player','results']);
+  const selectedColors = await settings.evaluate(scopeButtons + ".filter(button => button.getAttribute('aria-pressed') === 'true').map(button => getComputedStyle(button).backgroundColor)");
+  assert.equal(selectedColors.length, 3);
+  assert.equal(new Set(selectedColors).size, 1);
+  assert.notEqual(selectedColors[0], 'rgba(0, 0, 0, 0)');
+  await settings.evaluate("$('#cleanup-next').scrollIntoView({block:'nearest'})");
+  await settings.screenshot('55-directory-cleanup-scope.png');
+  await settings.evaluate("save({cleanup_kinds:[]})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '未选择清理范围');
+  await settings.evaluate("save({cleanup_kinds:['results']})");
   const stableRetention = await settings.evaluate(`(async () => {
     const control = $('#retention-days');
     const content = $('.settings-content');
@@ -573,24 +623,57 @@ try {
   await copyFile(snapshot.tasks[1].report, join(output, 'synthetic-report.html'));
   assert.ok(report.includes('空指针引用，内存或者程序bug')); assert.ok(report.includes('BUG: kernel NULL pointer dereference'));
   for (const obsolete of ['尚不等同于完整现版', '共用现版内置规则', '迁移首版']) assert.ok(!report.includes(obsolete), `报告不应夹带迁移实现说明：${obsolete}`);
-  for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
+  for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', '<td>外部存储</td>', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
   results.push('真实结构化报告：设备、SMART、内存、开关机、应用、原工单模板及 Go 正则兼容');
   results.push('真实 Tauri IPC → Rust 解包/规则扫描/失败继续/离线报告');
   await delay(300);
   const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
   assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
   await main.screenshot('02-real-results.png'); results.push('真实主窗口：42–43 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
+  const taskScrollbar = `(() => {
+    const area = document.querySelector('#task-list');
+    const bar = getComputedStyle(area, '::-webkit-scrollbar');
+    const thumb = getComputedStyle(area, '::-webkit-scrollbar-thumb');
+    return [area.offsetWidth - area.clientWidth, parseFloat(bar.width) - 2 * parseFloat(thumb.borderLeftWidth),
+      getComputedStyle(area, '::-webkit-scrollbar-button').display];
+  })()`;
+  await main.evaluate(`(() => {
+    const area = document.querySelector('#task-list');
+    const row = area.querySelector('.task');
+    for (let i = 0; i < 12; i++) {
+      const sample = row.cloneNode(true);
+      sample.dataset.scrollbarSample = '';
+      area.append(sample);
+    }
+  })()`);
+  assert.deepEqual(await main.evaluate(taskScrollbar), [12, 2, 'none']);
+  await main.screenshot('60-main-scrollbar.png');
+  const taskScrollbarPoint = await main.evaluate(`(() => {
+    const area = document.querySelector('#task-list').getBoundingClientRect();
+    return { x: area.right - 6, y: area.top + 24 };
+  })()`);
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...taskScrollbarPoint });
+  // CSSOM 只能读到基本伪元素样式，悬停宽度以两张 WebView 截图核对。
+  assert.equal((await main.evaluate(taskScrollbar))[0], 12);
+  await main.screenshot('61-main-scrollbar-hover.png');
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+  await main.evaluate("document.querySelectorAll('[data-scrollbar-sample]').forEach(row => row.remove())");
+  results.push('真实主窗口与设置共用滚动滑块样式，主列表静止 2 像素、悬停 8 像素，滑槽宽度保持 12 像素');
   const overlay = await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     const text = row.querySelector('.task-text');
     const name = row.querySelector('.task-name');
     const actions = row.querySelector('.task-actions');
-    const bounds = () => [row.offsetHeight, text.offsetWidth, name.offsetWidth, name.scrollWidth].join('/');
+    const bounds = () => [row.offsetHeight, text.offsetWidth, row.getBoundingClientRect().left];
     const before = bounds();
+    const fullWidth = name.offsetWidth;
     row.dispatchEvent(new PointerEvent('pointerenter'));
     return {
       before, during: bounds(), position: getComputedStyle(actions).position,
-      fill: getComputedStyle(actions).backgroundColor, mask: getComputedStyle(text).clipPath,
+      fill: getComputedStyle(actions).backgroundColor,
+      fits: name.getBoundingClientRect().right <= actions.getBoundingClientRect().left,
+      shortened: name.offsetWidth < fullWidth,
+      overflow: getComputedStyle(name).textOverflow,
       buttons: [...actions.querySelectorAll('button')].map(button => button.dataset.action),
       timing: row.querySelector('.task-duration').textContent,
       time: row.querySelector('.task-time').textContent,
@@ -599,10 +682,10 @@ try {
         .map(([ms, running]) => formatDuration(ms, running)),
     };
   })()`);
-  assert.equal(overlay.before, overlay.during);
+  assert.deepEqual(overlay.before, overlay.during);
   assert.equal(overlay.position, 'absolute');
   assert.equal(overlay.fill, 'rgba(0, 0, 0, 0)');
-  assert.notEqual(overlay.mask, 'none');
+  assert.ok(overlay.fits && overlay.shortened && overlay.overflow === 'ellipsis');
   assert.deepEqual(overlay.buttons, ['report', 'locate', 'more']);
   assert.match(overlay.time, /^· [0-9]{2}:[0-9]{2}$/);
   assert.match(overlay.timingHint, /实际处理耗时：\d+\.\d{3} 秒\n处理次数：\d+/);
@@ -830,6 +913,23 @@ try {
   })()`), { width: 64, height: 64 });
   const bubble = await connect('ball-status');
   const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
+  const bubbleText = "document.querySelector('main').textContent";
+  const waitBubble = async (visible, pattern) => {
+    for (let i = 0; i < 60; i++) {
+      if (await bubble.evaluate(bubbleVisible) === visible && (!pattern || pattern.test(await bubble.evaluate(bubbleText)))) return;
+      await delay(50);
+    }
+    assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
+  };
+  await ball.evaluate("setHover(false); updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic.tgz'}); updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await waitBubble(true, /正在解压.*排队 1/);
+  await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
+  await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
+  await ball.evaluate("desktopAlert = true; reportStatus()");
+  await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
+  await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
+  await waitBubble(false);
+  results.push('真实最小化窗口配合合成任务事件验证工作气泡常驻、下载和分析并行、异常优先和任务结束');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   for (let i = 0; i < 30 && !(await bubble.evaluate(bubbleVisible)); i++) await delay(100);
   assert.equal(await bubble.evaluate(bubbleVisible), true);
@@ -985,6 +1085,7 @@ try {
   await verifyTicketLogin(reopened);
   await verifyTicketExclusions(reopened);
   await verifyCloudDirectory(reopened);
+  await verifySettingsAlignment(reopened);
   await reopened.evaluate("document.querySelector('[data-tab=cloud]').click()");
   assert.equal(await reopened.evaluate("document.querySelector('#decode-remember').checked"), true);
   await reopened.evaluate("document.querySelector('#decode-remember').click()");
@@ -1029,10 +1130,12 @@ try {
     row.querySelector('[data-action=more]').click();
     [...document.querySelectorAll('.task-menu-label')].find(item => item.textContent === '重新分析').closest('button').click();
   })()`);
-  const regenerated = await waitSnapshot(main, s => s.tasks.some(t => t.id === archivedTask.id && t.state === 'succeeded' && t.report !== archivedTask.report));
+  const regenerated = await waitSnapshot(main, s => s.tasks.some(t => t.id === archivedTask.id && t.state === 'succeeded'
+    && t.report_info?.identity !== archivedTask.report_info?.identity));
   assert.equal(regenerated.tasks.length, archived.tasks.length);
   const regeneratedTask = regenerated.tasks.find(task => task.id === archivedTask.id);
   assert.equal(regeneratedTask.output, archivedTask.output);
+  assert.equal(regeneratedTask.report, archivedTask.report);
   assert.ok((await readFile(regeneratedTask.report, 'utf8')).includes(archivedTask.id));
   assert.ok(await readFile(archivedTask.report));
   results.push('从任务菜单重新分析已归档日志，沿用原 ID、行数和结果目录，并切换到新版报告');
@@ -1323,6 +1426,23 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await expired.evaluate(`${mobileRow}.querySelector('.task-login').click()`);
   for (let i = 0; i < 60 && !await expired.evaluate("$('#feedback-text').textContent.includes('隔离预览禁用正式解密授权')"); i++) await delay(50);
   assert.match(await expired.evaluate("$('#feedback-text').textContent"), /隔离预览禁用正式解密授权/);
+  const toastLayout = await expired.evaluate(`(() => {
+    const bounds = () => $('#drop-area').getBoundingClientRect().toJSON();
+    const before = bounds();
+    const popup = $('#feedback');
+    const shownBefore = popup.matches(':popover-open');
+    const toastBounds = popup.getBoundingClientRect();
+    const centered = Math.abs(toastBounds.left + toastBounds.width / 2 - innerWidth / 2) <= 1;
+    const upper = toastBounds.top >= $('.titlebar').getBoundingClientRect().bottom && toastBounds.top < innerHeight / 3;
+    document.querySelector('.toast-dismiss').click();
+    return { before, after: bounds(), shownBefore, centered, upper, shownAfter: popup.matches(':popover-open') };
+  })()`);
+  assert.equal(toastLayout.shownBefore && toastLayout.centered && toastLayout.upper, true, JSON.stringify(toastLayout));
+  assert.equal(toastLayout.shownAfter, false);
+  assert.deepEqual(toastLayout.before, toastLayout.after);
+  await expired.evaluate("feedback('已请求扫描。')");
+  await expired.screenshot('main-toast.png');
+  results.push('主窗操作反馈使用可关闭的 Toast，显示与关闭时任务区尺寸一致');
   assert.equal(await expired.evaluate(`${mobileRow}.querySelector('.state').textContent`), '授权已过期');
   results.push('真实主列表重启恢复待授权解密任务，只在点击登录后调用授权入口，隔离模式保留任务');
   const customerRoot = join(output, '日志收集');
@@ -1342,8 +1462,11 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   const cloudReady = "document.querySelector('#download-path').textContent.length && document.activeElement.id === 'serial'";
   for (let i = 0; i < 60 && !await cloud.evaluate(cloudReady); i++) await delay(50);
   assert.equal(await cloud.evaluate(cloudReady), true);
-  assert.deepEqual(await cloud.evaluate("({width: innerWidth, height: innerHeight, sameHeight: $('#serial').offsetHeight === $('#customer').offsetHeight})"),
-    { width: 480, height: 112, sameHeight: true });
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 76; i++) await delay(50);
+  const loginHeight = await cloud.evaluate('innerHeight');
+  assert.ok(loginHeight > 76 && loginHeight < 112, String(loginHeight));
+  assert.deepEqual(await cloud.evaluate("({width: innerWidth, sameHeight: $('#serial').offsetHeight === $('#customer').offsetHeight})"),
+    { width: 480, sameHeight: true });
   assert.equal(await cloud.evaluate("!$('#cloud-login-row').hidden && $('#cloud-login-row').textContent === '登录日志平台后即可查询和下载日志。'"), true);
   const pathAligned = `(() => {
     const title = $('.titlebar h1').getBoundingClientRect();
@@ -1354,7 +1477,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   })()`;
   assert.equal(await cloud.evaluate(pathAligned), true);
   const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-login-row').getBoundingClientRect().bottom");
-  assert.ok(bottomInset >= 7 && bottomInset <= 10, String(bottomInset));
+  assert.ok(bottomInset >= 5 && bottomInset <= 8, String(bottomInset));
   await cloud.evaluate(`(() => {
     window.cloudPathFixture = platform;
     const directory = ${JSON.stringify('C:\\测试\\Downloads')};
@@ -1403,11 +1526,11 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await cloud.evaluate("$('#cloud-directory-menu').matches(':popover-open')"), false);
   results.push('真实云端路径下拉保持窗口高度，键盘选择保存后与设置互相同步，保留查询草稿，失效路径由 Rust 拒绝');
   await cloud.evaluate("input.value = 'SYNTHETIC-SN'; input.dispatchEvent(new Event('input'))");
-  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 112; i++) await delay(50);
-  assert.equal(await cloud.evaluate("innerHeight > 112 && !$('#filters').hidden"), true);
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight} && !$('#filters').hidden`));
   await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
-  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') !== 112; i++) await delay(50);
-  assert.equal(await cloud.evaluate("innerHeight === 112 && $('#filters').hidden"), true);
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') !== loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight === ${loginHeight} && $('#filters').hidden`));
   await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
   assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
     getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
@@ -1418,7 +1541,10 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await cloud.evaluate("input.click()");
   assert.equal(await cloud.evaluate("recent.hidden"), true);
   const cloudHistory = await connect('cloud-history');
-  await cloud.evaluate(`window.historyTestHeight = innerHeight; recentToggle.click()`);
+  await cloud.evaluate("input.value = platform.recent[0]; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
+  await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);
@@ -1427,6 +1553,14 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const list = document.querySelector('#history-items');
     return list.children.length === 7 && list.clientHeight <= 142 && list.scrollHeight > list.clientHeight;
   })()`), true);
+  await cloud.evaluate("input.dispatchEvent(new CompositionEvent('compositionstart')); input.value = 'NAS-7'; input.dispatchEvent(new InputEvent('input', {isComposing:true}))");
+  assert.equal(await cloudHistory.evaluate("document.querySelector('#history-items').children.length"), 7);
+  await cloud.evaluate("input.dispatchEvent(new CompositionEvent('compositionend'))");
+  for (let i = 0; i < 60 && await cloudHistory.evaluate("document.querySelector('#history-items').children.length") !== 1; i++) await delay(50);
+  assert.match(await cloudHistory.evaluate("document.querySelector('#history-items').textContent"), /NAS-7/);
+  await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'})); input.value = platform.recent[0]; input.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown'}))");
+  for (let i = 0; i < 60 && await cloudHistory.evaluate("document.querySelector('#history-items').children.length") !== 7; i++) await delay(50);
+  assert.equal(await cloudHistory.evaluate("document.querySelector('#history-items').children.length"), 7);
   const historyGeometry = await cloud.evaluate(`(async () => {
     const { getCurrentWindow, currentMonitor } = window.__TAURI__.window;
     const origin = await getCurrentWindow().innerPosition();
@@ -1453,6 +1587,31 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   results.push('真实 Windows 历史下拉贴合输入框并保持焦点和窗口尺寸，模拟靠近屏幕底部的锚点验证原生窗口向上翻转');
   await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
   assert.equal(await cloud.evaluate("recent.hidden && document.activeElement === input"), true);
+  if (process.env.NASDIAG_NATIVE_HISTORY_TEST === '1') {
+    const nativeClick = async (target, selector) => {
+      const [x, y] = await target.evaluate("(async () => { const origin = await __TAURI__.window.getCurrentWindow().innerPosition(); const r = document.querySelector(" + JSON.stringify(selector) + ").getBoundingClientRect(); return [Math.round(origin.x + (r.left + r.width / 2) * devicePixelRatio), Math.round(origin.y + (r.top + r.height / 2) * devicePixelRatio)]; })()");
+      execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
+    };
+    const waitVisible = async (wanted) => {
+      for (let i = 0; i < 60 && await cloudHistory.evaluate(visibleHistory) !== wanted; i++) await delay(50);
+      assert.equal(await cloudHistory.evaluate(visibleHistory), wanted);
+    };
+    await waitVisible(false);
+    assert.equal(await cloud.evaluate("request('history_foreground')"), true, '云端日志需要处于 Windows 前台');
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(true);
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(false);
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(true);
+    const expectedSerial = await cloudHistory.evaluate("document.querySelector('#history-items button').textContent");
+    await nativeClick(cloudHistory, '#history-items button');
+    await waitVisible(false);
+    assert.equal(await cloud.evaluate('input.value'), expectedSerial);
+    assert.equal(await cloud.evaluate('document.activeElement === input'), true);
+    await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
+    results.push('Windows 原生鼠标连续开关历史下拉，点击历史项后回填并恢复输入焦点');
+  }
   const cloudFlow = await cloud.evaluate(`(async () => {
     const original = request;
     const actions = [];
@@ -1614,7 +1773,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   const reopenedCloudPlacement = await verifyWindowCenter(cloud, '重新打开云端日志');
   await cloud.evaluate("$('#close').click()");
   results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
-  results.push('未登录的云端小窗为 480×112，底部紧贴提示，长短路径紧贴标题下沿，两框等高，验证默认焦点、中文输入、路径预览、Enter 和关闭后清空，输入法组合态用模拟事件');
+  results.push('云端小窗宽 480，紧贴输入框和登录提示，验证路径、默认焦点、中文输入、Enter 和关闭后清空，输入法组合态用模拟事件');
 
   const customerGroup = await expired.evaluate(`(() => {
     const previous = tasks;
@@ -1687,6 +1846,27 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   cloudHistory.ws.close();
   cloud.ws.close();
   results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
+  if (process.env.NASDIAG_IOS_FIXTURE) {
+    const copy = join(output, '隔离-iOS-原包.zip');
+    const xlog = join(output, '合成移动端.xlog');
+    const encoded = await readFile(process.env.NASDIAG_IOS_FIXTURE);
+    await writeFile(copy, encoded);
+    await writeFile(xlog, 'synthetic xlog');
+    const ids = await expired.evaluate(command('enqueue', { paths: [copy, xlog] }));
+    assert.equal(ids.length, 2);
+    const snapshot = () => expired.evaluate("cloudRequest('state')");
+    let mobile;
+    for (let i = 0; i < 80; i++) {
+      mobile = (await snapshot()).transfers.filter(row => ids.includes(row.log.id));
+      if (mobile.length === 2 && mobile.every(row => row.stage === '未登录')) break;
+      await delay(50);
+    }
+    assert.deepEqual(mobile.map(row => row.log.label).sort(), ['iOS', '安卓／鸿蒙'].sort());
+    assert.ok(mobile.every(row => row.stage === '未登录' && row.local));
+    assert.deepEqual(await expired.evaluate(command('enqueue', { paths: [copy, xlog] })), []);
+    assert.deepEqual(await readFile(copy), encoded);
+    results.push('真实 iOS 原包隔离副本及合成 XLOG 分流到解密等候授权，原包完整，重复提交无新增');
+  }
   await close(expired);
   results.push('模拟资源管理器分析参数成功，真实进程启动时只清理合成过期结果，保留源包和未过期报告');
   assert.equal(failures.length, 0, JSON.stringify(failures));

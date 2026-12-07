@@ -21,7 +21,8 @@ const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, ar
 const openCloud = (serial = null) => invoke('open_cloud', { serial });
 const sourceKey = path => path.replaceAll('/', '\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '').replace(/\\+$/, '').toLowerCase();
 function listTasks() {
-  const core = [...tasks.values()].map(task => {
+  const retrying = new Set(cloudTransfers.filter(row => row.task_id && row.stage !== '已解密').map(row => row.task_id));
+  const core = [...tasks.values()].filter(task => !retrying.has(task.id)).map(task => {
     const records = cloudIdentities.filter(row => sourceKey(row.source) === sourceKey(task.source));
     if (!records.length) return task;
     const types = new Set(records.map(row => row.label).filter(Boolean));
@@ -33,13 +34,13 @@ function listTasks() {
   });
   const coreSources = new Set(core.map(task => sourceKey(task.source)));
   for (const row of cloudTransfers) {
-    if (row.core || row.covered || row.source && coreSources.has(sourceKey(row.source))) continue;
+    if (row.core || row.covered || row.source && (!row.local || row.stage === '已解密') && coreSources.has(sourceKey(row.source))) continue;
     const complete = ['已下载', '已解密'].includes(row.stage);
     const busy = cloudActive(row);
     const progress = row.received ? ' · ' + (row.total
       ? Math.min(100, Math.floor(row.received / row.total * 100)) + '%'
       : (row.received / 1048576).toFixed(1) + ' MiB') : '';
-    core.push({ id: 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
+    core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: row.stage + progress,
       error: row.error, decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
@@ -132,15 +133,19 @@ function renderFilter() {
   $('#device-filter-bar').hidden = !taskFilter;
 }
 function icon(name) { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); const use = document.createElementNS(svg.namespaceURI, 'use'); use.setAttribute('href', `assets/symbols.svg#icon-${name}`); svg.append(use); return svg; }
-function feedback(text) { $('#feedback-text').textContent = String(text); $('#feedback').hidden = false; }
-async function attempt(action) { try { return await action(); } catch (error) { feedback(error); return null; } }
+const toast = bindToast($('#feedback'));
+function feedback(text, kind) {
+  $('#feedback-text').textContent = String(text);
+  toast.show(text, kind);
+}
+const feedbackError = error => feedback(error, 'error');
+async function attempt(action) { try { return await action(); } catch (error) { feedbackError(error); return null; } }
 const request = (method, args = {}) => invoke('core_request', { method, args });
 const fileOperations = mountFileOperations(request, feedback);
 const auxiliary = (label, section = null) => attempt(() => invoke('open_auxiliary', { label, section }));
 async function openResult(task, report) { await attempt(() => invoke('open_result', { id: task.id, report })); }
 const active = task => task && (task.waiting_retry || ['running', 'waiting', 'deferred'].includes(task.state));
 const archivable = task => task && !task.cloudId && !task.directory && !task.client_output_id && !/\.zip$/i.test(task.source) && !active(task) && task.state !== 'failed';
-const deletable = task => task && !task.cloudId && !task.directory && !active(task);
 async function startArchive(params) {
   if (!config.archive_dir) {
     await auxiliary('settings', 'folders');
@@ -169,6 +174,20 @@ function renderMonitor() {
 }
 const taskMenu = $('#task-menu');
 let menuTask = '', pointerRow = '', restoreMenuFocus;
+let lastFocusedTask = '';
+document.addEventListener('focusin', event => {
+  lastFocusedTask = event.target.closest?.('.task')?.dataset.id || lastFocusedTask;
+});
+listen('ball-restore-main', () => {
+  const root = document.documentElement;
+  root.removeAttribute('data-keyboard-navigation');
+  document.body.setAttribute('data-restored-by-ball', '');
+  const row = lastFocusedTask && document.getElementById('task-' + lastFocusedTask);
+  (row || $('#drop-area')).focus({ preventScroll: true });
+});
+document.addEventListener('pointermove', event => {
+  if (event.movementX || event.movementY) document.body.removeAttribute('data-restored-by-ball');
+});
 function closeTaskMenu(restore = true) {
   if (taskMenu.hidden) return;
   taskMenu.hidden = true;
@@ -181,24 +200,49 @@ function closeTaskMenu(restore = true) {
   }
   updateTaskHighlight();
 }
-function taskDeleteOptions(taskIds) {
-  return request('task_delete_options', { task_ids: taskIds });
+function removeTask(task) {
+  return task.cloudId ? cloudRequest('remove_task', { id: task.cloudId })
+    : request('remove', { task_ids: [task.id] });
 }
-
-function addDeleteOptions(panel, taskIds, available) {
+async function taskDeleteOptions(entries) {
+  return Promise.all(entries.map(async task => ({
+    task,
+    ...(task.cloudId ? await cloudRequest('delete_options', { id: task.cloudId })
+      : await request('task_delete_options', { task_ids: [task.id] })),
+  })));
+}
+async function runFileDeletion(entries, sources, results) {
+  const failures = [];
+  let completed = false;
+  for (const {task, sources: hasSource, results: hasResult} of entries) {
+    const scope = { sources: sources && hasSource, results: results && hasResult };
+    try {
+      if (scope.sources || scope.results) {
+        const outcome = task.cloudId
+          ? await cloudRequest('delete', { id: task.cloudId, ...scope })
+          : await request('task_delete', { task_ids: [task.id], ...scope });
+        completed ||= Boolean(outcome.completed);
+        failures.push(...outcome.failures);
+      } else if (sources && !hasSource && !hasResult) {
+        await removeTask(task);
+        completed = true;
+      }
+    } catch (error) {
+      failures.push(String(error));
+    }
+  }
+  if (failures.length) feedbackError((completed ? '部分任务已处理。\n' : '') + failures.join('\n'));
+  else if (completed) feedback('已删除。', 'success');
+}
+function addDeleteOptions(panel, entries) {
   const options = [
     ['仅源日志包', true, false],
     ['仅解压结果（含报告）', false, true],
     ['源日志包和解压结果', true, true],
   ];
   for (const [label, sources, results] of options) {
-    if (sources && !available.sources || results && !available.results) continue;
-    menuButton(label, async () => {
-      const outcome = await request('task_delete', { task_ids: taskIds, sources, results });
-      if (outcome.failures.length) {
-        feedback((outcome.completed ? '部分文件已删除。\n' : '') + outcome.failures.join('\n'));
-      } else if (outcome.completed) feedback('已删除。');
-    }, false, panel);
+    if (sources && !entries.some(entry => entry.sources) || results && !entries.some(entry => entry.results)) continue;
+    menuButton(label, () => runFileDeletion(entries, sources, results), false, panel);
   }
 }
 
@@ -345,7 +389,7 @@ async function loginForDecode(id) {
   try {
     await cloudRequest('decode-login', { id });
   } catch (error) {
-    if (String(error) !== '已取消') feedback(error);
+    if (String(error) !== '已取消') feedbackError(error);
   } finally {
     decodeLogins.delete(id);
     render();
@@ -368,7 +412,7 @@ function primaryTaskAction(task) {
     return { key: 'retry', label: '重新分析', icon: 'refresh', run: () => request('reanalyze', { id: task.id }) };
   }
   if (task.state === 'interrupted' || task.state === 'failed' && /\.zip$/i.test(task.source)) {
-    return { key: 'retry', label: /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', icon: 'refresh', run: () => enqueue([task.source], false) };
+    return { key: 'retry', label: /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', icon: 'refresh', run: () => /\.zip$/i.test(task.source) ? request('retry_input', { id: task.id }) : enqueue([task.source], false) };
   }
   return null;
 }
@@ -389,6 +433,12 @@ function showTaskMenu(task, row, event, anchor) {
   if (task.decodeLogin) menuButton('登录', () => loginForDecode(task.cloudId), decodeLogins.has(task.cloudId), panel);
   if (failed && !task.decodeLogin || complete && task.error) menuButton('复制失败原因', () => navigator.clipboard.writeText(taskReason(task)), false, panel, 'copy');
   if (primary) menuButton(primary.label, primary.run, false, panel, primary.icon);
+  if (!task.cloudId && !active(task) && !task.directory && !task.client_archive && /\.zip$/i.test(task.source)) {
+    const decode = menuGroup('解密移动端日志', 'folder');
+    for (const platform of ['安卓／鸿蒙', 'iOS']) {
+      menuButton(platform, () => request('decode_input', { id: task.id, platform }), false, decode);
+    }
+  }
   if (complete && !task.cloudId && !task.client_output_id) {
     if (task.output) menuButton('打开解压目录', () => openResult(task, false), false, panel, 'folder');
     if (task.report) menuButton('重新分析', () => request('reanalyze', { id: task.id }), false, panel, 'refresh');
@@ -409,11 +459,8 @@ function showTaskMenu(task, row, event, anchor) {
   }
   const infoCount = panel.childElementCount;
   if (archivable(task)) menuButton('归档原包…', () => startArchive({ task_ids: [task.id] }), false, panel, 'archive');
-  if (!task.cloudId && !active(task) && ['succeeded','interrupted'].includes(task.state)) {
-    menuButton('从列表移除', () => request('remove', { task_ids: [task.id] }), false, panel, 'remove');
-  } else if (task.cloudId && !active(task)) {
-    menuButton('从列表移除', () => cloudRequest('remove', { id: task.cloudId }), false, panel, 'remove');
-  }
+  const allowRemove = !active(task) && (task.cloudId || ['succeeded', 'interrupted'].includes(task.state));
+  if (allowRemove) menuButton('从列表移除', () => removeTask(task), false, panel, 'remove');
   if (panel.childElementCount > infoCount) {
     const separator = document.createElement('hr');
     separator.setAttribute('role', 'separator');
@@ -431,13 +478,15 @@ function showTaskMenu(task, row, event, anchor) {
   positionMenu();
   taskMenuItems(panel)[0]?.focus({ preventScroll: true });
   updateTaskHighlight();
-  if (deletable(task)) taskDeleteOptions([task.id]).then(available => {
-    if (taskMenu.hidden || taskMenu.firstElementChild !== panel || !available.sources && !available.results) return;
+  taskDeleteOptions([task]).then(entries => {
+    if (taskMenu.hidden || taskMenu.firstElementChild !== panel) return;
+    const [{ sources, results }] = entries;
     if (panel.childElementCount === infoCount) taskMenuSeparator();
-    addDeleteOptions(menuGroup('删除文件', 'delete'), [task.id], available);
+    if (!sources && !allowRemove) menuButton('从列表移除', () => removeTask(task), false, panel, 'remove');
+    if (sources || results) addDeleteOptions(menuGroup('删除文件', 'delete'), entries);
     if (!taskMenu.querySelector('.task-submenu:not([hidden])')) positionMenu();
   }).catch(error => {
-    if (!taskMenu.hidden && taskMenu.firstElementChild === panel) feedback(error);
+    if (!taskMenu.hidden && taskMenu.firstElementChild === panel) feedbackError(error);
   });
   if (locate) request('source_details', { id: task.id }).then(location => {
     if (!taskMenu.contains(locate)) return;
@@ -545,7 +594,7 @@ function render() {
   const previousOrder = listOrder;
   const rows = shownTasks();
   visibleTasks = rows.map(row => row.task);
-  const available = new Set(visibleTasks.filter(task => !task.cloudId && !active(task)).map(task => task.id));
+  const available = new Set(visibleTasks.map(task => task.id));
   for (const id of selected) if (!available.has(id)) selected.delete(id);
   $('#empty').hidden = rows.length > 0 || Boolean(taskFilter);
   $('#device-empty').hidden = rows.length > 0 || !taskFilter;
@@ -586,7 +635,7 @@ function render() {
     const name = document.createElement('span');
     name.className = 'task-name';
     name.textContent = task.source.split(/[\\/]/).pop();
-    name.title = task.source;
+    name.title = name.textContent;
     text.append(name);
     const meta = document.createElement('div');
     meta.className = 'task-meta';
@@ -752,10 +801,10 @@ function render() {
   updateTaskHighlight();
   syncDurationTimer();
   $('#archive-selected').disabled = ![...selected].some(id => archivable(tasks.get(id)));
-  $('#delete-selected').disabled = ![...selected].some(id => deletable(tasks.get(id)));
+  $('#delete-selected').disabled = !selected.size;
   $('#batch').hidden = !selecting || !rows.length;
   $('#selection-count').textContent = '已选择 ' + selected.size + ' 项';
-  $('#remove-selected').disabled = selected.size === 0 || [...selected].some(id => !['succeeded','interrupted'].includes(tasks.get(id)?.state));
+  $('#remove-selected').disabled = selected.size === 0;
   $('#selection').setAttribute('aria-pressed', String(selecting));
 }
 async function enqueue(paths, scan) {
@@ -809,8 +858,8 @@ async function event(message) {
 $('#analyze').onclick = () => choose('mixed', true);
 $('#settings').onclick = () => auxiliary('settings');
 $('#cloud').onclick = () => attempt(() => openCloud());
-listen('cloud-state', ({ payload }) => updateCloud(payload)).catch(feedback);
-cloudRequest('state').then(updateCloud).catch(feedback);
+listen('cloud-state', ({ payload }) => updateCloud(payload)).catch(feedbackError);
+cloudRequest('state').then(updateCloud).catch(feedbackError);
 const monitorButton = $('#monitor');
 const monitorMenu = $('#monitor-menu');
 const completionButton = $('#completion');
@@ -914,7 +963,7 @@ $('#toggle-monitor').onclick = () => {
 };
 $('#scan-monitor').onclick = () => {
   closeMonitor(true);
-  attempt(async () => { await request('scan'); feedback('已请求扫描。'); });
+  attempt(async () => { await request('scan'); feedback('已请求扫描。', 'success'); });
 };
 completionMenu.querySelectorAll('[data-mode]').forEach(item => {
   item.onclick = () => {
@@ -926,14 +975,16 @@ completionMenu.querySelectorAll('[data-mode]').forEach(item => {
   };
 });
 $('#selection').onclick = () => { selecting = !selecting; selected.clear(); render(); };
-$('#select-all').onclick = () => { for (const task of visibleTasks) if (!task.cloudId && !active(task)) selected.add(task.id); render(); };
-$('#remove-selected').onclick = () => attempt(() => request('remove', { task_ids: [...selected] }));
+$('#select-all').onclick = () => { for (const task of visibleTasks) selected.add(task.id); render(); };
+$('#remove-selected').onclick = () => attempt(async () => {
+  for (const task of visibleTasks.filter(task => selected.has(task.id))) await removeTask(task);
+});
 $('#archive-selected').onclick = () => startArchive({ task_ids: [...selected] });
 $('#delete-selected').onclick = async event => {
   const anchor = event.currentTarget;
   if (!taskMenu.hidden && restoreMenuFocus === anchor) return closeTaskMenu();
   closeTaskMenu(false);
-  const taskIds = [...selected];
+  const entries = visibleTasks.filter(task => selected.has(task.id));
   const panel = document.createElement('div');
   panel.className = 'popover task-menu-panel';
   panel.setAttribute('role', 'menu');
@@ -944,10 +995,13 @@ $('#delete-selected').onclick = async event => {
   taskMenu.hidden = false;
   const current = () => !taskMenu.hidden && taskMenu.firstElementChild === panel;
   try {
-    const available = await taskDeleteOptions(taskIds);
+    const available = await taskDeleteOptions(entries);
     if (!current()) return;
-    if (!available.sources && !available.results) throw new Error('所选任务没有可删除的文件。');
-    addDeleteOptions(panel, taskIds, available);
+    addDeleteOptions(panel, available);
+    const withoutFiles = available.filter(entry => !entry.sources && !entry.results);
+    if (withoutFiles.length) {
+      menuButton('从列表移除', () => runFileDeletion(withoutFiles, true, false), false, panel, 'remove');
+    }
     panel.hidden = false;
     const bounds = anchor.getBoundingClientRect();
     positionTaskPanel(panel, bounds.right - panel.offsetWidth, bounds.bottom + 4, bounds.top - 4);
@@ -955,7 +1009,7 @@ $('#delete-selected').onclick = async event => {
   } catch (error) {
     if (current()) {
       closeTaskMenu();
-      feedback(error);
+      feedbackError(error);
     }
   }
 };
@@ -964,7 +1018,7 @@ async function copyLocation(task, field) {
   if (!location[field]) throw new Error('日志位置已不存在或暂不可访问。');
   await navigator.clipboard.writeText(location[field]);
 }
-$('#feedback-log').onclick = () => auxiliary('logs'); $('#dismiss-feedback').onclick = () => { $('#feedback').hidden = true; };
+$('#feedback-log').onclick = () => auxiliary('logs');
 $('#minimize').onclick = () => attempt(() => currentWindow.minimize()); $('#maximize').onclick = () => attempt(() => currentWindow.toggleMaximize()); $('#close').onclick = () => currentWindow.close();
 window.__TAURI__.app.getVersion().then(version => {
   $('#main-version').textContent = 'v' + version;
@@ -974,8 +1028,8 @@ const dropHint = $('.drop-overlay');
 listen('main-file-drop', ({ payload }) => {
   dropHint.hidden = payload.type !== 'enter' || !payload.paths.length;
   if (payload.type === 'drop') void enqueue(payload.paths, false);
-}).catch(feedback);
-listen('closing', () => { document.body.classList.add('closing'); feedback('正在取消任务并等待文件写入结束…'); });
+}).catch(feedbackError);
+listen('closing', () => { document.body.classList.add('closing'); feedback('正在取消任务并等待文件写入结束…', 'progress'); });
 // 先监听再取快照；单 worker 事件与快照恢复使用同一 ID，不通过定时器伪造进度。
 async function readShellRequests() {
   for (const action of await invoke('shell_requests')) {

@@ -4,8 +4,8 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::GetDpiForWindow,
         WindowsAndMessaging::{
-            GetClientRect, GetWindowRect, IsIconic, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
+            GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, SWP_HIDEWINDOW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
         },
     },
 };
@@ -165,6 +165,35 @@ pub fn place_cloud_history(
         return Err(error());
     }
     Ok(())
+}
+
+pub fn hide_cloud_history(popup: &WebviewWindow) -> tauri::Result<()> {
+    let handle = popup.hwnd()?.0 as HWND;
+    // 显示直接经过 Win32，隐藏也使用同一入口，避免读取窗口框架缓存的显示状态。
+    if unsafe {
+        SetWindowPos(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+pub fn cloud_history_has_foreground(owner: &WebviewWindow, popup: &WebviewWindow) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    [owner, popup].iter().any(|window| {
+        window
+            .hwnd()
+            .is_ok_and(|handle| std::ptr::eq(handle.0, front))
+    })
 }
 
 pub fn scale_content(window: &WebviewWindow) {

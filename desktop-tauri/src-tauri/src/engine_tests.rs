@@ -150,7 +150,11 @@ fn cloud_customer_attaches_to_monitor_task_and_survives_reanalysis_and_restart()
     let id = first["tasks"][0]["id"].as_str().unwrap();
     assert!(owner.0.reanalyze(id).unwrap());
     let updated = finish(&owner.0, 1);
-    assert_ne!(updated["tasks"][0]["report"], first["tasks"][0]["report"]);
+    assert_eq!(updated["tasks"][0]["report"], first["tasks"][0]["report"]);
+    assert_ne!(
+        updated["tasks"][0]["report_info"],
+        first["tasks"][0]["report_info"]
+    );
     assert_eq!(updated["tasks"][0]["customer"], "客户A");
     drop(owner);
     let reopened = Running(engine(&state));
@@ -175,7 +179,8 @@ fn reanalysis_updates_one_task_and_preserves_report_when_input_is_replaced() {
     assert_eq!(second["state"], "succeeded");
     assert_eq!(second["id"], id);
     assert_eq!(second["output"], first["output"]);
-    assert_ne!(second["report"], first["report"]);
+    assert_eq!(second["report"], first["report"]);
+    assert_ne!(second["report_info"], first["report_info"]);
     for task in [first, second] {
         assert!(Path::new(task["report"].as_str().unwrap()).is_file());
     }
@@ -186,6 +191,80 @@ fn reanalysis_updates_one_task_and_preserves_report_when_input_is_replaced() {
     let restored = finish(&owner.0, 1);
     assert_eq!(restored["tasks"][0]["report"], second["report"]);
     assert!(!restored["tasks"][0]["error"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn report_replacement_can_restore_original_identity_and_rejects_locked_destination() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path();
+    let original = analyzer::analyze(source, &AtomicBool::new(false), |_| {}).unwrap();
+    let original_info = paths::report_info(&original.report).unwrap();
+    let original_bytes = fs::read(&original.report).unwrap();
+    let locked = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&original.report)
+        .unwrap();
+    assert!(analyzer::analyze_job(source, &AtomicBool::new(false), &|_| {}, None).is_err());
+    drop(locked);
+    let replaced = analyzer::analyze_job(source, &AtomicBool::new(false), &|_| {}, None).unwrap();
+    assert_ne!(paths::report_info(&original.report).unwrap(), original_info);
+    replaced.replacement.unwrap().rollback().unwrap();
+    assert_eq!(paths::report_info(&original.report).unwrap(), original_info);
+    assert_eq!(fs::read(&original.report).unwrap(), original_bytes);
+}
+
+#[test]
+fn reanalysis_restores_report_when_new_task_state_cannot_be_saved() {
+    let fixture = tempfile::tempdir().unwrap();
+    let data = fixture.path().join("state");
+    let session = data.join("rust-session.json");
+    let lock_on_report = Arc::new(AtomicBool::new(false));
+    let locked_session = Arc::new(Mutex::new(None));
+    let trigger = lock_on_report.clone();
+    let lock = locked_session.clone();
+    let owner = Running(
+        Engine::start_with(
+            &data,
+            move |event| {
+                if event["event"] == "log"
+                    && event["data"]["text"] == "正在生成诊断报告"
+                    && trigger.swap(false, Ordering::SeqCst)
+                {
+                    *lock.lock().unwrap() = Some(
+                        fs::File::options()
+                            .read(true)
+                            .share_mode(FILE_SHARE_READ)
+                            .open(&session)
+                            .unwrap(),
+                    );
+                }
+            },
+            timing(),
+            analyzer::analyze_job,
+        )
+        .unwrap(),
+    );
+    let source = fixture.path().join("diag_save_failure.tgz");
+    sample(&source, "synthetic log");
+    let id = owner.0.enqueue(&[text(&source)]).unwrap().pop().unwrap();
+    let first = finish(&owner.0, 1);
+    let report = PathBuf::from(first["tasks"][0]["report"].as_str().unwrap());
+    let identity = paths::report_info(&report).unwrap();
+    let content = fs::read(&report).unwrap();
+    lock_on_report.store(true, Ordering::SeqCst);
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let restored = finish(&owner.0, 1);
+    assert!(
+        restored["tasks"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("重新分析结果未保存")
+    );
+    assert_eq!(paths::report_info(&report).unwrap(), identity);
+    assert_eq!(fs::read(&report).unwrap(), content);
+    assert_eq!(owner.0.result_path(&id, true).unwrap(), report);
+    locked_session.lock().unwrap().take();
 }
 
 #[test]
@@ -314,7 +393,6 @@ fn write_handle_waiting_continues_while_paused_and_root_removed() {
     assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
     let id = engine.enqueue(&[text(&file)]).unwrap()[0].clone();
     wait(engine, |s| s["tasks"][0]["state"] == "deferred");
-    assert!(engine.remove(std::slice::from_ref(&id)).is_err());
     assert!(
         engine.enqueue(&[text(&file)]).unwrap().is_empty(),
         "等待写入仍是活动任务"
@@ -365,7 +443,6 @@ fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
     let engine = &owner.0;
     let ids = engine.enqueue(&[text(&failure), text(&good)]).unwrap();
     wait(engine, |s| s["tasks"][0]["waiting_retry"] == true);
-    assert!(engine.remove(&[ids[0].clone()]).is_err());
     assert!(engine.enqueue(&[text(&failure)]).unwrap().is_empty());
     let snapshot = finish(engine, 2);
     assert_eq!(FAILS.load(Ordering::SeqCst), 4);
@@ -1001,4 +1078,52 @@ fn historical_failed_task_can_delete_verified_winui_output_independently() {
     let plan = restored.0.delete_preview(&ids, None).unwrap();
     assert_eq!(plan["items"], json!([{"path": source, "directory": false}]));
     restored.0.cancel_plan(plan["id"].as_u64().unwrap());
+}
+
+#[test]
+fn delete_stops_running_and_queued_tasks_before_removing_verified_sources() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let first = root.join("running.tgz");
+    let queued = root.join("waiting.tgz");
+    fs::write(&first, b"source").unwrap();
+    fs::write(&queued, b"source").unwrap();
+    let owner = Running(
+        Engine::start_with(
+            &root.join("state"),
+            |_| {},
+            timing(),
+            |path, cancel, stage, _| {
+                stage("正在写入");
+                while !cancel.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                assert!(path.is_file(), "源文件应在后台写入结束后删除");
+                fs::write(path.with_extension("stopped"), b"worker released").unwrap();
+                Err(analyzer::AnalysisError::Incomplete("已取消".into()))
+            },
+        )
+        .unwrap(),
+    );
+    let ids = owner.0.enqueue(&[text(&first), text(&queued)]).unwrap();
+    wait(&owner.0, |state| state["tasks"][0]["stage"] == "正在写入");
+    for id in [&ids[1], &ids[0]] {
+        assert_eq!(
+            owner
+                .0
+                .task_delete_options(std::slice::from_ref(id))
+                .unwrap()["sources"],
+            true
+        );
+        assert_eq!(
+            owner
+                .0
+                .delete_tasks(std::slice::from_ref(id), true, false)
+                .unwrap()["completed"],
+            1
+        );
+    }
+    assert!(first.with_extension("stopped").is_file());
+    assert!(!first.exists() && !queued.exists());
+    assert_eq!(owner.0.snapshot()["tasks"], json!([]));
 }

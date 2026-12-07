@@ -1,4 +1,5 @@
 //! 历史时间规则：按日期保存时区，只接受同主机、同日期、完整消息和启动证据的唯一锚。
+use crate::rules::device::timestamp_text;
 use crate::{
     analyzer,
     structured::{Logs, timestamp},
@@ -41,14 +42,23 @@ fn zone(offset: UtcOffset) -> String {
     )
 }
 pub(in crate::rules) fn full(line: &str) -> Option<OffsetDateTime> {
-    let mut text = timestamp(line).replacen(' ', "T", 1);
+    let stamp = timestamp_text(line)?;
+    let format = &time::format_description::well_known::Rfc3339;
+    // 标准 ISO 时间直接解析借用的切片，格式兼容路径仍处理斜线、空格和紧凑时区。
+    if stamp.as_bytes()[10] == b'T'
+        && stamp.as_bytes()[4] == b'-'
+        && let Ok(at) = OffsetDateTime::parse(stamp, format)
+    {
+        return Some(at);
+    }
+    let mut text = stamp.replace('/', "-").replacen(' ', "T", 1);
     if text.len() >= 24
         && matches!(text.as_bytes()[text.len() - 5], b'+' | b'-')
         && !text[text.len() - 5..].contains(':')
     {
         text.insert(text.len() - 2, ':');
     }
-    OffsetDateTime::parse(&text, &time::format_description::well_known::Rfc3339).ok()
+    OffsetDateTime::parse(&text, format).ok()
 }
 pub(in crate::rules) fn message(line: &str) -> String {
     let line = line

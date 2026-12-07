@@ -53,7 +53,7 @@
       </div>
     </div>
     <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
-    <div class="task-area" id="drop-area">
+    <div class="task-area" id="drop-area" tabindex="-1" role="region" aria-label="任务列表">
       <div id="empty" class="empty">
         <img src="assets/empty-analysis.png" width="80" height="80" alt="">
         <h2>拖入日志包或已解压目录</h2>
@@ -66,11 +66,13 @@
       <button id="select-all" class="action-link">全选</button><span id="selection-count">已选择 0 项</span>
       <button id="archive-selected" class="action-link" disabled>归档…</button><button id="remove-selected" class="action-link">移除任务</button><button id="delete-selected" class="action-link" disabled>删除…</button>
     </div>
-    <div class="feedback" id="feedback" role="status" hidden>
-      <span id="feedback-text"></span><button id="feedback-log" class="text-button">查看运行日志</button><button id="dismiss-feedback" class="icon-button" aria-label="关闭提示">×</button>
-    </div>
   </div>
 </main>
+<div id="feedback" class="toast" popover="manual">
+  <span class="toast-message" aria-hidden="true"></span><button id="feedback-log" class="action-link" type="button">查看运行日志</button><button class="icon-button toast-dismiss" type="button" aria-label="关闭提示">×</button>
+</div>
+<p id="feedback-text" class="sr-only" role="status"></p>
 <div id="task-menu" hidden></div>
+<script src="toast.js"></script>
 <script src="file-operations.js"></script>
   <script src="app.js"></script><script src="theme.js"></script></body></html>

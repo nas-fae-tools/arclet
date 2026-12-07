@@ -122,7 +122,9 @@ impl FileDropTarget {
             && !paths.is_empty()
             && paths.iter().all(|value| {
                 let path = Path::new(value);
-                analyzer::is_archive(path) || path.is_dir()
+                analyzer::is_archive(path)
+                    || nasdiag_tauri::client_zip::is_xlog(path)
+                    || path.is_dir()
             })
     }
 

@@ -128,7 +128,7 @@ fn view_selection(dialog: &IFileOpenDialog) -> windows::core::Result<Vec<String>
 fn validate(paths: &[String]) -> Result<(), &'static str> {
     if paths.iter().any(|path| {
         let path = Path::new(path);
-        !path.is_dir() && !is_archive(path)
+        !path.is_dir() && !is_archive(path) && !nasdiag_tauri::client_zip::is_xlog(path)
     }) {
         return Err("请选择 TGZ、TGZ.TEMP、TAR.GZ 日志包或存放日志包的文件夹。");
     }
@@ -215,7 +215,7 @@ unsafe fn show(owner: HWND) -> windows::core::Result<Vec<String>> {
         dialog.SetTitle(w!("选择日志包或存放日志包的文件夹"))?;
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
             pszName: w!("日志包"),
-            pszSpec: w!("*.tgz;*.tgz*.temp;*.tar.gz;*.zip"),
+            pszSpec: w!("*.tgz;*.tgz*.temp;*.tar.gz;*.zip;*.xlog"),
         }])?;
         let selection = Rc::new(Selection::default());
         let events: IFileDialogEvents = DialogEvents {

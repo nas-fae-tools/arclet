@@ -59,6 +59,10 @@ impl Log {
 struct Transfer {
     log: Log,
     #[serde(default)]
+    local: bool,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
     customer: String,
     root: PathBuf,
     source: PathBuf,
@@ -200,6 +204,8 @@ fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, 
         }
         let platform = label(&entry.log_type, &entry.client_type, &entry.file_type);
         let transferred = Transfer {
+            local: false,
+            task_id: None,
             customer: String::new(),
             log: Log {
                 id: row.id.clone(),
@@ -227,7 +233,7 @@ fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, 
 }
 
 const RECENT_FILE: &str = "tauri-proadmin-recent-serials.json";
-const DOWNLOADS_FILE: &str = "tauri-proadmin-downloads.json";
+use nasdiag_tauri::engine::CLOUD_DOWNLOADS_FILE as DOWNLOADS_FILE;
 
 fn import_history<T: Serialize>(
     path: &Path,
@@ -495,7 +501,7 @@ impl Cloud {
             "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
-                "received":row.received, "total":row.total, "core":row.core,
+                "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
                 "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
                     app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
             })).collect::<Vec<_>>(),
@@ -861,6 +867,8 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
     }
     let source = if row.complete_file() {
         row.source.clone()
+    } else if row.local {
+        return Err("本地原包已移除或被替换，请重新选择原包。".into());
     } else {
         let session = cloud.session()?;
         if !session
@@ -902,7 +910,10 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
         stored.core = true;
         stored.stage = "等待分析".into();
         cloud.save(&state)?;
-    } else if matches!(row.log.label.as_str(), "安卓" | "鸿蒙" | "iOS") {
+    } else if matches!(
+        row.log.label.as_str(),
+        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
+    ) {
         crate::mobile::process(app, id, &source, row.log.label == "iOS").await?;
     }
     Ok(())
@@ -939,7 +950,9 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
     let suppress = batch.len() > 1;
     for item in batch {
         let id = item.log.id.clone();
-        transfer_stage(&app, &id, "下载中");
+        if !item.local {
+            transfer_stage(&app, &id, "下载中");
+        }
         let result = process(&app, item, suppress).await;
         {
             let mut state = cloud.state.lock().unwrap();
@@ -1003,6 +1016,9 @@ fn plan_batch(
         }
         let retained = if retry { old } else { None };
         let valid_source = retained.filter(|row| row.complete_file());
+        if retained.is_some_and(|row| row.local) && valid_source.is_none() {
+            return Err("本地原包已移除或被替换，请重新选择原包。".into());
+        }
         if valid_source.is_none() && state.session.is_none() {
             return Err(AUTH_REQUIRED.into());
         }
@@ -1020,6 +1036,8 @@ fn plan_batch(
             destination.clone().unwrap()
         };
         batch.push(Transfer {
+            local: retained.is_some_and(|row| row.local),
+            task_id: retained.and_then(|row| row.task_id.clone()),
             log,
             root,
             customer: retained
@@ -1028,7 +1046,12 @@ fn plan_batch(
             source: valid_source
                 .map(|row| row.source.clone())
                 .unwrap_or_default(),
-            stage: "等待下载".into(),
+            stage: if retained.is_some_and(|row| row.local) {
+                "等待解密"
+            } else {
+                "等待下载"
+            }
+            .into(),
             error: String::new(),
             received: 0,
             total: None,
@@ -1041,6 +1064,169 @@ fn plan_batch(
         });
     }
     Ok((batch, existing))
+}
+
+pub fn enqueue_inputs(
+    app: &AppHandle,
+    inputs: &[String],
+    background: bool,
+    retry_id: Option<&str>,
+    platform: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let engine = &app.state::<Desktop>().engine;
+    let cloud = app.state::<Cloud>();
+    let paths = if let Some(id) = retry_id {
+        vec![engine.mobile_input(id)?]
+    } else {
+        inputs
+            .iter()
+            .map(|input| paths::local_path(input))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut ordinary = Vec::new();
+    let mut mobile = Vec::new();
+    let mut seen = HashSet::new();
+    for source in paths {
+        if source.is_dir() || !source.is_file() {
+            if platform.is_some() || !source.is_dir() {
+                return Err("请选择可读取的移动端日志包。".into());
+            }
+            ordinary.push(source.to_string_lossy().into_owned());
+            continue;
+        }
+        let recognized = if let Some(choice) = platform {
+            if !(client_zip::is_zip(&source)
+                || choice == "安卓／鸿蒙" && client_zip::is_xlog(&source))
+            {
+                return Err("iOS 支持 ZIP，安卓和鸿蒙支持 ZIP 或 XLOG。".into());
+            }
+            Some(choice)
+        } else {
+            client_zip::mobile_type(&source)
+        };
+        if let Some(label) = recognized {
+            let identity = paths::report_info(&source)?;
+            if seen.insert((source.clone(), identity.identity.clone())) {
+                mobile.push((source, identity, label.to_owned()));
+            }
+        } else if analyzer::is_archive(&source) {
+            ordinary.push(source.to_string_lossy().into_owned());
+        } else {
+            return Err("请选择 TGZ、TAR.GZ、ZIP、XLOG 或日志目录。".into());
+        }
+    }
+    let enqueue_ordinary = || {
+        if ordinary.is_empty() {
+            Ok(Vec::new())
+        } else if background {
+            engine.enqueue_background(&ordinary)
+        } else {
+            engine.enqueue(&ordinary)
+        }
+    };
+    if mobile.is_empty() {
+        return enqueue_ordinary();
+    }
+    if cloud.active.swap(true, Ordering::AcqRel) {
+        return Err("已有云端日志或解密批次正在处理，请稍后再试。".into());
+    }
+    let result = (|| {
+        let mut state = cloud.state.lock().unwrap();
+        let mut batch = Vec::new();
+        for (source, identity, label) in mobile {
+            let old = state.transfers.values().find(|row| {
+                row.source == source
+                    && row.identity.as_ref() == Some(&identity)
+                    && matches!(
+                        row.log.label.as_str(),
+                        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
+                    )
+            });
+            if let Some(old) = old {
+                if old.stage == "已解密" || crate::mobile::needs_login(&old.stage) && !old.hidden
+                {
+                    continue;
+                }
+                let mut row = old.clone();
+                row.stage = "等待解密".into();
+                row.error.clear();
+                row.hidden = false;
+                batch.push(row);
+                continue;
+            }
+            let id = format!("local-{}-{}", identity.identity, identity.write_time);
+            let root = source.parent().ok_or("原包目录无效。")?.to_path_buf();
+            let name = source
+                .file_name()
+                .ok_or("原包文件名无效。")?
+                .to_string_lossy()
+                .into_owned();
+            batch.push(Transfer {
+                local: true,
+                customer: String::new(),
+                task_id: retry_id.map(str::to_owned),
+                log: Log {
+                    id,
+                    serial: String::new(),
+                    file_path: String::new(),
+                    name,
+                    kind: "client".into(),
+                    label,
+                    created: OffsetDateTime::now_utc()
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .unwrap_or_default(),
+                },
+                root,
+                source,
+                stage: "等待解密".into(),
+                error: String::new(),
+                received: 0,
+                total: None,
+                core: false,
+                hidden: false,
+                identity: Some(identity),
+                checkpoint: Default::default(),
+            });
+        }
+        if batch.is_empty() {
+            return Ok((enqueue_ordinary()?, batch, Vec::new()));
+        }
+        let inputs: Vec<_> = batch
+            .iter()
+            .filter_map(|row| Some((row.source.clone(), row.identity.clone()?)))
+            .collect();
+        let roots: Vec<_> = batch.iter().map(|row| row.root.clone()).collect();
+        let pins = engine.reserve_local_transfers(&inputs)?;
+        let previous = state.transfers.clone();
+        for row in &batch {
+            state.transfers.insert(row.log.id.clone(), row.clone());
+        }
+        let save = cloud.save(&state).and_then(|()| enqueue_ordinary());
+        match save {
+            Ok(mut ids) => {
+                ids.extend(batch.iter().map(|row| row.log.id.clone()));
+                Ok((ids, batch, pins))
+            }
+            Err(error) => {
+                state.transfers = previous;
+                let restore = cloud.save(&state);
+                engine.release_transfers(&roots);
+                restore?;
+                Err(error)
+            }
+        }
+    })();
+    match result {
+        Ok((ids, batch, pins)) if !batch.is_empty() => {
+            cloud.publish(app);
+            tauri::async_runtime::spawn(transfer_batch(app.clone(), batch, pins));
+            Ok(ids)
+        }
+        result => {
+            cloud.finish_batch();
+            result.map(|(ids, _, _)| ids)
+        }
+    }
 }
 
 async fn begin_batch(
@@ -1128,7 +1314,12 @@ async fn begin_batch(
             return Ok((batch, Vec::new(), existing));
         };
         let root = first.root.clone();
-        let pins = engine.reserve_transfers(&root)?;
+        let pins = if first.local {
+            let identity = first.identity.clone().ok_or("原包身份不可用。")?;
+            engine.reserve_local_transfers(&[(first.source.clone(), identity)])?
+        } else {
+            engine.reserve_transfers(&root)?
+        };
         let previous = state.transfers.clone();
         for row in &batch {
             state.transfers.insert(row.log.id.clone(), row.clone());
@@ -1171,7 +1362,17 @@ pub async fn open_cloud(app: AppHandle, serial: Option<String>) -> Result<(), St
 }
 
 fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    // 先按登录区是否显示确定初始尺寸，让原生居中以实际内容高度为准。
+    let initial_height = if cloud.state.lock().unwrap().session.is_some() {
+        76.
+    } else {
+        108.
+    };
     if let Some(window) = app.get_webview_window("cloud") {
+        if !window.is_visible().unwrap_or(false) {
+            crate::window_appearance::fit_cloud_height(&window, initial_height);
+        }
         if let Some(serial) = serial.filter(|s| !s.is_empty()) {
             let _ = window.emit("cloud-device", serial);
         }
@@ -1179,12 +1380,11 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
         return crate::window_appearance::show_centered(&window)
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
-    let cloud = app.state::<Cloud>();
     cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
     let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
         .title("云端日志 · NAS诊断助手")
-        .inner_size(480., 112.)
-        .min_inner_size(480., 112.)
+        .inner_size(480., initial_height)
+        .min_inner_size(480., 76.)
         .max_inner_size(560., 600.)
         .decorations(false)
         .background_color(tauri::webview::Color(255, 255, 255, 255))
@@ -1211,7 +1411,7 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            let _ = history.hide();
+            let _ = crate::window_appearance::hide_cloud_history(&history);
             api.prevent_close();
             other
                 .app_handle()
@@ -1478,14 +1678,40 @@ pub async fn cloud_request(
                     .map_err(|e| e.to_string())?;
                 rx.await.map_err(|e| e.to_string())??;
             } else {
-                popup.hide().map_err(|e| e.to_string())?;
+                let owner = caller.clone();
+                let restore_focus = args["restore_focus"] == true;
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                caller
+                    .run_on_main_thread(move || {
+                        let result = crate::window_appearance::hide_cloud_history(&popup);
+                        if restore_focus
+                            && crate::window_appearance::cloud_history_has_foreground(
+                                &owner, &popup,
+                            )
+                        {
+                            let _ = owner.set_focus();
+                        }
+                        let _ = tx.send(result);
+                    })
+                    .map_err(|e| e.to_string())?;
+                rx.await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
             }
             Ok(json!(true))
+        }
+        "history_foreground" if caller.label() == "cloud" => {
+            let popup = app
+                .get_webview_window("cloud-history")
+                .ok_or("历史下拉窗口不可用。")?;
+            Ok(json!(
+                crate::window_appearance::cloud_history_has_foreground(&caller, &popup)
+            ))
         }
         "window_layout" if caller.label() == "cloud" => {
             let [red, green, blue]: [u8; 3] = serde_json::from_value(args["color"].clone())
                 .map_err(|_| "云端日志窗口颜色无效。")?;
-            let height = args["height"].as_u64().unwrap_or(112).clamp(112, 600);
+            let height = args["height"].as_u64().unwrap_or(76).clamp(76, 600);
             caller
                 .set_background_color(Some(tauri::webview::Color(red, green, blue, 255)))
                 .map_err(|error| error.to_string())?;
@@ -1589,6 +1815,107 @@ pub async fn cloud_request(
             crate::mobile::sign_in(&app).await?;
             begin_batch(&app, &[id.into()], None, false, true, "", true).await
         }
+        "delete_options" | "delete" | "remove_task" => {
+            let id = text("id").to_owned();
+            let row = cloud
+                .state
+                .lock()
+                .unwrap()
+                .transfers
+                .get(&id)
+                .filter(|row| !row.hidden)
+                .cloned()
+                .ok_or("该任务已移除。")?;
+            let source = row
+                .identity
+                .clone()
+                .filter(|_| row.complete_file())
+                .map(|info| (row.source.clone(), info));
+            let archive = row
+                .checkpoint
+                .archive_identity
+                .clone()
+                .filter(|expected| {
+                    paths::report_info(&row.checkpoint.archive).as_ref() == Ok(expected)
+                })
+                .map(|info| (row.checkpoint.archive.clone(), info));
+            let output = row
+                .checkpoint
+                .output_identity
+                .clone()
+                .filter(|expected| {
+                    paths::directory_identity(&row.checkpoint.output).as_ref() == Ok(expected)
+                })
+                .map(|info| (row.checkpoint.output.clone(), info));
+            if action == "delete_options" {
+                return Ok(
+                    json!({"sources": source.is_some(), "results": archive.is_some() || output.is_some()}),
+                );
+            }
+            let sources = args["sources"] == true;
+            let results = args["results"] == true;
+            if action == "delete"
+                && (sources && source.is_none() || results && archive.is_none() && output.is_none())
+            {
+                return Err("所选文件已经移除或变化，请重新选择。".into());
+            }
+            // 等待正在写入的批次释放目录句柄，再执行已有的文件身份复核。
+            loop {
+                let idle = cloud.batch_idle.notified();
+                tokio::pin!(idle);
+                idle.as_mut().enable();
+                if !cloud.active.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+                cloud.state.lock().unwrap().canceled.insert(id.clone());
+                idle.await;
+            }
+            let result = async {
+                if action == "remove_task" {
+                    if let Some(task) = row.task_id {
+                        let engine = app.state::<Desktop>().engine.clone();
+                        tauri::async_runtime::spawn_blocking(move || engine.remove(&[task]))
+                            .await
+                            .map_err(|e| e.to_string())??;
+                    }
+                    let mut state = cloud.state.lock().unwrap();
+                    let target = state.transfers.get_mut(&id).ok_or("该任务已移除。")?;
+                    target.hidden = true;
+                    if let Err(error) = cloud.save(&state) {
+                        state.transfers.get_mut(&id).unwrap().hidden = false;
+                        return Err(error);
+                    }
+                    return Ok(json!({"completed": 0, "failures": [], "removed": true}));
+                }
+                let mut files = Vec::new();
+                if sources {
+                    files.extend(source);
+                }
+                let output = if results {
+                    files.extend(archive);
+                    output
+                } else {
+                    None
+                };
+                let engine = app.state::<Desktop>().engine.clone();
+                let outcome = tauri::async_runtime::spawn_blocking(move || {
+                    engine.delete_transfer_files(files, output)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                let mut state = cloud.state.lock().unwrap();
+                if sources && paths::report_info(&row.source).is_err() {
+                    state.transfers.get_mut(&id).unwrap().hidden = true;
+                }
+                cloud.save(&state)?;
+                Ok(outcome)
+            }
+            .await;
+            cloud.state.lock().unwrap().canceled.remove(&id);
+            cloud.finish_batch();
+            cloud.publish(&app);
+            result
+        }
         "cancel" | "remove" => {
             let mut state = cloud.state.lock().unwrap();
             let id = text("id");
@@ -1597,7 +1924,7 @@ pub async fn cloud_request(
                 if !cloud.active()
                     || !matches!(
                         row.stage.as_str(),
-                        "等待下载" | "下载中" | "上传中" | "获取结果" | "解压中"
+                        "等待下载" | "等待解密" | "下载中" | "上传中" | "获取结果" | "解压中"
                     )
                 {
                     return Err("任务已经结束。".into());
@@ -1708,6 +2035,7 @@ pub(crate) fn mobile_registration(
     let row = state.transfers.get(id).ok_or("下载任务已不存在。")?;
     let log = &row.log;
     Ok(nasdiag_tauri::engine::MobileResult {
+        task_id: row.task_id.clone(),
         source: source.to_path_buf(),
         archive: archive.to_path_buf(),
         output: output.to_path_buf(),

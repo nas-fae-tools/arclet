@@ -137,7 +137,7 @@ class ReportFacts(HTMLParser):
 
 def report_facts(folder: Path, rust: bool) -> dict:
     parser = ReportFacts()
-    text = (folder / "report" / ("report-rust.html" if rust else "report.html")).read_text(encoding="utf-8")
+    text = (folder / "report" / "report.html").read_text(encoding="utf-8")
     parser.feed(text)
     return {**parser.facts, "mcu_low_13": "MCU 版本过低（当前 13，建议升级至 15）" in text}
 

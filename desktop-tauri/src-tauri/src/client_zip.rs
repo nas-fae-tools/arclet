@@ -1,13 +1,15 @@
 use crate::{
     analyzer::{self, Analysis, AnalysisError},
+    engine::CleanupKind,
     paths,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{LazyLock, atomic::AtomicBool},
     time::Instant,
 };
 
@@ -23,6 +25,10 @@ fn open(path: &Path) -> Result<zip::ZipArchive<File>, AnalysisError> {
 }
 
 pub(crate) fn windows_log(path: &Path) -> bool {
+    pc_log(path, &["win32"])
+}
+
+fn pc_log(path: &Path, platforms: &[&str]) -> bool {
     let Ok(mut archive) = open(path) else {
         return false;
     };
@@ -53,14 +59,16 @@ pub(crate) fn windows_log(path: &Path) -> bool {
         if parent.components().count() > 1 {
             continue;
         }
-        for (prefix, main) in [("mainprocess_win32_", true), ("ugreennaspro_win32_", false)] {
-            let Some(build) = name
-                .strip_prefix(prefix)
-                .and_then(|name| name.strip_suffix(".log"))
-            else {
+        for (prefix, main) in [("mainprocess_", true), ("ugreennaspro_", false)] {
+            let Some(build) = name.strip_prefix(prefix).and_then(|name| {
+                let (platform, build) = name.split_once('_')?;
+                platforms
+                    .contains(&platform)
+                    .then_some((platform, build.strip_suffix(".log")?))
+            }) else {
                 continue;
             };
-            if build.is_empty() {
+            if build.1.is_empty() {
                 continue;
             }
             let mut bytes = Vec::new();
@@ -69,7 +77,7 @@ pub(crate) fn windows_log(path: &Path) -> bool {
             {
                 let key = (
                     parent.to_string_lossy().to_ascii_lowercase(),
-                    build.to_owned(),
+                    (build.0.to_owned(), build.1.to_owned()),
                     main,
                 );
                 if parts.contains(&(key.0.clone(), key.1.clone(), !main)) {
@@ -82,10 +90,169 @@ pub(crate) fn windows_log(path: &Path) -> bool {
     false
 }
 
+// 清理使用日志本身的结构，不能凭 .zip、-decoded 或普通 player 字样删除文件。
+pub(crate) fn cleanup_log(path: &Path) -> Option<CleanupKind> {
+    if is_xlog(path) {
+        return Some(CleanupKind::Mobile);
+    }
+    if !is_zip(path) {
+        return None;
+    }
+    let mut archive = open(path).ok()?;
+    if archive.is_empty() || archive.len() > 100_000 {
+        return None;
+    }
+    static MOBILE_EXPORT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:[a-z0-9]{16}_.+_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}_",
+            r"\d{4}-\d{2}-\d{2}_\d{2}_\d{2}_\d{2}(?:_logs)?",
+            r"|\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}_alias_.+_sn_[a-z0-9]+_bid_[0-9a-f]{32})",
+            r"(?: \(\d+\))?(?:-decoded)?(?: \(\d+\))?\.zip$"
+        ))
+        .unwrap()
+    });
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| MOBILE_EXPORT.is_match(name))
+    {
+        return Some(CleanupKind::Mobile);
+    }
+    let mut player = false;
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index(index) else {
+            return None;
+        };
+        let Ok(name) = entry.name() else { continue };
+        let name = name.replace('\\', "/").to_ascii_lowercase();
+        if !entry.is_file() || paths::archive_member(&name).is_err() {
+            continue;
+        }
+        if name.starts_with("log/uglogs/") && (name.ends_with(".xlog") || name.ends_with(".txt")) {
+            return Some(CleanupKind::Mobile);
+        }
+        if (name.starts_with("log/ugnplayerlogs/") && name.ends_with(".log"))
+            || name.rsplit('/').next() == Some("ugnplayer.log")
+        {
+            player = true;
+        }
+    }
+    if pc_log(path, &["win32", "darwin", "linux"]) {
+        Some(CleanupKind::Pc)
+    } else if player {
+        Some(CleanupKind::Player)
+    } else {
+        None
+    }
+}
+
+pub fn is_xlog(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xlog"))
+}
+
+pub fn mobile_type(path: &Path) -> Option<&'static str> {
+    if is_xlog(path) {
+        return Some("安卓／鸿蒙");
+    }
+    if !is_zip(path) {
+        return None;
+    }
+    static CIPHER: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(
+            r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ \t]+([A-Za-z0-9+/]{22,}={0,2})\r?\n?$",
+        ).unwrap()
+    });
+    let mut archive = open(path).ok()?;
+    if archive.len() > 100_000 {
+        return None;
+    }
+    // 仅在实际移动端目录中寻找加密记录。总读取量及单行长度有界。
+    let mut remaining = 128 * 1024 * 1024;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).ok()?;
+        let name = entry.name().ok()?.to_ascii_lowercase();
+        if !entry.is_file() {
+            continue;
+        }
+        if name.starts_with("log/uglogs/")
+            && name.ends_with(".xlog")
+            && paths::archive_member(&name).is_ok()
+        {
+            return Some("安卓／鸿蒙");
+        }
+        if name.starts_with("log/uglogs/")
+            && name.ends_with(".txt")
+            && paths::archive_member(&name).is_ok()
+        {
+            let mut reader = BufReader::new(entry.take(remaining));
+            let mut line = Vec::new();
+            let mut long_line = false;
+            loop {
+                line.clear();
+                let size = reader
+                    .by_ref()
+                    .take(128 * 1024)
+                    .read_until(b'\n', &mut line)
+                    .ok()?;
+                if size == 0 {
+                    break;
+                }
+                remaining -= size as u64;
+                if !long_line
+                    && let Some(parts) = CIPHER.captures(&line)
+                    && STANDARD
+                        .decode(&parts[1])
+                        .is_ok_and(|data| data.len() >= 16 && data.len() % 16 == 0)
+                {
+                    return Some("iOS");
+                }
+                long_line = line.last() != Some(&b'\n') && size == 128 * 1024;
+            }
+        }
+    }
+    None
+}
+
+fn decoded_member(name: &str, ios: bool, file: bool) -> Result<PathBuf, String> {
+    static TIME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^([^:]+,)([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{3}\.(?i:txt|log))$")
+            .unwrap()
+    });
+    if ios && file && name.contains(':') {
+        let path = name.replace('\\', "/");
+        if let Some((parent, leaf)) = path.rsplit_once('/') {
+            if let Some(parts) = TIME.captures(leaf) {
+                let leaf = format!(
+                    "{}{}_{}_{}{}",
+                    &parts[1], &parts[2], &parts[3], &parts[4], &parts[5]
+                );
+                return paths::archive_member(&format!("{parent}/{leaf}"));
+            }
+        } else if let Some(parts) = TIME.captures(&path) {
+            let leaf = format!(
+                "{}{}_{}_{}{}",
+                &parts[1], &parts[2], &parts[3], &parts[4], &parts[5]
+            );
+            return paths::archive_member(&leaf);
+        }
+    }
+    paths::archive_member(name)
+}
+
 pub(crate) fn extract(
     path: &Path,
     cancel: &AtomicBool,
     stage: &dyn Fn(&str),
+) -> Result<Analysis, AnalysisError> {
+    extract_zip(path, cancel, stage, false)
+}
+
+fn extract_zip(
+    path: &Path,
+    cancel: &AtomicBool,
+    stage: &dyn Fn(&str),
+    ios: bool,
 ) -> Result<Analysis, AnalysisError> {
     let started = Instant::now();
     let mut archive = open(path)?;
@@ -113,7 +280,8 @@ pub(crate) fn extract(
         let name = entry
             .name()
             .map_err(|error| AnalysisError::Incomplete(error.to_string()))?;
-        let member = paths::archive_member(&name).map_err(AnalysisError::Incomplete)?;
+        let member =
+            decoded_member(&name, ios, entry.is_file()).map_err(AnalysisError::Incomplete)?;
         let destination = staging.path().join(&member);
         let key = member
             .components()
@@ -184,6 +352,7 @@ pub(crate) fn extract(
         }
         fs::rename(staging.path(), &output).map_err(analyzer::error)?;
         return Ok(Analysis {
+            replacement: None,
             output,
             serial: String::new(),
             report: PathBuf::new(),
@@ -195,8 +364,8 @@ pub(crate) fn extract(
     Err("同名目录过多，请移动已有结果后重试。".into())
 }
 
-pub fn extract_decoded(path: &Path, cancel: &AtomicBool) -> Result<Analysis, String> {
-    extract(path, cancel, &|_| {}).map_err(|error| error.to_string())
+pub fn extract_decoded(path: &Path, cancel: &AtomicBool, ios: bool) -> Result<Analysis, String> {
+    extract_zip(path, cancel, &|_| {}, ios).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

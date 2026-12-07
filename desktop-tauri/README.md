@@ -38,7 +38,7 @@
 - 默认配置与历史存于独立 Tauri 应用数据路径的 `rust-v1`；开发和验证必须传独立 `--data-dir`。
 - 1.1.0 首次启动导入支持的 WinUI 设置和处理历史。平台账号在首次使用时重新登录。
 - 原包旁优先使用现版同名解压目录；若已存在，首版使用 `_rust2`、`_rust3` 等新目录，避免覆盖现版结果。此行为与旧版重复分析覆盖结果不同。解包、扫描和报告写入均在本次独占暂存目录中进行，成功后才发布；失败或取消回收本次暂存目录，自动重试不会每次留下一个新解压目录。已有用户目录不自动清理。
-- 直接分析已解压目录时，仅在其中创建 `report/report-rust.html`；已有该文件时用带时间后缀的新文件。旧 `report/report.html` 原样保留。
+- 新报告固定写入 `report/report.html`。直接分析目录和在可信结果目录重新分析时，完整写入后原子替换同名报告。已登记的 `report-rust*.html` 历史仍可按原路径打开。
 - 当前仅支持本机文件路径；UNC 共享和设备命名空间暂不支持。
 - 自动打开只用于本次单包成功任务，批次和恢复历史不自动打开。配置失败回退原值。
 - 安装标识 `com.ugreen.fae.nasdiag.tauri` 与现版不同，自启、资源管理器右键菜单及更新使用独立 Tauri 标识。
@@ -177,7 +177,7 @@ python scripts/test_tauri_build.py
 报告交互复现（需先运行窗口验收脚本生成合成报告；使用独立无头 Edge）：
 
 ```powershell
-node scripts/verify_tauri_report.mjs C:/完整路径/report-rust.html dev-data/tauri/新的报告验证目录
+node scripts/verify_tauri_report.mjs C:/完整路径/report.html dev-data/tauri/新的报告验证目录
 ```
 
 ## 结构化诊断性能对照（2026-12-05，原生规则迁移前的历史记录）

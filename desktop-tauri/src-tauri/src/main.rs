@@ -129,7 +129,21 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
         "enqueue" => {
             let inputs: Vec<String> = serde_json::from_value(args["paths"].clone())
                 .map_err(|_| "请选择有效日志路径。")?;
-            engine.enqueue(&inputs).map(|ids| json!(ids))
+            cloud::enqueue_inputs(&app, &inputs, false, None, None).map(|ids| json!(ids))
+        }
+        "retry_input" | "decode_input" => {
+            let id = args["id"].as_str().ok_or("请选择源日志包。")?;
+            let platform = if method == "decode_input" {
+                Some(
+                    args["platform"]
+                        .as_str()
+                        .filter(|value| matches!(*value, "iOS" | "安卓／鸿蒙"))
+                        .ok_or("请选择日志平台。")?,
+                )
+            } else {
+                None
+            };
+            cloud::enqueue_inputs(&app, &[], false, Some(id), platform).map(|ids| json!(ids))
         }
         "reanalyze" => engine
             .reanalyze(args["id"].as_str().ok_or("请选择要重新分析的任务。")?)
@@ -249,7 +263,7 @@ async fn select_inputs(
         let files = if kind == "files" {
             picker
                 .set_title("选择日志包")
-                .add_filter("日志包", &["tgz", "gz", "temp", "zip"])
+                .add_filter("日志包", &["tgz", "gz", "temp", "zip", "xlog"])
                 .blocking_pick_files()
         } else {
             picker
@@ -295,14 +309,23 @@ async fn open_result(app: tauri::AppHandle, id: String, report: bool) -> Result<
     let engine = app.state::<Desktop>().engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let path = engine.result_path(&id, report)?;
-        let _gate = report.then(|| report_open::OPEN_GATE.lock().unwrap());
-        if report && report_open::reuse(&path, || engine.result_path(&id, true).map(|_| ()))? {
-            return Ok(());
+        let shell = || {
+            app.opener()
+                .open_path(path.to_string_lossy(), None::<&str>)
+                .map_err(|e| format!("打开结果失败，请检查默认应用：{e}"))
+        };
+        if !report {
+            return shell();
         }
-        let path = engine.result_path(&id, report)?;
-        app.opener()
-            .open_path(path.to_string_lossy(), None::<&str>)
-            .map_err(|e| format!("打开结果失败，请检查默认应用：{e}"))
+        let version = nasdiag_tauri::paths::report_info(&path)?;
+        let verify = || {
+            let current = engine.result_path(&id, true)?;
+            if current != path || nasdiag_tauri::paths::report_info(&current)? != version {
+                return Err("报告已变化，请重新打开最新结果。".into());
+            }
+            Ok(())
+        };
+        report_open::open(&path, version.clone(), verify, shell)
     })
     .await
     .map_err(|e| format!("打开结果任务失败：{e}"))?
@@ -499,9 +522,7 @@ fn main() {
                 None => app.path().app_local_data_dir()?.join("rust-v1"),
             };
             let first_legacy_upgrade = !data.join("rust-session.json").exists();
-            let logs = Arc::new(Mutex::new(VecDeque::from([
-                "Rust 分析引擎已启动，无 Go 进程。".to_owned(),
-            ])));
+            let logs = Arc::new(Mutex::new(VecDeque::from(["分析服务已启动。".to_owned()])));
             let buffer = logs.clone();
             let handle = app.handle().clone();
             let engine = Engine::start_with_legacy(&data, legacy.as_deref(), move |event| {

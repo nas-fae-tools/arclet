@@ -294,7 +294,7 @@ fn ugos_leaf_trailing_dot_follows_windows_name_but_alias_collision_is_rejected()
 }
 
 #[test]
-fn reanalysis_preserves_existing_output_and_go_report() {
+fn archives_preserve_unrelated_outputs_and_directory_analysis_replaces_the_report() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("diag_existing.tgz");
     write_archive(&archive, &[("kern.log", SAMPLE.as_bytes())]);
@@ -307,10 +307,12 @@ fn reanalysis_preserves_existing_output_and_go_report() {
         fs::read_to_string(old.join("report/report.html")).unwrap(),
         "旧版报告原样"
     );
-    analyze(&old).unwrap();
-    assert_eq!(
-        fs::read_to_string(old.join("report/report.html")).unwrap(),
-        "旧版报告原样"
+    let updated = analyze(&old).unwrap();
+    assert_eq!(updated.report, old.join("report/report.html"));
+    assert!(
+        fs::read_to_string(&updated.report)
+            .unwrap()
+            .contains("系统日志分析报告")
     );
 }
 
@@ -333,10 +335,6 @@ fn queue_continues_after_bad_input_and_history_never_replays_work() {
     let snapshot = finish(&engine, 2);
     assert_eq!(snapshot["tasks"][0]["state"], "failed");
     assert_eq!(snapshot["tasks"][1]["state"], "succeeded");
-    assert!(
-        engine.remove(&[ids[0].clone()]).is_err(),
-        "失败项沿用现版只能删除的菜单资格"
-    );
     assert!(engine.result_path(&ids[1], true).is_ok());
     let report = engine.result_path(&ids[1], true).unwrap();
     fs::write(&report, "外部替换报告").unwrap();

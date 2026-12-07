@@ -162,6 +162,17 @@ function draw(now) {
     drawImage(images[key || series[requested].at(-1)]);
   }
   ctx.restore();
+  if (requested === 'information') {
+    ctx.save();
+    ctx.strokeStyle = 'rgb(78 46 6)';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(32, 28); ctx.lineTo(32, 28.2);
+    ctx.moveTo(32, 34); ctx.lineTo(32, 41);
+    ctx.stroke();
+    ctx.restore();
+  }
   if (!transition && (requested === 'work' || requested === 'drop')) drawLight();
   if (requested === 'download') drawDownload();
   if (warning && requested === 'drop') {

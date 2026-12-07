@@ -222,6 +222,7 @@ fn config(old: LegacyConfig) -> Config {
         watch_dirs,
         archive_dir,
         cleanup_enabled: old.clean_enabled.unwrap_or(defaults.cleanup_enabled),
+        cleanup_kinds: defaults.cleanup_kinds,
         retention_days: old
             .clean_days
             .map(|days| days.clamp(1, 90))

@@ -7,11 +7,16 @@ let cleanupSchedule = {};
 const watchFolderRows = new Map();
 const localCheckTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const pendingSettings = [];
-const notice = error => { $('#notice').textContent = String(error); };
+function notice(text, kind = 'error') {
+  const status = $('#notice');
+  status.dataset.kind = kind;
+  status.textContent = String(text);
+}
 const fileOperations = mountFileOperations(request, notice);
 const hint = $('#settings-hint');
 const feedbackPopup = $('#settings-feedback-popup');
-let hintTimer, feedbackTimer, hintOwner;
+const toast = bindToast(feedbackPopup);
+let hintTimer, hintOwner;
 function closeSettingsHint() {
   clearTimeout(hintTimer);
   if (hintOwner?.getAttribute('aria-describedby') === hint.id) hintOwner.removeAttribute('aria-describedby');
@@ -55,27 +60,30 @@ window.addEventListener('resize', closeSettingsHint);
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
   closeSettingsHint();
-  feedbackPopup.hidePopover();
+  toast.hide();
 });
 
 // 现有错误与状态节点继续负责无障碍播报，浮层只负责呈现。
-new MutationObserver(records => {
+const settingsFeedback = new MutationObserver(records => {
   for (const { target } of records) {
     const node = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
     const message = node.closest?.('.settings-feedback');
     if (!message || message.closest('section[hidden]')) continue;
     const value = message.textContent.trim();
     if (!value) {
-      if (feedbackPopup.dataset.source === message.id) feedbackPopup.hidePopover();
+      if (feedbackPopup.dataset.source === message.id) toast.hide();
       continue;
     }
     feedbackPopup.dataset.source = message.id;
-    feedbackPopup.textContent = value;
-    feedbackPopup.showPopover();
-    clearTimeout(feedbackTimer);
-    feedbackTimer = setTimeout(() => feedbackPopup.hidePopover(), 7000);
+    toast.show(value, message.dataset.kind || 'error');
   }
-}).observe($('.settings-content'), { subtree: true, childList: true, characterData: true });
+});
+for (const root of [$('.settings-content'), $('#scan-dialog')]) {
+  settingsFeedback.observe(root, { subtree: true, childList: true, characterData: true });
+}
+$('#scan-dialog').addEventListener('close', () => {
+  if (feedbackPopup.dataset.source === 'scan-error') toast.hide();
+});
 
 const defaultTicketShifts = ['A1', 'A', 'C', 'B1', 'B'];
 let pickingCloudDirectory = false;
@@ -98,14 +106,14 @@ settingsWindow.onCloseRequested(async event => {
   await Promise.allSettled([configWrites, shortcutWrite, startupWrite]);
   await settingsWindow.destroy();
 });
-$('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catch(error => { $('#notice').textContent = error; });
+$('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catch(notice);
 function showTab(name) {
   if (!['general', 'appearance', 'folders', 'shortcuts', 'tickets', 'cloud', 'about'].includes(name)) return;
   const content = $('.settings-content');
   if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) directoryMenu.close();
   if ($('#' + name).hidden) {
     closeSettingsHint();
-    feedbackPopup.hidePopover();
+    toast.hide();
     content.scrollTop = 0;
   }
   if (name === 'about') refreshWinuiRecovery();
@@ -132,7 +140,8 @@ function placeSettingsError(control) {
 }
 function save(patch, errorSelector = '#settings-error', control = document.activeElement) {
   if (!ready) return Promise.resolve();
-  const update = Object.keys(patch).length === 1 && 'retention_days' in patch ? renderCleanupSettings : render;
+  const update = ['retention_days', 'cleanup_kinds', 'cleanup_enabled'].some(key => key in patch)
+    && Object.keys(patch).length === 1 ? renderCleanupSettings : render;
   pendingSettings.push(patch);
   $(errorSelector).textContent = '';
   configWrites = configWrites.then(async () => {
@@ -153,6 +162,14 @@ $('#open-mode').onchange = () => save({ open_mode: $('#open-mode').value });
 $('#close-mode').onchange = () => save({ close_mode: $('#close-mode').value });
 $('#ball-enabled').onchange = () => save({ floating_ball: $('#ball-enabled').checked });
 $('#cleanup-enabled').onchange = () => save({ cleanup_enabled: $('#cleanup-enabled').checked });
+const cleanupKindButtons = [...document.querySelectorAll('#cleanup-kinds button')];
+for (const button of cleanupKindButtons) {
+  button.onclick = () => {
+    const kind = button.dataset.cleanupKind;
+    const selected = pendingConfig().cleanup_kinds;
+    save({ cleanup_kinds: selected.includes(kind) ? selected.filter(item => item !== kind) : [...selected, kind] });
+  };
+}
 $('#retention-days').onchange = () => {
   const control = $('#retention-days');
   if (!Number.isInteger(control.valueAsNumber) || control.valueAsNumber < 1 || control.valueAsNumber > 90) {
@@ -313,11 +330,12 @@ $('#add-folder').onclick = async () => {
   try {
     const paths = await invoke('select_inputs', { kind: 'folder' });
     if (paths.length) await save({ watch_dirs: [...pendingConfig().watch_dirs, ...paths] });
-  } catch (error) { $('#notice').textContent = error; }
+  } catch (error) { notice(error); }
 };
 function renderCleanupSchedule(shown = pendingConfig()) {
   $('#cleanup-next-row').hidden = !shown.cleanup_enabled;
   const text = !shown.watch_dirs.length ? '未配置监控目录'
+    : !shown.cleanup_kinds?.length ? '未选择清理范围'
     : cleanupSchedule.checking ? '正在检查'
     : cleanupSchedule.next_check ? localCheckTime.format(cleanupSchedule.next_check) : '';
   const value = $('#cleanup-next');
@@ -325,6 +343,11 @@ function renderCleanupSchedule(shown = pendingConfig()) {
 }
 function renderCleanupSettings(shown = pendingConfig()) {
   $('#cleanup-enabled').checked = shown.cleanup_enabled;
+  $('#cleanup-kinds-row').hidden = !shown.cleanup_enabled;
+  for (const button of cleanupKindButtons) {
+    button.setAttribute('aria-pressed', String(shown.cleanup_kinds?.includes(button.dataset.cleanupKind) ?? false));
+    button.disabled = !ready;
+  }
   const retention = $('#retention-days');
   if (document.activeElement !== retention || retention.value === '') retention.value = shown.retention_days;
   retention.disabled = !ready || !shown.cleanup_enabled;
@@ -355,7 +378,7 @@ function render() {
     fileOperations.invalidate('cleanup');
   }
   renderWatchFolders(shown.watch_dirs);
-  if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); $('#notice').textContent = '该监控目录已移除，候选清单已关闭。'; }
+  if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); notice('该监控目录已移除，候选清单已关闭。', 'info'); }
 }
 function createWatchFolder(path) {
   const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
@@ -458,7 +481,10 @@ async function scanCandidates(root, opener) {
     list.hidden = !scanGroups.size;
     status.textContent = scanGroups.size ? '' : '没有可分析的日志包。';
   } catch (error) {
-    if (sequence === scanSequence) status.textContent = String(error);
+    if (sequence === scanSequence) {
+      status.textContent = '';
+      $('#scan-error').textContent = String(error);
+    }
   }
 }
 $('#candidate-list').onchange = updateScanSelection;
@@ -471,7 +497,7 @@ $('#scan-submit').onclick = async () => {
   try {
     const result = await request('scan_folder', { root: scanRoot, mode: 'selected', paths });
     cancelScan();
-    $('#notice').textContent = `已入队 ${result.queued} 个 · 已跳过 ${result.skipped} 个`;
+    notice(`已入队 ${result.queued} 个 · 已跳过 ${result.skipped} 个`, result.queued ? 'success' : 'info');
   } catch (error) {
     $('#scan-error').textContent = String(error);
   } finally {
@@ -552,7 +578,7 @@ renderShortcut();
     if (payload.event === 'cleanup_schedule') { cleanupSchedule = payload.data; renderCleanupSchedule(); }
   });
   await refresh();
-})().catch(error => { $('#notice').textContent = error; });
+})().catch(notice);
 
 async function refreshWinuiRecovery() {
   try {
@@ -605,7 +631,7 @@ $('#winui-recovery-confirm').onclick = async () => {
     errors = result.errors;
     dialog.close();
     await refreshWinuiRecovery();
-    if (!errors.length) notice('WinUI 数据恢复完成。');
+    if (!errors.length) notice('WinUI 数据恢复完成。', 'success');
   } catch (error) {
     errors = [String(error)];
     dialog.close();
@@ -623,7 +649,7 @@ $('#export-diagnostics').onclick = async () => {
   button.disabled = true;
   try {
     const file = await invoke('export_diagnostics');
-    if (file) notice('诊断日志已导出到 ' + file);
+    if (file) notice('诊断日志已导出到 ' + file, 'success');
   } catch (error) { notice(error); }
   finally { button.disabled = false; }
 };

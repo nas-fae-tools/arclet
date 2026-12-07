@@ -84,6 +84,13 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
   assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth && [...document.querySelectorAll('.disk-table')].some(table => table.parentElement.scrollWidth > table.parentElement.clientWidth)"));
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
+  assert.equal(await evaluate(`(() => {
+    const section = document.querySelector('#boot-records');
+    section.open = true;
+    const content = section.querySelector('.table-scroll');
+    return content.scrollWidth > content.clientWidth
+      && document.documentElement.scrollWidth === document.documentElement.clientWidth;
+  })()`), true);
   results.push('窄屏章节导航和搜索换行，宽表格独立滚动，页首和页尾使用构建版本');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });

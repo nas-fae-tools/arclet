@@ -10,10 +10,11 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 pub const SCOPE: &str = "未命中规则不代表设备无故障。";
+pub(crate) const REPORT_PATH: &str = "report/report.html";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Evidence {
     pub file: String,
@@ -51,6 +52,46 @@ pub struct Analysis {
     pub files: usize,
     pub issues: usize,
     pub elapsed_ms: u64,
+    pub(crate) replacement: Option<ReportReplacement>,
+}
+
+// 在任务记录落盘前保留旧文件身份，回滚后原任务仍可通过身份核验。
+pub(crate) struct ReportReplacement {
+    backup: Option<tempfile::TempDir>,
+    target: PathBuf,
+    published: paths::ReportInfo,
+}
+
+impl ReportReplacement {
+    pub(crate) fn commit(mut self) {
+        self.backup.take();
+    }
+
+    pub(crate) fn rollback(mut self) -> Result<(), String> {
+        self.restore()
+    }
+
+    fn restore(&mut self) -> Result<(), String> {
+        let Some(backup) = self.backup.take() else {
+            return Ok(());
+        };
+        let original = backup.path().join("report.html");
+        if paths::report_info(&self.target).as_ref() == Ok(&self.published)
+            && fs::rename(&original, &self.target).is_ok()
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "旧报告已保留在 {}，请关闭占用文件的程序后恢复。",
+            backup.keep().join("report.html").display()
+        ))
+    }
+}
+
+impl Drop for ReportReplacement {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
 }
 
 // 队列按错误类型决定是否重试；损坏包不能靠匹配中文错误文本判定。
@@ -426,7 +467,11 @@ pub fn analyze(
     cancel: &AtomicBool,
     stage: impl Fn(&str),
 ) -> Result<Analysis, String> {
-    analyze_job(input, cancel, &stage, None).map_err(|e| e.to_string())
+    let mut analysis = analyze_job(input, cancel, &stage, None).map_err(|e| e.to_string())?;
+    if let Some(replacement) = analysis.replacement.take() {
+        replacement.commit();
+    }
+    Ok(analysis)
 }
 
 pub(crate) fn analyze_job(
@@ -480,11 +525,7 @@ pub(crate) fn analyze_output(
     } else {
         fs::create_dir(&report_dir).map_err(error)?;
     }
-    // 不覆盖旧 Go 报告；原模板样式不变，文件名显式区分迁移首版。
-    let report = report_dir.join("report-rust.html");
-    if report.exists() {
-        paths::without_links(&report)?;
-    }
+    let report = report_root.join(REPORT_PATH);
     let html = report::render(
         input,
         output,
@@ -494,18 +535,6 @@ pub(crate) fn analyze_output(
         task_id,
     );
     check_cancel(cancel)?;
-    // create_new 防止覆盖硬链接或正在查看的旧报告。
-    let report = if report.exists() {
-        report_dir.join(format!(
-            "report-rust-{}.html",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(error)?
-                .as_nanos()
-        ))
-    } else {
-        report
-    };
     let mut file = tempfile::NamedTempFile::new_in(&report_dir).map_err(error)?;
     for chunk in html.as_bytes().chunks(64 * 1024) {
         check_cancel(cancel)?;
@@ -513,8 +542,37 @@ pub(crate) fn analyze_output(
     }
     file.as_file().sync_all().map_err(error)?;
     check_cancel(cancel)?;
-    file.persist_noclobber(&report).map_err(error)?;
-    // 发布前核对报告可读，Windows 句柄全部关闭后再移动目录。
+    let published = paths::report_info(file.path())?;
+    let replacement = if fs::symlink_metadata(&report).is_ok() {
+        let original = paths::report_info(&report)?;
+        if extracted.is_none() || reuse.is_some() {
+            let backup = tempfile::Builder::new()
+                .prefix(".report-previous-")
+                .tempdir_in(&report_dir)
+                .map_err(error)?;
+            fs::hard_link(&report, backup.path().join("report.html"))
+                .map_err(|e| format!("无法保留旧报告：{e}"))?;
+            if paths::report_info(&report)? != original
+                || paths::report_info(&backup.path().join("report.html"))? != original
+            {
+                return Err("报告在更新期间发生变化，请重新分析。".into());
+            }
+            check_cancel(cancel)?;
+            file.persist(&report)
+                .map_err(|e| format!("无法覆盖报告，请关闭占用报告的程序后重试：{e}"))?;
+            Some(ReportReplacement {
+                backup: Some(backup),
+                target: report.clone(),
+                published,
+            })
+        } else {
+            file.persist(&report).map_err(error)?;
+            None
+        }
+    } else {
+        file.persist_noclobber(&report).map_err(error)?;
+        None
+    };
     paths::report_info(&report)?;
     let relative_report = report.strip_prefix(report_root).map_err(error)?;
     let report = output.join(relative_report);
@@ -539,5 +597,6 @@ pub(crate) fn analyze_output(
         files: scan.files,
         issues: scan.rules.iter().map(|r| r.count).sum(),
         elapsed_ms: started.elapsed().as_millis() as u64,
+        replacement,
     })
 }

@@ -121,7 +121,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         WebviewUrl::App("ticket-roster.html".into()),
     )
     .title("当前值班 · NAS诊断助手")
-    .inner_size(220., 38.)
+    .inner_size(192., 38.)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -267,16 +267,17 @@ pub fn sync(app: &AppHandle) {
         &ball,
         show && duty && state.ball_origin.lock().unwrap().is_none(),
     );
-    if show == ball.is_visible().unwrap_or(false) {
-        return;
+    if show != ball.is_visible().unwrap_or(false) {
+        if !show {
+            hide_status(app);
+        }
+        set_visible_no_activate(&ball, show);
     }
-    if show {
-        set_visible_no_activate(&ball, true);
-    } else {
-        hide_status(app);
-        set_visible_no_activate(&ball, false);
-    }
-    let _ = ball.emit("ball-visibility", show);
+    // 球体保持可见时，前后台切换也要更新任务气泡的常驻资格。
+    let _ = ball.emit(
+        "ball-visibility",
+        serde_json::json!({ "visible": show, "background": !front }),
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,7 +292,7 @@ fn duty_layout(
     ball: Bounds,
     work: Bounds,
     scale: f64,
-    text_width: f64,
+    header_width: f64,
     people: usize,
 ) -> (Bounds, Option<Bounds>, bool) {
     let dip = |value: f64| (value * scale).ceil() as i32;
@@ -300,7 +301,7 @@ fn duty_layout(
     let top = work.y + gap;
     let right = work.x + work.width - gap;
     let bottom = work.y + work.height - gap;
-    let width = dip(text_width + 30.).min((right - left).max(1));
+    let width = dip(header_width).min((right - left).max(1));
     let height = dip(23.).min((bottom - top).max(1));
     let row = dip(26.);
     let padding = dip(12.);
@@ -324,7 +325,7 @@ fn duty_layout(
     let rows = ((room - height - gap - padding) / row).max(0) as usize;
     let rows = rows.min(people.clamp(1, 6));
     let panel = (rows > 0).then(|| {
-        let width = dip(220.).min((right - left).max(1));
+        let width = dip(192.).min((right - left).max(1));
         let height = padding + rows as i32 * row;
         let y = if above {
             badge.y - gap - height
@@ -419,6 +420,9 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
     for (window, show) in [(&badge, show_badge), (&roster, show_panel)] {
         if window.is_visible().unwrap_or(false) != show {
             set_visible_no_activate(window, show);
+            if !show {
+                let _ = ball.emit("ball-duty-hidden", window.label());
+            }
         }
     }
 }
@@ -589,8 +593,16 @@ pub async fn ball_action(
     }
     let state = app.state::<Desktop>();
     match action.as_str() {
+        "sync-status" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || sync(&handle))
+                .map_err(|e| e.to_string())?;
+        }
         "show" => {
             hide_status(&app);
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.emit("ball-restore-main", ());
+            }
             show_main(&app);
         }
         "drag-start" => {
@@ -790,11 +802,14 @@ pub async fn ball_drop(
             return Err("正在退出，请重新打开后再试。".into());
         }
         if commit {
-            return state.engine.enqueue_background(&inputs);
+            return crate::cloud::enqueue_inputs(&app, &inputs, true, None, None);
         }
         for input in inputs {
             let path = paths::local_path(&input)?;
-            if !(path.is_dir() || path.is_file() && analyzer::is_archive(&path)) {
+            if !(path.is_dir()
+                || path.is_file()
+                    && (analyzer::is_archive(&path) || nasdiag_tauri::client_zip::is_xlog(&path)))
+            {
                 return Err("请选择 TGZ、TGZ.TEMP、TAR.GZ 或已解压日志目录。".into());
             }
         }

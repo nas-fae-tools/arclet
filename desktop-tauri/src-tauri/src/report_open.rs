@@ -133,14 +133,17 @@ pub fn route_protocol() -> bool {
 }
 
 mod browser {
+    use nasdiag_tauri::paths::ReportInfo;
     use std::{
+        collections::HashMap,
+        io::Read,
         path::Path,
-        sync::Mutex,
+        sync::{Arc, LazyLock, Mutex, OnceLock},
         time::{Duration, Instant},
     };
     use windows::{
         Win32::{
-            Foundation::{HWND, LPARAM},
+            Foundation::{HWND, LPARAM, WPARAM},
             System::Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
@@ -148,15 +151,17 @@ mod browser {
             UI::{
                 Accessibility::{
                     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-                    IUIAutomationSelectionItemPattern, IUIAutomationValuePattern,
-                    TreeScope_Descendants, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
-                    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_SelectionItemPatternId,
-                    UIA_TabItemControlTypeId, UIA_ValuePatternId,
+                    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern,
+                    IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+                    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
+                    UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_ValuePatternId,
                 },
+                Input::KeyboardAndMouse::VK_F5,
                 Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW},
                 WindowsAndMessaging::{
                     EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-                    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+                    IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOWMINNOACTIVE,
+                    SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindowAsync, WM_KEYDOWN, WM_KEYUP,
                 },
             },
         },
@@ -169,7 +174,22 @@ mod browser {
         },
     };
 
-    pub(crate) static OPEN_GATE: Mutex<()> = Mutex::new(());
+    static SHOWN: LazyLock<Mutex<ShownReports>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static PENDING: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
+
+    struct Pending {
+        path: String,
+        version: ReportInfo,
+        result: OnceLock<Result<(), String>>,
+    }
+
+    struct Shown {
+        version: ReportInfo,
+        title: String,
+        window: isize,
+    }
+
+    type ShownReports = HashMap<String, Shown>;
     struct Com;
     impl Drop for Com {
         fn drop(&mut self) {
@@ -215,49 +235,42 @@ mod browser {
         }
     }
 
+    // 跳过整个网页子树。只使用浏览器标签、地址栏和刷新按钮，避免误认报告内控件。
     fn elements(
         automation: &IUIAutomation,
         root: &IUIAutomationElement,
         kind: UIA_CONTROLTYPE_ID,
+        deadline: Instant,
     ) -> windows::core::Result<Vec<IUIAutomationElement>> {
         unsafe {
-            let condition =
-                automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())?;
-            let matches = root.FindAll(TreeScope_Descendants, &condition)?;
-            Ok((0..matches.Length()?.min(300))
-                .filter_map(|index| matches.GetElement(index).ok())
-                .collect())
-        }
-    }
-
-    // 只读浏览器界面的地址栏。HTML 文档里的输入框即使值相同也不能确认报告。
-    fn browser_control(
-        automation: &IUIAutomation,
-        element: &IUIAutomationElement,
-        root: &IUIAutomationElement,
-    ) -> bool {
-        unsafe {
-            let Ok(walker) = automation.ControlViewWalker() else {
-                return false;
-            };
-            let mut element = element.clone();
-            for _ in 0..24 {
-                if automation
-                    .CompareElements(&element, root)
-                    .is_ok_and(|same| same.as_bool())
-                {
-                    return true;
+            let walker = automation.ControlViewWalker()?;
+            let mut pending = vec![root.clone()];
+            let mut found = Vec::new();
+            while let Some(element) = pending.pop() {
+                if Instant::now() >= deadline {
+                    break;
                 }
-                if element.CurrentControlType().ok() == Some(UIA_DocumentControlTypeId) {
-                    return false;
+                let control = element.CurrentControlType()?;
+                if control == UIA_DocumentControlTypeId {
+                    continue;
                 }
-                let Ok(parent) = walker.GetParentElement(&element) else {
-                    return false;
-                };
-                element = parent;
+                if control == kind {
+                    found.push(element.clone());
+                    if found.len() >= 300 {
+                        break;
+                    }
+                }
+                let mut child = walker.GetFirstChildElement(&element);
+                while let Ok(element) = child {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    child = walker.GetNextSiblingElement(&element);
+                    pending.push(element);
+                }
             }
+            Ok(found)
         }
-        false
     }
 
     fn same_address(address: &str, path: &Path) -> bool {
@@ -271,16 +284,14 @@ mod browser {
         tauri::Url::parse(address)
             .ok()
             .filter(|url| {
-                url.scheme() == "file"
-                    && url.host_str().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
+                url.scheme() == "file" && url.host_str().is_none() && url.query().is_none()
             })
             .and_then(|url| url.to_file_path().ok())
             .is_some_and(|candidate| {
                 candidate
                     .to_string_lossy()
-                    .eq_ignore_ascii_case(&path.to_string_lossy())
+                    .replace('/', "\\")
+                    .eq_ignore_ascii_case(&path.to_string_lossy().replace('/', "\\"))
             })
     }
 
@@ -288,14 +299,12 @@ mod browser {
         automation: &IUIAutomation,
         root: &IUIAutomationElement,
         path: &Path,
+        deadline: Instant,
     ) -> bool {
-        elements(automation, root, UIA_EditControlTypeId)
+        elements(automation, root, UIA_EditControlTypeId, deadline)
             .unwrap_or_default()
             .iter()
             .any(|edit| {
-                if !browser_control(automation, edit, root) {
-                    return false;
-                }
                 let name = unsafe { edit.CurrentName() }
                     .unwrap_or_default()
                     .to_string()
@@ -318,21 +327,237 @@ mod browser {
             })
     }
 
-    pub fn reuse(path: &Path, verify: impl Fn() -> Result<(), String>) -> Result<bool, String> {
-        let Some(exe) = association() else {
+    fn reload(automation: &IUIAutomation, root: &IUIAutomationElement, deadline: Instant) -> bool {
+        elements(automation, root, UIA_ButtonControlTypeId, deadline)
+            .unwrap_or_default()
+            .iter()
+            .any(|button| unsafe {
+                let name = button
+                    .CurrentName()
+                    .unwrap_or_default()
+                    .to_string()
+                    .to_lowercase();
+                ["刷新", "重新加载", "reload", "refresh"]
+                    .iter()
+                    .any(|label| name.starts_with(label))
+                    && button
+                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                        .and_then(|pattern| pattern.Invoke())
+                        .is_ok()
+            })
+    }
+
+    fn reload_with_key(hwnd: HWND) -> bool {
+        // 某些 Edge 构建的刷新按钮不公开 Invoke。仅向已核对的浏览器窗口投递刷新键。
+        let key = WPARAM(VK_F5.0 as usize);
+        unsafe {
+            GetForegroundWindow() == hwnd
+                && PostMessageW(Some(hwnd), WM_KEYDOWN, key, LPARAM(0x003f0001)).is_ok()
+                && PostMessageW(
+                    Some(hwnd),
+                    WM_KEYUP,
+                    key,
+                    LPARAM(0xc03f0001_u32 as i32 as isize),
+                )
+                .is_ok()
+        }
+    }
+
+    const LEGACY_TITLE: &str = "系统日志分析报告";
+    const ACTIVATE_ERROR: &str = "报告已在浏览器中打开，但无法激活或刷新，请切换到浏览器查看。";
+
+    fn read_title(path: &Path) -> Result<String, String> {
+        let mut head = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(8192).read_to_end(&mut head))
+            .map_err(|err| format!("无法读取报告标题：{err}"))?;
+        let head = String::from_utf8_lossy(&head);
+        let lower = head.to_ascii_lowercase();
+        let Some(start) = lower.find("<title>").map(|start| start + "<title>".len()) else {
+            return Ok(LEGACY_TITLE.into());
+        };
+        let Some(end) = lower[start..].find("</title>").map(|end| start + end) else {
+            return Ok(LEGACY_TITLE.into());
+        };
+        Ok(head[start..end]
+            .trim()
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"))
+    }
+
+    fn title_matches(name: &str, title: &str) -> bool {
+        name == title
+            || name
+                .strip_prefix(title)
+                .is_some_and(|suffix| suffix.starts_with(" - "))
+    }
+
+    #[derive(Clone, Copy)]
+    enum Probe<'a> {
+        Confirm,
+        Activate {
+            previous: Option<&'a Shown>,
+            refresh: bool,
+        },
+    }
+
+    fn probe_window(
+        automation: &IUIAutomation,
+        hwnd: HWND,
+        path: &Path,
+        title: &str,
+        mode: Probe<'_>,
+        deadline: Instant,
+        verify: &impl Fn() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let Ok(mut root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
             return Ok(false);
         };
+        let previous = match mode {
+            Probe::Activate { previous, .. } => previous,
+            Probe::Confirm => None,
+        };
+        let matches_title = |name: &str| {
+            title_matches(name, title)
+                || title_matches(name, LEGACY_TITLE)
+                || previous.is_some_and(|entry| title_matches(name, &entry.title))
+        };
+        let minimized = unsafe { IsIconic(hwnd).as_bool() };
+        if minimized {
+            // 最小化时标题栏可能是另一页，恢复窗口后才能核对其后台标签。
+            unsafe {
+                let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+            }
+            let until = deadline.min(Instant::now() + Duration::from_millis(500));
+            while unsafe { IsIconic(hwnd).as_bool() } && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            if let Ok(restored) = unsafe { automation.ElementFromHandle(hwnd) } {
+                root = restored;
+            }
+        }
+
+        let mut matched = false;
+        let result = (|| {
+            let tabs =
+                elements(automation, &root, UIA_TabItemControlTypeId, deadline).unwrap_or_default();
+            let mut selected = None;
+            let mut candidates = Vec::new();
+            for tab in tabs {
+                let Ok(selection) = (unsafe {
+                    tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
+                }) else {
+                    continue;
+                };
+                let name_matches =
+                    unsafe { tab.CurrentName() }.is_ok_and(|name| matches_title(&name.to_string()));
+                if unsafe { selection.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool()) {
+                    selected = Some(selection.clone());
+                    if name_matches {
+                        candidates.insert(0, (selection, true));
+                    }
+                } else if name_matches && matches!(mode, Probe::Activate { .. }) {
+                    candidates.push((selection, false));
+                }
+            }
+            let Some(selected) = selected else {
+                return Ok(false);
+            };
+            for (tab, active) in candidates {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                if !active && unsafe { tab.Select() }.is_err() {
+                    continue;
+                }
+                let until = deadline.min(Instant::now() + Duration::from_millis(500));
+                loop {
+                    if unsafe { tab.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool())
+                        && address_matches(automation, &root, path, until)
+                    {
+                        if let Err(error) = verify() {
+                            if !active {
+                                unsafe {
+                                    let _ = selected.Select();
+                                }
+                            }
+                            return Err(error);
+                        }
+                        matched = true;
+                        break;
+                    }
+                    if active || matches!(mode, Probe::Confirm) || Instant::now() >= until {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                if matched {
+                    break;
+                }
+                // 仅在候选仍为当前标签时还原，避免覆盖使用者刚做的切换。
+                if !active && unsafe { tab.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool()) {
+                    unsafe {
+                        let _ = selected.Select();
+                    }
+                }
+            }
+            if !matched || matches!(mode, Probe::Confirm) {
+                return Ok(matched);
+            }
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
+                    return Err(ACTIVATE_ERROR.into());
+                }
+            }
+            if matches!(mode, Probe::Activate { refresh: true, .. }) {
+                verify()?;
+                if !address_matches(automation, &root, path, deadline)
+                    || !(reload(automation, &root, deadline) || reload_with_key(hwnd))
+                {
+                    return Err(ACTIVATE_ERROR.into());
+                }
+            }
+            Ok(true)
+        })();
+        if minimized && !matched {
+            unsafe {
+                let _ = ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE);
+            }
+        }
+        result
+    }
+
+    fn find_tab(
+        path: &Path,
+        title: &str,
+        mode: Probe<'_>,
+        deadline: Instant,
+        verify: &impl Fn() -> Result<(), String>,
+    ) -> Result<Option<isize>, String> {
+        let Some(exe) = association() else {
+            return Ok(None);
+        };
         if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-            return Ok(false);
+            return Ok(None);
         }
         let _com = Com;
         let Ok(automation) = (unsafe {
             CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
         }) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Ok(timeout) = automation.cast::<IUIAutomation2>() else {
-            return Ok(false);
+            return Ok(None);
         };
         unsafe {
             if timeout
@@ -340,7 +565,7 @@ mod browser {
                 .and_then(|()| timeout.SetTransactionTimeout(600))
                 .is_err()
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let mut windows = Vec::<HWND>::new();
@@ -356,102 +581,100 @@ mod browser {
                 LPARAM((&mut windows as *mut Vec<HWND>) as isize),
             );
         }
-        let output = path
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .unwrap_or_default();
-        let title = format!("系统日志分析报告 · {}", output.to_string_lossy());
-        let budget = Instant::now();
+        if let Probe::Activate {
+            previous: Some(entry),
+            ..
+        } = mode
+        {
+            windows.sort_by_key(|window| window.0 as isize != entry.window);
+        }
         for hwnd in windows {
-            if budget.elapsed() > Duration::from_secs(3) {
+            if Instant::now() >= deadline {
                 break;
             }
-            if !process_path(hwnd).is_some_and(|path| path.eq_ignore_ascii_case(&exe)) {
+            if !process_path(hwnd).is_some_and(|path| path.eq_ignore_ascii_case(&exe))
+                || matches!(mode, Probe::Confirm) && unsafe { IsIconic(hwnd).as_bool() }
+            {
                 continue;
             }
-            let Ok(root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
-                continue;
-            };
-            let Ok(tabs) = elements(&automation, &root, UIA_TabItemControlTypeId) else {
-                continue;
-            };
-            let mut previous = None;
-            let mut candidates = Vec::new();
-            for tab in tabs {
-                if !browser_control(&automation, &tab, &root) {
-                    continue;
-                }
-                let Ok(selection) = (unsafe {
-                    tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                        UIA_SelectionItemPatternId,
-                    )
-                }) else {
-                    continue;
-                };
-                let selected =
-                    unsafe { selection.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool());
-                if selected {
-                    previous = Some(selection.clone());
-                }
-                let name = unsafe { tab.CurrentName() }.unwrap_or_default().to_string();
-                if name == title
-                    || name
-                        .strip_prefix(&title)
-                        .is_some_and(|suffix| suffix.starts_with(" - "))
-                {
-                    if selected {
-                        candidates.insert(0, (selection, true));
-                    } else {
-                        candidates.push((selection, false));
-                    }
-                }
-            }
-            let Some(previous) = previous else { continue };
-            for (tab, selected) in candidates {
-                if budget.elapsed() > Duration::from_secs(3) {
-                    break;
-                }
-                if !selected && unsafe { tab.Select() }.is_err() {
-                    continue;
-                }
-                let until = Instant::now() + Duration::from_millis(450);
-                let matched = loop {
-                    if address_matches(&automation, &root, path) {
-                        break true;
-                    }
-                    if Instant::now() >= until {
-                        break false;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                };
-                if matched {
-                    if let Err(err) = verify() {
-                        if !selected {
-                            unsafe {
-                                let _ = previous.Select();
-                            }
-                        }
-                        return Err(err);
-                    }
-                    unsafe {
-                        if IsIconic(hwnd).as_bool() {
-                            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-                        }
-                        if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
-                            return Err("已找到报告标签，请在浏览器中切回查看。".into());
-                        }
-                    }
-                    return Ok(true);
-                }
-                if !selected {
-                    unsafe {
-                        let _ = previous.Select();
-                    }
-                }
+            if probe_window(&automation, hwnd, path, title, mode, deadline, verify)? {
+                return Ok(Some(hwnd.0 as isize));
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    pub fn open(
+        path: &Path,
+        version: ReportInfo,
+        verify: impl Fn() -> Result<(), String>,
+        shell: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let key = path.to_string_lossy().to_lowercase();
+        let pending = {
+            let mut requests = PENDING.lock().unwrap();
+            if let Some(request) = requests
+                .iter()
+                .find(|request| request.path == key && request.version == version)
+            {
+                let request = request.clone();
+                drop(requests);
+                return request.result.wait().clone();
+            }
+            let request = Arc::new(Pending {
+                path: key.clone(),
+                version: version.clone(),
+                result: OnceLock::new(),
+            });
+            requests.push(request.clone());
+            request
+        };
+        let result = (|| {
+            // 不同文件也需串行选标签，避免两个报告请求互相切换浏览器的地址栏。
+            let mut shown = SHOWN.lock().unwrap();
+            verify()?;
+            let title = read_title(path)?;
+            let previous = shown.get(&key);
+            let refresh = previous.is_some_and(|entry| entry.version != version);
+            let mode = Probe::Activate { previous, refresh };
+            let mut window = find_tab(
+                path,
+                &title,
+                mode,
+                Instant::now() + Duration::from_secs(3),
+                &verify,
+            )?;
+            if window.is_none() {
+                verify()?;
+                shell()?;
+                // Shell 交接后仅短时间确认当前标签，避免探测影响无关窗口。
+                let until = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < until {
+                    verify()?;
+                    window = find_tab(path, &title, Probe::Confirm, until, &verify)?;
+                    if window.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+            if let Some(window) = window {
+                verify()?;
+                shown.insert(
+                    key,
+                    Shown {
+                        version,
+                        title,
+                        window,
+                    },
+                );
+            }
+            Ok(())
+        })();
+        let mut requests = PENDING.lock().unwrap();
+        let _ = pending.result.set(result.clone());
+        requests.retain(|request| !Arc::ptr_eq(request, &pending));
+        result
     }
 
     #[cfg(test)]
@@ -459,8 +682,13 @@ mod browser {
         use super::*;
         #[test]
         fn checks_complete_file_address() {
-            let path = Path::new(r"C:\Review\report #1.html");
+            let path = Path::new(r"C:\Review/report #1.html");
             assert!(same_address("file:///C:/Review/report%20%231.html", path));
+            assert!(same_address("C:/Review/report%20%231.html#disksec", path));
+            assert!(!same_address(
+                "file:///C:/Review/report%20%231.html?other",
+                path
+            ));
             assert!(!same_address("file:///C:/Other/report%20%231.html", path));
             assert!(!same_address(
                 "https://localhost/Review/report%20%231.html",
@@ -470,4 +698,4 @@ mod browser {
     }
 }
 
-pub(crate) use browser::{OPEN_GATE, reuse};
+pub(crate) use browser::open;

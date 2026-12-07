@@ -29,9 +29,9 @@
       <div class="setting-rows">
         <div class="setting-row"><label for="autostart">开机启动</label><input id="autostart" class="switch" type="checkbox" role="switch"></div>
         <div class="setting-row"><label for="ball-enabled">显示悬浮球</label><input id="ball-enabled" class="switch" type="checkbox" role="switch"></div>
-        <div class="setting-row"><label for="close-mode">关闭主窗口时</label><select class="wide-choice" id="close-mode"><option value="tray">隐藏到托盘</option><option value="exit">退出程序</option></select></div>
+        <div class="setting-row"><label for="close-mode">关闭主窗口时</label><select id="close-mode"><option value="tray">隐藏到托盘</option><option value="exit">退出程序</option></select></div>
         <div class="setting-row"><label for="task-order">任务排序</label><select id="task-order"><option value="newest">最新在前</option><option value="oldest">最新在后</option></select></div>
-        <div class="setting-row"><label for="open-mode">分析完成后的操作</label><select class="wide-choice" data-hint="批量分析时不自动打开" id="open-mode"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div>
+        <div class="setting-row"><label for="open-mode">分析完成后的操作</label><select data-hint="批量分析时不自动打开" id="open-mode"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div>
       </div>
     </section>
     <section id="appearance" hidden aria-labelledby="appearance-title">
@@ -69,7 +69,17 @@
         </div>
       </section>
       <div class="setting-rows directory-cleanup settings-group-start">
-        <div class="setting-row"><label for="cleanup-enabled" data-hint="只清理过期的解压结果，保留原日志包。">自动清理</label><input id="cleanup-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row"><label for="cleanup-enabled" data-hint="按保留天数清理已选类型。">自动清理</label><input id="cleanup-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div id="cleanup-kinds-row" class="setting-row" hidden>
+          <span id="cleanup-kinds-label">清理范围</span>
+          <div id="cleanup-kinds" class="setting-toggle-group" role="group" aria-labelledby="cleanup-kinds-label">
+            <button type="button" data-cleanup-kind="firmware" aria-pressed="false" data-hint="固件日志包">固件</button>
+            <button type="button" data-cleanup-kind="mobile" aria-pressed="false" data-hint="移动端原包和解密包">移动端</button>
+            <button type="button" data-cleanup-kind="pc" aria-pressed="false" data-hint="PC 日志包">PC</button>
+            <button type="button" data-cleanup-kind="player" aria-pressed="false" data-hint="播放器日志包">播放器</button>
+            <button type="button" data-cleanup-kind="results" aria-pressed="true">解压结果</button>
+          </div>
+        </div>
         <div class="setting-row"><label for="retention-days">保留天数</label><input id="retention-days" type="number" min="1" max="90"></div>
         <div id="cleanup-next-row" class="setting-row" hidden><span>下次检查</span><span id="cleanup-next" role="status"></span></div>
       </div>
@@ -93,7 +103,7 @@
           <p id="shortcut-applied" role="status">当前组合：未启用</p>
           <p id="shortcut-error" class="sr-only settings-feedback" role="alert" hidden></p>
         </div>
-        <div class="setting-row"><label for="shortcut-action">触发后</label><select class="wide-choice" id="shortcut-action"><option value="open">打开最新解压目录</option><option value="list">显示主窗口</option></select></div>
+        <div class="setting-row"><label for="shortcut-action">触发后</label><select id="shortcut-action"><option value="open">打开最新解压目录</option><option value="list">显示主窗口</option></select></div>
       </form>
     </section>
     <section id="tickets" hidden aria-label="工单系统">
@@ -111,7 +121,7 @@
         </div>
         <div class="setting-row"><label for="ticket-resume">上线提醒</label><input id="ticket-resume" type="checkbox" class="switch" role="switch"></div>
         <div class="setting-row"><label for="ticket-mode">比较范围</label><select id="ticket-mode"><option value="same_shift">同班次</option><option value="all_online">全部在线</option><option value="exclude_shifts">自定义排除</option></select></div>
-        <div class="setting-row" id="ticket-excluded-row" hidden><span id="ticket-excluded-label">排除班次</span><div id="ticket-excluded" role="group" aria-labelledby="ticket-excluded-label"></div></div>
+        <div class="setting-row" id="ticket-excluded-row" hidden><span id="ticket-excluded-label">排除班次</span><div id="ticket-excluded" class="setting-toggle-group" role="group" aria-labelledby="ticket-excluded-label"></div></div>
       </div>
     </section>
     <section id="cloud" hidden aria-label="日志平台">
@@ -170,7 +180,7 @@
     <p id="notice" class="sr-only settings-feedback" role="status"></p>
   </main>
 <div id="settings-hint" class="settings-floating-tip" popover="manual" role="tooltip"></div>
-<div id="settings-feedback-popup" class="settings-floating-tip" popover="manual" aria-hidden="true"></div>
+<div id="settings-feedback-popup" class="toast" popover="manual" aria-hidden="true"><span class="toast-message"></span></div>
 <dialog id="scan-dialog" class="scan-dialog directory-dialog" aria-labelledby="scan-title">
   <header class="directory-dialog-header">
     <h2 id="scan-title">扫描日志包</h2>
@@ -178,7 +188,7 @@
   <div class="directory-dialog-body">
     <p id="scan-description" role="status"></p>
     <div id="candidate-list" class="file-categories" role="group" aria-label="可分析的日志包类型" hidden></div>
-    <p id="scan-error" class="settings-notice" role="alert"></p>
+    <p id="scan-error" class="sr-only settings-feedback" role="alert"></p>
   </div>
   <footer class="scan-footer">
     <button id="scan-cancel" type="button" autofocus>取消</button>
@@ -197,4 +207,4 @@
   </footer>
 </dialog>
 <dialog id="theme-confirm"><form method="dialog"><p id="theme-confirm-text"></p><div class="theme-commands"><button value="cancel" autofocus>取消</button><button value="confirm">确认</button></div></form></dialog>
-<script src="theme.js"></script><script src="file-operations.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>
+<script src="theme.js"></script><script src="toast.js"></script><script src="file-operations.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>
