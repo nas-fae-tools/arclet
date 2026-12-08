@@ -25,7 +25,7 @@ def main():
     test.mkdir()
     data = test / 'data'
     data.mkdir()
-    installed = test / '中文 安装目录'
+    installed = test / '安装 程序'
     registration = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\UGREENTest-' + identity + '_is1'
     installer = build_installer(ROOT, binaries, version, '', verification_root=test)
     executable = installed / 'UGREEN-NasDiag.exe'
