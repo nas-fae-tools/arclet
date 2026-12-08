@@ -104,7 +104,6 @@ jobs:
         run: python scripts/verify_winui_cli.py
 
       - name: 准备官方 Inno Setup 7.1 x64
-        if: steps.scope.outputs.installer == 'true'
         run: |
           $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
           $innoDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-inno'
@@ -117,7 +116,7 @@ jobs:
           & (Join-Path $innoDirectory 'ISCC.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
 
-      - name: 正式安装包构建与隔离验收
+      - name: WinUI 兼容安装包构建与隔离验收
         if: steps.scope.outputs.installer == 'true'
         run: |
           $version = [regex]::Match((Get-Content internal/buildinfo/version.go -Raw), 'var Version = "([0-9.]+)"').Groups[1].Value
@@ -125,3 +124,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '安装包构建或版本检查失败。' }
           python scripts/verify_winui_installer.py --output dev-data/ci-installer
           if ($LASTEXITCODE -ne 0) { throw '隔离安装生命周期验收失败。' }
+
+      - name: Tauri 测试、静态检查与安装验收
+        run: |
+          $version = (Get-Content desktop-tauri/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          python build_release.py --tauri --installer --no-deploy --release-notes "@docs/releases/v$version.md"
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri 检查或构建失败。' }
+          python scripts/verify_tauri_installer.py
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri 隔离安装验收失败。' }

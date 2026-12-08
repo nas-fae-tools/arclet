@@ -51,7 +51,8 @@ function listTasks() {
     core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: row.stage + progress,
-      error: row.error, decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
+      error: row.error, sourceIncomplete: row.source_incomplete,
+      decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
   }
   return core;
 }
@@ -417,7 +418,7 @@ function primaryTaskAction(task) {
     if (task.decodeLogin) return null;
     if (active(task)) return { key: 'cancel', label: '取消下载或处理', icon: 'close', run: () => cloudRequest('cancel', { id: task.cloudId }) };
     if (task.state !== 'succeeded') return {
-      key: 'retry', label: task.stage === '已解密 · 待登记' ? '重试登记' : '重试', icon: 'refresh',
+      key: 'retry', label: task.sourceIncomplete ? '重新下载原包' : task.stage === '已解密 · 待登记' ? '重试登记' : '重试', icon: 'refresh',
       run: () => cloudRequest('retry', { id: task.cloudId }),
     };
     return null;

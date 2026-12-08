@@ -77,11 +77,17 @@ struct Transfer {
     identity: Option<paths::ReportInfo>,
     #[serde(default)]
     checkpoint: crate::mobile::Checkpoint,
+    #[serde(default)]
+    source_incomplete: bool,
 }
 
 impl Transfer {
     fn complete_file(&self) -> bool {
         self.identity.is_some() && paths::report_info(&self.source).ok() == self.identity
+    }
+
+    fn reusable_source(&self) -> bool {
+        !self.source_incomplete && self.complete_file()
     }
 }
 
@@ -252,6 +258,7 @@ fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, 
             hidden: row.hidden,
             identity: Some(identity),
             checkpoint: Default::default(),
+            source_incomplete: false,
         };
         transfers.insert(row.id, transferred);
     }
@@ -528,6 +535,7 @@ impl Cloud {
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
                 "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
+                "source_incomplete":row.source_incomplete,
                 "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
                     app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
             })).collect::<Vec<_>>(),
@@ -893,7 +901,7 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
     if canceled(app, id) {
         return Err("已取消".into());
     }
-    let source = if row.complete_file() {
+    let source = if row.reusable_source() {
         row.source.clone()
     } else if row.local {
         return Err("本地原包已移除或被替换，请重新选择原包。".into());
@@ -914,12 +922,24 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
             )
             .await?;
         let url = https_download(&field(&body, "data"))?;
-        stream(app, &row.log, &row.root, url).await?
+        let source = stream(app, &row.log, &row.root, url).await?;
+        if row.source_incomplete {
+            // 重新下载失败时仍保留旧原包的任务绑定，只有新包通过预检才切换。
+            crate::mobile::check_source(app, id, &source).await?;
+        }
+        source
     };
+    if canceled(app, id) {
+        return Err("已取消".into());
+    }
     {
         let mut state = cloud.state.lock().unwrap();
         let stored = state.transfers.get_mut(id).unwrap();
         stored.identity = Some(paths::report_info(&source)?);
+        if stored.source_incomplete {
+            stored.checkpoint = Default::default();
+            stored.source_incomplete = false;
+        }
         stored.source = source.clone();
         stored.stage = "已下载".into();
         cloud.save(&state)?;
@@ -967,6 +987,18 @@ pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total:
     cloud.publish(app);
 }
 
+pub(crate) fn mark_incomplete_source(app: &AppHandle, id: &str) -> Result<bool, String> {
+    let cloud = app.state::<Cloud>();
+    let mut state = cloud.state.lock().unwrap();
+    let row = state.transfers.get_mut(id).ok_or("下载任务已不存在。")?;
+    if row.local {
+        return Ok(false);
+    }
+    row.source_incomplete = true;
+    cloud.save(&state)?;
+    Ok(true)
+}
+
 pub(crate) fn transfer_canceled(app: &AppHandle, id: &str) -> bool {
     canceled(app, id)
 }
@@ -1010,6 +1042,9 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
 }
 
 fn existing_download(engine: &Engine, row: &Transfer) -> Option<PathBuf> {
+    if row.source_incomplete {
+        return None;
+    }
     if row.complete_file() {
         Some(row.source.clone())
     } else {
@@ -1042,8 +1077,9 @@ fn plan_batch(
             existing.push(json!({"id": id, "name": log.name, "path": path}));
             continue;
         }
-        let retained = if retry { old } else { None };
-        let valid_source = retained.filter(|row| row.complete_file());
+        let retained = old.filter(|_| retry);
+        let binding = retained.filter(|row| row.source_incomplete || row.complete_file());
+        let valid_source = binding.filter(|row| !row.source_incomplete);
         if retained.is_some_and(|row| row.local) && valid_source.is_none() {
             return Err("本地原包已移除或被替换，请重新选择原包。".into());
         }
@@ -1071,9 +1107,7 @@ fn plan_batch(
             customer: retained
                 .map_or(customer, |row| row.customer.as_str())
                 .into(),
-            source: valid_source
-                .map(|row| row.source.clone())
-                .unwrap_or_default(),
+            source: binding.map(|row| row.source.clone()).unwrap_or_default(),
             stage: if retained.is_some_and(|row| row.local) {
                 "等待解密"
             } else {
@@ -1085,10 +1119,11 @@ fn plan_batch(
             total: None,
             core: false,
             hidden: false,
-            identity: valid_source.and_then(|row| row.identity.clone()),
-            checkpoint: valid_source
+            identity: binding.and_then(|row| row.identity.clone()),
+            checkpoint: binding
                 .map(|row| row.checkpoint.clone())
                 .unwrap_or_default(),
+            source_incomplete: retained.is_some_and(|row| row.source_incomplete),
         });
     }
     Ok((batch, existing))
@@ -1214,6 +1249,7 @@ pub fn enqueue_inputs(
                 hidden: false,
                 identity: Some(identity),
                 checkpoint: Default::default(),
+                source_incomplete: false,
             });
         }
         if batch.is_empty() {
@@ -1316,7 +1352,7 @@ async fn begin_batch(
             let (batch, existing) = plan_batch(&state, engine, ids, retry, customer)?;
             let session = batch
                 .iter()
-                .any(|row| !row.complete_file())
+                .any(|row| !row.reusable_source())
                 .then(|| state.session.clone().ok_or(AUTH_REQUIRED))
                 .transpose()?;
             (batch, existing, session)
@@ -2211,6 +2247,22 @@ mod tests {
         let (retry, _) = plan_batch(&state, &engine, &ids[..1], true, "").unwrap();
         assert_eq!(retry[0].root, named.root);
         assert_eq!(retry[0].customer, named.customer);
+        let mut incomplete = named.clone();
+        incomplete.log.label = "iOS".into();
+        incomplete.source_incomplete = true;
+        state.transfers.insert(ids[0].clone(), incomplete);
+        let (retry, existing) = plan_batch(&state, &engine, &ids[..1], true, "").unwrap();
+        assert!(existing.is_empty());
+        assert!(retry[0].complete_file());
+        assert!(!retry[0].reusable_source());
+        assert_eq!(retry[0].source, named.source);
+        assert_eq!(retry[0].root, named.root);
+        let (query, existing) = plan_batch(&state, &engine, &ids[..1], false, "").unwrap();
+        assert!(existing.is_empty());
+        assert!(!query[0].reusable_source());
+        assert_eq!(query[0].root, fallback);
+        state.transfers.insert(ids[0].clone(), named.clone());
+
         std::fs::remove_file(&named.source).unwrap();
         std::fs::write(&named.source, b"replacement").unwrap();
         let (fresh, existing) = plan_batch(&state, &engine, &ids[..1], false, "客户B").unwrap();

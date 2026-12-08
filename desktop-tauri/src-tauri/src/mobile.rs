@@ -1,6 +1,9 @@
 use crate::{Desktop, cloud, session_store};
 use futures_util::TryStreamExt;
-use nasdiag_tauri::{client_zip, paths};
+use nasdiag_tauri::{
+    client_zip::{self, ZipIssue, ZipStats},
+    paths,
+};
 use reqwest::{Client, Url, multipart};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -344,6 +347,7 @@ enum DecodeError {
     Authorization,
     Expired,
     Message(String),
+    InvalidZip(ZipStats, ZipIssue),
 }
 
 async fn upload(
@@ -450,7 +454,7 @@ async fn result(
     id: &str,
     token: &str,
     mut progress: impl FnMut(u64, Option<u64>),
-) -> Result<PathBuf, DecodeError> {
+) -> Result<(PathBuf, ZipStats), DecodeError> {
     let mut url = Url::parse(&format!("{origin}/api/downloadFileById")).unwrap();
     url.query_pairs_mut()
         .append_pair("id", id)
@@ -490,11 +494,16 @@ async fn result(
         });
     }
     let expected = response.content_length();
-    let too_large = || DecodeError::Message("解密结果超过 4 GiB，请通过官方网页处理。".into());
-    if expected.is_some_and(|length| length > LIMIT) {
-        return Err(too_large());
+    let too_large = |bytes| {
+        DecodeError::Message(format!(
+            "解密结果超过 4 GiB（{bytes} 字节），请通过官方网页处理。"
+        ))
+    };
+    if let Some(length) = expected.filter(|&length| length > LIMIT) {
+        return Err(too_large(length));
     }
-    paths::without_links(root).map_err(DecodeError::Message)?;
+    paths::without_links(root)
+        .map_err(|_| DecodeError::Message("解密结果目录无法访问或涉及链接。".into()))?;
     let mut staging = tempfile::Builder::new()
         .prefix(".nasdiag-")
         .suffix(".part")
@@ -503,32 +512,42 @@ async fn result(
     let mut received = 0;
     let mut last_progress = std::time::Instant::now();
     progress(0, expected);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| DecodeError::Message("解密结果传输中断，请重试。".into()))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        DecodeError::Message(format!(
+            "解密结果传输中断，已接收 {received} 字节，请重试。"
+        ))
+    })? {
         received += chunk.len() as u64;
         if received > LIMIT {
-            return Err(too_large());
+            return Err(too_large(received));
         }
-        staging
-            .write_all(&chunk)
-            .map_err(|_| DecodeError::Message("保存解密结果失败，请检查磁盘空间。".into()))?;
+        staging.write_all(&chunk).map_err(|_| {
+            DecodeError::Message(format!("接收 {received} 字节后写入失败，请检查磁盘空间。"))
+        })?;
         if last_progress.elapsed() >= Duration::from_millis(150) {
             progress(received, expected);
             last_progress = std::time::Instant::now();
         }
     }
     if expected.is_some_and(|length| length != received) {
-        return Err(DecodeError::Message("解密结果传输中断，请重试。".into()));
+        return Err(DecodeError::Message(format!(
+            "解密结果传输中断，已接收 {received} 字节，请重试。"
+        )));
     }
     progress(received, expected);
+    let (stats, checked) = inspect(staging.path())
+        .await
+        .map_err(|error| DecodeError::Message(format!("{error}（已接收 {received} 字节）")))?;
+    if let Err(issue) = checked {
+        return Err(DecodeError::InvalidZip(stats, issue));
+    }
     staging
         .as_file()
         .sync_all()
-        .map_err(|_| DecodeError::Message("保存解密结果失败。".into()))?;
-    cloud::publish_file(staging, root, name).map_err(DecodeError::Message)
+        .map_err(|_| DecodeError::Message(format!("保存解密结果失败（{stats}）。")))?;
+    let archive = cloud::publish_file(staging, root, name)
+        .map_err(|error| DecodeError::Message(format!("{error}（{stats}）")))?;
+    Ok((archive, stats))
 }
 
 async fn while_active<T>(
@@ -542,6 +561,51 @@ async fn while_active<T>(
             while !cloud::transfer_canceled(app, id) { tokio::time::sleep(Duration::from_millis(150)).await; }
         } => Err("已取消".into()),
     }
+}
+
+async fn inspect(path: &Path) -> Result<(ZipStats, Result<(), ZipIssue>), String> {
+    let path = path.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || client_zip::inspect_zip(&path))
+        .await
+        .map_err(|_| "ZIP 核验未能完成，请重试。".into())
+}
+
+fn log_failure(app: &AppHandle, stage: &str, stats: &ZipStats, reason: &str) {
+    // 解压错误可在任务行指出具体文件，诊断包只保留错误类别和统计。
+    let reason = if reason.starts_with("无法访问 ") {
+        "无法访问解压路径"
+    } else {
+        reason.split_once('：').map_or(reason, |(kind, _)| kind)
+    };
+    app.state::<Desktop>()
+        .engine
+        .log_message(&format!("移动端解密 · {stage}失败（{stats}）：{reason}"));
+}
+
+pub(crate) async fn check_source(app: &AppHandle, id: &str, source: &Path) -> Result<(), String> {
+    if !client_zip::is_zip(source) {
+        return Ok(());
+    }
+    let (stats, checked) = inspect(source).await.inspect_err(|error| {
+        log_failure(app, "原包检查", &ZipStats::default(), error);
+    })?;
+    if let Err(issue) = checked {
+        let reason = issue.message();
+        log_failure(app, "原包检查", &stats, reason);
+        let action = match issue {
+            ZipIssue::Invalid | ZipIssue::Empty => {
+                if cloud::mark_incomplete_source(app, id)? {
+                    "请重新下载原包"
+                } else {
+                    "请重新选择完整的原包"
+                }
+            }
+            ZipIssue::Unreadable => "请检查原包是否可读后重试",
+            ZipIssue::TooManyEntries => "请通过官方解密网页处理",
+        };
+        return Err(format!("原包检查失败：{reason}，{action}。"));
+    }
+    Ok(())
 }
 
 pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Result<(), String> {
@@ -566,7 +630,28 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
     {
         return Err("已下载的解密 ZIP 已变化，请核对产物后重试。".into());
     }
-    if !checkpoint.archive.is_file() {
+    let mut archive_stats = if checkpoint.archive.is_file() {
+        let (stats, checked) = inspect(&checkpoint.archive).await.inspect_err(|error| {
+            log_failure(app, "结果接收", &ZipStats::default(), error);
+        })?;
+        match checked {
+            Ok(()) => Some(stats),
+            Err(issue) => {
+                log_failure(app, "结果接收", &stats, issue.message());
+                if issue != ZipIssue::Empty {
+                    return Err(format!("已保存的解密结果无法使用：{}。", issue.message()));
+                }
+                // 旧版本曾登记空 ZIP。保留旧文件，沿用结果编号重新下载。
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if archive_stats.is_none() {
+        if checkpoint.result_id.is_empty() {
+            check_source(app, id, source).await?;
+        }
         let root = source.parent().ok_or("原包所在目录无效。")?;
         let name = format!(
             "{}-decoded.zip",
@@ -591,6 +676,12 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         let mut reupload = false;
         loop {
             if checkpoint.result_id.is_empty() {
+                if reupload {
+                    check_source(app, id, source).await?;
+                }
+                if cloud::transfer_canceled(app, id) {
+                    return Err("已取消".into());
+                }
                 cloud::transfer_stage(app, id, "上传中");
                 let handle = app.clone();
                 let transfer_id = id.to_owned();
@@ -636,11 +727,12 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
             )
             .await?
             {
-                Ok(archive) => {
+                Ok((archive, stats)) => {
                     session.verified(app, revision);
                     checkpoint.archive_identity = Some(paths::report_info(&archive)?);
                     checkpoint.archive = archive;
                     save(&checkpoint)?;
+                    archive_stats = Some(stats);
                     break;
                 }
                 Err(DecodeError::Authorization) => {
@@ -650,12 +742,28 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     return Ok(());
                 }
                 Err(DecodeError::Expired) if !reupload => {
+                    log_failure(app, "结果接收", &ZipStats::default(), "结果编号已失效");
                     checkpoint.result_id.clear();
                     save(&checkpoint)?;
                     reupload = true;
                 }
-                Err(DecodeError::Message(error)) => return Err(error),
-                Err(_) => return Err("解密结果已失效或授权不可用，请重试。".into()),
+                Err(DecodeError::InvalidZip(stats, issue)) => {
+                    let error = if issue == ZipIssue::Empty {
+                        "解密服务返回空 ZIP，请重试。".into()
+                    } else {
+                        format!("解密结果核验失败：{}，请重试。", issue.message())
+                    };
+                    log_failure(app, "结果接收", &stats, issue.message());
+                    return Err(error);
+                }
+                Err(error) => {
+                    let message = match error {
+                        DecodeError::Message(message) => message,
+                        _ => "解密结果已失效或授权不可用，请重试。".into(),
+                    };
+                    log_failure(app, "结果接收", &ZipStats::default(), &message);
+                    return Err(message);
+                }
             }
         }
     }
@@ -675,7 +783,14 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                 cancel.store(true, Ordering::Release);
                 job.await
             }
-        }.map_err(|_| "解压任务未能完成。")??;
+        }
+        .map_err(|_| "解压任务未能完成。".to_owned())
+        .and_then(|result| result)
+        .inspect_err(|error| {
+            if !cancel.load(Ordering::Acquire) {
+                log_failure(app, "本地解压", &archive_stats.unwrap_or_default(), error);
+            }
+        })?;
         checkpoint.output_identity = Some(paths::directory_identity(&decoded.output)?);
         checkpoint.output = decoded.output;
         save(&checkpoint)?;
@@ -715,19 +830,30 @@ mod tests {
         .unwrap();
         zip.write_all(b"synthetic result").unwrap();
         let result_zip = zip.finish().unwrap().into_inner();
+        let empty_zip = zip::ZipWriter::new(Cursor::new(Vec::new()))
+            .finish()
+            .unwrap()
+            .into_inner();
         for (name, ios) in [
             ("ios.zip", true),
             ("android.zip", false),
             ("harmony.xlog", false),
         ] {
             let input = directory.path().join(name);
-            let original = b"unique synthetic original file bytes\x00\xfe";
+            let original = if name.ends_with(".zip") {
+                &result_zip
+            } else {
+                b"unique synthetic original file bytes\x00\xfe".as_slice()
+            };
             std::fs::write(&input, original).unwrap();
+            assert!(!client_zip::is_zip(&input) || client_zip::inspect_zip(&input).1.is_ok());
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
+            let uploaded_bytes = original.to_vec();
             let zip = result_zip.clone();
+            let empty = empty_zip.clone();
             let server = std::thread::spawn(move || {
-                for request in 0..2 {
+                for request in 0..3 {
                     let (mut stream, _) = listener.accept().unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(4)))
@@ -755,7 +881,7 @@ mod tests {
                         let has = |needle: &[u8]| {
                             body.windows(needle.len()).any(|window| window == needle)
                         };
-                        assert!(has(original));
+                        assert!(has(&uploaded_bytes));
                         assert!(has(name.as_bytes()));
                         let kind = if ios { b"1" } else { b"0" };
                         assert!(has(
@@ -768,8 +894,9 @@ mod tests {
                         assert!(
                             first.starts_with("GET /api/downloadFileById?id=result-1&token=test ")
                         );
-                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", zip.len()).unwrap();
-                        stream.write_all(&zip).unwrap();
+                        let body = if request == 1 { &empty } else { &zip };
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                        stream.write_all(body).unwrap();
                     }
                 }
             });
@@ -787,8 +914,33 @@ mod tests {
                 [(0, size), (size, size)]
             );
             let output_name = format!("{name}-decoded.zip");
+            let legacy = directory.path().join(&output_name);
+            std::fs::write(&legacy, &empty_zip).unwrap();
+            assert_eq!(client_zip::inspect_zip(&legacy).1, Err(ZipIssue::Empty));
+            let rejected = result(
+                &client,
+                &origin,
+                directory.path(),
+                &output_name,
+                &id,
+                "test",
+                |_, _| {},
+            )
+            .await;
+            assert!(
+                matches!(rejected, Err(DecodeError::InvalidZip(stats, ZipIssue::Empty))
+                if stats.to_string() == "22 字节，ZIP 条目数 0")
+            );
+            assert_eq!(std::fs::read(&legacy).unwrap(), empty_zip);
+            assert!(
+                !directory
+                    .path()
+                    .join(format!("{name}-decoded (1).zip"))
+                    .exists()
+            );
+
             let mut downloaded = Vec::new();
-            let archive = result(
+            let (archive, _) = result(
                 &client,
                 &origin,
                 directory.path(),
@@ -803,6 +955,8 @@ mod tests {
             let size = result_zip.len() as u64;
             assert_eq!(downloaded.first(), Some(&(0, Some(size))));
             assert_eq!(downloaded.last(), Some(&(size, Some(size))));
+            assert_eq!(std::fs::read(&legacy).unwrap(), empty_zip);
+            assert_ne!(archive, legacy);
             assert_eq!(std::fs::read(&archive).unwrap(), result_zip);
             if ios {
                 let decoded =

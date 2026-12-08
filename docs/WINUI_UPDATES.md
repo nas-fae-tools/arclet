@@ -63,7 +63,7 @@ gh workflow run release.yml --ref main
 
 ## Tauri 1.1.0
 
-Tauri 复用上述工具商店接口、两代发布公钥和固定版本附件。构建命令为 `python build_release.py --tauri --installer --no-deploy`。候选与未签名清单输出到 `dev-data/tauri/installer/1.1.0/`，供同一套签发与商店导入协议使用。正式工作流的产物切换需要单独验收。
+Tauri 复用上述工具商店接口、两代发布公钥和固定版本附件。构建命令为 `python build_release.py --tauri --installer --no-deploy`。候选与未签名清单输出到 `dev-data/tauri/installer/1.1.0/`，供同一套签发与商店导入协议使用。正式发布工作流使用 Tauri 安装包，并在上传前执行隔离安装验收。
 
 Windows 本地验收通过独立 Inno AppId、隔离 WebView2、合成数据和回环商店运行。WinUI 1.0.28 的测试构建只替换测试公钥并接入隔离安装登记及缓存。两次交接分别验证 1.0.28 → 1.1.0 和 1.1.0 → 测试候选 1.1.1。旧助手完成安装后，1.0.28 前端在退出阶段的悬浮球刷新记录了空引用异常。新版自动启动和旧数据导入经独立确认。详见 [Tauri 桌面操作](../desktop-tauri/DESKTOP.md#更新)。
 

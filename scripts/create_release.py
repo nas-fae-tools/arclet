@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 
 import sign_manifest
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def command(args):
     environment = {key: value for key, value in os.environ.items() if key != 'NASDIAG_MANIFEST_PRIVATE_KEY'}
-    if len(args) > 1 and Path(args[1]).name in ('build_release.py', 'verify_winui_installer.py'):
+    if len(args) > 1 and Path(args[1]).name in ('build_release.py', 'verify_winui_installer.py', 'verify_tauri_installer.py'):
         # 构建与隔离安装验收不需要任何发布凭据；输出保留在 Actions 日志供排错。
         environment.pop('GH_TOKEN', None)
         result = subprocess.run(args, cwd=ROOT, env=environment, timeout=1800)
@@ -102,15 +103,21 @@ def unpack_candidate(bundle, directory, expected_version, expected_notes, verifi
     return read_manifest(directory, expected_version, expected_notes, verifier)
 
 
-def publish(verifier):
+def publish(verifier, *, tauri=False):
     commit = command(['git', 'rev-parse', 'HEAD'])
     if commit != command(['git', 'rev-parse', 'origin/main']):
         raise ValueError('正式发布必须检出最新 main')
-    version = re.search(r'var Version = "(\d+\.\d+\.\d+)"',
-                        (ROOT / 'internal/buildinfo/version.go').read_text(encoding='utf-8')).group(1)
+    if tauri:
+        native = ROOT / 'desktop-tauri/src-tauri'
+        version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+        if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+            raise ValueError('Tauri 正式版本须为 X.Y.Z')
+    else:
+        version = re.search(r'var Version = "(\d+\.\d+\.\d+)"',
+                            (ROOT / 'internal/buildinfo/version.go').read_text(encoding='utf-8')).group(1)
+        if f'<Version>{version}</Version>' not in (ROOT / 'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj').read_text(encoding='utf-8'):
+            raise ValueError('Go 与 WinUI 版本不同，请先同步版本')
     tag = 'v' + version
-    if f'<Version>{version}</Version>' not in (ROOT / 'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj').read_text(encoding='utf-8'):
-        raise ValueError('Go 与 WinUI 版本不同，请先同步版本')
     notes = ROOT / 'docs/releases' / (tag + '.md')
     if not notes.is_file() or not notes.read_text(encoding='utf-8').strip():
         raise ValueError('缺少本版更新说明')
@@ -168,11 +175,17 @@ def publish(verifier):
         built_manifest = None
         if not assets.get(candidate_name) and final_count == 0:
             # CI 已验证同一提交；新构建仍须执行真实隔离安装验收，完成后才创建标签和草稿。
-            command([sys.executable, str(ROOT / 'build_release.py'), '--installer', '--no-deploy',
-                     '--release-notes', '@' + str(notes)])
-            command([sys.executable, str(ROOT / 'scripts/verify_winui_installer.py'), '--output',
-                     str(ROOT / 'dev-data/release-installer')])
-            built = ROOT / 'release'
+            build = [sys.executable, str(ROOT / 'build_release.py'), '--installer', '--no-deploy',
+                     '--release-notes', '@' + str(notes)]
+            if tauri:
+                command([*build, '--tauri'])
+                command([sys.executable, str(ROOT / 'scripts/verify_tauri_installer.py')])
+                built = ROOT / 'dev-data/tauri/installer' / version
+            else:
+                command(build)
+                command([sys.executable, str(ROOT / 'scripts/verify_winui_installer.py'), '--output',
+                         str(ROOT / 'dev-data/release-installer')])
+                built = ROOT / 'release'
             unsigned = json.loads((built / 'latest.json').read_text(encoding='utf-8'))
             if unsigned.get('version') != version or unsigned.get('notes') != expected_notes:
                 raise ValueError('重新构建的版本或更新说明与 main 不一致')
@@ -240,9 +253,10 @@ def publish(verifier):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--verifier', type=Path, required=True)
+    parser.add_argument('--tauri', action='store_true')
     args = parser.parse_args()
     try:
-        publish(args.verifier.resolve())
+        publish(args.verifier.resolve(), tauri=args.tauri)
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
         print('正式发布未完成：' + str(error), file=sys.stderr)
         sys.exit(1)

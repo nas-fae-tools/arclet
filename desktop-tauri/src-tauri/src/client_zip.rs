@@ -24,6 +24,78 @@ fn open(path: &Path) -> Result<zip::ZipArchive<File>, AnalysisError> {
         .map_err(|error| AnalysisError::Incomplete(error.to_string()))
 }
 
+const MAX_ZIP_ENTRIES: usize = 100_000;
+
+#[derive(Debug, Default)]
+pub struct ZipStats {
+    bytes: Option<u64>,
+    entries: Option<usize>,
+}
+
+impl std::fmt::Display for ZipStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let number = |value: Option<u64>| value.map_or_else(|| "未知".into(), |n| n.to_string());
+        write!(
+            f,
+            "{} 字节，ZIP 条目数 {}",
+            number(self.bytes),
+            number(self.entries.map(|n| n as u64))
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZipIssue {
+    Unreadable,
+    Invalid,
+    Empty,
+    TooManyEntries,
+}
+
+impl ZipIssue {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Unreadable => "无法读取 ZIP 文件",
+            Self::Invalid => "ZIP 结构不完整或已损坏",
+            Self::Empty => "空 ZIP",
+            Self::TooManyEntries => "ZIP 条目数超过 100,000",
+        }
+    }
+}
+
+// 预检目录和本地条目边界。正文的 CRC 与解压安全仍由解压器核验。
+pub fn inspect_zip(path: &Path) -> (ZipStats, Result<(), ZipIssue>) {
+    let mut stats = ZipStats::default();
+    let result = (|| {
+        paths::without_links(path).map_err(|_| ZipIssue::Unreadable)?;
+        let file = File::open(path).map_err(|_| ZipIssue::Unreadable)?;
+        stats.bytes = Some(file.metadata().map_err(|_| ZipIssue::Unreadable)?.len());
+        let mut archive = zip::ZipArchive::new(file).map_err(|_| ZipIssue::Invalid)?;
+        stats.entries = Some(archive.len());
+        if archive.len() > MAX_ZIP_ENTRIES {
+            return Err(ZipIssue::TooManyEntries);
+        }
+        let directory = archive.central_directory_start();
+        let mut has_file = false;
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index).map_err(|_| ZipIssue::Invalid)?;
+            if entry
+                .data_start()
+                .and_then(|start| start.checked_add(entry.compressed_size()))
+                .is_none_or(|end| end > directory)
+            {
+                return Err(ZipIssue::Invalid);
+            }
+            has_file |= entry.is_file();
+        }
+        if !has_file {
+            return Err(ZipIssue::Empty);
+        }
+        Ok(())
+    })();
+    (stats, result)
+}
+
 pub(crate) fn windows_log(path: &Path) -> bool {
     pc_log(path, &["win32"])
 }
@@ -256,7 +328,7 @@ fn extract_zip(
 ) -> Result<Analysis, AnalysisError> {
     let started = Instant::now();
     let mut archive = open(path)?;
-    if archive.is_empty() || archive.len() > 100_000 {
+    if archive.is_empty() || archive.len() > MAX_ZIP_ENTRIES {
         return Err(AnalysisError::Incomplete("ZIP 条目数量超出范围。".into()));
     }
     let parent = path.parent().ok_or("客户端包路径无效。")?;
@@ -372,6 +444,32 @@ pub fn extract_decoded(path: &Path, cancel: &AtomicBool, ios: bool) -> Result<An
 mod tests {
     use super::*;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn mobile_zip_preflight_checks_local_headers_and_central_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("mobile.zip");
+        let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("Log/sample.txt", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"synthetic log").unwrap();
+        let mut data = zip.finish().unwrap().into_inner();
+        fs::write(&source, &data).unwrap();
+        let (stats, status) = inspect_zip(&source);
+        assert_eq!(status, Ok(()));
+        assert_eq!(stats.entries, Some(1));
+
+        fs::write(&source, &data[..data.len() - 22]).unwrap();
+        let (stats, status) = inspect_zip(&source);
+        assert_eq!(status, Err(ZipIssue::Invalid));
+        assert_eq!(stats.entries, None);
+
+        data[0] = 0;
+        fs::write(&source, &data).unwrap();
+        let (stats, status) = inspect_zip(&source);
+        assert_eq!(status, Err(ZipIssue::Invalid));
+        assert_eq!(stats.entries, Some(1));
+    }
 
     #[test]
     fn windows_sample_publishes_separate_directory_and_keeps_source() {

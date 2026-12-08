@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import uuid
 
 import sign_manifest
@@ -53,12 +54,17 @@ def fetch_release(tag, directory):
     go_version = checked(['git', 'show', f'{commit}:internal/buildinfo/version.go'], '读取 Go 版本')
     desktop_version = checked(['git', 'show', f'{commit}:desktop/Ugreen.Desktop/Ugreen.Desktop.csproj'], '读取桌面版本')
     notes = checked(['git', 'show', f'{commit}:docs/releases/{tag}.md'], '读取版本说明')
-    if f'var Version = "{tag[1:]}"' not in go_version or not notes.strip():
-        raise ValueError('标签、Go 统一版本或更新说明不一致')
-    # 历史构建会用 -p:Version 覆盖项目默认值，最终仍由生产客户端核对安装包 PE 版本。
-    declared = re.search(r'<Version>\s*([^<]+?)\s*</Version>', desktop_version)
-    if not declared or declared.group(1) != tag[1:]:
-        print('注意：标签源码的 WinUI 默认版本与统一版本不同；最终以安装包 PE 校验为准，后续发版应同步项目默认版本。')
+    if not notes.strip():
+        raise ValueError('缺少标签对应的更新说明')
+    if f'var Version = "{tag[1:]}"' in go_version:
+        # 历史构建可能覆盖项目默认值，最终由生产客户端核对安装包 PE。
+        declared = re.search(r'<Version>\s*([^<]+?)\s*</Version>', desktop_version)
+        if not declared or declared.group(1) != tag[1:]:
+            print('注意：标签源码的 WinUI 默认版本与统一版本不同；最终以安装包 PE 校验为准。')
+    else:
+        cargo = checked(['git', 'show', f'{commit}:desktop-tauri/src-tauri/Cargo.toml'], '读取 Tauri 版本')
+        if tomllib.loads(cargo).get('package', {}).get('version') != tag[1:]:
+            raise ValueError('标签与 Tauri 正式版本不一致')
     name = f'UGREEN-NasDiag-{tag[1:]}-Setup.exe'
     for filename in ('latest.json', name):
         assets = [asset for asset in release['assets'] if asset['name'] == filename and asset['state'] == 'uploaded']
