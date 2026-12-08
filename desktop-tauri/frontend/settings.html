@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>设置</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui settings-page">
+  <header class="titlebar" data-tauri-drag-region>
+    <img src="assets/normal.png" width="16" height="16" alt="" data-tauri-drag-region>
+    <h1 data-tauri-drag-region>设置</h1>
+    <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭设置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
+  </header>
+  <nav class="settings-tabs" aria-label="设置分类">
+    <button data-tab="general" aria-controls="general" aria-current="page">常规</button>
+    <button data-tab="appearance" aria-controls="appearance">外观</button>
+    <button data-tab="folders" aria-controls="folders">目录管理</button>
+    <button data-tab="shortcuts" aria-controls="shortcuts">快捷键</button>
+    <button data-tab="tickets" aria-controls="tickets">工单系统</button>
+    <button data-tab="cloud" aria-controls="cloud">日志平台</button>
+    <button data-tab="about" aria-controls="about">关于与更新</button>
+  </nav>
+  <main class="settings-content">
+    <section id="general" aria-labelledby="general-title">
+      <h2 id="general-title" class="sr-only">常规</h2>
+      <div class="setting-rows">
+        <div class="setting-row"><label for="autostart">开机启动</label><input id="autostart" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row"><label for="ball-enabled">显示悬浮球</label><input id="ball-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row"><label for="close-mode">关闭主窗口时</label><select id="close-mode"><option value="tray">隐藏到托盘</option><option value="exit">退出程序</option></select></div>
+        <div class="setting-row"><label for="task-order">任务排序</label><select id="task-order"><option value="newest">最新在前</option><option value="oldest">最新在后</option></select></div>
+        <div class="setting-row"><label for="open-mode">分析完成后的操作</label><select data-hint="批量分析时不自动打开" id="open-mode"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div>
+      </div>
+    </section>
+    <section id="appearance" hidden aria-labelledby="appearance-title">
+      <h2 id="appearance-title" class="sr-only">外观</h2>
+      <div id="theme-options" class="theme-options"></div>
+      <div class="theme-commands"><button id="theme-import" class="action-link">导入主题…</button><button id="theme-template" class="action-link">保存离线模板…</button></div>
+      <div class="setting-row"><span>背景图片</span><div class="theme-commands"><button id="theme-pick" class="action-link">选择图片…</button><button id="theme-restore" class="action-link" disabled>恢复主题背景</button></div></div>
+      <div class="setting-row"><label for="theme-opacity">背景图片不透明度</label><div class="theme-commands"><input type="range" id="theme-opacity" min="0" max="100" value="100"><output id="theme-opacity-value" for="theme-opacity">100%</output></div></div>
+      <p id="theme-error" class="sr-only settings-feedback" role="status"></p>
+    </section>
+    <section id="folders" hidden aria-labelledby="folders-title">
+      <h2 id="folders-title" class="sr-only">目录管理</h2>
+      <div class="setting-rows">
+        <div class="setting-row"><label for="monitor-enabled" data-hint="新增或变化的日志包将自动分析。已有日志包可手动扫描。">自动分析</label><input id="monitor-enabled" class="switch" type="checkbox" role="switch"></div>
+      </div>
+      <section class="directory-group settings-group-start" aria-labelledby="watch-heading">
+        <div class="folder-heading">
+          <h3 id="watch-heading">监控文件夹</h3>
+          <span id="watch-empty">未添加</span>
+          <button id="add-folder" class="icon-button" data-hint="添加监控文件夹…" aria-label="添加监控文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V5h7l3 3h9v5M2 7v13h9m5-3h6m-3-3v6"/></svg></button>
+        </div>
+        <div id="watch-folders" class="watch-folders" role="list" aria-label="监控目录"></div>
+      </section>
+      <section class="directory-group settings-group-start" aria-labelledby="archive-heading">
+        <div class="folder-heading">
+          <h3 id="archive-heading">归档文件夹</h3>
+          <span id="archive-empty">未添加</span>
+          <button id="change-archive" class="icon-button" data-hint="选择归档文件夹…" aria-label="选择归档文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V5h7l3 3h9v5M2 7v13h9m5-3h6m-3-3v6"/></svg></button>
+        </div>
+        <div id="archive-row" class="watch-folder" hidden>
+          <svg class="directory-icon" aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg>
+          <div class="watch-folder-text"><div id="archive-path" class="watch-folder-name" tabindex="0"></div></div>
+          <button id="open-archive" class="icon-button" data-hint="打开归档文件夹" aria-label="打开归档文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg></button>
+          <button id="clear-archive" class="icon-button" data-hint="移除归档设置（保留文件）" aria-label="移除归档设置，保留文件"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
+        </div>
+      </section>
+      <div class="setting-rows directory-cleanup settings-group-start">
+        <div class="setting-row"><label for="cleanup-enabled" data-hint="按保留天数清理已选类型。">自动清理</label><input id="cleanup-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div id="cleanup-kinds-row" class="setting-row" hidden>
+          <span id="cleanup-kinds-label">清理范围</span>
+          <div id="cleanup-kinds" class="setting-toggle-group" role="group" aria-labelledby="cleanup-kinds-label">
+            <button type="button" data-cleanup-kind="firmware" aria-pressed="false" data-hint="固件日志包">固件</button>
+            <button type="button" data-cleanup-kind="mobile" aria-pressed="false" data-hint="移动端原包和解密包">移动端</button>
+            <button type="button" data-cleanup-kind="pc" aria-pressed="false" data-hint="PC 日志包">PC</button>
+            <button type="button" data-cleanup-kind="player" aria-pressed="false" data-hint="播放器日志包">播放器</button>
+            <button type="button" data-cleanup-kind="results" aria-pressed="true">解压结果</button>
+          </div>
+        </div>
+        <div class="setting-row"><label for="retention-days">保留天数</label><input id="retention-days" type="number" min="1" max="90"></div>
+        <div id="cleanup-next-row" class="setting-row" hidden><span>下次检查</span><span id="cleanup-next" role="status"></span></div>
+      </div>
+    </section>
+    <section id="shortcuts" hidden aria-labelledby="shortcuts-title">
+      <h2 id="shortcuts-title" class="sr-only">快捷键</h2>
+      <form id="shortcut-form" class="setting-rows">
+        <div class="setting-row"><label for="shortcut-enabled">快捷键</label><input id="shortcut-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div class="shortcut-editor">
+          <div id="shortcut-chord-label">按键组合</div>
+          <div class="shortcut-chord" role="group" aria-labelledby="shortcut-chord-label">
+            <div class="shortcut-modifiers">
+              <button type="button" data-modifier="Ctrl" aria-pressed="false">Ctrl</button>
+              <button type="button" data-modifier="Alt" aria-pressed="false">Alt</button>
+              <button type="button" data-modifier="Shift" aria-pressed="false">Shift</button>
+              <button type="button" data-modifier="Super" aria-pressed="false">Win</button>
+            </div>
+            <select id="shortcut-key" aria-label="按键"></select>
+          </div>
+          <label id="shortcut-other-row" class="shortcut-other" hidden>其他按键<input id="shortcut-other" autocomplete="off" spellcheck="false"></label>
+          <p id="shortcut-applied" role="status">当前组合：未启用</p>
+          <p id="shortcut-error" class="sr-only settings-feedback" role="alert" hidden></p>
+        </div>
+        <div class="setting-row"><label for="shortcut-action">触发后</label><select id="shortcut-action"><option value="open">打开最新解压目录</option><option value="list">显示主窗口</option></select></div>
+      </form>
+    </section>
+    <section id="tickets" hidden aria-label="工单系统">
+      <div class="setting-rows">
+        <div class="setting-row"><span id="ticket-account">未登录</span><div class="theme-commands"><button id="ticket-login" class="action-link" type="button">登录</button><button id="ticket-logout" class="action-link" type="button" hidden>退出登录</button></div></div>
+        <div class="setting-row"><label for="ticket-remember">记住登录</label><input id="ticket-remember" class="switch" type="checkbox" role="switch"></div>
+        <p id="ticket-error" class="sr-only settings-feedback" role="status"></p>
+        <div class="setting-row">
+          <label for="ticket-gap" data-hint="0 关闭接待差值提醒，1–100 设置提醒阈值">接待差值提醒阈值</label>
+          <div class="setting-stepper">
+            <button type="button" id="ticket-gap-decrease" aria-label="减少接待差值阈值" disabled>−</button>
+            <input id="ticket-gap" type="number" min="0" max="100" step="1" inputmode="numeric" disabled>
+            <button type="button" id="ticket-gap-increase" aria-label="增加接待差值阈值" disabled>+</button>
+          </div>
+        </div>
+        <div class="setting-row"><label for="ticket-resume">上线提醒</label><input id="ticket-resume" type="checkbox" class="switch" role="switch"></div>
+        <div class="setting-row"><label for="ticket-mode">比较范围</label><select id="ticket-mode"><option value="same_shift">同班次</option><option value="all_online">全部在线</option><option value="exclude_shifts">自定义排除</option></select></div>
+        <div class="setting-row" id="ticket-excluded-row" hidden><span id="ticket-excluded-label">排除班次</span><div id="ticket-excluded" class="setting-toggle-group" role="group" aria-labelledby="ticket-excluded-label"></div></div>
+      </div>
+    </section>
+    <section id="cloud" hidden aria-label="日志平台">
+      <div class="setting-rows">
+        <div class="setting-row"><div><span>日志平台账号</span><small class="account-status" id="cloud-account">未登录</small></div><div class="theme-commands"><button id="cloud-login" class="action-link">登录</button><button id="cloud-logout" class="action-link" hidden>退出登录</button></div></div>
+        <div class="setting-row"><label for="cloud-remember">记住平台登录</label><input id="cloud-remember" class="switch" type="checkbox" role="switch"></div>
+        <p id="cloud-error" class="sr-only settings-feedback" role="status"></p>
+        <div class="setting-row settings-group-start"><div><span>日志解密</span><small class="account-status" id="decode-status">未登录</small></div><div class="theme-commands"><button id="decode-login" class="action-link">登录</button><button id="decode-logout" class="action-link" hidden>退出登录</button></div></div>
+        <div class="setting-row"><label for="decode-remember">记住解密登录</label><input id="decode-remember" class="switch" type="checkbox" role="switch" checked></div>
+        <p id="decode-error" class="sr-only settings-feedback" role="status"></p>
+        <div class="setting-row cloud-location settings-group-start">
+          <div class="setting-description">
+            <span id="cloud-location-label">默认下载位置</span>
+            <span id="cloud-path">尚未设置</span>
+          </div>
+          <div class="theme-commands">
+            <button type="button" id="cloud-directory" class="action-link" aria-label="更改默认下载位置" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" popovertarget="cloud-directory-menu" disabled>更改</button>
+            <button type="button" id="cloud-open-folder" class="action-link" disabled>打开目录</button>
+          </div>
+          <div id="cloud-directory-menu" class="popover" popover role="menu" aria-labelledby="cloud-location-label"></div>
+        </div>
+        <p id="cloud-directory-error" class="sr-only settings-feedback" role="status"></p>
+        <div class="setting-row"><label for="cloud-days">默认查询范围</label><select id="cloud-days"><option value="1">近 1 天</option><option value="3">近 3 天</option><option value="7">近 7 天</option></select></div>
+        <div class="setting-row"><label for="cloud-type">列表默认类型</label><select id="cloud-type"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select></div>
+        <div class="setting-row"><label for="cloud-history">序列号历史数量</label><div class="setting-stepper">
+          <button type="button" id="cloud-history-decrease" aria-label="减少序列号历史数量" disabled>−</button>
+          <input id="cloud-history" type="number" min="0" max="10" step="1" inputmode="numeric" disabled>
+          <button type="button" id="cloud-history-increase" aria-label="增加序列号历史数量" disabled>+</button>
+        </div></div>
+        <p id="cloud-history-error" class="sr-only settings-feedback" role="status"></p>
+      </div>
+    </section>
+    <section id="about" hidden aria-labelledby="about-title">
+      <h2 id="about-title" class="sr-only">关于与更新</h2>
+      <div class="setting-rows about-rows">
+        <div class="setting-row update-overview">
+          <div class="update-summary"><strong>NAS诊断助手 <span id="app-version" class="version"></span></strong><p id="update-status" role="status"></p></div>
+          <div class="update-actions">
+            <button id="edit-update-source" class="action-link" type="button" aria-expanded="false">修改更新地址</button>
+            <button id="check-update" class="action-link" type="button">检查更新</button>
+          </div>
+        </div>
+        <form id="update-source-form" class="setting-row" hidden>
+          <input id="update-source" type="text" inputmode="url" aria-label="工具商店地址" spellcheck="false" autocomplete="off">
+          <button id="save-update-source" class="action-link" type="submit">保存并检查</button>
+        </form>
+        <p id="update-source-error" class="sr-only settings-feedback" role="alert"></p>
+        <div class="setting-row">
+          <label for="receive-beta-updates">接收 Beta 更新</label>
+          <div class="update-actions">
+            <span id="update-channel" class="update-channel">正式通道</span>
+            <input id="receive-beta-updates" class="switch" type="checkbox" role="switch" aria-describedby="update-channel">
+          </div>
+        </div>
+        <div class="setting-row"><label for="update-check">启动时检查更新</label><input id="update-check" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row settings-group-start"><span>运行日志</span><button id="view-logs" class="action-link">查看运行日志</button></div>
+        <div class="setting-row"><span>诊断日志</span><button id="export-diagnostics" class="action-link">导出诊断日志…</button></div>
+        <div class="setting-row" id="winui-recovery-row" hidden><span>WinUI 设置与历史</span><button id="winui-recovery" class="action-link" type="button">恢复 WinUI 数据…</button></div>
+        <p id="winui-recovery-error" class="sr-only settings-feedback" role="alert"></p>
+      </div>
+    </section>
+    <p id="settings-error" class="sr-only settings-feedback" role="alert"></p>
+    <p id="notice" class="sr-only settings-feedback" role="status"></p>
+  </main>
+<div id="settings-hint" class="settings-floating-tip" popover="manual" role="tooltip"></div>
+<div id="settings-feedback-popup" class="toast" popover="manual" aria-hidden="true"><span class="toast-message"></span></div>
+<dialog id="scan-dialog" class="scan-dialog directory-dialog" aria-labelledby="scan-title">
+  <header class="directory-dialog-header">
+    <h2 id="scan-title">扫描日志包</h2>
+  </header>
+  <div class="directory-dialog-body">
+    <p id="scan-description" role="status"></p>
+    <div id="candidate-list" class="file-categories" role="group" aria-label="可分析的日志包类型" hidden></div>
+    <p id="scan-error" class="sr-only settings-feedback" role="alert"></p>
+  </div>
+  <footer class="scan-footer">
+    <button id="scan-cancel" type="button" autofocus>取消</button>
+    <button id="scan-submit" class="primary" type="button" disabled>分析所选</button>
+  </footer>
+</dialog>
+<dialog id="winui-recovery-dialog" class="scan-dialog directory-dialog" aria-labelledby="winui-recovery-title">
+  <header class="directory-dialog-header"><h2 id="winui-recovery-title">恢复 WinUI 数据</h2></header>
+  <div class="directory-dialog-body">
+    <ul id="winui-recovery-items"></ul>
+    <p id="winui-recovery-status" class="settings-notice" role="status"></p>
+  </div>
+  <footer class="scan-footer">
+    <button id="winui-recovery-cancel" type="button" autofocus>取消</button>
+    <button id="winui-recovery-confirm" class="primary" type="button">确认恢复</button>
+  </footer>
+</dialog>
+<dialog id="theme-confirm"><form method="dialog"><p id="theme-confirm-text"></p><div class="theme-commands"><button value="cancel" autofocus>取消</button><button value="confirm">确认</button></div></form></dialog>
+<script src="theme.js"></script><script src="toast.js"></script><script src="file-operations.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>

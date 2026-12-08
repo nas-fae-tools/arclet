@@ -1,0 +1,107 @@
+// 在独立、无头 Edge 中验证真实生成报告；不接管鼠标、不使用用户浏览器配置或剪贴板。
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+
+const report = resolve(process.argv[2] || '');
+if (!process.argv[2]) throw new Error('需要 verify_tauri_runtime.mjs 生成的合成结构化报告路径');
+const output = resolve(process.argv[3] || `dev-data/tauri/report-${Date.now()}`);
+const edge = process.argv[4] || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const port = Number(process.argv[5] || 9341);
+await mkdir(output, { recursive: false });
+const delay = ms => new Promise(done => setTimeout(done, ms));
+const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--remote-debugging-port=${port}`, `--user-data-dir=${join(output, 'profile')}`, pathToFileURL(report).href], { windowsHide: true, stdio: 'ignore' });
+const exited = once(child, 'exit');
+let socket, sequence = 0;
+const pending = new Map(), exceptions = [], results = [];
+function send(method, params = {}) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`CDP 超时：${method}`)); }, 15000);
+    pending.set(id, { resolve: value => { clearTimeout(timeout); resolve(value); }, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (reply.exceptionDetails) throw new Error(JSON.stringify(reply.exceptionDetails));
+  return reply.result?.value;
+}
+try {
+  const until = Date.now() + 30000;
+  while (Date.now() < until) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const target = targets.find(t => t.type === 'page' && t.url === pathToFileURL(report).href);
+      if (target) { socket = new WebSocket(target.webSocketDebuggerUrl); await once(socket, 'open'); break; }
+    } catch { /* 只等待本脚本启动的无头浏览器，有界重试。 */ }
+    await delay(100);
+  }
+  assert.ok(socket, '未找到合成报告页面');
+  socket.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(String(data));
+    if (message.id) {
+      const waiter = pending.get(message.id);
+      if (waiter) { pending.delete(message.id); message.error ? waiter.reject(message.error) : waiter.resolve(message.result); }
+    } else if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails);
+  });
+  await send('Runtime.enable');
+  while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof filterAll === 'function'")) await delay(50);
+  assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
+  assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
+  assert.ok(await evaluate("document.querySelectorAll('.attention-link').length > 0 && [...document.querySelectorAll('.attention-link')].every(a => document.getElementById(a.getAttribute('href').slice(1)))"), '重点关注必须定位到本次真实证据');
+  results.push('真实报告载入原样式与脚本，内存和启动结构化数据存在');
+  const templates = await evaluate(String.raw`(() => {
+    const basic = document.getElementById('sysinfoText'), after = document.getElementById('afterSalesText');
+    const before = [basic.value, after.value];
+    document.getElementById('afterSalesTab').click();
+    const switched = document.getElementById('sysinfoPanel').hidden && !document.getElementById('afterSalesPanel').hidden;
+    after.value += '\nLOCAL-EDIT-TEST';
+    let copied = '';
+    const copy = copyReportText;
+    try {
+      copyReportText = value => { copied = value; };
+      document.getElementById('templateCopyButton').click();
+    } finally { copyReportText = copy; }
+    document.getElementById('sysinfoTab').click();
+    return { before, switched, copied: copied === after.value, preserved: after.value.endsWith('LOCAL-EDIT-TEST'), restored: !document.getElementById('sysinfoPanel').hidden && document.getElementById('afterSalesPanel').hidden };
+  })()`);
+  assert.ok(templates.before[0].includes('固件版本：TEST-FIRMWARE') && templates.before[1].includes('设备SN号：SYNTHETIC-NAS-SN'));
+  assert.ok(templates.switched && templates.preserved && templates.restored && templates.copied);
+  results.push('原工单和售后模板数据、页签切换及临时编辑保持正常');
+  assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
+  assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
+  assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden)"));
+  results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
+  assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
+  results.push('查看详情可展开真实分析对象和目录');
+  const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
+  assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
+    ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));
+  await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
+  assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth && [...document.querySelectorAll('.disk-table')].some(table => table.parentElement.scrollWidth > table.parentElement.clientWidth)"));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
+  assert.equal(await evaluate(`(() => {
+    const section = document.querySelector('#boot-records');
+    section.open = true;
+    const content = section.querySelector('.table-scroll');
+    return content.scrollWidth > content.clientWidth
+      && document.documentElement.scrollWidth === document.documentElement.clientWidth;
+  })()`), true);
+  results.push('窄屏章节导航和搜索换行，宽表格独立滚动，页首和页尾使用构建版本');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  await writeFile(join(output, 'report.png'), Buffer.from(image.data, 'base64'));
+  assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
+  await writeFile(join(output, 'results.json'), JSON.stringify({ report, results, exceptions }, null, 2));
+  console.log(JSON.stringify({ output, passed: results }, null, 2));
+} finally {
+  if (socket) { await send('Browser.close').catch(() => {}); socket.close(); }
+  if (child.exitCode === null) {
+    await Promise.race([exited, delay(10000)]);
+    if (child.exitCode === null) child.kill();
+  }
+}

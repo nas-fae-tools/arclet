@@ -61,6 +61,12 @@ gh workflow run release.yml --ref main
 
 以上是操作方法，不代表本轮已执行正式发布。首次迁移版本额外使用 `gh workflow run release.yml --ref main -f legacy_nas_bridge=true` 同步旧源；后续关闭。旧源验收与商店验收分别记录，不能互相替代。
 
+## Tauri 1.1.0
+
+Tauri 复用上述工具商店接口、两代发布公钥和固定版本附件。构建命令为 `python build_release.py --tauri --installer --no-deploy`。候选与未签名清单输出到 `dev-data/tauri/installer/1.1.0/`，供同一套签发与商店导入协议使用。正式发布工作流使用 Tauri 安装包，并在上传前执行隔离安装验收。
+
+Windows 本地验收通过独立 Inno AppId、隔离 WebView2、合成数据和回环商店运行。WinUI 1.0.28 的测试构建只替换测试公钥并接入隔离安装登记及缓存。两次交接分别验证 1.0.28 → 1.1.0 和 1.1.0 → 测试候选 1.1.1。旧助手完成安装后，1.0.28 前端在退出阶段的悬浮球刷新记录了空引用异常。新版自动启动和旧数据导入经独立确认。详见 [Tauri 桌面操作](../desktop-tauri/DESKTOP.md#更新)。
+
 ## 验证与复现
 
 使用独立 `--data-dir`、临时目录及隔离 AppId，不修改正式用户自启和诊断数据。生产客户端的更新网络与签名回归在 `desktop/Ugreen.Desktop.Tests/UpdateTests.cs`；配置迁移与清空持久化在 `internal/monitor/update_source_test.go`。统一产品构建入口仍为 `python build_release.py --winui --no-deploy`，安装交接验证按 [安装交付](WINUI_INSTALLER.md) 执行。

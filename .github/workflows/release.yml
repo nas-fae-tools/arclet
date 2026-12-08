@@ -39,7 +39,7 @@ jobs:
           }
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: 准备 Go
@@ -100,7 +100,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NASDIAG_MANIFEST_PRIVATE_KEY: ${{ secrets.NASDIAG_MANIFEST_PRIVATE_KEY }}
         run: |
-          python scripts/create_release.py --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
+          python scripts/create_release.py --tauri --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
           if ($LASTEXITCODE -ne 0) { throw 'GitHub 正式发布未完成，请按中文错误修正后重试' }
 
   sync-tool-store:

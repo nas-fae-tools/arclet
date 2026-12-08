@@ -327,6 +327,16 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         self.candidate = 'nasdiag-release-candidate-v1.0.12.zip'
         self.package = 'UGREEN-NasDiag-1.0.12-Setup.exe'
 
+    def test_tauri_release_uses_tauri_candidate_and_isolated_installer(self):
+        native = self.root / 'desktop-tauri/src-tauri'
+        native.mkdir(parents=True)
+        (native / 'Cargo.toml').write_text('[package]\nversion = "1.0.12"', encoding='utf-8')
+        (self.root / 'internal/buildinfo/version.go').unlink()
+        self.run_publish(tauri=True)
+        self.assertEqual((self.builds, self.installer_checks), (1, 1))
+        self.assertTrue((self.root / 'dev-data/tauri/installer/1.0.12' / self.package).is_file())
+        self.assertFalse(self.remote['draft'])
+
     def add_asset(self, name, content, state='uploaded'):
         self.assets[name] = content
         self.remote['assets'].append(dict(name=name, state=state))
@@ -348,13 +358,13 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
             return self.ref
         if Path(args[0]).name.lower().startswith('python') and args[1].endswith('build_release.py'):
             self.builds += 1
-            output = self.root / 'release'
-            output.mkdir(exist_ok=True)
+            output = (self.root / 'dev-data/tauri/installer/1.0.12' if '--tauri' in args else self.root / 'release')
+            output.mkdir(parents=True, exist_ok=True)
             manifest = dict(self.manifest, size=len(self.build_data), sha256=hashlib.sha256(self.build_data).hexdigest())
             manifest.pop('sig_v2')
             (output / 'latest.json').write_text(json.dumps(manifest), encoding='utf-8')
             (output / self.package).write_bytes(self.build_data)
-        elif Path(args[0]).name.lower().startswith('python') and args[1].endswith('verify_winui_installer.py'):
+        elif Path(args[0]).name.lower().startswith('python') and Path(args[1]).name in ('verify_winui_installer.py', 'verify_tauri_installer.py'):
             self.installer_checks += 1
             if self.fail_installer:
                 raise RuntimeError('模拟隔离安装验收失败')
@@ -402,12 +412,12 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
             self.fail('unexpected command: ' + repr(args[:3]))
         return ''
 
-    def run_publish(self, secret=None):
+    def run_publish(self, secret=None, *, tauri=False):
         with patch.object(create_release, 'ROOT', self.root), \
              patch.object(create_release, 'command', side_effect=self.command), \
              patch.dict(os.environ, {'NASDIAG_MANIFEST_PRIVATE_KEY': self.pem if secret is None else secret,
                                      'GITHUB_OUTPUT': ''}), contextlib.redirect_stdout(io.StringIO()):
-            create_release.publish(Path('verifier.dll'))
+            create_release.publish(Path('verifier.dll'), tauri=tauri)
 
     def test_complete_flow_verifies_assets_and_retries_lost_publish_response(self):
         self.fail_after = 'publish'

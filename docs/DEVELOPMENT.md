@@ -1,5 +1,7 @@
 # 开发环境与 AI 接手指南
 
+独立 Rust + Tauri 迁移首版的范围、依赖、隔离启动和构建说明见 [desktop-tauri/README.md](../desktop-tauri/README.md)。使用 `python build_release.py --tauri --no-deploy` 或 `--tauri --installer --no-deploy`，不调用 Go/.NET，不改旧版默认构建与更新渠道。当前尚未覆盖完整现版功能。
+
 新 AI 先读根目录 [AGENTS.md](../AGENTS.md)，检查工作区，再按本指南准备环境。Windows 10/11 x64 支持完整开发；Linux/macOS 支持 Go 分析器开发。当前桌面为 WinUI 3/C# 前端加隐藏 Go 核心，旧 Windigo 单 EXE 保留兼容，架构和协议见 [核心接入说明](WINUI_CORE.md)。
 
 ## 版本与安装

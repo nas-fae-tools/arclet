@@ -1,0 +1,447 @@
+'use strict';
+
+// 所有形态共用 idle 首帧。淡入两张预乘图像时使用相加合成，避免中间帧变暗。
+const ball = document.querySelector('#ball');
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d');
+const cloudStatic = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+let cloudCue = null, cloudFade = null;
+
+function acceptsCloudMotion() {
+  return visible && !pressed && !frozen && !cloudStatic.matches
+    && ['idle', 'reception'].includes(requested);
+}
+function receiveCloudMotion(payload) {
+  if (payload.kind === 'start' && acceptsCloudMotion()) {
+    cloudCue = payload;
+    cloudFade = null;
+  } else if (payload.kind === 'fade' && cloudCue) {
+    cloudFade ??= payload.time;
+  } else if (payload.kind === 'clear') {
+    cloudCue = null;
+  }
+  schedule();
+}
+
+const reduced = cloudStatic;
+const series = { idle: ['idle'], initializing: ['idle'], authorization: ['idle'], complete: ['idle'], update: ['idle', 'update-ready'], work: frames('working', 7), paused: frames('sleeping', 4), warning: frames('warning', 5), drop: frames('receiving', 3), download: frames('receiving', 3), offline: frames('offline', 4), reception: frames('reception', 4), information: frames('information', 4) };
+function frames(name, count) {
+  return ['idle', ...Array.from({ length: count }, (_, i) => name + '-0' + (i + 1))];
+}
+let images = {};
+let themeGeneration = 0;
+let requestedArtwork = "";
+for (const key of new Set([...Object.values(series).flat(), 'blink', 'wink'])) {
+  const image = new Image();
+  images[key] = image;
+  image.src = 'assets/floating-ball/' + key + '.png';
+  image.onload = schedule;
+}
+
+window.addEventListener('theme-artwork', ({detail}) => {
+  const keys = Object.keys(images);
+  const identity = detail.sources('idle');
+  if (requestedArtwork === identity) return;
+  requestedArtwork = identity;
+  const generation = ++themeGeneration;
+  function load(resolvePath) {
+    return Promise.all(keys.map(key => new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve([key, image]);
+      image.onerror = reject;
+      image.src = ['offline', 'reception', 'information', 'update-ready'].some(state => key.startsWith(state))
+        ? 'assets/floating-ball/' + key + '.png' : resolvePath(key);
+    })));
+  }
+  load(detail.sources).catch(() => load(key => 'assets/floating-ball/' + key + '.png')).then(entries => {
+    if (generation !== themeGeneration) return;
+    images = Object.fromEntries(entries);
+    transition = null;
+    frameProgress = 1;
+    schedule();
+  }).catch(() => {});
+});
+let visible = false, hover = false, pressed = false, frozen = false, warning = false;
+let requested = 'idle', running = false, transition = null, animation = 0, lastFrame = 0;
+let previous = 'idle', frameProgress = 1, light = 0, warningAge = Infinity, transfer = null;
+let informationAge = Infinity;
+let idleTimer = 0, expressionTimer = 0, expression = '';
+const snapshot = document.createElement('canvas');
+snapshot.width = snapshot.height = canvas.width;
+const transferFrame = document.createElement('canvas');
+transferFrame.width = transferFrame.height = canvas.width;
+const transferContext = transferFrame.getContext('2d');
+
+function idleExpression() {
+  clearTimeout(idleTimer);
+  if (!visible || requested !== 'idle' || reduced.matches || hover || pressed) return;
+  idleTimer = setTimeout(() => {
+    expression = Math.random() < .65 ? 'blink' : 'wink';
+    schedule();
+    expressionTimer = setTimeout(() => { expression = ''; schedule(); idleExpression(); }, 180);
+  }, 5000 + Math.random() * 7000);
+}
+function schedule() {
+  if (visible && !animation) animation = requestAnimationFrame(draw);
+}
+function setArtwork(state, isRunning, hasWarning, currentTransfer) {
+  transfer = currentTransfer;
+  running = isRunning;
+  warning = hasWarning;
+  if (state !== requested) {
+    expression = '';
+    clearTimeout(expressionTimer);
+    if (state === 'warning') warningAge = 0;
+    if (state === 'information') informationAge = 0;
+    const reversed = transition && transition.shape === state && transition.to === 0;
+    if (!visible || reduced.matches) {
+      transition = null;
+      frameProgress = 1;
+    } else if (reversed) {
+      transition.to = 1;
+    } else if (state === 'idle' && !['download', 'complete', 'authorization', 'initializing'].includes(requested)) {
+      if (transition) transition.to = 0;
+      else transition = { shape: requested, to: 0 };
+    } else {
+      const normal = previous === 'idle' && !transition;
+      const copy = snapshot.getContext('2d');
+      copy.clearRect(0, 0, snapshot.width, snapshot.height);
+      copy.drawImage(canvas, 0, 0);
+      frameProgress = normal ? 0 : .46;
+      transition = { shape: state, to: 1, bridge: !normal };
+    }
+    requested = state;
+    idleExpression();
+  }
+  ball.dataset.state = state;
+  schedule();
+}
+function setArtworkVisible(show) {
+  visible = show;
+  if (!show) {
+    cancelAnimationFrame(animation);
+    animation = 0;
+    transition = null;
+    frameProgress = 1;
+    lastFrame = 0;
+    expression = '';
+    cloudCue = null;
+    clearTimeout(expressionTimer);
+  }
+  idleExpression();
+  schedule();
+}
+function drawImage(image, opacity = 1) {
+  if (image?.complete && image.naturalWidth || image === snapshot) {
+    ctx.globalAlpha = opacity;
+    if (image === snapshot) ctx.drawImage(image, 0, 0, 64, 64);
+    else ctx.drawImage(image, 3, 3, 58, 58);
+  }
+}
+function draw(now) {
+  animation = 0;
+  if (!visible) return;
+  const dt = lastFrame ? Math.min(now - lastFrame, 50) : 0;
+  lastFrame = now;
+  if (transition && !frozen && !pressed) {
+    const duration = Math.max(1, series[transition.shape].length - 1) * 80;
+    const sign = transition.to === 1 ? 1 : -1;
+    frameProgress = Math.min(1, Math.max(0, frameProgress + sign * (reduced.matches ? 1 : dt / duration)));
+    if (frameProgress === transition.to) {
+      previous = requested;
+      transition = null;
+    }
+  }
+  if (!frozen && !pressed && !reduced.matches) {
+    if (requested === 'warning') warningAge += dt;
+    if (requested === 'information') informationAge += dt;
+    if (requested === 'work' && running) light += dt / 2200;
+    if (requested === 'download' && transfer?.fraction === null && ['up', 'down'].includes(transfer.stage)) light += dt / 1400;
+  }
+  ctx.setTransform(canvas.width / 64, 0, 0, canvas.height / 64, 0, 0);
+  ctx.clearRect(0, 0, 64, 64);
+  ctx.save();
+  const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
+  const scale = pressed && !reduced.matches ? .96 : 1 + breathe;
+  if (pressed || hover || requested === 'drop') {
+    ctx.strokeStyle = requested === 'warning' ? 'rgb(246 158 48 / 63%)' : 'rgb(33 211 195 / 63%)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(32, 32, 28, 27, 0, 0, 2 * Math.PI);
+    ctx.stroke();
+  }
+  ctx.translate(32, 32);
+  ctx.scale(scale, scale);
+  ctx.translate(-32, -32);
+  ctx.globalCompositeOperation = 'lighter';
+  if (requested === 'download' && transfer) {
+    const progress = transition ? frameProgress : 1;
+    const bridge = transition?.bridge ? Math.min(1, Math.max(0, (progress - .46) / .22)) : 1;
+    if (bridge < 1) drawImage(snapshot, 1 - bridge);
+    drawTransfer(progress, bridge);
+  } else if (transition) {
+    const keys = series[transition.shape];
+    const frame = frameProgress * (keys.length - 1);
+    const floor = Math.floor(frame);
+    const fraction = frame - floor;
+    const bridge = transition.bridge ? Math.min(1, Math.max(0, (frameProgress - .46) / .22)) : 1;
+    if (bridge < 1) drawImage(snapshot, 1 - bridge);
+    drawImage(images[keys[floor]], (1 - fraction) * bridge);
+    if (fraction) drawImage(images[keys[floor + 1]], fraction * bridge);
+  } else {
+    previous = requested;
+    const key = requested === 'idle' && (expression || (hover && !reduced.matches ? 'wink' : ''));
+    drawImage(images[key || series[requested].at(-1)]);
+  }
+  ctx.restore();
+  if (requested === 'information') {
+    ctx.save();
+    if (informationAge < 420 && !reduced.matches) {
+      ctx.shadowBlur = 6 * Math.sin(Math.PI * informationAge / 420);
+      ctx.shadowColor = '#fff6d3';
+    }
+    ctx.strokeStyle = 'rgb(78 46 6)';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(32, 28); ctx.lineTo(32, 28.2);
+    ctx.moveTo(32, 34); ctx.lineTo(32, 41);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (!transition && (requested === 'work' || requested === 'drop')) drawLight();
+  if (requested === 'authorization' || requested === 'complete') {
+    drawVisorSymbol(requested === 'authorization' ? 'key' : 'done');
+  }
+  if (cloudCue && acceptsCloudMotion()) {
+    const state = cloudMotion.sample(cloudCue.start, cloudFade, performance.timeOrigin + now);
+    if (state) drawCloudReception(state, cloudCue.direction);
+    else cloudCue = null;
+  } else cloudCue = null;
+  if (warning && requested === 'drop') {
+    ctx.fillStyle = '#ec791e';
+    ctx.beginPath(); ctx.arc(52, 13, 4, 0, 2 * Math.PI); ctx.fill();
+  }
+  const moving = cloudCue || transition || requested === 'work' && running
+    || requested === 'download' && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage)
+    || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
+  if (!frozen && !pressed && !reduced.matches && moving) schedule();
+  else lastFrame = 0;
+}
+// 紧凑的接收姿态叠在当前机身上，实际下载的进度与告警仍由原画布状态驱动。
+function drawCloudReception(state, direction) {
+  const { pose, open, finish, charge } = state;
+  const [dx, dy] = direction;
+  ctx.save();
+  ctx.globalAlpha = pose;
+  const shell = ctx.createLinearGradient(0, 22, 0, 41);
+  shell.addColorStop(0, '#f2f8ff');
+  shell.addColorStop(.44, '#aac3dd');
+  shell.addColorStop(1, '#4d6987');
+  for (const side of [-1, 1]) {
+    const x = side < 0 ? 9 - open * 3.5 : 50 + open * 3.5;
+    ctx.fillStyle = shell;
+    ctx.beginPath();
+    ctx.roundRect(x, 24, 5, 15, 2.2);
+    ctx.fill();
+    ctx.fillStyle = '#7bd9ff';
+    ctx.fillRect(x + 1.7, 27, 1.6, 8);
+  }
+  const glass = ctx.createLinearGradient(0, 19, 0, 41);
+  glass.addColorStop(0, '#142b40');
+  glass.addColorStop(1, '#061723');
+  ctx.fillStyle = glass;
+  ctx.beginPath();
+  ctx.roundRect(13, 18, 38, 23, [7, 7, 11, 11]);
+  ctx.fill();
+
+  ctx.strokeStyle = '#acebff';
+  ctx.fillStyle = '#acebff';
+  ctx.shadowColor = '#37baff';
+  ctx.shadowBlur = 3;
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
+  for (const eye of [22, 42]) {
+    const x = eye - dx * 2.1 * (1 - finish);
+    const y = 28 - dy * 2.1 * (1 - finish);
+    ctx.beginPath();
+    if (state.time >= cloudMotion.downlinkEnd) {
+      ctx.moveTo(x - 3.3, y + 1);
+      ctx.quadraticCurveTo(x, y - 3.5, x + 3.3, y + 1);
+      ctx.stroke();
+    } else {
+      ctx.ellipse(x, y, 1.6, 2.3, 0, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = pose * (.32 + .68 * charge);
+  ctx.fillStyle = '#dcfaff';
+  ctx.beginPath();
+  ctx.arc(32, 32, 1.5 + charge * 1.1, 0, 2 * Math.PI);
+  ctx.fill();
+
+  if (finish > 0) {
+    ctx.globalAlpha = pose * finish;
+    for (let index = 0; index < 5; index++) {
+      ctx.fillStyle = index % 2 ? '#87d5ff' : '#e5faff';
+      ctx.fillRect(22 + index * 4.2, 36, 3.2, 1.65);
+    }
+    ctx.globalAlpha = pose * finish * .8;
+    ctx.strokeStyle = '#a4e1ff';
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    ctx.ellipse(32, 32, 26.5, 24, 0, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * cloudMotionProgress(state.time));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function cloudMotionProgress(time) {
+  return Math.min(1, (time - cloudMotion.downlinkEnd) / 115);
+}
+function drawLight() {
+  const phase = reduced.matches || !running || requested === 'drop' ? 0 : light % 1;
+  ctx.save();
+  ctx.strokeStyle = '#7feaff';
+  ctx.lineWidth = 1.3;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.shadowColor = '#57dbff';
+  ctx.shadowBlur = 3;
+  ctx.beginPath();
+  if (requested === 'work') {
+    ctx.ellipse(32, 33, 12, 9, -.24, phase * Math.PI * 2, phase * Math.PI * 2 + .75);
+  } else {
+    const y = 25 + phase * 5;
+    ctx.globalAlpha = 1 - phase * .75;
+    ctx.moveTo(32, y); ctx.lineTo(32, y + 9);
+    ctx.moveTo(28, y + 5); ctx.lineTo(32, y + 9); ctx.lineTo(36, y + 5);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+// 用同一进度驱动接收舱关键帧和整机遮罩。遮罩只覆盖当前姿态的实色像素。
+function drawTransfer(intro, opacity) {
+  const {stage, fraction, percent, installer} = transfer;
+  const sending = stage === 'up' || stage === 'down';
+  const pose = sending ? .18 + .82 * (fraction ?? .58) : 1;
+  const keys = series.download;
+  const frame = pose * intro * (keys.length - 1);
+  const index = Math.floor(frame);
+  const mix = frame - index;
+  const layer = transferContext;
+  layer.setTransform(transferFrame.width / 64, 0, 0, transferFrame.height / 64, 0, 0);
+  layer.clearRect(0, 0, 64, 64);
+  layer.globalCompositeOperation = 'lighter';
+  for (const [key, alpha] of [[keys[index], 1 - mix], [keys[index + 1], mix]]) {
+    const asset = images[key];
+    if (alpha && asset?.naturalWidth) {
+      layer.globalAlpha = alpha;
+      layer.drawImage(asset, 3, 3, 58, 58);
+    }
+  }
+
+  if (sending) {
+    const edge = 61 - (fraction ?? 0) * 58;
+    layer.globalAlpha = 1;
+    layer.globalCompositeOperation = 'source-atop';
+    layer.fillStyle = '#071827a6';
+    layer.fillRect(0, 0, 64, edge);
+    if (fraction > 0) {
+      const glow = layer.createLinearGradient(0, edge, 0, edge + 12);
+      glow.addColorStop(0, '#91e7ff9e');
+      glow.addColorStop(1, '#35a5ed40');
+      layer.fillStyle = glow;
+      layer.fillRect(0, edge, 64, 64 - edge);
+      if (fraction < 1) {
+        layer.fillStyle = '#b1f0ffe6';
+        layer.fillRect(0, edge, 64, .8);
+      }
+    } else if (fraction === null) {
+      const pulse = reduced.matches ? .45 : .28 + .26 * (1 - Math.cos(light * 2 * Math.PI));
+      layer.globalAlpha = pulse;
+      layer.fillStyle = '#83ddff';
+      layer.fillRect(0, 48, 64, 1.3);
+    }
+  }
+
+  ctx.globalAlpha = opacity;
+  ctx.drawImage(transferFrame, 0, 0, 64, 64);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = opacity * Math.min(1, intro * 2);
+  if (sending) {
+    const center = 32;
+    const radius = 11;
+    const circle = 2 * Math.PI;
+    const top = -Math.PI / 2;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#9bcde968';
+    ctx.beginPath();
+    ctx.arc(center, center, radius, 0, circle);
+    ctx.stroke();
+
+    const sweep = (fraction ?? .23) * circle;
+    const start = top + (fraction === null && !reduced.matches ? (light % 1) * circle : 0);
+    if (sweep > 0) {
+      const ring = ctx.createLinearGradient(0, center - radius, 0, center + radius);
+      ring.addColorStop(0, '#f2fcff');
+      ring.addColorStop(1, '#65caff');
+      ctx.strokeStyle = ring;
+      ctx.beginPath();
+      ctx.arc(center, center, radius, start, start + sweep);
+      ctx.stroke();
+    }
+
+    if (percent !== null) {
+      ctx.font = '700 8.5px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#f1fbff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(percent + '%', center, center + .25, 18.5);
+    }
+    if (installer) drawVisorSymbol('update', 15, .55);
+  } else {
+    drawVisorSymbol(stage);
+  }
+}
+
+function drawVisorSymbol(symbol, y = 32, scale = 1) {
+  ctx.save();
+  ctx.translate(32, y);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#061521';
+  ctx.beginPath();
+  ctx.roundRect(-10, -9, 20, 18, 5);
+  ctx.fill();
+  ctx.strokeStyle = symbol === 'key' ? '#ffd18b' : '#def8ff';
+  ctx.lineWidth = 1.55;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (symbol === 'key') {
+    ctx.arc(-3, -1, 3, 0, 2 * Math.PI);
+    ctx.moveTo(-.5, 1); ctx.lineTo(4.5, 6); ctx.moveTo(2.5, 4); ctx.lineTo(5, 1.5);
+  } else if (symbol === 'waiting') {
+    ctx.arc(0, 0, 5, 0, 2 * Math.PI);
+    ctx.moveTo(0, -3); ctx.lineTo(0, 0); ctx.lineTo(2.5, 1.5);
+  } else if (symbol === 'extract') {
+    ctx.rect(-5, -1, 10, 6);
+    ctx.moveTo(-5, -1); ctx.lineTo(-2, -5); ctx.lineTo(3, -5); ctx.lineTo(5, -1);
+    ctx.moveTo(-1, 1); ctx.lineTo(1, 1);
+  } else if (symbol === 'update') {
+    ctx.arc(0, 0, 4.5, -.4, 4.4);
+    ctx.moveTo(-2, -6); ctx.lineTo(-1.4, -4.3); ctx.lineTo(-4, -3.8);
+  } else {
+    if (symbol === 'verify') {
+      ctx.moveTo(0, -6); ctx.lineTo(5, -4); ctx.lineTo(4, 2);
+      ctx.lineTo(0, 6); ctx.lineTo(-4, 2); ctx.lineTo(-5, -4); ctx.closePath();
+    }
+    ctx.moveTo(-2.5, 0); ctx.lineTo(-.5, 2); ctx.lineTo(3, -2);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+reduced.addEventListener('change', () => {
+  transition = null;
+  frameProgress = 1;
+  idleExpression();
+  schedule();
+});

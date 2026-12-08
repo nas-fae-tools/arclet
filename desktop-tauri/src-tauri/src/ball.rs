@@ -1,0 +1,900 @@
+use super::{
+    Desktop,
+    desktop::{item, show_main},
+    update,
+};
+use nasdiag_tauri::{analyzer, paths};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    io::Write,
+    ptr::null_mut,
+    sync::{Mutex, atomic::Ordering},
+    time::Duration,
+};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, menu::Menu,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    UI::{
+        Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+        WindowsAndMessaging::{
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+            GA_ROOTOWNER, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
+            WINEVENT_OUTOFCONTEXT,
+        },
+    },
+};
+
+#[path = "ball_cloud.rs"]
+pub(super) mod cloud_shortcut;
+
+const SIZE: f64 = 64.0;
+
+#[derive(Default)]
+struct DutyOverlay {
+    expanded: bool,
+    hovered: bool,
+    drop_inside: bool,
+    width: f64,
+    people: usize,
+}
+
+thread_local! {
+    // WinEvent 回调和注册／注销都在 Windows UI 线程。回调调用窗口 API 前先释放借用。
+    static FOREGROUND: RefCell<Option<(AppHandle, Vec<HWINEVENTHOOK>)>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn foreground_changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if let Some(app) = FOREGROUND.with(|state| state.borrow().as_ref().map(|(app, _)| app.clone()))
+    {
+        sync(&app);
+    }
+}
+
+fn watch_foreground(app: &AppHandle) {
+    let hooks = [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0),
+        (
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            std::process::id(),
+        ),
+    ]
+    .map(|(first, last, pid)| unsafe {
+        SetWinEventHook(
+            first,
+            last,
+            null_mut(),
+            Some(foreground_changed),
+            pid,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    });
+    let failed = hooks.iter().any(|hook| hook.is_null());
+    FOREGROUND.with(|state| {
+        *state.borrow_mut() = Some((
+            app.clone(),
+            hooks.into_iter().filter(|hook| !hook.is_null()).collect(),
+        ))
+    });
+    if failed {
+        let app = app.clone();
+        app.state::<Desktop>()
+            .engine
+            .log_message("悬浮球无法监听部分系统窗口事件，将定期复核前台窗口。");
+        std::thread::spawn(move || {
+            while !app.state::<Desktop>().exiting.load(Ordering::SeqCst) {
+                let handle = app.clone();
+                if app.run_on_main_thread(move || sync(&handle)).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(350));
+            }
+        });
+    }
+}
+
+pub fn unwatch_foreground() {
+    super::ball_drop_target::unregister("ball");
+    if let Some((_, hooks)) = FOREGROUND.with(|state| state.borrow_mut().take()) {
+        for hook in hooks {
+            unsafe { UnhookWinEvent(hook) };
+        }
+    }
+}
+
+pub fn init(app: &AppHandle) -> tauri::Result<()> {
+    app.manage(Mutex::new(DutyOverlay::default()));
+    cloud_shortcut::init(app);
+    WebviewWindowBuilder::new(
+        app,
+        "ticket-roster",
+        WebviewUrl::App("ticket-roster.html".into()),
+    )
+    .title("当前值班 · NAS诊断助手")
+    .inner_size(192., 38.)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focusable(false)
+    .focused(false)
+    .visible(false)
+    .disable_drag_drop_handler()
+    .build()?;
+    WebviewWindowBuilder::new(
+        app,
+        "ticket-badge",
+        WebviewUrl::App("ticket-badge.html".into()),
+    )
+    .title("工单值班")
+    .inner_size(132., 23.)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focusable(false)
+    .visible(false)
+    .build()?;
+    let bubble = WebviewWindowBuilder::new(
+        app,
+        "ball-status",
+        WebviewUrl::App("ball-status.html".into()),
+    )
+    .title("NAS诊断助手悬浮球状态")
+    .inner_size(288., 64.)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .resizable(false)
+    .visible(false)
+    .focused(false)
+    .focusable(false)
+    .disable_drag_drop_handler()
+    .build()?;
+    bubble.set_ignore_cursor_events(true)?;
+    let ball = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
+        .title("NAS诊断助手悬浮球")
+        .inner_size(SIZE, SIZE)
+        .min_inner_size(SIZE, SIZE)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .resizable(false)
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .build()?;
+    // Win32 在窗口创建时仍可能套用系统最小宽度，等 Tauri 的尺寸约束生效后再校正。
+    ball.set_size(LogicalSize::new(SIZE, SIZE))?;
+    restore_position(app, &ball)?;
+    super::ball_drop_target::register(&ball, "ball-file-drop");
+    watch_foreground(app);
+    Ok(())
+}
+
+fn handle(window: &WebviewWindow) -> HWND {
+    window.hwnd().map_or(null_mut(), |hwnd| hwnd.0 as HWND)
+}
+
+pub(crate) fn foreground(app: &AppHandle) -> bool {
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    let main = handle(&main);
+    unsafe {
+        if IsWindowVisible(main) == 0 || IsIconic(main) != 0 {
+            return false;
+        }
+        let front = GetForegroundWindow();
+        let root = GetAncestor(front, GA_ROOTOWNER);
+        [front, root].into_iter().any(|hwnd| {
+            let mut pid = 0;
+            !hwnd.is_null() && {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                pid == std::process::id()
+            }
+        })
+    }
+}
+
+// 球体和气泡都由 Win32 无激活显隐。Tao 的可见标志不会随原生调用同步。
+fn set_visible_no_activate(window: &WebviewWindow, visible: bool) {
+    if visible && !super::window_appearance::ready(window) {
+        return;
+    }
+    let visibility = if visible {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_HIDEWINDOW
+    };
+    unsafe {
+        SetWindowPos(
+            handle(window),
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | visibility,
+        );
+    }
+}
+
+fn hide_status(app: &AppHandle) {
+    if let Some(bubble) = app.get_webview_window("ball-status") {
+        set_visible_no_activate(&bubble, false);
+    }
+}
+
+pub fn sync(app: &AppHandle) {
+    let Some(state) = app.try_state::<Desktop>() else {
+        return;
+    };
+    let Some(ball) = app.get_webview_window("ball") else {
+        return;
+    };
+    if state.ball_menu.load(Ordering::SeqCst) {
+        return;
+    }
+    let duty = app.state::<crate::tickets::Tickets>().available();
+    let front = foreground(app);
+    if front {
+        super::notifications::clear_alert(app);
+    }
+    let show = state.ball_enabled.load(Ordering::SeqCst)
+        && !state.exiting.load(Ordering::SeqCst)
+        && (!front || duty);
+    if !show || !duty {
+        app.state::<Mutex<DutyOverlay>>().lock().unwrap().expanded = false;
+    }
+    sync_badge(
+        app,
+        &ball,
+        show && duty && state.ball_origin.lock().unwrap().is_none(),
+    );
+    if !show {
+        hide_status(app);
+        cloud_shortcut::hide(app);
+    }
+    if show != ball.is_visible().unwrap_or(false) {
+        set_visible_no_activate(&ball, show);
+    }
+    if show && super::window_appearance::ready(&ball) {
+        cloud_shortcut::prepare(app);
+        cloud_shortcut::avoid_duty(app);
+    }
+    let _ = ball.emit("ball-visibility", serde_json::json!({ "visible": show }));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+fn duty_layout(
+    ball: Bounds,
+    work: Bounds,
+    scale: f64,
+    header_width: f64,
+    people: usize,
+) -> (Bounds, Option<Bounds>, bool) {
+    let dip = |value: f64| (value * scale).ceil() as i32;
+    let gap = dip(4.);
+    let left = work.x + gap;
+    let top = work.y + gap;
+    let right = work.x + work.width - gap;
+    let bottom = work.y + work.height - gap;
+    let width = dip(header_width).min((right - left).max(1));
+    let height = dip(23.).min((bottom - top).max(1));
+    let row = dip(26.);
+    let padding = dip(12.);
+    let below = bottom - ball.y - ball.height;
+    let above_space = ball.y - top;
+    let above = below < height + gap + padding + 6 * row && above_space > below;
+    let center =
+        |width: i32| (ball.x + (ball.width - width) / 2).clamp(left, (right - width).max(left));
+    let y = if above {
+        ball.y - height
+    } else {
+        ball.y + ball.height
+    };
+    let badge = Bounds {
+        x: center(width),
+        y: y.clamp(top, (bottom - height).max(top)),
+        width,
+        height,
+    };
+    let room = if above { above_space } else { below };
+    let rows = ((room - height - gap - padding) / row).max(0) as usize;
+    let rows = rows.min(people.clamp(1, 6));
+    let panel = (rows > 0).then(|| {
+        let width = dip(192.).min((right - left).max(1));
+        let height = padding + rows as i32 * row;
+        let y = if above {
+            badge.y - gap - height
+        } else {
+            badge.y + badge.height + gap
+        };
+        Bounds {
+            x: center(width),
+            y,
+            width,
+            height,
+        }
+    });
+    (badge, panel, above)
+}
+
+fn window_bounds(window: &WebviewWindow) -> Option<Bounds> {
+    let mut rect = RECT::default();
+    (unsafe { GetWindowRect(handle(window), &mut rect) } != 0).then(|| Bounds {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    })
+}
+
+fn place_overlay(window: &WebviewWindow, bounds: Bounds) {
+    if window_bounds(window) != Some(bounds) {
+        unsafe {
+            SetWindowPos(
+                handle(window),
+                null_mut(),
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
+fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
+    let (Some(badge), Some(roster)) = (
+        app.get_webview_window("ticket-badge"),
+        app.get_webview_window("ticket-roster"),
+    ) else {
+        return;
+    };
+    let (expanded, drop_inside, width, people) = {
+        let overlay = app.state::<Mutex<DutyOverlay>>();
+        let mut overlay = overlay.lock().unwrap();
+        if !show || overlay.drop_inside {
+            overlay.hovered = false;
+        }
+        (
+            overlay.expanded || overlay.hovered,
+            overlay.drop_inside,
+            overlay.width,
+            overlay.people,
+        )
+    };
+    let mut show_panel = false;
+    let mut show_badge = false;
+    if show
+        && !drop_inside
+        && let (Some(ball_bounds), Ok(Some(monitor))) =
+            (window_bounds(ball), ball.current_monitor())
+    {
+        let area = monitor.work_area();
+        let work = Bounds {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width as i32,
+            height: area.size.height as i32,
+        };
+        let (header, panel, above) = duty_layout(
+            ball_bounds,
+            work,
+            monitor.scale_factor(),
+            width.max(72.),
+            people,
+        );
+        place_overlay(&badge, header);
+        show_badge = true;
+        if let Some(panel) = panel.filter(|_| expanded) {
+            place_overlay(&roster, panel);
+            show_panel = true;
+        }
+        let _ = badge.emit(
+            "ticket-badge-layout",
+            serde_json::json!({"expanded":show_panel,"above":above}),
+        );
+    }
+    for (window, show) in [(&badge, show_badge), (&roster, show_panel)] {
+        if window.is_visible().unwrap_or(false) != show {
+            set_visible_no_activate(window, show);
+        }
+    }
+}
+
+pub(super) fn roster_action(
+    app: &AppHandle,
+    caller: &WebviewWindow,
+    action: &str,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    let badge = caller.label() == "ticket-badge";
+    if !badge && !(action == "roster_leave" && caller.label() == "ticket-roster") {
+        return Err("请从悬浮球的工单标记查看名单。".into());
+    }
+    let handle = app.clone();
+    if action == "roster_leave" {
+        tauri::async_runtime::spawn(async move {
+            // 标记和名单是两个无激活窗口，中间的空隙要允许鼠标自然经过。
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            let ui = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let mut cursor = POINT::default();
+                let inside = unsafe { GetCursorPos(&mut cursor) } != 0
+                    && ["ticket-badge", "ticket-roster"].iter().any(|label| {
+                        ui.get_webview_window(label).is_some_and(|window| {
+                            window.is_visible().unwrap_or(false)
+                                && window_bounds(&window).is_some_and(|bounds| {
+                                    (bounds.x..bounds.x + bounds.width).contains(&cursor.x)
+                                        && (bounds.y..bounds.y + bounds.height).contains(&cursor.y)
+                                })
+                        })
+                    });
+                if !inside {
+                    ui.state::<Mutex<DutyOverlay>>().lock().unwrap().hovered = false;
+                    sync(&ui);
+                }
+            });
+        });
+        return Ok(());
+    }
+    {
+        let state = app.state::<Mutex<DutyOverlay>>();
+        let mut overlay = state.lock().unwrap();
+        match action {
+            "roster_measure" => {
+                overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
+                overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
+            }
+            "roster_hover" => {
+                overlay.hovered = true;
+            }
+            _ => {
+                overlay.expanded = !overlay.expanded;
+                overlay.hovered = false;
+            }
+        }
+    }
+    app.run_on_main_thread(move || sync(&handle))
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn drop_presence(app: &AppHandle, inside: bool) {
+    let Some(overlay) = app.try_state::<Mutex<DutyOverlay>>() else {
+        return;
+    };
+    overlay.lock().unwrap().drop_inside = inside;
+    if inside {
+        hide_status(app);
+        cloud_shortcut::hide(app);
+    }
+    sync(app);
+}
+
+#[derive(Deserialize, Serialize)]
+struct WorkPosition {
+    monitor: String,
+    x: f64,
+    y: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedPosition {
+    Work(WorkPosition),
+    Legacy((i32, i32)),
+}
+
+fn span(monitor: &Monitor) -> (i32, i32) {
+    let work = monitor.work_area();
+    let size = (SIZE * monitor.scale_factor()).round() as i32;
+    (
+        (work.size.width as i32 - size).max(0),
+        (work.size.height as i32 - size).max(0),
+    )
+}
+
+fn restore_position(app: &AppHandle, ball: &WebviewWindow) -> tauri::Result<()> {
+    let path = app.state::<Desktop>().data.join("floating-position.json");
+    let saved: Option<SavedPosition> = paths::without_links(&path)
+        .ok()
+        .and_then(|()| std::fs::read(&path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if let Some(SavedPosition::Legacy((x, y))) = saved
+        && ball.available_monitors()?.iter().any(|monitor| {
+            let anchor = monitor.work_area().position;
+            let (width, height) = span(monitor);
+            x >= anchor.x && x <= anchor.x + width && y >= anchor.y && y <= anchor.y + height
+        })
+    {
+        return ball.set_position(PhysicalPosition::new(x, y));
+    }
+    if let Some(SavedPosition::Work(saved)) = saved
+        && let Some(monitor) = ball
+            .available_monitors()?
+            .into_iter()
+            .find(|monitor| monitor.name() == Some(&saved.monitor))
+    {
+        let origin = monitor.work_area().position;
+        let (width, height) = span(&monitor);
+        return ball.set_position(PhysicalPosition::new(
+            origin.x + (f64::from(width) * saved.x.clamp(0., 1.)).round() as i32,
+            origin.y + (f64::from(height) * saved.y.clamp(0., 1.)).round() as i32,
+        ));
+    }
+    if let Some(monitor) = ball.primary_monitor()? {
+        let origin = monitor.work_area().position;
+        let (width, height) = span(&monitor);
+        let margin = (16. * monitor.scale_factor()).round() as i32;
+        ball.set_position(PhysicalPosition::new(
+            origin.x + (width - margin).max(0),
+            origin.y + height / 2,
+        ))?;
+    }
+    Ok(())
+}
+
+fn move_ball(
+    ball: &WebviewWindow,
+    origin: PhysicalPosition<i32>,
+    delta: (i32, i32),
+) -> tauri::Result<()> {
+    let x = origin.x.saturating_add(delta.0);
+    let y = origin.y.saturating_add(delta.1);
+    let half = SIZE * ball.scale_factor()? / 2.;
+    if let Some(monitor) = ball
+        .monitor_from_point(f64::from(x) + half, f64::from(y) + half)?
+        .or(ball.current_monitor()?)
+    {
+        let anchor = monitor.work_area().position;
+        let (width, height) = span(&monitor);
+        return ball.set_position(PhysicalPosition::new(
+            x.clamp(anchor.x, anchor.x + width),
+            y.clamp(anchor.y, anchor.y + height),
+        ));
+    }
+    Ok(())
+}
+
+fn save_position(app: &AppHandle, ball: &WebviewWindow) -> Result<(), String> {
+    let pos = ball.outer_position().map_err(|e| e.to_string())?;
+    let Some(monitor) = ball.current_monitor().map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let anchor = monitor.work_area().position;
+    let (width, height) = span(&monitor);
+    let position = WorkPosition {
+        monitor: monitor.name().cloned().unwrap_or_default(),
+        x: (f64::from(pos.x - anchor.x) / f64::from(width.max(1))).clamp(0., 1.),
+        y: (f64::from(pos.y - anchor.y) / f64::from(height.max(1))).clamp(0., 1.),
+    };
+    let data = &app.state::<Desktop>().data;
+    let path = data.join("floating-position.json");
+    paths::without_links(data)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => paths::without_links(&path)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("无法读取悬浮球位置文件：{err}")),
+    }
+    let mut pending = tempfile::NamedTempFile::new_in(data).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut pending, &position).map_err(|e| e.to_string())?;
+    pending.flush().map_err(|e| e.to_string())?;
+    pending.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ball_action(
+    app: AppHandle,
+    window: WebviewWindow,
+    action: String,
+    delta: Option<(i32, i32)>,
+) -> Result<(), String> {
+    if window.label() != "ball" {
+        return Err("仅悬浮球可使用此操作。".into());
+    }
+    let state = app.state::<Desktop>();
+    match action.as_str() {
+        "sync-status" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || sync(&handle))
+                .map_err(|e| e.to_string())?;
+        }
+        "show" => {
+            cloud_shortcut::hide(&app);
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.emit("ball-restore-main", ());
+            }
+            show_main(&app);
+            hide_status(&app);
+        }
+        "drag-start" => {
+            cloud_shortcut::hide(&app);
+            sync_badge(&app, &window, false);
+            hide_status(&app);
+            *state.ball_origin.lock().unwrap() =
+                Some(window.outer_position().map_err(|e| e.to_string())?);
+        }
+        "drag-move" => {
+            let origin = *state.ball_origin.lock().unwrap();
+            if let (Some(origin), Some(delta)) = (origin, delta) {
+                move_ball(&window, origin, delta).map_err(|e| format!("无法移动悬浮球：{e}"))?;
+            }
+        }
+        "drag-end" | "drag-cancel" => {
+            let origin = state.ball_origin.lock().unwrap().take();
+            if let Some(origin) = origin {
+                if action == "drag-end" {
+                    save_position(&app, &window).map_err(|e| format!("无法保存悬浮球位置：{e}"))?;
+                } else {
+                    window
+                        .set_position(origin)
+                        .map_err(|e| format!("无法恢复悬浮球位置：{e}"))?;
+                }
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || sync(&handle));
+        }
+        "menu" => {
+            if state.ball_menu.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            hide_status(&app);
+            cloud_shortcut::hide(&app);
+            sync_badge(&app, &window, false);
+            let result = (|| {
+                let cloud = item(&app, "cloud-open", "云端日志")?;
+                let main = item(&app, "show-main", "打开主窗口")?;
+                let disable = item(&app, "ball-disable", "关闭悬浮球")?;
+                let menu = Menu::with_items(&app, &[&cloud, &main])?;
+                if super::update::available_from_ball(&app) {
+                    menu.append(&item(&app, "ball-update", "查看更新")?)?;
+                }
+                menu.append(&disable)?;
+                window.popup_menu(&menu)
+            })();
+            state.ball_menu.store(false, Ordering::SeqCst);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || sync(&handle));
+            result.map_err(|e| format!("无法打开悬浮球菜单：{e}"))?;
+        }
+        _ => return Err("未知悬浮球操作。".into()),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    lines: Vec<String>,
+    text_width: f64,
+    warning: bool,
+    filename: Option<String>,
+}
+
+#[tauri::command]
+pub async fn ball_status(
+    app: AppHandle,
+    window: WebviewWindow,
+    status: Option<Status>,
+) -> Result<(), String> {
+    if window.label() != "ball" {
+        return Err("仅悬浮球可使用此操作。".into());
+    }
+    let Some(window) = app.get_webview_window("ball") else {
+        return Ok(());
+    };
+    let state = app.state::<Desktop>();
+    let Some(bubble) = app.get_webview_window("ball-status") else {
+        return Ok(());
+    };
+    let Some(status) = status.filter(|_| {
+        !state.ball_menu.load(Ordering::SeqCst)
+            && state.ball_origin.lock().unwrap().is_none()
+            && !app
+                .state::<Mutex<DutyOverlay>>()
+                .lock()
+                .unwrap()
+                .drop_inside
+            && window.is_visible().unwrap_or(false)
+    }) else {
+        hide_status(&app);
+        return Ok(());
+    };
+    let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let (left, top) = (work.position.x, work.position.y);
+    let (right, bottom) = (left + work.size.width as i32, top + work.size.height as i32);
+    let size = (SIZE * scale).round() as i32;
+    // 以 WinUI 的气泡外框计量，38 DIP 包含箭头、外缘和正文内边距。
+    let gap = (8. * scale).ceil() as i32;
+    let height = ((32. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
+    if height > bottom - top - 2 * gap {
+        hide_status(&app);
+        return Ok(());
+    }
+    let mut y = (pos.y + (size - height) / 2).clamp(top + gap, bottom - gap - height);
+    let mut left_edge = pos.x - gap;
+    let mut right_edge = pos.x + size + gap;
+    let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]
+        .into_iter()
+        .filter_map(|label| app.get_webview_window(label))
+        .filter(|window| window.is_visible().unwrap_or(false))
+        .filter_map(|window| window_bounds(&window))
+        .collect();
+    for bounds in &occupied {
+        if bounds.y < y + height && bounds.y + bounds.height > y {
+            left_edge = left_edge.min(bounds.x - gap);
+            right_edge = right_edge.max(bounds.x + bounds.width + gap);
+        }
+    }
+    if (left_edge - left - gap).max(right - gap - right_edge) < size && !occupied.is_empty() {
+        let above = occupied.iter().map(|r| r.y).min().unwrap() - height - gap;
+        let below = occupied.iter().map(|r| r.y + r.height).max().unwrap() + gap;
+        if let Some(free) = [above, below]
+            .into_iter()
+            .find(|line| *line >= top + gap && *line + height <= bottom - gap)
+        {
+            y = free;
+            left_edge = pos.x - gap;
+            right_edge = pos.x + size + gap;
+        }
+    }
+    let left_space = (left_edge - left - gap).max(0);
+    let right_space = (right - gap - right_edge).max(0);
+    let on_left = left_space >= right_space;
+    let logical_width = (status.text_width + 38.).clamp(160., 288.);
+    let width = ((logical_width * scale).ceil() as i32).min(left_space.max(right_space));
+    if width < size {
+        hide_status(&app);
+        return Ok(());
+    }
+    let x = if on_left {
+        left_edge - width
+    } else {
+        right_edge
+    };
+    let tail_y =
+        (f64::from(pos.y - y) / scale + SIZE / 2.).clamp(22., f64::from(height) / scale - 22.);
+    place_overlay(
+        &bubble,
+        Bounds {
+            x,
+            y,
+            width,
+            height,
+        },
+    );
+    bubble
+        .emit(
+            "ball-status",
+            serde_json::json!({ "status": status, "tailOnRight": on_left, "tailY": tail_y }),
+        )
+        .map_err(|e| e.to_string())?;
+    set_visible_no_activate(&bubble, true);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ball_operation_error(app: AppHandle, message: String) {
+    app.state::<Desktop>().engine.log_message(&message);
+    super::notifications::info(&app, "悬浮球操作未完成", &message);
+}
+
+#[tauri::command]
+pub async fn ball_drop(
+    app: AppHandle,
+    window: WebviewWindow,
+    inputs: Vec<String>,
+    commit: bool,
+) -> Result<Vec<String>, String> {
+    if window.label() != "ball" {
+        return Err("仅悬浮球可使用此操作。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if update::waiting_for_install(&app) {
+            return Err("正在准备更新，请取消更新后再添加任务。".into());
+        }
+        if inputs.is_empty() {
+            return Err("请拖入日志包或已解压日志目录。".into());
+        }
+        let state = app.state::<Desktop>();
+        if state.exiting.load(Ordering::SeqCst) {
+            return Err("正在退出，请重新打开后再试。".into());
+        }
+        if commit {
+            return crate::cloud::enqueue_inputs(&app, &inputs, true, None, None);
+        }
+        for input in inputs {
+            let path = paths::local_path(&input)?;
+            if !(path.is_dir()
+                || path.is_file()
+                    && (analyzer::is_archive(&path) || nasdiag_tauri::client_zip::is_xlog(&path)))
+            {
+                return Err("请选择 TGZ、TGZ.TEMP、TAR.GZ 或已解压日志目录。".into());
+            }
+        }
+        Ok(Vec::new())
+    })
+    .await
+    .map_err(|e| format!("悬浮球无法检查拖入内容：{e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_opens_inward_without_shifting_header() {
+        for scale in [1., 1.25] {
+            let work = Bounds {
+                x: -800,
+                y: -40,
+                width: 800,
+                height: 560,
+            };
+            let size = (SIZE * scale) as i32;
+            for (y, expected_above) in [(0, false), (415, true)] {
+                let ball = Bounds {
+                    x: -size - 2,
+                    y,
+                    width: size,
+                    height: size,
+                };
+                let (badge, panel, above) = duty_layout(ball, work, scale, 90., 13);
+                assert_eq!(above, expected_above);
+                assert_eq!(badge, duty_layout(ball, work, scale, 90., 0).0);
+                let panel = panel.unwrap();
+                assert!(panel.x >= work.x && panel.x + panel.width <= work.x + work.width);
+                assert!(panel.y >= work.y && panel.y + panel.height <= work.y + work.height);
+                assert_eq!(
+                    panel.height,
+                    (12. * scale).ceil() as i32 + 6 * (26. * scale).ceil() as i32
+                );
+                assert!(if above {
+                    panel.y + panel.height < badge.y
+                } else {
+                    panel.y > badge.y + badge.height
+                });
+            }
+        }
+    }
+}

@@ -4,8 +4,8 @@
 
 普通推送不运行 CI。发布前在 Actions 的 Windows CI 选择 main 手动运行，确认同一 main 提交检查成功后再执行正式发布；PR 检查保留。
 
-1. 将统一 Go/WinUI 版本、相关代码及 `docs/releases/vX.Y.Z.md` 经既有 PR 流程合入 main，确认该 main 提交的 Windows CI 成功。
-2. 使用“发布正式版”工作流或 `gh workflow run release.yml --ref main`。工作流沿用集中签名 Secret `NASDIAG_MANIFEST_PRIVATE_KEY`，重用有效候选，不覆盖同版本资产，独立下载核验后完成正式 Release。
+1. 将统一 Tauri 版本、相关代码及 `docs/releases/vX.Y.Z.md` 经既有 PR 流程合入 main，确认该 main 提交的 Windows CI 成功。
+2. 使用“发布正式版”工作流或 `gh workflow run release.yml --ref main`。工作流构建并验收 Windows x64 Tauri 安装包，沿用集中签名 Secret `NASDIAG_MANIFEST_PRIVATE_KEY`，重用有效候选，不覆盖同版本资产，独立下载核验后完成正式 Release。
 3. 正式发布成功后，独立的“同步工具商店”任务通过公网 HTTPS 通知商店按该 Release ID 获取附件并验收结果。商店软件标识 `nasdiag`，匹配安装器 `UGREEN-NasDiag-*-Setup.exe` 与原始 `latest.json`，使用客户端内置的两把对应公钥配置 ECDSA 验证。上游私有仓库沿用商店已配置的 GitHub Token，客户端不接收凭据。定时检查和管理员同步保留为补偿。
 4. 核验 `http://192.168.101.104:9863/api/updates/v1/nasdiag/latest?platform=windows&arch=x64` 及其固定版本原始清单、安装器，与 Release 的版本和字节内容一致，再进行真实客户端隔离数据下载、验签与安装交接验收。
 

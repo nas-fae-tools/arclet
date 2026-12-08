@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NAS诊断助手",
+  "version": "1.1.0",
+  "identifier": "com.ugreen.fae.nasdiag.tauri",
+  "build": { "frontendDist": "../../dev-data/tauri/web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main",
+      "title": "NAS诊断助手",
+      "width": 600,
+      "height": 360,
+      "minWidth": 520,
+      "minHeight": 350,
+      "maxWidth": 1040,
+      "maxHeight": 800,
+      "decorations": false,
+      "dragDropEnabled": false,
+      "focus": false,
+      "visible": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: http://nasdiag-theme.localhost; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico"]
+  }
+}

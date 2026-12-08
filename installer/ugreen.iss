@@ -3,6 +3,9 @@
 #ifndef AppVersion
   #error AppVersion is required
 #endif
+#ifndef AppDisplayVersion
+  #define AppDisplayVersion AppVersion
+#endif
 #ifndef AppSource
   #error AppSource is required
 #endif
@@ -32,15 +35,16 @@ AppId={{92F5D547-7D7E-40D1-A724-3FC2D11A97B0}
 AppName=NAS诊断助手
 DefaultDirName={localappdata}\Programs\NasDiag
 DefaultGroupName=NAS诊断助手
-OutputBaseFilename=UGREEN-NasDiag-{#AppVersion}-Setup
+OutputBaseFilename=UGREEN-NasDiag-{#AppDisplayVersion}-Setup
 #endif
-AppVersion={#AppVersion}
+AppVersion={#AppDisplayVersion}
 AppPublisher=UGREEN FAE Tools
 AppComments=NAS 日志诊断；卸载保留设置、规则和诊断文件。
 UninstallDisplayName=NAS诊断助手
 UninstallDisplayIcon={app}\UGREEN-NasDiag.exe
 VersionInfoDescription=NAS诊断助手安装包
 VersionInfoVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppDisplayVersion}
 PrivilegesRequired=lowest
 ; Inno 7 原生 x64 安装器与应用架构一致，并启用高熵 ASLR；沿用原 AppId 和安装模式。
 SetupArchitecture=x64
@@ -81,12 +85,15 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 Name: "contextmenu"; Description: "添加资源管理器右键分析与归档菜单"
 
 [Files]
+#ifdef TauriProduct
+Source: "{#WebViewBootstrap}"; Flags: dontcopy
+#endif
 Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 #if VerificationId != ""
-Name: "{#VerificationRoot}\programs\NAS诊断助手\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
-Name: "{#VerificationRoot}\desktop\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
+Name: "{#VerificationRoot}\programs\NAS诊断助手\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"" --installer-test-root ""{#VerificationRoot}"""; WorkingDir: "{app}"
+Name: "{#VerificationRoot}\desktop\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Parameters: "--data-dir ""{#VerificationRoot}\data"" --installer-test-root ""{#VerificationRoot}"""; Tasks: desktopicon
 #else
 Name: "{userprograms}\{groupname}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\NAS诊断助手"; Filename: "{app}\UGREEN-NasDiag.exe"; Tasks: desktopicon
@@ -101,6 +108,10 @@ Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Fla
 #endif
 
 [Code]
+#ifdef TauriProduct
+const
+  WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+#endif
 var
   UpdatingMutex: THandle;
 
@@ -191,6 +202,35 @@ begin
   end;
 end;
 
+#ifdef TauriProduct
+function WebViewInstalled: Boolean;
+var
+  Version: String;
+begin
+  Result := (RegQueryStringValue(HKCU, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM32, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM64, WebViewKey, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if WebViewInstalled then Exit;
+#if VerificationId != ""
+  Result := '隔离验收需要系统已有 WebView2 运行时。';
+#else
+  { 写入应用文件前确认环境可启动。引导程序由构建入口复核微软签名。 }
+  ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+  if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Result := '无法启动 WebView2 安装程序：' + SysErrorMessage(ExitCode)
+  else if not WebViewInstalled then
+    Result := 'WebView2 运行时安装失败（退出码 ' + IntToStr(ExitCode) + '）。请检查网络后重试。';
+#endif
+end;
+#endif
+
 procedure InitializeWizard;
 begin
   { 原生标题默认比说明左移；统一所有步骤的文字基线，并沿用 DPI 缩放后的控件尺寸。 }
@@ -206,14 +246,41 @@ begin
 #endif
 end;
 
+var
+  InstallerActionError: String;
+
+#ifdef TauriProduct
+function GetCustomSetupExitCode: Integer;
+begin
+  { 静默安装的步骤异常可能被 Inno 抑制。更新助手仍需要收到失败退出码。 }
+  if InstallerActionError <> '' then Result := 12
+  else Result := 0;
+end;
+#endif
+
 function RunStartupAction(Action: String): Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
-    InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  InstallerActionError := '';
+  if not Exec(ExpandConstant('{app}\UGREEN-NasDiag.exe'),
+    InstallerParameters(Action), ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    InstallerActionError := '无法启动安装维护程序（Windows 错误 ' + IntToStr(Code) + '）：' + SysErrorMessage(Code)
+  else if Code <> 0 then
+  begin
+#ifdef TauriProduct
+    if Code = 2 then
+      InstallerActionError := '安装归属核验失败，请核对当前用户的安装登记'
+    else if Code = 3 then
+      InstallerActionError := '无法迁移或写入系统入口，请核对当前用户的权限和旧配置'
+    else
+#endif
+      InstallerActionError := '安装维护程序失败';
+    InstallerActionError := InstallerActionError + '（退出码 ' + IntToStr(Code) + '）';
+  end;
+  Result := InstallerActionError = '';
   if not Result then
-    Log('安装入口处理失败，请检查用户数据目录中的 installer.log。');
+    Log(Action + '：' + InstallerActionError + '。详细信息见用户数据目录中的 installer.log。');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -222,7 +289,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     if not RunStartupAction('--installer-migrate') then
-      RaiseException('自启迁移失败。请检查用户数据目录中的 installer.log，修复路径或权限后重新安装。已有数据已保留。');
+      RaiseException(InstallerActionError + '。请检查用户数据目录中的 installer.log 后重新安装。已有数据已保留。');
     if not RunStartupAction('--installer-add-report-protocol') then
       RaiseException('报告日志目录协议注册失败，请检查 installer.log 后重新安装。');
     if WizardIsTaskSelected('contextmenu') then
