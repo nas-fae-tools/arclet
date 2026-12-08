@@ -28,7 +28,9 @@ def command(args):
     if len(args) > 1 and Path(args[1]).name in ('build_release.py', 'verify_winui_installer.py', 'verify_tauri_installer.py'):
         # 构建与隔离安装验收不需要任何发布凭据；输出保留在 Actions 日志供排错。
         environment.pop('GH_TOKEN', None)
-        result = subprocess.run(args, cwd=ROOT, env=environment, timeout=1800)
+        # Tauri 冷构建包含 Rust 测试、Clippy 和 Release 编译。
+        timeout = 3600 if '--tauri' in args else 1800
+        result = subprocess.run(args, cwd=ROOT, env=environment, timeout=timeout)
         if result.returncode:
             raise RuntimeError(f'{Path(args[1]).name} 失败（退出码 {result.returncode}）；请查看构建及隔离验收日志')
         return ''
