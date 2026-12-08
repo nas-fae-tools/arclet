@@ -4,7 +4,6 @@
 签名只使用仓库 Secret 中与客户端新签名公钥匹配的集中私钥。普通发布者不接触密钥，
 也不需要输入服务器地址。工具商店通过定时检查或管理员同步获取正式附件，另行验收更新源。
 """
-import argparse
 import hashlib
 import json
 import os
@@ -19,27 +18,34 @@ import zipfile
 
 import sign_manifest
 from sign_manifest import validate_manifest, version as version_tuple
+from tauri_build import release_binaries
+from argparse import Namespace
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def command(args):
     environment = {key: value for key, value in os.environ.items() if key != 'NASDIAG_MANIFEST_PRIVATE_KEY'}
-    if len(args) > 1 and Path(args[1]).name in ('build_release.py', 'verify_winui_installer.py', 'verify_tauri_installer.py'):
+    if len(args) > 1 and Path(args[1]).name in ('build_release.py', 'verify_tauri_installer.py'):
         # 构建与隔离安装验收不需要任何发布凭据；输出保留在 Actions 日志供排错。
         environment.pop('GH_TOKEN', None)
         # Tauri 冷构建包含 Rust 测试、Clippy 和 Release 编译。
-        timeout = 3600 if '--tauri' in args else 1800
+        timeout = 3600 if Path(args[1]).name == 'build_release.py' else 600
         result = subprocess.run(args, cwd=ROOT, env=environment, timeout=timeout)
         if result.returncode:
             raise RuntimeError(f'{Path(args[1]).name} 失败（退出码 {result.returncode}）；请查看构建及隔离验收日志')
         return ''
+    if '--verify-release-installer' in args:
+        environment.pop('GH_TOKEN', None)
     if args[:2] in (['git', 'ls-remote'], ['git', 'push']):
         # checkout 不持久化写令牌；只有需要访问远端时交由 gh 临时提供凭据。
         args = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', *args[1:]]
         environment['GIT_TERMINAL_PROMPT'] = '0'
     result = subprocess.run(args, cwd=ROOT, env=environment, capture_output=True, encoding='utf-8', timeout=600)
     if result.returncode:
+        if '--verify-release-installer' in args:
+            detail = result.stderr.strip()
+            raise RuntimeError(f'Rust 安装包校验失败：{detail or result.returncode}')
         raise RuntimeError(f'{args[0]} 操作失败（退出码 {result.returncode}）；请检查工作流权限及网络')
     return result.stdout.strip()
 
@@ -52,8 +58,8 @@ def check_package(directory, manifest, verifier):
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     if package.stat().st_size != manifest['size'] or digest != manifest['sha256'].lower():
         raise ValueError('安装包长度或 SHA-256 与清单不一致')
-    sign_manifest.verify(argparse.Namespace(manifest=str(directory / 'latest.json'), public_key=''))
-    command(['dotnet', str(verifier), '--verify-release-installer', str(directory / 'latest.json'), str(package)])
+    sign_manifest.verify(Namespace(manifest=str(directory / 'latest.json'), public_key=''))
+    command([str(verifier), '--verify-release-installer', str(directory / 'latest.json'), str(package)])
     return name
 
 
@@ -97,7 +103,7 @@ def unpack_candidate(bundle, directory, expected_version, expected_notes, verifi
         if not isinstance(manifest, dict) or manifest.get('version') != expected_version or manifest.get('notes') != expected_notes:
             raise ValueError('草稿候选包的版本或更新说明与 main 不一致')
         validate_manifest(manifest)
-        sign_manifest.verify(argparse.Namespace(manifest=str(directory / 'latest.json'), public_key=''))
+        sign_manifest.verify(Namespace(manifest=str(directory / 'latest.json'), public_key=''))
         if archive.getinfo(name).file_size != manifest['size']:
             raise ValueError('草稿候选包中的安装包长度与签名清单不一致')
         with archive.open(name) as source, (directory / name).open('wb') as target:
@@ -105,20 +111,15 @@ def unpack_candidate(bundle, directory, expected_version, expected_notes, verifi
     return read_manifest(directory, expected_version, expected_notes, verifier)
 
 
-def publish(verifier, *, tauri=False):
+def publish():
+    verifier = release_binaries(ROOT) / "nasdiag-tauri.exe"
     commit = command(['git', 'rev-parse', 'HEAD'])
     if commit != command(['git', 'rev-parse', 'origin/main']):
         raise ValueError('正式发布必须检出最新 main')
-    if tauri:
-        native = ROOT / 'desktop-tauri/src-tauri'
-        version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
-        if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-            raise ValueError('Tauri 正式版本须为 X.Y.Z')
-    else:
-        version = re.search(r'var Version = "(\d+\.\d+\.\d+)"',
-                            (ROOT / 'internal/buildinfo/version.go').read_text(encoding='utf-8')).group(1)
-        if f'<Version>{version}</Version>' not in (ROOT / 'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj').read_text(encoding='utf-8'):
-            raise ValueError('Go 与 WinUI 版本不同，请先同步版本')
+    native = ROOT / 'desktop-tauri/src-tauri'
+    version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+        raise ValueError('正式版本须为 X.Y.Z')
     tag = 'v' + version
     notes = ROOT / 'docs/releases' / (tag + '.md')
     if not notes.is_file() or not notes.read_text(encoding='utf-8').strip():
@@ -179,19 +180,13 @@ def publish(verifier, *, tauri=False):
             # CI 已验证同一提交；新构建仍须执行真实隔离安装验收，完成后才创建标签和草稿。
             build = [sys.executable, str(ROOT / 'build_release.py'), '--installer', '--no-deploy',
                      '--release-notes', '@' + str(notes)]
-            if tauri:
-                command([*build, '--tauri'])
-                command([sys.executable, str(ROOT / 'scripts/verify_tauri_installer.py')])
-                built = ROOT / 'dev-data/tauri/installer' / version
-            else:
-                command(build)
-                command([sys.executable, str(ROOT / 'scripts/verify_winui_installer.py'), '--output',
-                         str(ROOT / 'dev-data/release-installer')])
-                built = ROOT / 'release'
+            command(build)
+            command([sys.executable, str(ROOT / 'scripts/verify_tauri_installer.py')])
+            built = ROOT / 'dev-data/tauri/installer' / version
             unsigned = json.loads((built / 'latest.json').read_text(encoding='utf-8'))
             if unsigned.get('version') != version or unsigned.get('notes') != expected_notes:
                 raise ValueError('重新构建的版本或更新说明与 main 不一致')
-            sign_manifest.sign(argparse.Namespace(manifest=str(built / 'latest.json'), key_env='NASDIAG_MANIFEST_PRIVATE_KEY'))
+            sign_manifest.sign(Namespace(manifest=str(built / 'latest.json'), key_env='NASDIAG_MANIFEST_PRIVATE_KEY'))
             built_manifest = read_manifest(built, version, expected_notes, verifier)
             bundle = work / candidate_name
             with zipfile.ZipFile(bundle, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
@@ -205,6 +200,10 @@ def publish(verifier, *, tauri=False):
                          '--notes-file', str(notes)])
             command(['gh', 'release', 'upload', tag, str(bundle)])
             assets[candidate_name] = True
+
+        else:
+            # 恢复原候选时只重建验收程序，继续验证下载的原安装包。
+            command([sys.executable, str(ROOT / 'build_release.py'), '--no-deploy'])
 
         if candidate_name in assets:
             candidate_download = work / 'candidate-download'
@@ -228,7 +227,7 @@ def publish(verifier, *, tauri=False):
                 if filename == 'latest.json':
                     saved = json.loads((existing / filename).read_text(encoding='utf-8'))
                     reconcile_manifest(manifest, saved)
-                    sign_manifest.verify(argparse.Namespace(manifest=str(existing / filename), public_key=''))
+                    sign_manifest.verify(Namespace(manifest=str(existing / filename), public_key=''))
                 else:
                     with (existing / filename).open('rb') as stream:
                         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -253,12 +252,10 @@ def publish(verifier, *, tauri=False):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--verifier', type=Path, required=True)
-    parser.add_argument('--tauri', action='store_true')
-    args = parser.parse_args()
+    if len(sys.argv) != 1:
+        sys.exit('正式发布脚本无需参数，请从正式发布工作流运行。')
     try:
-        publish(args.verifier.resolve(), tauri=args.tauri)
+        publish()
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
         print('正式发布未完成：' + str(error), file=sys.stderr)
         sys.exit(1)

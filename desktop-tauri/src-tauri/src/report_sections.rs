@@ -347,11 +347,11 @@ fn fill(template: &str, values: &[&str]) -> String {
 pub fn system(html: &mut String, data: &Structured) {
     let d = &data.device;
     let basic = fill(
-        include_str!(concat!(env!("OUT_DIR"), "/basic-info.txt")),
+        include_str!("../assets/basic-info.txt"),
         &[&d.system_version, &d.model, &d.sn, &d.uglink_id],
     );
     let after = fill(
-        include_str!(concat!(env!("OUT_DIR"), "/after-sales.txt")),
+        include_str!("../assets/after-sales.txt"),
         &[&d.model, &d.sn],
     );
     // 此 DOM 与原 writeReportHeader 之外的工单模板一致；内容直接来自原模板，不另建报告主题。

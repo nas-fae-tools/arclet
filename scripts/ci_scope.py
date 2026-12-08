@@ -6,20 +6,16 @@ import subprocess
 
 
 INSTALLER_PATHS = (
-    'installer/*', 'internal/updater/*', 'internal/desktop/*', 'internal/buildinfo/*',
-    'build_release.py', 'go.mod', 'go.sum', 'global.json',
-    'desktop/*.csproj', 'desktop/*.props', 'desktop/*.targets', 'desktop/*packages.lock.json',
-    'NuGet.Config', 'nuget.config', 'Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props',
-    'desktop/Ugreen.Desktop/app.manifest', 'desktop/Ugreen.Desktop/App.xaml.cs',
-    'desktop/Ugreen.Desktop/InstallerStartup.cs', 'desktop/Ugreen.Desktop/StartupEntry.cs',
-    'desktop/Ugreen.Desktop/WindowsIntegration.cs', 'desktop/Ugreen.Desktop/Update*.cs',
-    'desktop/Ugreen.Desktop/MainWindow.Update.cs',
-    'desktop/Ugreen.Desktop.Tests/Program.cs', 'desktop/Ugreen.Desktop.Tests/ReleaseVerification.cs',
-    'desktop/Ugreen.Desktop.Tests/UpdateTests.cs',
+    'installer/*', 'build_release.py',
+    'desktop-tauri/package*.json', 'desktop-tauri/src-tauri/Cargo.*',
+    'desktop-tauri/src-tauri/build.rs', 'desktop-tauri/src-tauri/tauri.conf.json',
+    'desktop-tauri/src-tauri/src/main.rs', 'desktop-tauri/src-tauri/src/desktop.rs',
+    'desktop-tauri/src-tauri/src/installer.rs', 'desktop-tauri/src-tauri/src/update*.rs',
+    'desktop-tauri/src-tauri/src/compatibility.rs', 'desktop-tauri/src-tauri/src/legacy_import.rs',
+    'desktop-tauri/src-tauri/assets/release-*.spki.b64', 'desktop-tauri/src-tauri/icons/*',
     'scripts/dev.py', 'scripts/test_dev.py', 'scripts/ci_scope.py', 'scripts/test_ci_scope.py',
+    'scripts/tauri_build.py', 'scripts/test_tauri_build.py', 'scripts/verify_tauri_installer.py',
     'scripts/*release*.py', 'scripts/sign_manifest.py', 'scripts/requirements-publish.txt',
-    'scripts/verify_winui_installer.py',
-    'scripts/verify_winui_update.py', 'scripts/verify_installer_close.ps1',
     '.github/workflows/windows-ci.yml', '.github/workflows/release.yml',
 )
 

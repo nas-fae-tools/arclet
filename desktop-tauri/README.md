@@ -1,8 +1,6 @@
 # Rust + Tauri 桌面版
 
-新版位于此独立子目录，旧 Windigo、WinUI/C#、Go 分析器和默认构建入口保留。主窗口采用 WinUI 的紧凑标题栏、工具栏、居中空态和图标式任务操作。设置默认打开「常规」，沿用横向分类与紧凑控件行。主窗口和设置页使用随外观主题切换的实色底板。运行日志从「设置 → 关于与更新 → 查看运行日志」单独打开。
-
-新版的解包、规则扫描、结构化采集、目录监控、串行队列、重试、历史、取消和报告生成均在 Rust 进程内完成；产品构建、安装和运行不启动 Go，不需要 Go 工具链。Tauri 2 稳定版使用系统 WebView2 显示静态 HTML/CSS/JavaScript，无 Node 运行时、Vite 或远程网页依赖。Go 只在开发期对照脚本中使用。
+Rust 负责解包、规则扫描、监控、串行任务、历史和报告生成。Tauri 2 使用系统 WebView2 显示本地 HTML、CSS 和 JavaScript。
 
 ## 当前范围
 
@@ -21,7 +19,7 @@
 | 应用版本与原工单 / 售后模板 | 版本横幅与应用中心事件按时间竞争，不读陈旧 `*_version.log`；工单模板编译期直接嵌入现版原文 |
 | 原生目录监控、稳定等待及只读候选选择 | 每根一个递归 Windows 监听，后台核对与兼容轮询；启动不补扫，最终包 2 秒、临时包 6 秒且无写入占用才入队；扫描已有包默认不选，确认后重新验证目录、路径及成功/活动记录 |
 | 串行任务、自动重试、历史恢复、移除任务 | 普通失败间隔 60 秒最多自动重试 3 次，损坏包不重试；变化输入保留 ID 等待稳定并重置预算。成功/中断项可手动重做或移除，失败项保留原因和删除入口；退出取消并等待内部工作，恢复只展示、不重排队 |
-| 离线 HTML 报告、外部浏览器/目录打开 | 报告 CSS 与交互 JS 在构建时直接取自现版源码，未修改旧报告主题；按现版布局类输出已迁移内容；未迁移的章节不输出虚假正常结果 |
+| 离线 HTML 报告、外部浏览器/目录打开 | 报告 CSS 和交互脚本来自本项目资源，离线执行 |
 | 报告身份核验 | 使用现版的卷序列号/文件 ID、大小、FILETIME，文件变化或涉及链接时拒绝打开 |
 | 独立设置和运行日志窗口 | 可配置监控目录、启停与完成后打开方式；运行日志保留本次最近 2000 行，可选择复制，可在设置导出本地诊断 ZIP |
 
@@ -36,44 +34,20 @@
 ## 并行数据和结果保护
 
 - 默认配置与历史存于独立 Tauri 应用数据路径的 `rust-v1`；开发和验证必须传独立 `--data-dir`。
-- 1.1.0 首次启动导入支持的 WinUI 设置和处理历史。平台账号在首次使用时重新登录。
+- 1.1.0 首次启动导入支持的 WinUI 设置和处理历史。同一 Windows 用户保存且仍有效的日志平台和工单会话可恢复。
 - 原包旁优先使用现版同名解压目录；若已存在，首版使用 `_rust2`、`_rust3` 等新目录，避免覆盖现版结果。此行为与旧版重复分析覆盖结果不同。解包、扫描和报告写入均在本次独占暂存目录中进行，成功后才发布；失败或取消回收本次暂存目录，自动重试不会每次留下一个新解压目录。已有用户目录不自动清理。
 - 新报告固定写入 `report/report.html`。直接分析目录和在可信结果目录重新分析时，完整写入后原子替换同名报告。已登记的 `report-rust*.html` 历史仍可按原路径打开。
 - 当前仅支持本机文件路径；UNC 共享和设备命名空间暂不支持。
 - 自动打开只用于本次单包成功任务，批次和恢复历史不自动打开。配置失败回退原值。
-- 安装标识 `com.ugreen.fae.nasdiag.tauri` 与现版不同，自启、资源管理器右键菜单及更新使用独立 Tauri 标识。
+- Tauri 标识为 `com.ugreen.fae.nasdiag.tauri`，Inno 沿用产品原有安装标识。
 
 ## 构建与启动
 
-Windows x64：稳定 Rust MSVC 工具链、Visual Studio C++ Build Tools / Windows SDK、Node/npm；运行需要 WebView2。已选择 Tauri 2.13.0、tauri-build 2.8.0、CLI 2.13.0 稳定版，Cargo.lock/package-lock.json 固定恢复结果。
+开发工具、构建、安装和验收命令见 [开发指南](../docs/DEVELOPMENT.md)。安装包为 Windows x64 Inno EXE，输出在 `dev-data/tauri/installer/<版本>/`，通过微软引导程序提供系统 WebView2。
 
-```powershell
-# 首次开发准备（只复制本仓库现有素材）
-python -c "from pathlib import Path; from scripts.tauri_build import prepare; prepare(Path.cwd())"
-cd desktop-tauri
-npm.cmd ci --ignore-scripts --no-audit --no-fund
-cd src-tauri
-cargo run -- --data-dir "C:\完整路径\隔离数据"
-```
+## 历史验收记录
 
-产品构建必须使用仓库统一入口：
-
-```powershell
-python build_release.py --tauri --no-deploy
-python build_release.py --tauri --installer --no-deploy
-```
-
-入口先恢复 npm 本地 CLI，执行 Rust fmt、测试和 Clippy，再构建 EXE 或当前用户 Inno 安装候选。安装包另需 Inno Setup 7.1+ 和微软签名的 WebView2 引导程序，可用 NASDIAG_WEBVIEW2_BOOTSTRAP 指定本机路径。
-
-EXE：`src-tauri/target/release/nasdiag-tauri.exe`。安装包：`src-tauri/target/release/bundle/nsis/`。WebView2 是系统共享运行时，安装包采用微软下载引导方式，包大小不包含整个 WebView2。
-
-```powershell
-cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked
-cargo clippy --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --all-targets -- -D warnings
-python scripts/test_tauri_build.py
-```
-
-测试使用合成日志中的真实规则命中，不连接 NAS，不使用原型的定时示例。运行验收脚本与本轮截图、结果另见验证记录；编译成功不等同于全功能迁移完成。
+以下记录保留当时的环境、产物和结果。当时的命令和旧源码可在对应历史提交查阅。
 
 ## 临时日志包失败与重试目录修复验证（2026-12-05）
 

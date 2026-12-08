@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT = ROOT / 'desktop/Ugreen.Desktop/UpdateClient.cs'
+PUBLIC_KEYS = ROOT / 'desktop-tauri/src-tauri/assets'
 FIELDS = ('version', 'package', 'size', 'sha256', 'notes')
 
 
@@ -59,7 +59,7 @@ def validate_manifest(manifest):
 
 
 def canonical(manifest: dict) -> bytes:
-    """与客户端 UpdateClient.CanonicalPayload 完全一致的规范化文本。"""
+    """与 Rust 更新模块共用的规范化签名文本。"""
     missing = [key for key in FIELDS if key not in manifest]
     if missing:
         raise SystemExit(f'清单缺少字段：{", ".join(missing)}')
@@ -70,8 +70,7 @@ def canonical(manifest: dict) -> bytes:
     return '\n'.join(parts).encode('utf-8')
 
 
-# 签名格式必须是 IEEE P1363（r‖s 各 32 字节）：.NET 的 ECDsa.VerifyData 默认按这个格式校验，
-# 而 cryptography 默认输出 DER，这里统一转换，避免两端各按自己的默认值对不上。
+# 更新协议使用 IEEE P1363（r‖s 各 32 字节），cryptography 默认输出 DER。
 SIGNATURE_SIZE = 32
 
 
@@ -107,12 +106,9 @@ def public_key_base64(key) -> str:
 
 
 def builtin_public_key(legacy=False) -> str:
-    text = CLIENT.read_text(encoding='utf-8')
-    name = 'ManifestPublicKey' if legacy else 'ManifestPublicKeyV2'
-    match = re.search(name + r' = "([A-Za-z0-9+/=]+)"', text)
-    if not match:
-        raise SystemExit('未能从 UpdateClient.cs 读取内置公钥')
-    return match.group(1)
+    name = 'release-legacy.spki.b64' if legacy else 'release-current.spki.b64'
+    return (PUBLIC_KEYS / name).read_text(encoding='ascii').strip()
+
 
 
 def keygen(args) -> None:

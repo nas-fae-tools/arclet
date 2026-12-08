@@ -17,11 +17,10 @@ permissions:
 
 env:
   APPDATA: ${{ github.workspace }}/dev-data/ci-user
-  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
 
 jobs:
   windows:
-    name: Windows x64 / Go 1.27
+    name: Windows x64 / Rust + Tauri
     runs-on: windows-latest
     defaults:
       run:
@@ -33,11 +32,15 @@ jobs:
           # PR 默认检出合并提交；保留父提交即可比较本次实际合入的变更。
           fetch-depth: 2
 
-      - name: 准备 Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - name: 准备 Rust 和 Node.js
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 工具链准备失败。' }
+          rustup component add rustfmt clippy --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 静态检查工具准备失败。' }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust x64 MSVC 工具链设置失败。' }
+          node --version
 
       # setup-python 尚未收录 3.15 稳定包，直接使用 Python 官方安装器。
       - name: 准备 Python 3.15 稳定版
@@ -50,23 +53,11 @@ jobs:
           $ciPythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $ciPythonDirectory 'python.exe') --version
 
-      - name: 准备 .NET SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
       - name: 规范测试临时目录
         run: |
           # Shell 快捷方式检查使用 runner 的正常临时路径，避免用户 TEMP 的 8.3 别名。
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: 环境脚本回归
-        run: |
-          python -m unittest discover -s scripts -p test_dev.py
-          if ($LASTEXITCODE -ne 0) { throw '环境脚本回归失败。' }
-          python -m unittest discover -s scripts -p test_ci_scope.py
-          if ($LASTEXITCODE -ne 0) { throw 'CI 安装检查范围回归失败。' }
 
       - name: 判断安装检查范围
         id: scope
@@ -74,36 +65,15 @@ jobs:
           FULL_CHECK: ${{ inputs.full_check }}
         run: python scripts/ci_scope.py
 
-      - name: 发布工具隔离回归（不部署）
+      - name: Python 脚本回归
         run: |
           python -m pip install -r scripts/requirements-publish.txt
           if ($LASTEXITCODE -ne 0) { throw '发布验签依赖准备失败。' }
-          python -m unittest discover -s scripts -p 'test_release_pipeline.py'
-          if ($LASTEXITCODE -ne 0) { throw '正式发布与 NAS 同步隔离回归失败。' }
-
-      - name: 准备并检查桌面开发环境
-        run: |
-          python scripts/dev.py setup --profile desktop
-          if ($LASTEXITCODE -ne 0) { throw '桌面依赖准备失败。' }
-          python scripts/dev.py doctor --profile desktop
-          if ($LASTEXITCODE -ne 0) { throw '桌面环境检查失败。' }
-          git diff --exit-code
-          if ($LASTEXITCODE -ne 0) { throw '环境准备修改了已跟踪文件。' }
-
-      - name: 测试、静态检查、构建与版本校验
-        run: |
-          python build_release.py --no-deploy
-          if ($LASTEXITCODE -ne 0) { throw 'Windows 检查或构建失败，请查看上方输出。' }
-
-      - name: WinUI 构建与隔离 .NET 检查
-        run: |
-          python build_release.py --winui --no-deploy
-          if ($LASTEXITCODE -ne 0) { throw 'WinUI 构建或 .NET 检查失败。' }
-
-      - name: WinUI CLI 烟测
-        run: python scripts/verify_winui_cli.py
+          python -m unittest discover -s scripts -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw '环境、构建或发布工具回归失败。' }
 
       - name: 准备官方 Inno Setup 7.1 x64
+        if: steps.scope.outputs.installer == 'true'
         run: |
           $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
           $innoDirectory = Join-Path $env:RUNNER_TEMP 'ugreen-inno'
@@ -116,19 +86,22 @@ jobs:
           & (Join-Path $innoDirectory 'ISCC.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
 
-      - name: WinUI 兼容安装包构建与隔离验收
+      - name: 桌面构建
+        if: steps.scope.outputs.installer != 'true'
+        run: |
+          python scripts/dev.py doctor --profile desktop
+          if ($LASTEXITCODE -ne 0) { throw '桌面环境检查失败。' }
+          python build_release.py
+
+      - name: Windows 安装包构建与隔离验收
         if: steps.scope.outputs.installer == 'true'
         run: |
-          $version = [regex]::Match((Get-Content internal/buildinfo/version.go -Raw), 'var Version = "([0-9.]+)"').Groups[1].Value
-          python build_release.py --installer --no-deploy --release-notes "@docs/releases/v$version.md"
-          if ($LASTEXITCODE -ne 0) { throw '安装包构建或版本检查失败。' }
-          python scripts/verify_winui_installer.py --output dev-data/ci-installer
-          if ($LASTEXITCODE -ne 0) { throw '隔离安装生命周期验收失败。' }
-
-      - name: Tauri 测试、静态检查与安装验收
-        run: |
+          python scripts/dev.py doctor --profile installer
+          if ($LASTEXITCODE -ne 0) { throw '安装环境检查失败。' }
           $version = (Get-Content desktop-tauri/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          python build_release.py --tauri --installer --no-deploy --release-notes "@docs/releases/v$version.md"
-          if ($LASTEXITCODE -ne 0) { throw 'Tauri 检查或构建失败。' }
+          python build_release.py --installer --release-notes "@docs/releases/v$version.md"
+          if ($LASTEXITCODE -ne 0) { throw '安装包构建失败。' }
           python scripts/verify_tauri_installer.py
-          if ($LASTEXITCODE -ne 0) { throw 'Tauri 隔离安装验收失败。' }
+
+      - name: 检查构建对源码的影响
+        run: git diff --exit-code

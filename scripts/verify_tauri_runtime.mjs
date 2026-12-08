@@ -202,7 +202,7 @@ async function verifyTicketExclusions(settings) {
   } finally { await rename(parkedFile, configFile); }
   await settings.evaluate("ticketAccount({shifts:[]}); save({ticket_excluded_shifts:['A1','C']})");
   await settings.screenshot('18-ticket-exclusions.png');
-  results.push('排除班次与 WinUI 五项一致，未登录可编辑，快速保存及写入失败回滚');
+  results.push('五项排除班次可用，未登录可编辑，快速保存及写入失败回滚');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -889,7 +889,7 @@ try {
   assert.ok(report.includes('空指针引用，内存或者程序bug')); assert.ok(report.includes('BUG: kernel NULL pointer dereference'));
   for (const obsolete of ['尚不等同于完整现版', '共用现版内置规则', '迁移首版']) assert.ok(!report.includes(obsolete), `报告不应夹带迁移实现说明：${obsolete}`);
   for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', '<td>外部存储</td>', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
-  results.push('真实结构化报告：设备、SMART、内存、开关机、应用、原工单模板及 Go 正则兼容');
+  results.push('真实结构化报告：设备、SMART、内存、开关机、应用、工单模板及中文紧邻版本号规则');
   results.push('真实 Tauri IPC → Rust 解包/规则扫描/失败继续/离线报告');
   await delay(300);
   const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
@@ -1625,7 +1625,7 @@ exit 1`;
   const children = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Select-Object -ExpandProperty Name | ConvertTo-Json -Compress`], { windowsHide: true, encoding: 'utf8' }) || '[]');
   const processNames = Array.isArray(children) ? children : [children];
   assert.ok(processNames.every(name => !/^(go|ugreen-diag-core).*\.exe$/i.test(name)));
-  results.push(`运行子进程未发现 Go 核心：${processNames.join(', ')}`);
+  results.push(`已检查运行子进程：${processNames.join(', ')}`);
   await close(main); settings.ws.close(); logs.ws.close();
   results.push('正常关闭真实进程，已等待 Rust worker 结束');
   await copyFile(good, join(monitoring.root, 'diag_停机期间新增.tgz'));

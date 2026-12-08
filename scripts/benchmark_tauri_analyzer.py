@@ -1,42 +1,15 @@
-"""以合成日志对照 Rust 和现版 Go 分析器；不访问 NAS，不读取旧配置。
-
-只比较本脚本覆盖的扫描、内存、开关机和 MCU 边界；计数相同不代表完整报告已等价。
-工作材料留在指定的新目录，供复核；性能数值不作为 CI 门禁。
-"""
+"""测量 Rust 分析器的合成日志场景，保留阶段耗时、样例报告和峰值内存。"""
 from __future__ import annotations
 
 import argparse
 from html.parser import HTMLParser
 import json
-import os
 from pathlib import Path
 import statistics
 import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-GO_PROFILE = r'''package main
-import (
- "context"
- "encoding/json"
- "fmt"
- "io"
- "log"
- "os"
- "strconv"
- "syscall"
- "time"
- "unsafe"
- "github.com/ugreen-nas-wqt/ugreen-nas-diag-tools/internal/analyzer"
-)
-func main() {
- repeats,_:=strconv.Atoi(os.Args[2]); var runs []map[string]any
- for i:=0;i<repeats;i++ { start:=time.Now(); r,err:=analyzer.Analyze(context.Background(),analyzer.Options{Target:os.Args[1],MaxPerRule:500,Logger:log.New(io.Discard,"",0)}); if err!=nil {panic(err)}; runs=append(runs,map[string]any{"elapsed_ms":float64(time.Since(start).Nanoseconds())/1e6,"files":r.Files,"issues":r.Issues}) }
- type counters struct {Size,Faults uint32; Peak,Working,PeakPaged,Paged,PeakNonPaged,NonPaged,Pagefile,PeakPagefile uintptr}
- var c counters;c.Size=uint32(unsafe.Sizeof(c));handle,_:=syscall.GetCurrentProcess();syscall.NewLazyDLL("psapi.dll").NewProc("GetProcessMemoryInfo").Call(uintptr(handle),uintptr(unsafe.Pointer(&c)),uintptr(c.Size))
- bytes,_:=json.Marshal(map[string]any{"engine":"go","peak_working_set_bytes":c.Peak,"runs":runs});fmt.Println(string(bytes))
-}
-'''
 
 
 def make_case(folder: Path, kind: str) -> int:
@@ -78,9 +51,9 @@ def make_case(folder: Path, kind: str) -> int:
     return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
 
 
-def run(executable: Path, folder: Path, repeats: int, env: dict[str, str]) -> dict:
+def run(executable: Path, folder: Path, repeats: int) -> dict:
     completed = subprocess.run(
-        [str(executable), str(folder), str(repeats)], cwd=ROOT, env=env,
+        [str(executable), str(folder), str(repeats)], cwd=ROOT, timeout=300,
         text=True, encoding="utf-8", capture_output=True, check=True,
     )
     result = json.loads(completed.stdout)
@@ -135,7 +108,7 @@ class ReportFacts(HTMLParser):
             self.cell.append(text)
 
 
-def report_facts(folder: Path, rust: bool) -> dict:
+def report_facts(folder: Path) -> dict:
     parser = ReportFacts()
     text = (folder / "report" / "report.html").read_text(encoding="utf-8")
     parser.feed(text)
@@ -145,32 +118,28 @@ def report_facts(folder: Path, rust: bool) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--go-executable", type=Path, required=True)
     parser.add_argument("--rust-executable", type=Path, default=ROOT / "desktop-tauri/src-tauri/target/release/examples/profile_analyzer.exe")
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
+    executable = args.rust_executable.resolve()
+    if not executable.is_file() or not 1 <= args.repeats <= 20:
+        parser.error("请提供已构建的 Rust 测量程序和 1–20 次测量次数")
     output = args.output.resolve()
-    if not output.is_relative_to(ROOT / "dev-data"):
-        raise SystemExit("测量材料必须放在本 worktree 的 dev-data 新子目录。")
+    if output == ROOT / "dev-data" or not output.is_relative_to(ROOT / "dev-data"):
+        raise SystemExit("测量材料必须放在本工作区 dev-data 的新子目录。")
     output.mkdir(parents=True, exist_ok=False)
-    go_source = output / "profile_go.go"
-    go_source.write_text(GO_PROFILE, encoding="utf-8")
-    go_binary = output / "profile-go.exe"
-    env = dict(os.environ, APPDATA=str(output / "go-appdata"))
-    subprocess.run([str(args.go_executable), "build", "-o", str(go_binary), str(go_source)], cwd=ROOT, env=env, check=True)
-    results = {"scope": "合成日志专项对照，不代表全功能等价或真实大包性能", "cases": []}
+    results = {"scope": "Rust 分析器合成日志性能", "cases": []}
     for kind in ["regex_boundary", "many_small", "sparse", "dense", "memory", "boot_timeline"]:
         print(f"测量 {kind}…", flush=True)
-        size = make_case(output / kind / "rust", kind)
-        make_case(output / kind / "go", kind)
-        rust = run(args.rust_executable.resolve(), output / kind / "rust", args.repeats, env)
-        go = run(go_binary, output / kind / "go", args.repeats, env)
-        counts_match = all((r["files"], r["issues"]) == (g["files"], g["issues"]) for r, g in zip(rust["runs"], go["runs"]))
-        rust_facts, go_facts = report_facts(output / kind / "rust", True), report_facts(output / kind / "go", False)
-        if kind == "regex_boundary":
-            assert all(row["issues"] == 1 for row in rust["runs"] + go["runs"]), "中文紧邻 MCU 的规则命中必须为 1"
-            assert rust_facts["mcu_low_13"] and go_facts["mcu_low_13"], "DH4300 Plus 版本 13 必须沿现版提示升级风险"
-        results["cases"].append({"case": kind, "input_bytes": size, "counts_match": counts_match, "sample_fields_match": rust_facts == go_facts, "rust_facts": rust_facts, "go_facts": go_facts, "rust": rust, "go": go})
+        folder = output / kind
+        size = make_case(folder, kind)
+        measured = run(executable, folder, args.repeats)
+        facts = report_facts(folder)
+        if kind == "regex_boundary" and (
+            not all(row["issues"] == 1 for row in measured["runs"]) or not facts["mcu_low_13"]
+        ):
+            raise RuntimeError("DH4300 Plus 版本 13 的样例应命中一次 MCU 升级提示")
+        results["cases"].append({"case": kind, "input_bytes": size, "facts": facts, **measured})
         (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
     print(output / "results.json")
 

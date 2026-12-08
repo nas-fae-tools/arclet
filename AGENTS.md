@@ -12,15 +12,14 @@
 
 ## 架构与阅读入口
 
-当前产品是 **Windows x64 的 WinUI 3/C# 前端 + 隐藏的 Go 核心**，通过 UTF-8 JSON 行管道通信；前端管理窗口与系统集成，核心管理分析、队列、监控、持久记录及文件操作资格。旧 Windigo 单 EXE 保留兼容，由默认构建入口生成。Linux/macOS 仅覆盖 Go 分析器开发，不代表桌面产品支持这些系统。
+当前产品为 **Windows x64 的 Rust + Tauri 2 桌面应用**。Rust 负责分析、监控、任务、持久记录和 Windows 集成，WebView2 显示本地 HTML、CSS 和 JavaScript。
 
 | 修改范围 | 源码与必读文档 | 验证 |
 | --- | --- | --- |
-| 分析器、规则、HTML 报告 | `internal/analyzer/`；[使用指南中的报告、诊断与内置规则](docs/USAGE.md#报告与诊断) | 分析器测试和 `go vet`；Windows 完整构建验证接入 |
-| 监控、队列、历史、清理及管道 | `internal/monitor/`、`internal/bridge/`；`docs/WINUI_CORE.md`、`docs/WINUI_MONITORING.md`、`docs/WINUI_SESSION.md` | Windows 全部 Go 测试、静态检查及相关隔离验收 |
-| 桌面交互与系统集成 | `desktop/`；`docs/WINUI_CORE.md` 及对应外观、悬浮球、右键菜单文档 | WinUI 构建、.NET 检查；按影响执行真实桌面验收 |
-| 安装、更新及发布 | `installer/`、`internal/updater/`；`docs/WINUI_INSTALLER.md`、`docs/WINUI_UPDATES.md` | 安装器范围环境检查、隔离安装/更新验证及发布流程 |
-| 环境、构建和 CI | `scripts/dev.py`、`build_release.py`、`.github/workflows/`；`docs/DEVELOPMENT.md` | 环境脚本回归、环境检查及对应平台构建 |
+| 分析、规则和 HTML 报告 | `desktop-tauri/src-tauri/`；[规则维护](desktop-tauri/RULES.md) | Rust 测试、Clippy 与报告交互验收 |
+| 监控、队列、历史、清理 | [监控与任务](desktop-tauri/MONITORING.md) | Windows Rust 测试及隔离桌面验收 |
+| 桌面交互与系统集成 | [桌面说明](desktop-tauri/DESKTOP.md) | Windows 实机与相应桌面脚本 |
+| 安装、更新、构建和发布 | `installer/`、`scripts/`、`.github/workflows/`；[开发指南](docs/DEVELOPMENT.md)、[更新规范](docs/UPDATES.md) | 环境回归和隔离安装验收 |
 
 搭建、启动和完整命令以 [开发指南](docs/DEVELOPMENT.md) 为准；分支与交付流程见 [共同维护指南](CONTRIBUTING.md)。`build_release.py` 是唯一产品构建入口，`scripts/dev.py` 只检查工具和准备依赖。
 
@@ -36,7 +35,7 @@
 
 - 保留旧配置与处理记录兼容、串行队列、取消后等待内部工作结束的约束；任务返回前不能遗留继续写文件的工作。
 - 分析只使用编译进程序的内置规则；旧外部规则文件保留但不再读取或生效。诊断结论需有日志证据，不把不同设备、盘位、卷或错误原因强行合并。
-- 删除、清理和分析继续保护活动任务、源数据、监控根目录、父子路径及链接；操作资格由 Go 核心重新核对，不信任前端或恢复记录中的资格标志。
-- 开发启动使用独立 `--data-dir`；旧入口和监控测试隔离 `APPDATA`。自启、安装、更新测试使用独立注册表键、AppId、快捷方式与临时目录，不修改真实用户自启或文件关联。真实桌面脚本若会调整系统显示设置，按文档安排并确认恢复。
-- 工具和全部项目依赖统一采用最新稳定版，升级时核对官方来源并验证兼容性，排除预发行；正常 setup 按 `go.mod`、`global.json`、项目文件及环境脚本声明恢复。工具和依赖重新准备，不复制旧 `envs/`；保留环境变量覆盖，显式错误路径应报错，不能偷偷换工具。
-- 本地构建和 CI 不执行部署或正式发布。正式发布后独立核验 GitHub Release 与工具商店更新源；商店使用既有定时检查或管理员同步获取正式附件。首次迁移版本必须启用 `legacy_nas_bridge` 再同步一次旧 NAS 更新源，让旧客户端升级至支持商店的新版，独立验收旧客户端升级和新版商店来源；后续发布关闭此选项。客户端仅使用 `tool_store_url`，默认 `http://192.168.101.104:9863`，显式清空后不联网；旧 `lan_update_source` 不转换、不回退。以真实客户端核对版本、原始签名材料、安装包及安装交接，未完成事项如实列为待办。签名、配置及发布清单见 [在线更新发布规范](docs/WINUI_UPDATES.md#更新源与发布)。保留签名校验、下载完整性、来源路径约束与用户数据保护，不将凭据写入客户端或仓库。旧远程服务与历史资产的停用或删除需另行授权。
+- 删除、清理和分析继续保护活动任务、源数据、监控根目录、父子路径及链接；操作资格由 Rust 核心重新核对，不信任前端或恢复记录中的资格标志。
+- 开发启动使用独立 `--data-dir`。自启、安装、更新测试使用独立注册表键、AppId、快捷方式与临时目录，不修改真实用户自启或文件关联。真实桌面脚本若会调整系统显示设置，按文档安排并确认恢复。
+- 工具和全部项目依赖统一采用最新稳定版，升级时核对官方来源并验证兼容性，排除预发行；正常 setup 按 Cargo 与 npm 锁文件及环境脚本声明恢复。工具和依赖重新准备，不复制旧 `envs/`；保留环境变量覆盖，显式错误路径应报错，不能偷偷换工具。
+- 本地构建和 CI 只做检查与构建。正式发布后独立核验 GitHub Release 与工具商店的版本、原始签名材料、安装包和客户端安装交接。更新只使用 `tool_store_url`，默认 `http://192.168.101.104:9863`，清空后停用。保留签名、下载完整性、来源路径约束和用户数据保护。凭据由发布端管理。流程见 [更新规范](docs/UPDATES.md) 与 [正式发布](docs/RELEASING.md)。

@@ -18,16 +18,7 @@ def prepare(root):
     prototype = project / 'prototype'
     shutil.copytree(prototype / 'assets', web / 'assets', dirs_exist_ok=True)
     shutil.copy2(prototype / 'styles.css', web / 'styles.css')
-    # 与 WinUI 共用机器人基础形态，避免在两个产品目录维护同一组位图。
-    artwork = root / 'desktop/Ugreen.Desktop/Assets/FloatingBall'
-    ball = web / 'assets/floating-ball'
-    ball.mkdir(exist_ok=True)
-    for stem in ('idle', 'blink', 'wink', 'update-ready'):
-        shutil.copy2(artwork / f'{stem}.png', ball)
-    for stem, count in (('working', 7), ('sleeping', 4), ('warning', 5), ('receiving', 3),
-                        ('offline', 4), ('reception', 4), ('information', 4)):
-        for frame in range(1, count + 1):
-            shutil.copy2(artwork / f'{stem}-{frame:02}.png', ball)
+    shutil.copytree(project / 'frontend/assets', web / 'assets', dirs_exist_ok=True)
     # 复用已确认的图标、列表尺寸和控件样式，产品页不载入原型脚本与示例状态。
     source = (prototype / 'index.html').read_text(encoding='utf-8')
     symbols = source[source.index('<svg class="symbols"'):source.index('</svg>') + len('</svg>')]
@@ -35,9 +26,6 @@ def prepare(root):
     for source in (project / 'frontend').iterdir():
         if source.is_file():
             shutil.copy2(source, web / source.name)
-    icons = project / 'src-tauri/icons'
-    icons.mkdir(exist_ok=True)
-    shutil.copy2(root / 'internal/desktop/assets/normal.ico', icons / 'icon.ico')
 
 
 def webview_bootstrap(root):
@@ -85,7 +73,7 @@ def build_installer(root, binaries, version, notes, *, verification_root=None, b
         for source, name in [('nasdiag-tauri.exe', 'UGREEN-NasDiag.exe'),
                              ('ugreen-diag-core.exe', 'ugreen-diag-core.exe')]:
             shutil.copy2(binaries / source, stage / name)
-        command = [resolve_tool('ISCC'), '/Q', '/DTauriProduct=1', f'/DAppVersion={numeric}', f'/DAppDisplayVersion={version}',
+        command = [resolve_tool('ISCC'), '/Q', f'/DAppVersion={numeric}', f'/DAppDisplayVersion={version}',
                    f'/DAppSource={stage}', f'/DOutputPath={output}', f'/DWebViewBootstrap={bootstrap}']
         if verification_root:
             command += [f'/DVerificationId={verification_root.name.removeprefix("ugreen-installer-")}',
@@ -108,6 +96,12 @@ def build_installer(root, binaries, version, notes, *, verification_root=None, b
         manifest['sig_v2'] = base64.b64encode(to_raw(signature)).decode('ascii')
     (output / 'latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return package
+
+
+def release_binaries(root):
+    native = root / 'desktop-tauri/src-tauri'
+    target = Path(os.environ.get('CARGO_TARGET_DIR') or native / 'target')
+    return (native / target).resolve() / 'release'
 
 
 def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
@@ -158,8 +152,7 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     if any(version != other for other in [tauri_config['version'],
                 json.loads((project / 'package.json').read_text(encoding='utf-8'))['version']]):
         raise RuntimeError('Tauri 构建版本不一致')
-    target = Path(env['CARGO_TARGET_DIR']) if env.get('CARGO_TARGET_DIR') else native / 'target'
-    bins = (native / target).resolve() / 'release'
+    bins = release_binaries(root)
     subprocess.run([npm, 'exec', '--', 'tauri', 'build', '--no-bundle', '--', '--locked'], cwd=project, check=True, env=env)
     identity = json.loads(subprocess.check_output([bins / 'nasdiag-tauri.exe', '--build-info'], text=True, encoding='utf-8', timeout=10))
     if identity['version'] != display_version or identity['revision'] != revision or identity['channel'] != ('beta' if beta_key else 'stable'):

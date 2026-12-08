@@ -1,8 +1,8 @@
 use crate::analyzer::Scan;
 use std::{fmt::Write, path::Path};
 
-const CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/report.css"));
-const JS: &str = include_str!(concat!(env!("OUT_DIR"), "/report.js"));
+const CSS: &str = include_str!("../assets/report.css");
+const JS: &str = include_str!("../assets/report.js");
 
 pub fn escape(value: &str) -> String {
     value

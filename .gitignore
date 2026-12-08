@@ -2,10 +2,7 @@ out_*/
 release/
 *.exe
 _build_out.txt
-_gobuild_out.txt
 __pycache__/
-*.syso
-versioninfo.generated.json
 
 # 开发环境与验证数据
 /envs/
@@ -16,6 +13,8 @@ versioninfo.generated.json
 /log-analyzer/
 /tgz-monitor/
 
-# WinUI 编译与发布产物
-**/bin/
-**/obj/
+# 旧版工作区可能留有本地生成文件
+/cmd/diag-tools/*.syso
+/cmd/diag-tools/versioninfo.generated.json
+/desktop/**/bin/
+/desktop/**/obj/

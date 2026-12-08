@@ -64,21 +64,8 @@ fn real_tgz_scan_uses_embedded_rules_and_original_report_assets() {
         "</header>\n",
         r#"<div class="report-tools"><div class="chapter-bar"><nav class="toc""#
     )));
-    let source = include_str!("../../../internal/analyzer/main.go").replace("\r\n", "\n");
-    let css = source
-        .split_once("<style>\n")
-        .unwrap()
-        .1
-        .split_once("` + reportInteractionsCSS + `")
-        .unwrap()
-        .0;
-    assert!(report.contains(css));
-    assert!(report.contains(include_str!(
-        "../../../internal/analyzer/report_interactions.css"
-    )));
-    assert!(report.contains(include_str!(
-        "../../../internal/analyzer/report_interactions.js"
-    )));
+    assert!(report.contains(include_str!("../assets/report.css")));
+    assert!(report.contains(include_str!("../assets/report.js")));
 }
 
 #[test]

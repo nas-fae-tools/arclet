@@ -20,7 +20,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import create_release
 import sign_manifest
-import sync_nas
 
 
 class ReleasePipelineTests(unittest.TestCase):
@@ -30,8 +29,6 @@ class ReleasePipelineTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.source = self.root / 'source'
         self.source.mkdir()
-        self.target = self.root / 'nas'
-        self.target.mkdir()
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.pem = self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                           serialization.NoEncryption()).decode()
@@ -47,20 +44,6 @@ class ReleasePipelineTests(unittest.TestCase):
             sign_manifest.sign(argparse.Namespace(key_env='TEST_SIGNING_KEY', manifest=str(self.path)))
         self.manifest = json.loads(self.path.read_text(encoding='utf-8'))
         (self.source / Path(self.manifest['package']).name).write_bytes(self.data)
-        self.phases = []
-        self.release = dict(tag_name='v1.0.12', draft=False, prerelease=False,
-                            html_url='https://github.com/example/repo/releases/tag/v1.0.12',
-                            assets=[dict(name=name, state='uploaded') for name in
-                                    ('latest.json', Path(self.manifest['package']).name)])
-        self.reference = dict(type='commit', sha='a' * 40)
-        self.project_version = '1.0.12'
-        environment = patch.dict(os.environ, {'GITHUB_REPOSITORY': 'example/repo'})
-        environment.start()
-        self.addCleanup(environment.stop)
-        github = patch.object(sync_nas, 'checked', side_effect=lambda command, label:
-                              ReleasePipelineTests.github_command(self, command, label))
-        self.github = github.start()
-        self.addCleanup(github.stop)
 
     def test_environment_signing_matches_client_and_does_not_write_key(self):
         sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
@@ -123,7 +106,7 @@ class ReleasePipelineTests(unittest.TestCase):
     def test_corrupt_package_never_reaches_installer_verifier(self):
         (self.source / Path(self.manifest['package']).name).write_bytes(b'corrupt')
         with patch.object(create_release, 'command') as command, self.assertRaises(ValueError):
-            create_release.check_package(self.source, self.manifest, Path('verifier.dll'))
+            create_release.check_package(self.source, self.manifest, Path('nasdiag-tauri.exe'))
         command.assert_not_called()
 
     def test_build_subprocess_does_not_receive_signing_or_github_secrets(self):
@@ -146,169 +129,14 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(environment['GH_TOKEN'], 'test-token')
         self.assertEqual(environment['GIT_TERMINAL_PROMPT'], '0')
 
-    def github_command(self, command, label):
-        if command[:3] == ['gh', 'release', 'download']:
-            self.assertEqual(command[3], 'v1.0.12')
-            self.assertEqual(command[command.index('--repo') + 1], 'example/repo')
-            destination = Path(command[command.index('--dir') + 1])
-            for name in ('latest.json', Path(self.manifest['package']).name):
-                (destination / name).write_bytes((self.source / name).read_bytes())
-        elif command[:2] == ['gh', 'api']:
-            if '/git/ref/tags/' in command[-1]:
-                return json.dumps(dict(object=self.reference))
-            if '/git/tags/' in command[-1]:
-                return json.dumps(dict(object=dict(type='commit', sha='a' * 40)))
-            return json.dumps(self.release)
-        elif command[:2] == ['git', 'show']:
-            if command[-1].endswith('version.go'):
-                return 'var Version = "1.0.12"'
-            if command[-1].endswith('.csproj'):
-                return f'<Version>{self.project_version}</Version>'
-            return '隔离验收'
-        elif command[:3] != ['git', 'merge-base', '--is-ancestor']:
-            self.fail('unexpected command: ' + repr(command))
-        return ''
-
-    def verify(self, verifier, mode, source, manifest):
-        self.phases.append(mode)
-        if mode == '--verify-release-installer':
-            self.assertEqual(json.loads(Path(source).read_text(encoding='utf-8')), self.manifest)
-            self.assertEqual(Path(manifest).read_bytes(), self.data)
-        else:
-            self.assertEqual((self.target / self.manifest['package']).read_bytes(), self.data)
-            if mode == '--verify-update-candidate':
-                self.assertFalse((self.target / 'latest.json').exists())
-            else:
-                self.assertEqual(json.loads((self.target / 'latest.json').read_text(encoding='utf-8')), self.manifest)
-
-    def test_nas_checks_candidate_before_switching_and_reuses_existing_package(self):
-        with patch.object(sync_nas, 'verify', side_effect=self.verify):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual(self.phases, ['--verify-release-installer', '--verify-update-candidate', '--verify-update-source'])
-        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
-        package = self.target / self.manifest['package']
-        modified = package.stat().st_mtime_ns
-        with patch.object(sync_nas, 'verify'):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual(package.read_bytes(), self.data)
-        self.assertEqual(package.stat().st_mtime_ns, modified)
-        self.assertEqual(json.loads((self.target / 'latest.json').read_text()), self.manifest)
-        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
-
-    def test_candidate_failure_keeps_old_manifest_and_complete_package(self):
-        old = dict(self.manifest, version='1.0.11')
-        (self.target / 'latest.json').write_text(json.dumps(old), encoding='utf-8')
-        def fail(verifier, mode, source, manifest):
-            if mode == '--verify-update-candidate':
-                raise RuntimeError('模拟候选包下载失败')
-        with patch.object(sync_nas, 'verify', side_effect=fail), self.assertRaises(RuntimeError):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual(json.loads((self.target / 'latest.json').read_text()), old)
-        self.assertEqual((self.target / self.manifest['package']).read_bytes(), self.data)
-        self.assertFalse(list(self.root.glob('.nasdiag-publish-*')))
-
-    def test_nas_rejects_downgrade_and_same_version_change(self):
-        for old in (dict(self.manifest, version='1.0.13'), dict(self.manifest, notes='different')):
-            with self.subTest(version=old['version']):
-                (self.target / 'latest.json').write_text(json.dumps(old), encoding='utf-8')
-                with patch.object(sync_nas, 'verify'), self.assertRaises(ValueError):
-                    sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-                self.assertFalse((self.target / '1.0.12').exists())
-                self.assertEqual(json.loads((self.target / 'latest.json').read_text()), old)
-
-    def test_nas_refuses_invalid_signature_before_writing_target(self):
-        self.path.write_text(json.dumps(dict(self.manifest, notes='tampered')), encoding='utf-8')
-        with patch.object(sync_nas, 'verify') as verify, self.assertRaises(SystemExit):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        verify.assert_not_called()
-        self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_signed_release_uses_requested_tag_and_main_commit(self):
-        destination = self.root / 'download'
-        destination.mkdir()
-        manifest, commit, url = sync_nas.fetch_release('v1.0.12', destination)
-        self.assertEqual(manifest, self.manifest)
-        self.assertEqual(commit, 'a' * 40)
-        self.assertEqual(url, self.release['html_url'])
-        self.assertEqual((destination / Path(manifest['package']).name).read_bytes(), self.data)
-        self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_historical_project_default_drift_keeps_pe_verification(self):
-        self.project_version = '1.0.9'
-        with patch.object(sync_nas, 'verify') as verify:
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertEqual(verify.call_args_list[0].args[1], '--verify-release-installer')
-
-    def test_annotated_release_tag_resolves_to_main_commit(self):
-        self.reference = dict(type='tag', sha='b' * 40)
-        with patch.object(sync_nas, 'verify'):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        self.assertTrue(any('/git/tags/' in call.args[0][-1] for call in self.github.call_args_list))
-
-    def test_draft_prerelease_and_tag_mismatch_never_write_nas(self):
-        for changed in (dict(draft=True), dict(prerelease=True), dict(tag_name='v1.0.13')):
-            with self.subTest(changed=changed):
-                release = dict(self.release, **changed)
-                with patch.object(self, 'release', release), patch.object(sync_nas, 'verify') as verify, \
-                     self.assertRaisesRegex(ValueError, '非草稿正式'):
-                    sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-                verify.assert_not_called()
-                self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_missing_duplicate_or_incomplete_assets_never_write_nas(self):
-        assets = self.release['assets']
-        for changed in ([], assets[:1], assets + assets[:1], [dict(assets[0], state='starter'), assets[1]]):
-            with self.subTest(assets=changed), patch.dict(self.release, {'assets': changed}), \
-                 patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, '唯一完整附件'):
-                sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-            verify.assert_not_called()
-            self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_manifest_version_mismatch_never_writes_nas(self):
-        changed = dict(self.manifest, version='1.0.13', package='1.0.13/UGREEN-NasDiag-1.0.13-Setup.exe')
-        self.path.write_text(json.dumps(changed), encoding='utf-8')
-        with patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, '版本与标签不一致'):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        verify.assert_not_called()
-        self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_corrupt_github_asset_never_writes_nas(self):
-        (self.source / Path(self.manifest['package']).name).write_bytes(b'corrupt github bytes')
-        with patch.object(sync_nas, 'verify') as verify, self.assertRaisesRegex(ValueError, 'GitHub 授权下载'):
-            sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-        verify.assert_not_called()
-        self.assertEqual(list(self.target.iterdir()), [])
-
-    def test_missing_read_permission_or_unmerged_tag_never_writes_nas(self):
-        for failure in ('读取正式 Release', '核对标签已合入 main'):
-            def denied(command, label):
-                if label == failure:
-                    raise RuntimeError(label + '失败，请核对 GitHub 仓库读取权限及本地 main 历史')
-                return self.github_command(command, label)
-            with self.subTest(phase=failure), patch.object(sync_nas, 'checked', side_effect=denied), \
-                 patch.object(sync_nas, 'verify') as verify, self.assertRaises(RuntimeError):
-                sync_nas.sync('v1.0.12', Path('verifier.dll'), self.target)
-            verify.assert_not_called()
-            self.assertEqual(list(self.target.iterdir()), [])
-
-
-class NasCommandTests(unittest.TestCase):
-    def test_github_read_failure_reports_action_without_authentication_output(self):
-        result = SimpleNamespace(returncode=1, stdout='', stderr='private authentication output')
-        with patch.object(subprocess, 'run', return_value=result), \
-             self.assertRaisesRegex(RuntimeError, 'GitHub 仓库读取权限') as error:
-            sync_nas.checked(['gh', 'api', 'repos/example/repo/releases/tags/v1.0.12'], '读取正式 Release')
-        self.assertNotIn(result.stderr, str(error.exception))
-
 
 class CreateReleaseIntegrationTests(unittest.TestCase):
     """以真实签名和文件串联草稿恢复流程；GitHub 与构建只在内存中模拟。"""
     def setUp(self):
         ReleasePipelineTests.setUp(self)
-        (self.root / 'internal/buildinfo').mkdir(parents=True)
-        (self.root / 'internal/buildinfo/version.go').write_text('var Version = "1.0.12"')
-        (self.root / 'desktop/Ugreen.Desktop').mkdir(parents=True)
-        (self.root / 'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj').write_text('<Version>1.0.12</Version>')
+        native = self.root / 'desktop-tauri/src-tauri'
+        native.mkdir(parents=True)
+        (native / 'Cargo.toml').write_text('[package]\nversion = "1.0.12"', encoding='utf-8')
         (self.root / 'docs/releases').mkdir(parents=True)
         (self.root / 'docs/releases/v1.0.12.md').write_text('隔离验收', encoding='utf-8')
         self.commit = 'a' * 40
@@ -317,6 +145,7 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         self.mutations = []
         self.ref = ''
         self.builds = 0
+        self.verifier_rebuilds = 0
         self.installer_checks = 0
         self.build_data = self.data
         self.fail_after = ''
@@ -327,12 +156,8 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         self.candidate = 'nasdiag-release-candidate-v1.0.12.zip'
         self.package = 'UGREEN-NasDiag-1.0.12-Setup.exe'
 
-    def test_tauri_release_uses_tauri_candidate_and_isolated_installer(self):
-        native = self.root / 'desktop-tauri/src-tauri'
-        native.mkdir(parents=True)
-        (native / 'Cargo.toml').write_text('[package]\nversion = "1.0.12"', encoding='utf-8')
-        (self.root / 'internal/buildinfo/version.go').unlink()
-        self.run_publish(tauri=True)
+    def test_release_uses_tauri_candidate_and_isolated_installer(self):
+        self.run_publish()
         self.assertEqual((self.builds, self.installer_checks), (1, 1))
         self.assertTrue((self.root / 'dev-data/tauri/installer/1.0.12' / self.package).is_file())
         self.assertFalse(self.remote['draft'])
@@ -357,23 +182,26 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
         if args[:2] == ['git', 'ls-remote']:
             return self.ref
         if Path(args[0]).name.lower().startswith('python') and args[1].endswith('build_release.py'):
+            if '--installer' not in args:
+                self.verifier_rebuilds += 1
+                return ''
             self.builds += 1
-            output = (self.root / 'dev-data/tauri/installer/1.0.12' if '--tauri' in args else self.root / 'release')
+            output = self.root / 'dev-data/tauri/installer/1.0.12'
             output.mkdir(parents=True, exist_ok=True)
             manifest = dict(self.manifest, size=len(self.build_data), sha256=hashlib.sha256(self.build_data).hexdigest())
             manifest.pop('sig_v2')
             (output / 'latest.json').write_text(json.dumps(manifest), encoding='utf-8')
             (output / self.package).write_bytes(self.build_data)
-        elif Path(args[0]).name.lower().startswith('python') and Path(args[1]).name in ('verify_winui_installer.py', 'verify_tauri_installer.py'):
+        elif Path(args[0]).name.lower().startswith('python') and Path(args[1]).name == 'verify_tauri_installer.py':
             self.installer_checks += 1
             if self.fail_installer:
                 raise RuntimeError('模拟隔离安装验收失败')
-        elif args[0] == 'dotnet':
-            self.assertEqual(args[2], '--verify-release-installer')
-            self.assertEqual(Path(args[3]).name, 'latest.json')
-            self.assertEqual(Path(args[4]), Path(args[3]).parent / self.package)
-            self.assertEqual(json.loads(Path(args[3]).read_text(encoding='utf-8'))['version'], '1.0.12')
-            if self.fail_verify_download and Path(args[3]).parent.name == 'downloaded':
+        elif Path(args[0]).name == 'nasdiag-tauri.exe':
+            self.assertEqual(args[1], '--verify-release-installer')
+            self.assertEqual(Path(args[2]).name, 'latest.json')
+            self.assertEqual(Path(args[3]), Path(args[2]).parent / self.package)
+            self.assertEqual(json.loads(Path(args[2]).read_text(encoding='utf-8'))['version'], '1.0.12')
+            if self.fail_verify_download and Path(args[2]).parent.name == 'downloaded':
                 raise RuntimeError('模拟最终附件 PE 验收失败')
         elif args[:3] == ['gh', 'release', 'download']:
             destination = Path(args[args.index('--dir') + 1])
@@ -412,12 +240,12 @@ class CreateReleaseIntegrationTests(unittest.TestCase):
             self.fail('unexpected command: ' + repr(args[:3]))
         return ''
 
-    def run_publish(self, secret=None, *, tauri=False):
+    def run_publish(self, secret=None):
         with patch.object(create_release, 'ROOT', self.root), \
              patch.object(create_release, 'command', side_effect=self.command), \
              patch.dict(os.environ, {'NASDIAG_MANIFEST_PRIVATE_KEY': self.pem if secret is None else secret,
                                      'GITHUB_OUTPUT': ''}), contextlib.redirect_stdout(io.StringIO()):
-            create_release.publish(Path('verifier.dll'), tauri=tauri)
+            create_release.publish()
 
     def test_complete_flow_verifies_assets_and_retries_lost_publish_response(self):
         self.fail_after = 'publish'
