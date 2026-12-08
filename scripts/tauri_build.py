@@ -158,6 +158,6 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     if identity['version'] != display_version or identity['revision'] != revision or identity['channel'] != ('beta' if beta_key else 'stable'):
         raise RuntimeError('主程序内嵌版本或 Git 提交与当前构建不一致')
     if installer:
-        subprocess.run([cargo, 'build', '--release', '--locked', '--bin', 'ugreen-diag-core'], cwd=native, check=True, env=env)
+        # Tauri CLI 用 --bins 一次生成桌面程序和保留给旧版升级助手的兼容程序。
         print(f'Inno 安装候选：{build_installer(root, bins, display_version, notes, beta_key=beta_key)}')
     print(f'已构建 {display_version}：{bins / "nasdiag-tauri.exe"}')

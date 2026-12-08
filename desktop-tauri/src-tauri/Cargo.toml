@@ -1,6 +1,6 @@
 [package]
 name = "nasdiag-tauri"
-version = "1.1.0"
+version = "1.1.1"
 description = "NAS诊断助手"
 default-run = "nasdiag-tauri"
 autobins = false
