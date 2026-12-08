@@ -20,7 +20,7 @@ python -m http.server 8765 --bind 127.0.0.1 --directory desktop-tauri/prototype
 
 ## 对应现版结构
 
-依据 `desktop/Ugreen.Desktop/MainWindow.xaml` 与 `docs/WINUI_CORE.md`：
+原型记录了紧凑桌面布局。现行界面与使用方式见 [桌面说明](../DESKTOP.md)。
 
 - 保留标题栏设置入口；没有新增侧边栏、首页导航或独立历史页。
 - 保留左侧监控下拉，右侧云端日志、分析和多选操作。
@@ -37,13 +37,9 @@ python -m http.server 8765 --bind 127.0.0.1 --directory desktop-tauri/prototype
 
 “分析…”图标已由铅笔改为日志文档与放大镜。“核心异常”场景提供查看日志的直达操作；普通任务失败保留任务行原因。原型不提供实际服务恢复。
 
-`assets/` 中的软件图标、空状态插图与日志类型 SVG 原样复用仓库对应资产：`internal/desktop/assets/normal.png`、`desktop/Ugreen.Desktop/Assets/Illustrations/empty-analysis.png` 和 `desktop/Ugreen.Desktop/Assets/Icons/LogTypes/`；没有修改原资产。
+`assets/` 包含此原型使用的图标和插图。
 
-**报告模板、报告排版和主题保持原样。** 原型仅展示报告入口说明，不制作或修改报告预览。
-
-## 验证边界
-
-浏览器可验证布局、溢出、按钮、示例流程、独立日志窗口、多选、监控展示和报告入口说明。浏览器截图不代表 Tauri/WebView2、原生标题栏、桌面拖放、DPI、托盘或真实诊断已经通过；本轮弹窗尺寸由浏览器管理，Tauri 窗口尺寸上下限和生命周期留待正式迁移时实现。正式迁移与视觉定稿等待用户确认。
+## 历史验收（2026-12-04）
 
 2026-12-04 本地验证：`node --check app.js` 通过；浏览器验证空首页、分析弹窗、示例入队/阶段推进/结束、报告入口说明、多选及批量栏、暂停监控展示、运行日志展开均通过。1100 和 600 CSS 像素视口未发现页面横向溢出，600 像素视口下任务行、工具栏、标题栏也未发生内部溢出；失败原因提示内容已核对。
 

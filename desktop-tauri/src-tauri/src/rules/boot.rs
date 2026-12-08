@@ -1,4 +1,4 @@
-//! 开关机判定迁自 diag.go / shutdown_evidence.go。
+//! 根据日志、启动边界及关机证据重建时间线。
 //! 时间线按采集根隔离；pstore unknown、NUL 和日志缺口均不能单独证明掉电原因。
 use crate::{
     analyzer::{self, Evidence, Keyword, RuleResult},

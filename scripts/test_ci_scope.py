@@ -9,34 +9,39 @@ import ci_scope
 
 
 class CiScopeTests(unittest.TestCase):
+    def setUp(self):
+        # 临时仓库的 Git 操作不能继承调用方的工作树、索引或 Git 配置覆盖。
+        self.git_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+
     def test_change_scope(self):
-        for path in (
-            'desktop/Ugreen.Desktop/SettingsWindow.xaml',
-            'desktop/Ugreen.Desktop/MainWindow.Core.cs',
-            'desktop/Ugreen.Desktop/TicketStatus.cs',
-            'internal/analyzer/report.go', 'internal/bridge/server.go',
-            'internal/monitor/store.go', 'docs/USAGE.md',
-        ):
-            with self.subTest(path=path):
-                self.assertFalse(ci_scope.requires_installer([path]))
-        for path in (
-            'installer/ugreen.iss', 'internal/updater/apply_windows.go',
-            'desktop/Ugreen.Desktop/UpdateInstallation.cs',
-            'desktop/Ugreen.Desktop/InstallerStartup.cs',
-            'desktop/Ugreen.Desktop/Ugreen.Desktop.csproj',
-            'go.sum', 'global.json', 'build_release.py',
-            'scripts/dev.py', 'scripts/verify_winui_installer.py',
-            '.github/workflows/windows-ci.yml',
-        ):
-            with self.subTest(path=path):
-                self.assertTrue(ci_scope.requires_installer(['docs/USAGE.md', path]))
+        regular = (
+            'desktop-tauri/frontend/settings.js',
+            'desktop-tauri/src-tauri/src/analyzer.rs',
+            'desktop-tauri/src-tauri/src/watch.rs',
+            'docs/USAGE.md',
+        )
+        installer = (
+            'installer/ugreen.iss', 'build_release.py',
+            'desktop-tauri/src-tauri/src/update_apply.rs',
+            'desktop-tauri/src-tauri/src/installer.rs',
+            'desktop-tauri/src-tauri/Cargo.lock',
+            'desktop-tauri/src-tauri/assets/release-current.spki.b64',
+            'scripts/verify_tauri_installer.py',
+            '.github/workflows/release.yml',
+        )
+        for path in regular:
+            self.assertFalse(ci_scope.requires_installer([path]), path)
+        for path in installer:
+            self.assertTrue(ci_scope.requires_installer([path]), path)
+        self.assertFalse(ci_scope.requires_installer([]))
+        self.assertTrue(ci_scope.requires_installer([*regular, *installer]))
 
     def run_scope(self, root, event='pull_request', full=''):
         output = root / 'output.txt'
         output.unlink(missing_ok=True)
         result = subprocess.run(
             [os.sys.executable, str(Path(ci_scope.__file__).resolve())], cwd=root,
-            env=dict(os.environ, GITHUB_EVENT_NAME=event, FULL_CHECK=full, GITHUB_OUTPUT=str(output)),
+            env=dict(self.git_env, GITHUB_EVENT_NAME=event, FULL_CHECK=full, GITHUB_OUTPUT=str(output)),
             capture_output=True,
         )
         return result.returncode, output.read_text(encoding='utf-8') if output.exists() else ''
@@ -58,7 +63,7 @@ class CiScopeTests(unittest.TestCase):
             root = Path(temporary)
 
             def git(*args):
-                subprocess.run(['git', *args], cwd=root, check=True, capture_output=True)
+                subprocess.run(['git', *args], cwd=root, env=self.git_env, check=True, capture_output=True)
 
             git('init', '-b', 'main')
             git('config', 'user.name', 'CI scope test')
@@ -68,7 +73,7 @@ class CiScopeTests(unittest.TestCase):
             git('add', '.')
             git('commit', '-m', 'base')
             git('switch', '-c', 'ui')
-            (root / '界面.cs').write_text('ui', encoding='utf-8')
+            (root / '界面.js').write_text('ui', encoding='utf-8')
             git('add', '.')
             git('commit', '-m', 'ui')
             git('switch', 'main')

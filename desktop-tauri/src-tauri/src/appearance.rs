@@ -695,10 +695,8 @@ pub async fn appearance_change(
                     }
                     let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap())
                         .map_err(|err| err.to_string())?;
-                    temp.write_all(include_bytes!(
-                        "../../../desktop/Ugreen.Desktop/Assets/ThemeKit/template.zip"
-                    ))
-                    .map_err(|err| err.to_string())?;
+                    temp.write_all(include_bytes!("../assets/theme-kit/template.zip"))
+                        .map_err(|err| err.to_string())?;
                     temp.persist(target).map_err(|err| err.to_string())?;
                 }
                 return Ok(Value::Null);
@@ -745,8 +743,8 @@ mod tests {
     #[test]
     fn imports_winui_example_and_refuses_archive_path_escape() {
         let temp = tempfile::tempdir().unwrap();
-        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../desktop/Ugreen.Desktop/Assets/ThemeKit/full-example.ugtheme");
+        let example =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/theme-kit/full-example.ugtheme");
         let out = temp.path().join("example");
         fs::create_dir(&out).unwrap();
         assert!(

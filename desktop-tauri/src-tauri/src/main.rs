@@ -491,6 +491,21 @@ fn desktop_build_info() -> serde_json::Value {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--verify-release-installer")) {
+        let result = match (args.next(), args.next(), args.next()) {
+            (Some(manifest), Some(package), None) => {
+                update::verify_release_files(Path::new(&manifest), Path::new(&package))
+            }
+            _ => Err("请提供发布清单及安装包路径。".into()),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("发布清单签名、包体长度、SHA-256 和 Windows 程序信息校验通过。");
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
         println!("{}", desktop_build_info());
         return;

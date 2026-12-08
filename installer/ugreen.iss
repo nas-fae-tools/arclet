@@ -1,4 +1,4 @@
-; 当前用户安装：完整部署自包含运行时，不删除安装目录之外的数据。
+; 当前用户安装：安装程序及升级兼容入口，不删除安装目录之外的数据。
 ; 自启迁移由同一前端的隐藏安装入口执行，复用桌面设置的注册表/快捷方式逻辑。
 #ifndef AppVersion
   #error AppVersion is required
@@ -54,16 +54,16 @@ MinVersion=10.0.19045
 ; 启动时不以 AppMutex 拦截交互式安装；原生关闭完成后、写文件前重新核对同一互斥量。
 SetupMutex={#InstallerMutex}
 CloseApplications=yes
-; 核心由前端正常退出流程管理，避免 Restart Manager 先终止核心导致设置无法保存。
+; 通过主程序正常退出，等待任务收尾和设置保存。
 CloseApplicationsFilter=UGREEN-NasDiag.exe
 RestartApplications=no
 WizardStyle=modern
 ; 保留原有安装步骤，大图只用于完成页，其余页面复用桌面品牌图标。
 DisableWelcomePage=yes
 WizardImageFile=assets\wizard.png
-WizardSmallImageFile=..\internal\desktop\assets\normal.png
+WizardSmallImageFile=assets\normal.png
 DisableProgramGroupPage=yes
-SetupIconFile=..\internal\desktop\assets\normal.ico
+SetupIconFile=..\desktop-tauri\src-tauri\icons\icon.ico
 OutputDir={#OutputPath}
 Compression=lzma2/max
 SolidCompression=yes
@@ -85,9 +85,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 Name: "contextmenu"; Description: "添加资源管理器右键分析与归档菜单"
 
 [Files]
-#ifdef TauriProduct
 Source: "{#WebViewBootstrap}"; Flags: dontcopy
-#endif
 Source: "{#AppSource}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.log,rules.json,config.json,processed.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -108,10 +106,8 @@ Filename: "{app}\UGREEN-NasDiag.exe"; Description: "打开 NAS诊断助手"; Fla
 #endif
 
 [Code]
-#ifdef TauriProduct
 const
   WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-#endif
 var
   UpdatingMutex: THandle;
 
@@ -188,7 +184,7 @@ begin
   if not CheckForMutexes('{#RuntimeMutex}') then Exit;
   { Inno 自己的关闭发生在 ssInstall 之后；BeforeInstall 会吞掉包括 Abort 在内的异常。
     因此在支持可靠中止的 ssInstall 中按原生单选项调用同一 Windows Restart Manager，
-    关闭后再核对互斥。使用 0 标志正常关闭，核心继续由前端负责收尾。 }
+    关闭后再核对互斥。使用 0 标志等待应用正常退出。 }
   if not WizardSilent and WizardForm.PreparingYesRadio.Checked then
   begin
     Error := CloseRunningApplication;
@@ -202,7 +198,6 @@ begin
   end;
 end;
 
-#ifdef TauriProduct
 function WebViewInstalled: Boolean;
 var
   Version: String;
@@ -229,7 +224,6 @@ begin
     Result := 'WebView2 运行时安装失败（退出码 ' + IntToStr(ExitCode) + '）。请检查网络后重试。';
 #endif
 end;
-#endif
 
 procedure InitializeWizard;
 begin
@@ -249,14 +243,12 @@ end;
 var
   InstallerActionError: String;
 
-#ifdef TauriProduct
 function GetCustomSetupExitCode: Integer;
 begin
   { 静默安装的步骤异常可能被 Inno 抑制。更新助手仍需要收到失败退出码。 }
   if InstallerActionError <> '' then Result := 12
   else Result := 0;
 end;
-#endif
 
 function RunStartupAction(Action: String): Boolean;
 var
@@ -268,13 +260,11 @@ begin
     InstallerActionError := '无法启动安装维护程序（Windows 错误 ' + IntToStr(Code) + '）：' + SysErrorMessage(Code)
   else if Code <> 0 then
   begin
-#ifdef TauriProduct
     if Code = 2 then
       InstallerActionError := '安装归属核验失败，请核对当前用户的安装登记'
     else if Code = 3 then
       InstallerActionError := '无法迁移或写入系统入口，请核对当前用户的权限和旧配置'
     else
-#endif
       InstallerActionError := '安装维护程序失败';
     InstallerActionError := InstallerActionError + '（退出码 ' + IntToStr(Code) + '）';
   end;

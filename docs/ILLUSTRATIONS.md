@@ -1,14 +1,13 @@
 # 状态与安装插画
 
-使用内置 imagegen 制作，参考已有 `desktop/Ugreen.Desktop/Assets/FloatingBall/idle.png` 的机器人形象。统一珍珠白陶瓷、深色玻璃和青蓝灯光，素材静态、透明，无文字、水印或设备健康标记。原悬浮球素材不作替换。
+使用内置 imagegen 制作，参考已有 `desktop-tauri/frontend/assets/floating-ball/idle.png` 的机器人形象。统一珍珠白陶瓷、深色玻璃和青蓝灯光，素材静态、透明，无文字、水印或设备健康标记。原悬浮球素材不作替换。
 
 | 资源 | 像素尺寸 | 用途 |
 |---|---|---|
-| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-analysis.png` | 512×512 | 主窗口无任务；显示最大 80 逻辑像素 |
-| `desktop/Ugreen.Desktop/Assets/Illustrations/empty-monitor.png` | 256×256 | 保留的监控空态素材；当前目录页改为标题行内状态，不再展示 |
+| `desktop-tauri/prototype/assets/empty-analysis.png` | 512×512 | 主窗口无任务；显示最大 80 逻辑像素 |
 | `installer/assets/wizard.png` | 656×1256 | 安装完成页；164:314 比例 |
 
-最终 PNG 在保留透明通道和主体比例的前提下缩小到消费尺寸；安装图以透明留白适配画布，不拉伸机器人。三个文件共 1,106,882 字节，约 1.06 MiB。大图与小图分别采用 Inno 原生 [WizardImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardimagefile.htm)、[WizardSmallImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardsmallimagefile.htm)；小图复用桌面品牌标识。
+最终 PNG 在保留透明通道和主体比例的前提下缩小到消费尺寸；安装图以透明留白适配画布，不拉伸机器人。大图与小图分别采用 Inno 原生 [WizardImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardimagefile.htm)、[WizardSmallImageFile](https://jrsoftware.org/ishelp/topic_setup_wizardsmallimagefile.htm)；小图复用桌面品牌标识。
 
 ## 验收记录（2026-10-11）
 

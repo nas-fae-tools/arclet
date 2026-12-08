@@ -17,8 +17,8 @@ use windows_sys::Win32::{
 
 const CALLBACK: u32 = WM_APP + 41;
 const TRAY_ID: usize = 1;
-const NORMAL: &[u8] = include_bytes!("../../../internal/desktop/assets/normal.ico");
-const ALERT: &[u8] = include_bytes!("../../../internal/desktop/assets/alert.ico");
+const NORMAL: &[u8] = include_bytes!("../icons/icon.ico");
+const ALERT: &[u8] = include_bytes!("../icons/alert.ico");
 
 struct Tray {
     normal: HICON,

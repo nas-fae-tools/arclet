@@ -22,7 +22,10 @@ use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 const MAX_INSTALLER: u64 = 200 * 1024 * 1024;
 const LIMIT: u64 = 256 * 1024;
 const SPKI_PREFIX: &[u8; 26] = b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00";
-const KEYS: [&str; 2] = [env!("ManifestPublicKey"), env!("ManifestPublicKeyV2")];
+const KEYS: [&str; 2] = [
+    include_str!("../assets/release-legacy.spki.b64").trim_ascii(),
+    include_str!("../assets/release-current.spki.b64").trim_ascii(),
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Manifest {
@@ -396,6 +399,29 @@ impl Manifest {
 
 pub(super) fn authenticate_release(manifest: &Manifest) -> Result<(), String> {
     authenticate(manifest, &release_keys(manifest.is_beta()))
+}
+
+// 发布脚本与客户端共用校验，验收只读文件且不启动安装器。
+pub(super) fn verify_release_files(manifest_path: &Path, package: &Path) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    File::open(manifest_path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("无法读取发布清单：{error}"))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("发布清单超过长度限制。".into());
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("发布清单格式错误：{error}"))?;
+    if manifest.channel.is_some() || package.file_name() != Some(manifest.filename().as_ref()) {
+        return Err("正式版安装包文件名或更新通道不匹配。".into());
+    }
+    authenticate_release(&manifest)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(package)
+        .map_err(|error| format!("无法读取安装包：{error}"))?;
+    verify_installer(&mut file, package, &manifest)
 }
 
 fn authenticate(manifest: &Manifest, keys: &[&str; 2]) -> Result<(), String> {

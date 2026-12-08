@@ -3,11 +3,6 @@ run-name: 发布 main 正式版
 
 on:
   workflow_dispatch:
-    inputs:
-      legacy_nas_bridge:
-        description: 首次迁移专用：同时同步旧 NAS 更新源，让旧客户端升级至支持工具商店的版本（迁移后关闭）
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -22,7 +17,6 @@ jobs:
     runs-on: windows-latest
     env:
       APPDATA: ${{ github.workspace }}/dev-data/release-user
-      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     permissions:
       contents: write
       actions: read
@@ -42,11 +36,17 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: 准备 Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - name: 准备 Rust 和 Node.js
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 工具链准备失败。' }
+          rustup component add rustfmt clippy --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 静态检查工具准备失败。' }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust x64 MSVC 工具链设置失败。' }
+          node --version
+
       - name: 准备 Python 3.15 稳定版
         shell: pwsh
         run: |
@@ -56,9 +56,6 @@ jobs:
           $releasePythonProcess = Start-Process -FilePath $releasePythonInstaller -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 PrependPath=0 TargetDir=`"$releasePythonDirectory`"" -WindowStyle Hidden -Wait -PassThru
           if ($releasePythonProcess.ExitCode -ne 0) { throw 'Python 官方稳定版安装失败' }
           $releasePythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
       - name: 规范测试临时目录
         shell: pwsh
         run: |
@@ -80,19 +77,13 @@ jobs:
       - name: 准备并检查桌面构建环境
         shell: pwsh
         run: |
-          python scripts/dev.py setup --profile desktop
-          if ($LASTEXITCODE -ne 0) { throw '桌面依赖准备失败。' }
           python scripts/dev.py doctor --profile installer
           if ($LASTEXITCODE -ne 0) { throw '安装器环境检查失败。' }
           git diff --exit-code
           if ($LASTEXITCODE -ne 0) { throw '环境准备修改了已跟踪文件。' }
-      - name: 准备发布验签与生产客户端
+      - name: 准备发布验签依赖
         shell: pwsh
-        run: |
-          python -m pip install -r scripts/requirements-publish.txt
-          if ($LASTEXITCODE -ne 0) { throw '验签依赖准备失败' }
-          dotnet build desktop/Ugreen.Desktop.Tests -c Release -p:RunAnalyzersDuringBuild=true
-          if ($LASTEXITCODE -ne 0) { throw '生产客户端验收入口构建失败' }
+        run: python -m pip install -r scripts/requirements-publish.txt
       - name: 验证 main CI、准备候选并签名发布
         id: publish
         shell: pwsh
@@ -100,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NASDIAG_MANIFEST_PRIVATE_KEY: ${{ secrets.NASDIAG_MANIFEST_PRIVATE_KEY }}
         run: |
-          python scripts/create_release.py --tauri --verifier desktop/Ugreen.Desktop.Tests/bin/Release/net10.0-windows10.0.19041.0/Ugreen.Desktop.Tests.dll
+          python scripts/create_release.py
           if ($LASTEXITCODE -ne 0) { throw 'GitHub 正式发布未完成，请按中文错误修正后重试' }
 
   sync-tool-store:
@@ -111,26 +102,14 @@ jobs:
     secrets:
       TOOL_STORE_API_KEY: ${{ secrets.TOOL_STORE_API_KEY }}
 
-  legacy-nas-bridge:
-    needs: release
-    if: inputs.legacy_nas_bridge
-    uses: ./.github/workflows/publish-nas.yml
-    with:
-      tag: ${{ needs.release.outputs.tag }}
-
   summary:
-    needs: [release, legacy-nas-bridge, sync-tool-store]
+    needs: [release, sync-tool-store]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: 分端结果
         env:
           RELEASE_RESULT: ${{ needs.release.result }}
-          LEGACY_REQUESTED: ${{ inputs.legacy_nas_bridge }}
-          LEGACY_RESULT: ${{ needs.legacy-nas-bridge.result }}
           STORE_RESULT: ${{ needs.sync-tool-store.result }}
         run: |
           printf 'GitHub: %s\n\n工具商店: %s（独立同步与验收；失败可单独重试，不重新发布）。见 docs/RELEASING.md。\n' "$RELEASE_RESULT" "$STORE_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$LEGACY_REQUESTED" = true ]; then
-            printf '\n首次迁移旧 NAS 更新源: %s（需独立验收旧客户端可升级，后续版本关闭此选项）\n' "$LEGACY_RESULT" >> "$GITHUB_STEP_SUMMARY"
-          fi
