@@ -365,7 +365,6 @@ fn apply(request: &Request, ready: &mut bool) -> Result<(), String> {
     }
     let base = update::base_version(&request.manifest.version);
     verify_pe(&request.exe, &base, None)?;
-    verify_pe(&directory.join("ugreen-diag-core.exe"), &base, None)?;
     // PE 版本为纯数字，需再核对主程序实际内嵌的渠道及完整版本。
     let output = Command::new(&request.exe)
         .creation_flags(CREATE_NO_WINDOW)
