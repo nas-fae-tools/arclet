@@ -1,0 +1,6 @@
+{
+  "identifier": "settings",
+  "description": "设置窗口等待保存完成后关闭。",
+  "windows": ["settings"],
+  "permissions": ["core:window:allow-destroy"]
+}

@@ -1,0 +1,157 @@
+{
+  "mode": "built-in image_gen",
+  "intent": "precise-object-edit",
+  "transparent_background": true,
+  "shared_start_frame": "desktop-tauri/frontend/assets/floating-ball/idle.png",
+  "assets": [
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-01.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/working-07.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical transformation keyframe, not a sprite sheet. Image 1 is the exact frontal robot START; image 2 is the exact frontal energy sphere END. Produce the specified INTERMEDIATE pose of the same machine between these two images. Keep identical camera, canvas, centered alignment, scale, original pearl ceramic panels, side pods, smoky glass, cyan lights and soft polished 3D studio lighting. Mechanically unfold the same four panel parts into image 2, coherent joints and solid centered glass material at every step. 1/7: very early opening. Preserve robot happy face and silhouette; only four armor seams start separating and tiny cyan core light appears along seams. Side supports move only slightly. About 14 percent toward image 2. The rendered object must stay within the same outer bounding box and remain bilateral symmetric. Square canvas, genuine transparent alpha background, no floor, no shadows on a background, text, arrows, badges, extra objects or added rings. Do not show multiple stages: ONE object only. Do not simply blend or overlay the references: render a distinct physical intermediate 3D pose."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-02.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Produce ONE distinct physically rendered intermediate pose of this exact front-facing pearl ceramic NAS robot, as a new transparent PNG asset. Keep the exact square canvas, size, center, camera, bilateral symmetry, two side pods, top sensor, illumination, pearl shell and smoky glass visor. This is keyframe 2/7, 29 percent of the way toward an open blue glass energy sphere. Four existing shell panels separate modestly on mechanical joints, moving outward and beginning to arc around the central core. The face visor starts retracting around its edges, existing facial LEDs dim, and a small solid cyan glass orb is revealed inside its center. Retain recognizable mostly closed robot shell at this early step. Do not move or shrink the whole object. Keep the entire original silhouette within the canvas, genuine transparent alpha background, no floor or cast shadow, no text, badges, symbols or other objects. Keep the center opaque. Render a coherent 3D machine, not a crossfade, ghosted overlay or flat illustration."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-03.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/working-07.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical transformation keyframe, not a sprite sheet. Image 1 is the exact frontal robot START; image 2 is the exact frontal energy sphere END. Produce the specified INTERMEDIATE pose of the same machine between these two images. Keep identical camera, canvas, centered alignment, scale, original pearl ceramic panels, side pods, smoky glass, cyan lights and soft polished 3D studio lighting. Mechanically unfold the same four panel parts into image 2, coherent joints and solid centered glass material at every step. 3/7: NO eyes or mouth now. Smoky visor is sliding into the rim armor, revealing a small centered cyan glass core. Four pearl armor sections are half opened while original silhouette remains coherent. About 43 percent toward image 2. The rendered object must stay within the same outer bounding box and remain bilateral symmetric. Square canvas, genuine transparent alpha background, no floor, no shadows on a background, text, arrows, badges, extra objects or added rings. Do not show multiple stages: ONE object only. Do not simply blend or overlay the references: render a distinct physical intermediate 3D pose."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-04.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/working-07.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical transformation keyframe, not a sprite sheet. Image 1 is the exact frontal robot START; image 2 is the exact frontal energy sphere END. Produce the specified INTERMEDIATE pose of the same machine between these two images. Keep identical camera, canvas, centered alignment, scale, original pearl ceramic panels, side pods, smoky glass, cyan lights and soft polished 3D studio lighting. Mechanically unfold the same four panel parts into image 2, coherent joints and solid centered glass material at every step. 4/7: the central cyan glass energy sphere expands to about two thirds of final diameter; four pearl armor sections pivot and retract toward the perimeter support ring. Clearly a mechanical transformation, no face. About 57 percent toward image 2. The rendered object must stay within the same outer bounding box and remain bilateral symmetric. Square canvas, genuine transparent alpha background, no floor, no shadows on a background, text, arrows, badges, extra objects or added rings. Do not show multiple stages: ONE object only. Do not simply blend or overlay the references: render a distinct physical intermediate 3D pose."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-05.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/working-07.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical transformation keyframe, not a sprite sheet. Image 1 is the exact frontal robot START; image 2 is the exact frontal energy sphere END. Produce the specified INTERMEDIATE pose of the same machine between these two images. Keep identical camera, canvas, centered alignment, scale, original pearl ceramic panels, side pods, smoky glass, cyan lights and soft polished 3D studio lighting. Mechanically unfold the same four panel parts into image 2, coherent joints and solid centered glass material at every step. 5/7: glass sphere nearly full size, four armor sections form most of final support halo, gaps and joints still moving into place; exactly the same material, light and center as image 2. About 71 percent toward image 2. The rendered object must stay within the same outer bounding box and remain bilateral symmetric. Square canvas, genuine transparent alpha background, no floor, no shadows on a background, text, arrows, badges, extra objects or added rings. Do not show multiple stages: ONE object only. Do not simply blend or overlay the references: render a distinct physical intermediate 3D pose."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-06.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/working-07.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical transformation keyframe, not a sprite sheet. Image 1 is the exact frontal robot START; image 2 is the exact frontal energy sphere END. Produce the specified INTERMEDIATE pose of the same machine between these two images. Keep identical camera, canvas, centered alignment, scale, original pearl ceramic panels, side pods, smoky glass, cyan lights and soft polished 3D studio lighting. Mechanically unfold the same four panel parts into image 2, coherent joints and solid centered glass material at every step. 6/7: almost final working sphere: glass nucleus and rim supports nearly match image 2, remaining armor joints settle with only small offsets. No face. About 86 percent toward image 2. The rendered object must stay within the same outer bounding box and remain bilateral symmetric. Square canvas, genuine transparent alpha background, no floor, no shadows on a background, text, arrows, badges, extra objects or added rings. Do not show multiple stages: ONE object only. Do not simply blend or overlay the references: render a distinct physical intermediate 3D pose."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/working-07.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: a single final mechanical transformation sprite for a 64 logical pixel Windows floating assistant. Edit target: the referenced straight-on frontal 3D diagnostic robot. Keep exact straight-on FRONT camera, bilateral symmetry, centered subject, square canvas, matching pearl-white ceramic armor, chrome joins, glossy smoky glass, teal LEDs and soft studio lighting. Keep recognizable components from the original robot but transform the entire body as requested, not just its face. Character stays within 84 percent of square canvas with safe padding. Center must contain SOLID visibly rendered material, NOT transparent holes. Render believable polished 3D product volume and depth, not flat vector graphics. Genuine transparent alpha background, no floor or cast background shadow. No text, symbols, badges, arrows, exclamation marks, scan rings or typography; runtime draws indicators. One object only. FINAL WORKING FORM: face and mouth disappear entirely. Four armor segments mechanically open and retract into a thin pearl ceramic support halo around a large centered luminous cyan-blue GLASS ENERGY SPHERE. Show a bright energy nucleus inside its solid glass surface, subtle layered glass depth and reflections. The sphere is the main silhouette, with four small pearl armor supports at the perimeter, never the original robot face. Teal energy light, matching original material identity. No loose debris."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/sleeping-01.png",
+      "references": [
+        "dev-data/floating-ball/references/idle.png"
+      ],
+      "reference_source": "desktop-tauri/frontend/assets/floating-ball/idle.png",
+      "reference_size": 512,
+      "prompt": "Use case: precise-object-edit. Create ONE intermediate mechanical pose of this exact front-facing pearl ceramic NAS robot. Keep identical square canvas, center, camera, size, bilateral symmetry, side pods, top sensor and soft 3D studio light. This is keyframe 1/4, 25 percent toward a closed slightly flattened sleeping capsule. Existing shell plates begin sliding inward over the visor from above and below, closing just a quarter of its exposed glass height. The two blue eyes change to quiet resting horizontal lines, and existing cyan lamps gently dim. Keep the original large visor mostly visible and the robot silhouette unchanged at this early step. The final sleeping form will be a smooth opaque pearl ceramic capsule with a fine cyan horizontal seam, so use these same original panels rather than new body parts. Mechanically coherent substantial 3D structure, no flat illustration or ghosted blending. One centered object, keep safe transparent outer padding, genuine alpha transparency, the central face stays opaque, no text, pause symbol, props, floor or background shadows."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/sleeping-02.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/sleeping-04.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE intermediate mechanical transformation keyframe. Image 1 is the exact START robot; image 2 is the exact CLOSED SLEEP CAPSULE end. Render the specified actual intermediate 3D mechanical pose: 2/4: shutter covers most visor; NO eyes or mouth are visible. Opposing pearl ceramic armor panels cover the face, with a narrow dark horizontal seam and cyan light emerging. Slightly flattened capsule shape. Preserve exact frontal camera, bilateral symmetry, same square canvas and centered alignment, scale, white ceramic material, glass, cyan light and studio reflections. Same machine closes its existing armor, not a new character. Keep a solid opaque central surface at every step. Keep bounds matching references and safe padding. Genuine transparent alpha background, no floor, shadows on background, text, symbols, badges, extra objects or sprite sheet. ONE object only, do not overlay or simply crossfade the references."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/sleeping-03.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/sleeping-04.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Render ONE slightly earlier intermediate mechanical pose of this exact frontal pearl ceramic sleep capsule. Keep exactly the same machine, square canvas, center, size, camera, symmetric side pods, sensor, soft studio light and materials. This is keyframe 3/4, 75 percent closed on the way from a happy robot to the referenced fully closed sleeping capsule. The same upper and lower curved shell panels are almost meeting at the horizontal seam, but leave a very narrow opaque smoky-glass slit between them, enough to show a fine dim cyan line. Raise the upper front panel slightly and lower the bottom front panel slightly so the slit is visibly about one quarter of the visor height. Everything remains inside the same silhouette and centered. Mechanically coherent dimensional 3D product, never a flat illustration or an overlay. Genuine transparent alpha outer background, opaque solid center behind the slit, no text, pause symbols, extra parts, floor or background shadow."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/sleeping-04.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: a single final mechanical transformation sprite for a 64 logical pixel Windows floating assistant. Edit target: the referenced straight-on frontal 3D diagnostic robot. Keep exact straight-on FRONT camera, bilateral symmetry, centered subject, square canvas, matching pearl-white ceramic armor, chrome joins, glossy smoky glass, teal LEDs and soft studio lighting. Keep recognizable components from the original robot but transform the entire body as requested, not just its face. Character stays within 84 percent of square canvas with safe padding. Center must contain SOLID visibly rendered material, NOT transparent holes. Render believable polished 3D product volume and depth, not flat vector graphics. Genuine transparent alpha background, no floor or cast background shadow. No text, symbols, badges, arrows, exclamation marks, scan rings or typography; runtime draws indicators. One object only. FINAL MONITOR PAUSED FORM: face visor is completely covered by mechanically CLOSED ceramic armor panels. The object becomes a gently flattened smooth pearl-white SLEEP CAPSULE with a horizontal seam and one narrow dim cyan status light. Side pods tuck inward, top sensor folds flush. No eyes, mouth, open core or vents. Subtle mechanical seams convey closure, calm and solid shell, clearly different silhouette from round working sphere. Pause symbol will be drawn by runtime."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/warning-01.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Create ONE intermediate mechanical warning pose of this exact frontal pearl ceramic NAS robot. Preserve its square canvas, center, size, exact camera and soft polished 3D studio lighting, bilateral symmetry, top sensor and equal side pods. Keyframe 1/5, only 20 percent of the way to a four-panel open shield surrounding an orange warning glass core. Keep the original face visor mostly visible at this early stage. Turn the existing cyan facial and body lights to warm amber. Four ceramic armor plates start opening outward a small amount on their original hinges; a small solid amber glass core starts becoming visible at the center behind the retracting dark visor. Preserve the original recognizable shape and all panel identities, no new parts. Render physical joints and depth, no flat vector, crossfade or ghosted overlay. ONE centered object, genuine transparent alpha background, safe outer padding and an opaque center, no text, symbols, floor, added ornaments or shadows on a background."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/warning-02.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/warning-05.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical warning transformation keyframe. Image 1 is the robot START, image 2 is the exact warning SHIELD END. Render a distinct physical intermediate pose of this same machine: 2/5: NO eyes or mouth now; visor retracts and central solid amber glass core begins emerging. Four pearl armor panels pivot apart slightly, forming early angular shoulders. 40 percent toward final. Keep exact straight-on frontal camera, bilateral symmetry, same square canvas, scale, centered pixel alignment, same pearl-white ceramic, chrome joins, glossy glass and coherent studio light. Central core surface must be opaque, not a transparent hole. Genuine transparent alpha background and safe bounds, no background, floor, text, badges, exclamation mark, extra objects or multiple poses. Do not simply blend the inputs; render actual panel movement."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/warning-03.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/warning-05.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE mechanical warning transformation keyframe. Image 1 is the robot START, image 2 is the exact warning SHIELD END. Render a distinct physical intermediate pose of this same machine: 3/5: solid amber glass core is half exposed; four original armor panels unfold into a protective shield outline, lower tips turn toward the centered shield point. 60 percent toward final. Keep exact straight-on frontal camera, bilateral symmetry, same square canvas, scale, centered pixel alignment, same pearl-white ceramic, chrome joins, glossy glass and coherent studio light. Central core surface must be opaque, not a transparent hole. Genuine transparent alpha background and safe bounds, no background, floor, text, badges, exclamation mark, extra objects or multiple poses. Do not simply blend the inputs; render actual panel movement."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/warning-04.png",
+      "references": [
+        "dev-data/floating-ball/references/warning-05.png"
+      ],
+      "reference_source": "desktop-tauri/frontend/assets/floating-ball/warning-05.png",
+      "reference_size": 512,
+      "prompt": "Use case: precise-object-edit. Create ONE slightly earlier intermediate mechanical pose of this exact front-facing pearl ceramic warning shield with an orange glass core. Keep the precise square canvas, size, camera, centered placement, bilateral symmetry, materials and soft studio light. This is keyframe 4/5, 80 percent open, on the way from the same closed robot to the referenced fully unfolded four-panel warning shield. Keep all four existing original pearl-white shield petals, cyan side pods and the opaque amber central glass sphere. Move the shield petals only slightly inward and nearer the central core, reducing the panel gaps by about twenty percent compared with the reference. The orange glass nucleus is fully visible and centered, with the same shape and warm reflections. Preserve the exact mechanical identity and silhouette alignment, no added parts. Render a coherent physical 3D intermediate structure, no ghosted overlay or crossfade, no text, exclamation glyphs, extra props, floor or cast background shadow. Genuine transparent alpha background with safe margins, solid opaque center."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/warning-05.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: a single final mechanical transformation sprite for a 64 logical pixel Windows floating assistant. Edit target: the referenced straight-on frontal 3D diagnostic robot. Keep exact straight-on FRONT camera, bilateral symmetry, centered subject, square canvas, matching pearl-white ceramic armor, chrome joins, glossy smoky glass, teal LEDs and soft studio lighting. Keep recognizable components from the original robot but transform the entire body as requested, not just its face. Character stays within 84 percent of square canvas with safe padding. Center must contain SOLID visibly rendered material, NOT transparent holes. Render believable polished 3D product volume and depth, not flat vector graphics. Genuine transparent alpha background, no floor or cast background shadow. No text, symbols, badges, arrows, exclamation marks, scan rings or typography; runtime draws indicators. One object only. FINAL WARNING FORM: all four ceramic armor petals unfold around a centered luminous AMBER ORANGE solid glass diagnostic core, forming a compact SHIELD shaped guard outline, angular upper shoulders and a lower center point. Keep symmetry and premium rounded bevels; friendly protective industrial design, no scary face. No eyes or mouth. Clear open armor silhouette, central orange light visible and solid. No exclamation mark, runtime adds it."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/receiving-01.png",
+      "references": [
+        "dev-data/floating-ball/references/idle.png",
+        "dev-data/floating-ball/references/receiving-03.png"
+      ],
+      "reference_sources": ["desktop-tauri/frontend/assets/floating-ball/idle.png", "desktop-tauri/frontend/assets/floating-ball/receiving-03.png"],
+      "reference_size": 512,
+      "prompt": "Use case: precise-object-edit. Generate ONE distinct intermediate mechanical keyframe of the exact same frontal pearl ceramic NAS diagnostic robot. Image 1 is the exact start robot; image 2 is the fully open receiving pod end. Preserve the same centered position, size, front camera, bilateral symmetry, panels, side pods, top sensor and soft studio light. IMPORTANT: show only ONE THIRD open, not the final pod. The upper visor-and-top-shell assembly has just started lifting, angled backward about 20 degrees; the large existing face visor and dim cyan facial LEDs remain visible in the upper central area. The lower front ceramic plate is only slightly lowered. Each side pod moves outward by a small amount, still close to the body. A narrow solid dark cyan receiving slit appears between the original raised face assembly and the lower front panel, but it occupies less than one quarter of the object's height. The robot must still look mostly closed at this first intermediate frame. Next frames will enlarge the solid dark cavity and fully raise the lid. Exact aligned canvas and opaque central machine, genuine transparent alpha outer background, no text, arrows, badges, new parts, floor or background shadows. Render coherent physical mechanical joints, never a ghosted overlay, crossfade or flat vector."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/receiving-02.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png",
+        "desktop-tauri/frontend/assets/floating-ball/receiving-03.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: ONE intermediate receiving transformation keyframe. Image 1 is the robot START, image 2 is the exact open RECEIVING POD END. Render a distinct physical intermediate 3D pose of the same machine: 2/3: top lid and side armor are two-thirds open, lower shell becomes a cupped cradle. Central receiving port is dark OPAQUE material with cyan depth lights, never a transparent hole. Almost the final open receiving pod. Preserve exact frontal camera, bilateral symmetry, same square canvas, scale, centered pixel alignment, original pearl ceramic and chrome, smoky glass, cyan lighting and same studio highlights. Solid opaque central surface, matching bounds and safe padding. Genuine transparent alpha background, no floor, background shadows, text, arrows, badges, extra objects or multiple poses. Do not simply blend the inputs; physically render the moving hinged parts."
+    },
+    {
+      "asset": "desktop-tauri/frontend/assets/floating-ball/receiving-03.png",
+      "references": [
+        "desktop-tauri/frontend/assets/floating-ball/idle.png"
+      ],
+      "prompt": "Use case: precise-object-edit. Asset type: a single final mechanical transformation sprite for a 64 logical pixel Windows floating assistant. Edit target: the referenced straight-on frontal 3D diagnostic robot. Keep exact straight-on FRONT camera, bilateral symmetry, centered subject, square canvas, matching pearl-white ceramic armor, chrome joins, glossy smoky glass, teal LEDs and soft studio lighting. Keep recognizable components from the original robot but transform the entire body as requested, not just its face. Character stays within 84 percent of square canvas with safe padding. Center must contain SOLID visibly rendered material, NOT transparent holes. Render believable polished 3D product volume and depth, not flat vector graphics. Genuine transparent alpha background, no floor or cast background shadow. No text, symbols, badges, arrows, exclamation marks, scan rings or typography; runtime draws indicators. One object only. FINAL FILE RECEIVING FORM: top sensor and lid hinge UP; left and right armor panels open outward to reveal a wide centered cyan-blue RECEIVING PORT. It is a compact open mechanical collection pod, viewed exactly frontally. Inside the port is DARK OPAQUE glossy material with cyan-lit depth, NOT a transparent hole. Lower ceramic shell forms a cupped cradle. No eyes or mouth. Welcoming opening, recognizable original side-pod components. No arrows or file objects; runtime adds receiving indicator."
+    }
+  ]
+}

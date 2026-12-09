@@ -1,0 +1,40 @@
+# Arclet · NAS 诊断助手
+
+NAS 诊断助手自动监控日志，提取故障线索，生成离线诊断报告。桌面悬浮球「小弧」（Arclet）可查看进度，也能接收拖入的日志包。桌面版使用 **Rust + Tauri 2**，支持 **Windows 10 22H2 和 Windows 11 x64**。
+
+## 安装与使用
+
+从发布页下载 `.exe` 安装包。从 WinUI 覆盖升级时，新版会导入支持的设置、监控目录和处理历史。已升级的用户可在「设置 → 关于与更新」核对更新及恢复 WinUI 数据。正式更新通过工具商店提供，Beta 更新需要在设置中开启。
+
+- [最新正式版](https://github.com/nas-fae-tools/arclet/releases/latest)
+- [使用指南](docs/USAGE.md)
+- [桌面使用与迁移](desktop-tauri/DESKTOP.md)
+- [导出问题诊断日志](docs/DIAGNOSTIC_LOGS.md)
+
+## 架构与源码
+
+Rust 负责解包、分析、报告、监控、串行任务和文件操作。Tauri 使用系统 WebView2 显示本地 HTML、CSS 和 JavaScript。分析规则和报告资源随程序编译。
+
+| 源码入口 | 职责 |
+| --- | --- |
+| [desktop-tauri/src-tauri/src/](desktop-tauri/src-tauri/src/) | Rust 分析、监控、任务、报告和 Windows 集成 |
+| [desktop-tauri/frontend/](desktop-tauri/frontend/) | 主窗、设置、悬浮球、云端日志和更新界面 |
+| [installer/](installer/) | Windows x64 Inno Setup 安装包 |
+| [scripts/](scripts/) | 构建、桌面回归、安装验收和发布 |
+
+## 本地开发
+
+在 Windows x64 上准备稳定版 Rust MSVC 工具链、Visual Studio C++ 构建工具、Node.js 与 Python。打包另需 Inno Setup。使用仓库统一入口构建，并通过独立目录启动：
+
+```powershell
+python build_release.py
+& .\desktop-tauri\src-tauri\target\release\nasdiag-tauri.exe --data-dir "$PWD\dev-data\tauri-dev"
+```
+
+增加 `--installer` 可生成本地候选，输出到 `dev-data/tauri/installer/<版本>/`。Tauri 版本见 [Cargo.toml](desktop-tauri/src-tauri/Cargo.toml)，打包会核对前端与 Tauri 配置中的版本。
+
+- [Rust 与 Tauri 开发说明](desktop-tauri/README.md)
+- [监控与任务](desktop-tauri/MONITORING.md)
+- [诊断规则](desktop-tauri/RULES.md)
+- [贡献指南](CONTRIBUTING.md)
+- [正式发布](docs/RELEASING.md)

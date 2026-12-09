@@ -1,0 +1,97 @@
+name: 发布正式版
+run-name: 发布 main 正式版
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nasdiag-formal-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      APPDATA: ${{ github.workspace }}/dev-data/release-user
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - name: 检查一次性签名配置
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.NASDIAG_MANIFEST_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_KEY)) {
+            throw '管理员尚未配置 NASDIAG_MANIFEST_PRIVATE_KEY；发布者无需重复提供密钥，请按 docs/RELEASING.md 完成一次性初始化。'
+          }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 准备 Python 3.15 稳定版
+        shell: pwsh
+        run: |
+          $releasePythonInstaller = Join-Path $env:RUNNER_TEMP 'python-3.15.0-amd64.exe'
+          $releasePythonDirectory = Join-Path $env:RUNNER_TEMP 'arclet-release-python'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.15.0/python-3.15.0-amd64.exe' -OutFile $releasePythonInstaller
+          $releasePythonProcess = Start-Process -FilePath $releasePythonInstaller -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 PrependPath=0 TargetDir=`"$releasePythonDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($releasePythonProcess.ExitCode -ne 0) { throw 'Python 官方稳定版安装失败' }
+          $releasePythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: 规范测试临时目录
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: 准备官方 Inno Setup 7.1 x64
+        shell: pwsh
+        run: |
+          $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
+          $innoDirectory = Join-Path $env:RUNNER_TEMP 'arclet-release-inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $innoInstaller
+          $signature = Get-AuthenticodeSignature $innoInstaller
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys') { throw 'Inno 官方安装器签名无效。' }
+          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Inno 编译器安装失败。' }
+          "ISCC=$innoDirectory\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $innoDirectory 'ISCC.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
+      - name: 准备发布验签依赖
+        shell: pwsh
+        run: python -m pip install -r scripts/requirements-publish.txt
+      - name: 验证 main CI、准备候选并签名发布
+        id: publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NASDIAG_MANIFEST_PRIVATE_KEY: ${{ secrets.NASDIAG_MANIFEST_PRIVATE_KEY }}
+        run: |
+          python scripts/create_release.py
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub 正式发布未完成，请按中文错误修正后重试' }
+
+  sync-tool-store:
+    needs: release
+    uses: ./.github/workflows/sync-tool-store.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets:
+      TOOL_STORE_API_KEY: ${{ secrets.TOOL_STORE_API_KEY }}
+
+  summary:
+    needs: [release, sync-tool-store]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 分端结果
+        env:
+          RELEASE_RESULT: ${{ needs.release.result }}
+          STORE_RESULT: ${{ needs.sync-tool-store.result }}
+        run: |
+          printf 'GitHub: %s\n\n工具商店: %s（独立同步与验收；失败可单独重试，不重新发布）。见 docs/RELEASING.md。\n' "$RELEASE_RESULT" "$STORE_RESULT" >> "$GITHUB_STEP_SUMMARY"

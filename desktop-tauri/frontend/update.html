@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NAS诊断助手更新</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css">
+  <script defer src="theme.js"></script>
+  <script defer src="update.js"></script>
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui update-window">
+  <main>
+    <header><img src="assets/normal.png" width="32" height="32" alt=""><div><strong id="update-version">NAS诊断助手更新</strong><p id="update-size"></p></div></header>
+    <pre id="update-notes" tabindex="0"></pre>
+    <p id="update-message" role="status"></p>
+    <progress id="update-progress" hidden aria-label="安装包下载进度"></progress>
+    <footer><button id="update-later">稍后</button><button id="update-install" class="primary">立即更新</button></footer>
+  </main>
+</body>
+</html>

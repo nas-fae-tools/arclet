@@ -1,0 +1,1015 @@
+use crate::{Desktop, cloud, session_store};
+use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use time::{
+    Date, OffsetDateTime, Time,
+    macros::{format_description, offset},
+};
+
+const ORIGIN: &str = "https://go.axname.top:3001/";
+const EXPIRED: &str = "工单登录已失效，请重新登录。";
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    token: String,
+    user: Identity,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Identity {
+    id: String,
+    username: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct User {
+    id: String,
+    username: String,
+    role: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Engineer {
+    name: String,
+    real_name: Option<String>,
+    recep: u32,
+    online: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Realtime {
+    success: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    updated_at: OffsetDateTime,
+    engineers: EngineerRows,
+}
+
+#[derive(Deserialize)]
+struct EngineerRows {
+    rows: Vec<Engineer>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Schedule {
+    engineer_id: String,
+    #[serde(with = "time::serde::rfc3339")]
+    schedule_date: OffsetDateTime,
+    shift_code: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct Definition {
+    shift_code: String,
+    start_time: String,
+    end_time: String,
+    break_start: Option<String>,
+    break_end: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    session: Option<Arc<Session>>,
+    remember: bool,
+    epoch: u64,
+    auth_error: String,
+    expired: bool,
+    data_error: String,
+    stats: Option<Realtime>,
+    roster: Option<(Vec<User>, Vec<Schedule>, Vec<Definition>)>,
+    roster_retry: Option<OffsetDateTime>,
+    schedule_date: Option<Date>,
+    reminders: Reminders,
+}
+
+#[derive(Default)]
+struct Reminders {
+    previous: &'static str,
+    resume_notified: bool,
+    last_end: Option<OffsetDateTime>,
+}
+
+impl Reminders {
+    fn observe(&mut self, view: &View, now: OffsetDateTime) -> Option<String> {
+        if view.self_online == Some(true) {
+            self.resume_notified = false;
+        }
+        let mut output = None;
+        if view.available && (view.shift_end.is_some() || !view.shift.is_empty()) {
+            let reason = if view.shift_end.is_some() {
+                view.reason
+            } else {
+                ""
+            };
+            if reason == "resume" && !self.resume_notified {
+                output = Some(view.fact.clone());
+                self.resume_notified = true;
+            } else if matches!(reason, "alone" | "gap") && self.previous != reason {
+                output = Some(view.fact.clone());
+            }
+            if view.comparison || reason == "alone" {
+                self.previous = reason;
+            }
+        }
+        if self.last_end.is_some_and(|end| now >= end)
+            && view.shift_end.is_none()
+            && !view.shift.is_empty()
+        {
+            output = Some("今日班次已结束，记得下班打卡。辛苦了。".into());
+        }
+        if !view.shift.is_empty() {
+            self.last_end = view.shift_end;
+        }
+        output
+    }
+}
+
+pub struct Tickets {
+    client: Client,
+    path: PathBuf,
+    state: Mutex<State>,
+    isolated: bool,
+    authorization: tokio::sync::Mutex<()>,
+}
+
+impl Tickets {
+    pub fn new(data: &Path, isolated: bool) -> Result<Self, String> {
+        let path = data.join("ticket-session.dpapi");
+        let mut state = State {
+            remember: true,
+            ..State::default()
+        };
+        if !isolated {
+            match session_store::read_account::<Session>(&path) {
+                Ok((remember, session)) => {
+                    state.remember = remember;
+                    state.session = session.map(Arc::new);
+                }
+                Err(error) => state.auth_error = error,
+            }
+        }
+        Ok(Self {
+            client: cloud::http_client(15)?,
+            path,
+            state: Mutex::new(state),
+            isolated,
+            authorization: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn available(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .session
+            .as_ref()
+            .zip(state.roster.as_ref())
+            .is_some_and(|(session, (_, schedules, definitions))| {
+                active_shift(
+                    &session.user.id,
+                    OffsetDateTime::now_utc(),
+                    schedules,
+                    definitions,
+                )
+                .is_some()
+            })
+    }
+
+    fn save(&self, remember: bool, session: Option<&Session>) -> Result<(), String> {
+        if self.isolated {
+            return Ok(());
+        }
+        session_store::save_account(&self.path, remember, session)
+    }
+
+    async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        session: &Session,
+    ) -> Result<T, String> {
+        let base = Url::parse(ORIGIN).unwrap();
+        let url = base.join(path).map_err(|_| "工单接口无效。")?;
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(&session.token)
+            .send()
+            .await
+            .map_err(|_| "无法连接工单系统，请检查网络后重试。")?;
+        if response.status() == 401 {
+            return Err(EXPIRED.into());
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "工单数据暂不可用（HTTP {}）。",
+                response.status().as_u16()
+            ));
+        }
+        serde_json::from_value(cloud::json_body(response).await?)
+            .map_err(|_| "工单数据格式异常。".into())
+    }
+
+    fn snapshot(&self, app: &AppHandle) -> Value {
+        let state = self.state.lock().unwrap();
+        let config = app.state::<Desktop>().engine.configuration();
+        let view = calculate(&state, &config, OffsetDateTime::now_utc());
+        json!({
+            "username": state.session.as_ref().map(|session| &session.user.username),
+            "remember": state.remember, "expired": state.expired, "error": if state.auth_error.is_empty() { &state.data_error } else { &state.auth_error },
+            "view":view,
+            "shifts":state.roster.as_ref().map_or_else(Vec::new, |(_, _, definitions)| definitions.iter().map(|definition| &definition.shift_code).collect::<Vec<_>>())
+        })
+    }
+
+    fn publish(&self, app: &AppHandle) {
+        let _ = app.emit("ticket-state", self.snapshot(app));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::ball::sync(&handle));
+    }
+
+    async fn roster(
+        &self,
+        session: &Session,
+        today: Date,
+    ) -> Result<(Vec<User>, Vec<Schedule>, Vec<Definition>), String> {
+        let users = self.get("api/users", session).await?;
+        let definitions = self.get("api/shifts/definitions", session).await?;
+        let yesterday = today.previous_day().unwrap_or(today);
+        let mut dates = vec![today];
+        if (today.year(), today.month()) != (yesterday.year(), yesterday.month()) {
+            dates.push(yesterday);
+        }
+        let mut schedules = Vec::new();
+        for date in dates {
+            let path = format!(
+                "api/shifts/schedules?year={}&month={}",
+                date.year(),
+                u8::from(date.month())
+            );
+            schedules.extend(self.get::<Vec<Schedule>>(&path, session).await?);
+        }
+        schedules.retain(|row| matches!(beijing_date(row.schedule_date), date if date == today || date == yesterday));
+        Ok((users, schedules, definitions))
+    }
+}
+
+fn beijing_date(timestamp: OffsetDateTime) -> Date {
+    timestamp.to_offset(offset!(+8)).date()
+}
+
+fn statistic_rows(stats: Option<&Realtime>, now: OffsetDateTime) -> Option<&[Engineer]> {
+    let stats = stats?;
+    let age = (now - stats.updated_at).whole_seconds();
+    if !stats.success || !(-60..=180).contains(&age) {
+        return None;
+    }
+    let mut names = HashSet::new();
+    stats
+        .engineers
+        .rows
+        .iter()
+        .all(|row| !row.name.trim().is_empty() && names.insert(row.name.as_str()))
+        .then_some(stats.engineers.rows.as_slice())
+}
+
+fn normalized_names(rows: &[Engineer], users: &[User]) -> Vec<Engineer> {
+    rows.iter()
+        .cloned()
+        .map(|mut row| {
+            if users.iter().any(|user| user.username == row.name) {
+                return row;
+            }
+            let Some(real_name) = row
+                .real_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+            else {
+                return row;
+            };
+            if rows
+                .iter()
+                .filter(|row| row.real_name.as_deref() == Some(real_name))
+                .count()
+                != 1
+            {
+                return row;
+            }
+            let mut matches = users
+                .iter()
+                .filter(|user| user.name.as_deref() == Some(real_name));
+            if let Some(user) = matches.next()
+                && matches.next().is_none()
+                && unique_user(user, users)
+                && !rows.iter().any(|row| row.name == user.username)
+            {
+                row.name.clone_from(&user.username);
+            }
+            row
+        })
+        .collect()
+}
+
+fn unique_user(user: &User, users: &[User]) -> bool {
+    !user.id.trim().is_empty()
+        && !user.username.trim().is_empty()
+        && users
+            .iter()
+            .filter(|other| other.username == user.username)
+            .count()
+            == 1
+        && users.iter().filter(|other| other.id == user.id).count() == 1
+}
+
+fn minutes(input: &str) -> Option<i64> {
+    if input == "24:00" {
+        return Some(1440);
+    }
+    let time = Time::parse(input, format_description!("[hour]:[minute]")).ok()?;
+    Some(i64::from(time.hour()) * 60 + i64::from(time.minute()))
+}
+
+struct Shift<'a> {
+    schedule: &'a Schedule,
+    definition: &'a Definition,
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+}
+
+fn interval<'a>(schedule: &'a Schedule, definitions: &'a [Definition]) -> Option<Shift<'a>> {
+    let mut relevant = definitions
+        .iter()
+        .filter(|definition| definition.shift_code == schedule.shift_code);
+    let definition = relevant.next()?;
+    if relevant.next().is_some() {
+        return None;
+    }
+    let start = minutes(&definition.start_time)?;
+    let mut end = minutes(&definition.end_time)?;
+    if start == end {
+        return None;
+    }
+    if end < start {
+        end += 1440;
+    }
+    let day = beijing_date(schedule.schedule_date)
+        .midnight()
+        .assume_offset(offset!(+8));
+    Some(Shift {
+        schedule,
+        definition,
+        start: day + time::Duration::minutes(start),
+        end: day + time::Duration::minutes(end),
+    })
+}
+
+fn active_shift<'a>(
+    id: &str,
+    now: OffsetDateTime,
+    schedules: &'a [Schedule],
+    definitions: &'a [Definition],
+) -> Option<Shift<'a>> {
+    let mut dates = HashSet::new();
+    let mut found = None;
+    let today = beijing_date(now);
+    for row in schedules.iter().filter(|row| row.engineer_id == id) {
+        let date = beijing_date(row.schedule_date);
+        if date != today && Some(date) != today.previous_day() {
+            continue;
+        }
+        if !dates.insert(date) {
+            return None;
+        }
+        if matches!(row.shift_code.as_str(), "休" | "假") {
+            continue;
+        }
+        if let Some(shift) = interval(row, definitions)
+            && shift.start <= now
+            && now < shift.end
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(shift);
+        }
+    }
+    found
+}
+
+#[derive(Default, Serialize)]
+struct View {
+    available: bool,
+    badge: String,
+    shift: String,
+    countdown: String,
+    fact: String,
+    self_online: Option<bool>,
+    #[serde(skip)]
+    shift_end: Option<OffsetDateTime>,
+    reason: &'static str,
+    #[serde(skip)]
+    comparison: bool,
+    people: Vec<Person>,
+}
+
+#[derive(Serialize)]
+struct Person {
+    name: String,
+    count: Option<u32>,
+    online: Option<bool>,
+    own: bool,
+    shift: String,
+}
+
+fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetDateTime) -> View {
+    let Some(session) = state.session.as_ref() else {
+        return View::default();
+    };
+    let stats = statistic_rows(state.stats.as_ref(), now);
+    let mut view = View::default();
+    let users = state
+        .roster
+        .as_ref()
+        .map_or(&[][..], |(users, _, _)| users.as_slice());
+    let rows = normalized_names(stats.unwrap_or_default(), users);
+    let own = rows.iter().find(|row| row.name == session.user.username);
+    let online = rows.iter().filter(|row| row.online).count();
+    view.self_online = own.map(|row| row.online);
+    let Some((users, schedules, definitions)) = &state.roster else {
+        return view;
+    };
+    let shift = active_shift(&session.user.id, now, schedules, definitions);
+    if let Some(shift) = &shift {
+        view.available = true;
+        let online = stats.map_or("—".into(), |_| online.to_string());
+        let count = own.map_or("—".into(), |row| row.recep.to_string());
+        view.badge = format!("在线 {online} · 接待 {count}");
+        let clock = format_description!("[hour]:[minute]");
+        let next_day = if shift.start.date() != shift.end.date() {
+            "次日"
+        } else {
+            ""
+        };
+        view.shift = format!(
+            "{} · {}–{next_day}{}",
+            shift.schedule.shift_code,
+            shift.start.format(clock).unwrap(),
+            shift.end.format(clock).unwrap()
+        );
+        let elapsed = (now - shift.start).whole_minutes();
+        let during_break = shift
+            .definition
+            .break_start
+            .as_deref()
+            .and_then(minutes)
+            .zip(shift.definition.break_end.as_deref().and_then(minutes))
+            .is_some_and(|(start, end)| {
+                let midnight = shift.start.date().midnight().assume_offset(offset!(+8));
+                let shift_minute = (shift.start - midnight).whole_minutes();
+                let start = if start < shift_minute {
+                    start + 1440
+                } else {
+                    start
+                };
+                let end = if end < start { end + 1440 } else { end };
+                (start..end).contains(&(shift_minute + elapsed))
+            });
+        let left = (shift.end - now).whole_minutes();
+        let countdown = if left < 1 {
+            "距下班不足 1 分钟".into()
+        } else if left >= 60 {
+            format!("距下班 {} 小时 {} 分钟", left / 60, left % 60)
+        } else {
+            format!("距下班 {left} 分钟")
+        };
+        view.countdown = if during_break {
+            format!("休息中 · {countdown}")
+        } else {
+            countdown
+        };
+        view.shift_end = Some(shift.end);
+    } else {
+        let mut today = schedules.iter().filter(|item| {
+            item.engineer_id == session.user.id
+                && beijing_date(item.schedule_date) == beijing_date(now)
+        });
+        view.shift = match (today.next(), today.next()) {
+            (None, _) => "今日未排班".into(),
+            (Some(_), Some(_)) => String::new(),
+            (Some(row), None) => match row.shift_code.as_str() {
+                "休" => "今日休息".into(),
+                "假" => "今日请假".into(),
+                _ => interval(row, definitions).map_or_else(String::new, |shift| {
+                    if now >= shift.end {
+                        format!("今日班次已结束 · {} 结束", shift.definition.end_time)
+                    } else {
+                        format!(
+                            "今日 {} · {} 开始",
+                            row.shift_code, shift.definition.start_time
+                        )
+                    }
+                }),
+            },
+        };
+    }
+    let mut comparison = Vec::new();
+    for user in users
+        .iter()
+        .filter(|user| user.role != "assistant_engineer" && unique_user(user, users))
+    {
+        let Some(active) = active_shift(&user.id, now, schedules, definitions) else {
+            continue;
+        };
+        let statistic = rows.iter().find(|row| row.name == user.username);
+        view.people.push(Person {
+            name: user.username.clone(),
+            count: statistic.map(|row| row.recep),
+            online: statistic.map(|row| row.online),
+            own: user.id == session.user.id,
+            shift: active.schedule.shift_code.clone(),
+        });
+        if user.id != session.user.id
+            && let Some(own_shift) = &shift
+        {
+            let same = active.schedule.shift_code == own_shift.schedule.shift_code
+                && beijing_date(active.schedule.schedule_date)
+                    == beijing_date(own_shift.schedule.schedule_date);
+            let include = match config.ticket_mode.as_str() {
+                "all_online" => true,
+                "exclude_shifts" => !config
+                    .ticket_excluded_shifts
+                    .contains(&active.schedule.shift_code),
+                _ => same,
+            };
+            if include && let Some(statistic) = statistic {
+                comparison.push(statistic);
+            }
+        }
+    }
+    view.people
+        .sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+    view.comparison = shift.is_some() && stats.is_some();
+    if view.comparison
+        && let Some(own) = own
+    {
+        let minimum = comparison
+            .iter()
+            .filter(|row| row.online)
+            .map(|row| row.recep)
+            .min();
+        if own.online && online == 1 {
+            view.reason = "alone";
+            view.fact = "当前仅你在线".into();
+        } else if own.online
+            && config.ticket_gap > 0
+            && let Some(minimum) = minimum
+            && own.recep.saturating_sub(minimum) >= config.ticket_gap
+        {
+            view.reason = "gap";
+            view.fact = format!("比比较范围内最低多 {} 个", own.recep - minimum);
+        } else if !own.online
+            && config.ticket_resume
+            && minimum.is_some()
+            && comparison
+                .iter()
+                .map(|row| row.recep)
+                .min()
+                .is_some_and(|minimum| own.recep <= minimum)
+        {
+            view.reason = "resume";
+            view.fact = "接待量已达到上线条件".into();
+        }
+    }
+    view
+}
+
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        let mut next_stats = tokio::time::Instant::now();
+        let mut epoch = 0;
+        loop {
+            timer.tick().await;
+            let desktop = app.state::<Desktop>();
+            if desktop.exiting.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let tickets = app.state::<Tickets>();
+            let now = OffsetDateTime::now_utc();
+            let today = beijing_date(now);
+            let (session, current_epoch, update_roster) = {
+                let state = tickets.state.lock().unwrap();
+                (
+                    state.session.clone(),
+                    state.epoch,
+                    state.schedule_date != Some(today)
+                        || state.roster_retry.is_some_and(|retry| now >= retry),
+                )
+            };
+            let Some(session) = session else { continue };
+            if current_epoch != epoch || tokio::time::Instant::now() >= next_stats {
+                let stats = tickets.get::<Realtime>("api/statistics/engineer-realtime", &session);
+                let roster = async {
+                    if update_roster {
+                        Some(tickets.roster(&session, today).await)
+                    } else {
+                        None
+                    }
+                };
+                let (stats, roster) = tokio::join!(stats, roster);
+                let mut state = tickets.state.lock().unwrap();
+                if state.epoch != current_epoch {
+                    continue;
+                }
+                epoch = current_epoch;
+                next_stats = tokio::time::Instant::now() + Duration::from_secs(60);
+                let expired = stats.as_ref().is_err_and(|error| error == EXPIRED)
+                    || roster
+                        .as_ref()
+                        .is_some_and(|result| result.as_ref().is_err_and(|error| error == EXPIRED));
+                if expired {
+                    let error = tickets
+                        .save(state.remember, None)
+                        .err()
+                        .map_or(EXPIRED.into(), |error| format!("{EXPIRED} {error}"));
+                    *state = State {
+                        epoch: epoch + 1,
+                        auth_error: error,
+                        expired: true,
+                        remember: state.remember,
+                        ..State::default()
+                    };
+                    crate::notifications::info(&app, "工单登录已过期", EXPIRED);
+                } else {
+                    state.data_error = stats.as_ref().err().cloned().unwrap_or_default();
+                    state.stats = stats.ok();
+                    if let Some(roster) = roster {
+                        state.schedule_date = Some(today);
+                        state.roster_retry =
+                            roster.is_err().then_some(now + time::Duration::minutes(30));
+                        if let Err(error) = &roster
+                            && state.data_error.is_empty()
+                        {
+                            state.data_error.clone_from(error);
+                        }
+                        state.roster = roster.ok();
+                    }
+                }
+            }
+            let config = desktop.engine.configuration();
+            let notice = {
+                let mut state = tickets.state.lock().unwrap();
+                let view = calculate(&state, &config, now);
+                state.reminders.observe(&view, now)
+            };
+            if let Some(notice) = notice {
+                crate::notifications::info(&app, "工单值班提醒", &notice);
+            }
+            tickets.publish(&app);
+        }
+    });
+}
+
+pub(super) fn legacy_account_available(data: &Path, legacy: &Path) -> bool {
+    session_store::legacy_account_available(
+        &data.join("ticket-session.dpapi"),
+        &legacy.join("ticket-session.dat"),
+    )
+}
+
+pub(super) async fn restore_legacy_account(app: &AppHandle, legacy: &Path) -> Result<(), String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct LegacySession {
+        token: String,
+        user: LegacyIdentity,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct LegacyIdentity {
+        id: String,
+        username: String,
+    }
+
+    let tickets = app.state::<Tickets>();
+    let data = &app.state::<Desktop>().data;
+    if tickets.isolated || !legacy_account_available(data, legacy) {
+        return Ok(());
+    }
+    let _authorization = tickets.authorization.lock().await;
+    let epoch = {
+        let state = tickets.state.lock().unwrap();
+        if state.session.is_some() || !state.remember {
+            return Ok(());
+        }
+        state.epoch
+    };
+    let Some(bytes) = session_store::read(&legacy.join("ticket-session.dat"))? else {
+        return Ok(());
+    };
+    let old: LegacySession =
+        serde_json::from_slice(&bytes).map_err(|_| "WinUI 工单会话格式无效。")?;
+    if old.token.is_empty()
+        || old.token.len() > 16384
+        || old.token.chars().any(char::is_control)
+        || old.user.id.is_empty()
+        || old.user.username.is_empty()
+    {
+        return Err("WinUI 工单会话格式无效。".into());
+    }
+    let session = Session {
+        token: old.token,
+        user: Identity {
+            id: old.user.id,
+            username: old.user.username,
+        },
+    };
+    let verified = tickets
+        .get::<Realtime>("api/statistics/engineer-realtime", &session)
+        .await;
+    let mut state = tickets.state.lock().unwrap();
+    if state.epoch != epoch
+        || state.session.is_some()
+        || !state.remember
+        || !legacy_account_available(data, legacy)
+    {
+        return Ok(());
+    }
+    let result = match verified {
+        Ok(stats) => {
+            tickets.save(true, Some(&session))?;
+            state.epoch += 1;
+            state.session = Some(Arc::new(session));
+            state.stats = Some(stats);
+            state.expired = false;
+            state.auth_error.clear();
+            Ok(())
+        }
+        Err(error) if error == EXPIRED => {
+            tickets.save(true, None)?;
+            state.expired = true;
+            state.auth_error = error;
+            Ok(())
+        }
+        Err(error) => {
+            state.auth_error.clone_from(&error);
+            Err(error)
+        }
+    };
+    drop(state);
+    tickets.publish(app);
+    result
+}
+
+async fn authorize(app: AppHandle) -> Result<(), String> {
+    let tickets = app.state::<Tickets>();
+    if tickets.isolated {
+        return Err("隔离预览禁用生产工单授权。".into());
+    }
+    let _guard = tickets.authorization.lock().await;
+    if let Some(window) = app.get_webview_window("ticket-auth") {
+        return window
+            .set_focus()
+            .map_err(|_| "无法聚焦工单授权窗口。".into());
+    }
+    let origin = Url::parse(ORIGIN).unwrap();
+    let allowed = origin.origin();
+    let current = {
+        let mut state = tickets.state.lock().unwrap();
+        state.auth_error.clear();
+        state.epoch += 1;
+        state.epoch
+    };
+    let window =
+        WebviewWindowBuilder::new(&app, "ticket-auth", WebviewUrl::External(origin.clone()))
+            .title("工单网页授权 · NAS诊断助手")
+            .visible(false)
+            .inner_size(900., 680.)
+            .min_inner_size(720., 520.)
+            .data_directory(app.state::<Desktop>().data.join("tickets-webview"))
+            .incognito(true)
+            .devtools(false)
+            .on_navigation(move |url| {
+                url.origin() == allowed && url.username().is_empty() && url.password().is_none()
+            })
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_download(|_, _| false)
+            .build()
+            .map_err(|_| "无法打开工单网页授权，请检查 WebView2。")?;
+    crate::mobile::restrict(&window);
+    crate::window_appearance::show_centered(&window)
+        .map_err(|e| format!("显示工单网页授权失败：{e}"))?;
+    let closed = Arc::new(AtomicBool::new(false));
+    let lifecycle = closed.clone();
+    window.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            lifecycle.store(true, Ordering::Release);
+        }
+    });
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let tickets = handle.state::<Tickets>();
+        let mut previous = String::new();
+        while !closed.load(Ordering::Acquire)
+            && !handle.state::<Desktop>().exiting.load(Ordering::Acquire)
+        {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if !window
+                .url()
+                .is_ok_and(|url| url.origin() == origin.origin())
+            {
+                continue;
+            }
+            // 页面自行登录，只读取本次同源网页写入的会话及必要账号字段。
+            let Some(session) = crate::mobile::web_session::<Session>(&window, r#"(() => {
+                if (location.origin !== 'https://go.axname.top:3001') return null;
+                for (const storage of [sessionStorage, localStorage]) {
+                    try {
+                        const token = storage.getItem('token');
+                        const user = JSON.parse(storage.getItem('user') || 'null');
+                        if (token && user?.id && user?.username) return { token, user: { id: String(user.id), username: String(user.username) } };
+                    } catch {}
+                }
+                return null;
+            })()"#).await else { continue };
+            if !crate::mobile::valid_session_token(&session.token) || session.token == previous {
+                continue;
+            }
+            previous.clone_from(&session.token);
+            let checked = tickets
+                .get::<Realtime>("api/statistics/engineer-realtime", &session)
+                .await;
+            let success = {
+                let mut state = tickets.state.lock().unwrap();
+                if closed.load(Ordering::Acquire)
+                    || state.epoch != current
+                    || handle.state::<Desktop>().exiting.load(Ordering::Acquire)
+                {
+                    break;
+                }
+                match checked.and_then(|_| tickets.save(state.remember, Some(&session))) {
+                    Ok(()) => {
+                        *state = State {
+                            session: Some(Arc::new(session)),
+                            remember: state.remember,
+                            epoch: current + 1,
+                            ..State::default()
+                        };
+                        true
+                    }
+                    Err(error) => {
+                        state.auth_error = error;
+                        false
+                    }
+                }
+            };
+            tickets.publish(&handle);
+            if success {
+                let _ = window.close();
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ticket_request(
+    app: AppHandle,
+    caller: tauri::WebviewWindow,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
+    let tickets = app.state::<Tickets>();
+    match action.as_str() {
+        "login" => authorize(app.clone()).await?,
+        "logout" => {
+            let mut state = tickets.state.lock().unwrap();
+            tickets.save(state.remember, None)?;
+            *state = State {
+                epoch: state.epoch + 1,
+                remember: state.remember,
+                ..State::default()
+            };
+            drop(state);
+            if let Some(window) = app.get_webview_window("ticket-auth") {
+                let _ = window.close();
+            }
+        }
+        "remember" => {
+            let mut state = tickets.state.lock().unwrap();
+            let enabled = args["enabled"] == true;
+            tickets.save(enabled, state.session.as_deref())?;
+            state.remember = enabled;
+        }
+        "state" => return Ok(tickets.snapshot(&app)),
+        "roster" | "roster_measure" | "roster_hover" | "roster_leave" => {
+            crate::ball::roster_action(&app, &caller, &action, &args)?;
+            return Ok(json!(true));
+        }
+        _ => return Err("未知工单操作。".into()),
+    }
+    tickets.publish(&app);
+    Ok(tickets.snapshot(&app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn username_wins_and_real_name_requires_two_unique_identities() {
+        let person = |id: &str, username: &str, name: &str| User {
+            id: id.into(),
+            username: username.into(),
+            role: "engineer".into(),
+            name: Some(name.into()),
+        };
+        let engineer = |name: &str, real_name: &str| Engineer {
+            name: name.into(),
+            real_name: Some(real_name.into()),
+            recep: 4,
+            online: true,
+        };
+        let stats = [
+            engineer("exact", "另一位"),
+            engineer("alias", "唯一"),
+            engineer("conflict", "重名"),
+        ];
+        let users = [
+            person("1", "exact", "本人"),
+            person("2", "other", "另一位"),
+            person("3", "unique", "唯一"),
+            person("4", "a", "重名"),
+            person("5", "b", "重名"),
+        ];
+        let rows = normalized_names(&stats, &users);
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            ["exact", "unique", "conflict"]
+        );
+    }
+
+    #[test]
+    fn previous_month_night_shift_and_notifications_use_observed_state() {
+        let schedule = Schedule {
+            engineer_id: "1".into(),
+            schedule_date: datetime!(2026-11-30 00:00 +8),
+            shift_code: "夜".into(),
+        };
+        let definition = Definition {
+            shift_code: "夜".into(),
+            start_time: "20:00".into(),
+            end_time: "05:00".into(),
+            break_start: None,
+            break_end: None,
+        };
+        let now = datetime!(2026-12-01 00:45 +8);
+        let schedules = [schedule];
+        let definitions = [definition];
+        let shift = active_shift("1", now, &schedules, &definitions).unwrap();
+        assert_eq!(shift.end, datetime!(2026-12-01 05:00 +8));
+        let mut tracker = Reminders::default();
+        let view = View {
+            available: true,
+            shift: "夜班".into(),
+            shift_end: Some(shift.end),
+            self_online: Some(false),
+            comparison: true,
+            reason: "resume",
+            fact: "可上线".into(),
+            ..View::default()
+        };
+        assert_eq!(tracker.observe(&view, now).as_deref(), Some("可上线"));
+        assert_eq!(tracker.observe(&View::default(), now), None);
+        assert_eq!(tracker.observe(&view, now), None);
+        assert!(
+            tracker
+                .observe(
+                    &View {
+                        shift: "今日休息".into(),
+                        ..View::default()
+                    },
+                    shift.end
+                )
+                .is_some()
+        );
+    }
+}

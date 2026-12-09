@@ -1,0 +1,20 @@
+out_*/
+release/
+*.exe
+_build_out.txt
+__pycache__/
+
+# 开发环境与验证数据
+/envs/
+/dev-data/
+/DEVELOPMENT.local.md
+
+# 旧入口退出维护后保留的本地构建产物
+/log-analyzer/
+/tgz-monitor/
+
+# 旧版工作区可能留有本地生成文件
+/cmd/diag-tools/*.syso
+/cmd/diag-tools/versioninfo.generated.json
+/desktop/**/bin/
+/desktop/**/obj/

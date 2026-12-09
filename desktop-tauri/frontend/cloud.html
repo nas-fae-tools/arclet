@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>云端日志</title>
+  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css"><link rel="stylesheet" href="cloud.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui settings-page cloud-page">
+  <header class="titlebar" data-tauri-drag-region="deep">
+    <h1>云端日志</h1>
+    <div class="cloud-title-path">
+      <button id="folder" class="action-link" type="button" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" popovertarget="cloud-directory-menu" disabled><span id="download-path"></span><span class="cloud-directory-chevron" aria-hidden="true"></span></button>
+      <span id="full-path" role="tooltip" hidden></span>
+    </div>
+    <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
+  </header>
+  <div id="cloud-directory-menu" class="popover" popover role="menu" aria-label="下载目录" tabindex="-1"></div>
+  <main class="cloud-content">
+    <form id="cloud-form" autocomplete="off">
+      <div class="cloud-fields">
+        <div class="serial-field">
+          <input id="serial" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="recent" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
+          <progress id="query-progress" aria-label="正在查询" hidden></progress>
+          <button id="recent-toggle" type="button" aria-label="最近查询" title="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
+        </div>
+        <input id="customer" aria-label="企微名称（选填）" placeholder="企微名称（选填）" maxlength="48">
+      </div>
+      <div id="recent" class="sr-only" role="listbox" aria-label="最近查询" hidden></div>
+      <div id="filters" hidden>
+        <input id="from" type="date" aria-label="开始日期">
+        <span class="date-separator" aria-hidden="true">至</span>
+        <input id="to" type="date" aria-label="结束日期">
+        <select id="type" aria-label="日志类型"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select>
+      </div>
+    </form>
+    <p id="cloud-login-row" hidden><span id="cloud-account-status" role="status"></span><button id="login" class="action-link" type="button">登录日志平台</button>后即可查询和下载日志。</p>
+    <div id="cloud-message" role="status" hidden></div>
+    <div id="cloud-rows" role="list" hidden></div>
+    <footer id="cloud-selection" hidden>
+      <label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span><button id="download" class="primary" disabled>下载所选</button>
+    </footer>
+  </main>
+  <script src="theme.js"></script><script src="directory-menu.js"></script><script src="cloud.js"></script>
+</body>
+</html>

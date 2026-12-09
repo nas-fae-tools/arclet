@@ -1,0 +1,6 @@
+{
+  "identifier": "ball-cloud",
+  "description": "云端日志快捷按钮和鼠标穿透动画层",
+  "windows": ["ball-cloud", "ball-cloud-effect"],
+  "permissions": ["core:event:default"]
+}

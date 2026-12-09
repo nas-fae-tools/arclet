@@ -1,0 +1,2306 @@
+// 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序。部分原生鼠标用例需显式启用。
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import assert from 'node:assert/strict';
+
+const executable = resolve(process.argv[2] || 'desktop-tauri/src-tauri/target/debug/nasdiag-tauri.exe');
+const output = resolve(process.argv[3] || `dev-data/tauri/runtime-${Date.now()}`);
+let port = Number(process.argv[4] || 9331) - 1;
+await mkdir(output, { recursive: true });
+const good = join(output, 'diag_真实规则样本.tgz');
+const bad = join(output, 'diag_损坏包.tgz');
+const fixture = {
+  'log/kern.log': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: DMI: UGREEN DXP4800 Plus/Default string\n2026-10-05T10:00:01+08:00 NAS-TEST kernel: BUG: kernel NULL pointer dereference\n',
+  'sysinfo.json': JSON.stringify({ sn: 'SYNTHETIC-NAS-SN', systemVersion: 'TEST-FIRMWARE', disk: { devices: [{ disk_info: { name: 'sda', dev_name: '/dev/sda', slot: 'ata1', used_for: 'External Storage', model: 'TEST-HDD', serial: 'SYNTHETIC-DISK-SN', size: 4000000000000 }, smart_info: { report: [{ id: 5, raw: 393216, raw_string: '0 (0 6)' }] } }] } }),
+  'cmd/dmidecode.log': '# dmidecode 3.6\nHandle 0x01, DMI type 17, 92 bytes\nMemory Device\n Size: 16 GB\n Manufacturer: Test\n Part Number: M425R2GA3BB0-CQKOL\n Serial Number: SYNTHETIC-DIMM\n Type: DDR5\n',
+  'log/syslog': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n2026-10-05T10:00:01+08:00 前mcu_ver:13後\n',
+  'appLog/ctl_serv.slog': '2026-10-05 10:00:00 {"uglink":"synthetic-uglink"}\n',
+  'appLog/cloud_serv.slog': '2026-10-05 10:01:00 Build version = [1.2.3.0045]\n',
+};
+execFileSync('python', ['-c', `import tarfile, io, sys, json
+with tarfile.open(sys.argv[1], "w:gz") as archive:
+    for name, text in json.loads(sys.argv[2]).items():
+        data = text.encode("utf-8")
+        header = tarfile.TarInfo(name)
+        header.size = len(data)
+        archive.addfile(header, io.BytesIO(data))
+`, good, JSON.stringify(fixture)]);
+await writeFile(bad, 'broken archive');
+const results = [], failures = [];
+const delay = ms => new Promise(done => setTimeout(done, ms));
+let child;
+
+class CDP {
+  constructor(ws) {
+    this.ws = ws; this.sequence = 0; this.pending = new Map();
+    ws.addEventListener('message', ({ data }) => {
+      const message = JSON.parse(String(data));
+      if (message.id) { const waiter = this.pending.get(message.id); if (waiter) { this.pending.delete(message.id); message.error ? waiter.reject(message.error) : waiter.resolve(message.result); } }
+      else if (message.method === 'Runtime.exceptionThrown') failures.push(message.params.exceptionDetails);
+    });
+  }
+  async send(method, params = {}) {
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP 超时：${method}`)); }, 30000);
+      this.pending.set(id, { resolve: result => { clearTimeout(timeout); resolve(result); }, reject: error => { clearTimeout(timeout); reject(error); } });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async evaluate(expression) {
+    const reply = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (reply.exceptionDetails) throw new Error(JSON.stringify(reply.exceptionDetails));
+    return reply.result?.value;
+  }
+  async screenshot(name) { const result = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }); await writeFile(join(output, name), Buffer.from(result.data, 'base64')); }
+}
+async function connect(label = 'main') {
+  const until = Date.now() + 30000;
+  while (Date.now() < until) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const target = targets.find(t => t.type === 'page' && (label === 'main' ? /tauri\.localhost\/?(?:index\.html)?$/.test(t.url) : t.url.split('?')[0].endsWith(`/${label}.html`)));
+      if (target) {
+        const socket = new WebSocket(target.webSocketDebuggerUrl); await once(socket, 'open'); const cdp = new CDP(socket); await cdp.send('Runtime.enable');
+        while (Date.now() < until) {
+          if (await cdp.evaluate("Boolean(window.__TAURI__?.core) && document.readyState === 'complete'")) return cdp;
+          await delay(50);
+        }
+        socket.close();
+      }
+    } catch { /* WebView2 尚在启动，继续有界等待。 */ }
+    await delay(200);
+  }
+  throw new Error(`未找到真实 Tauri ${label} 页面`);
+}
+function launch(args = []) {
+  // 上个 WebView2 浏览器可能晚于宿主退出，重启时不要连到旧页面。
+  port++;
+  child = spawn(executable, ['--data-dir', join(output, 'data'), ...args], { windowsHide: true, stdio: 'ignore', env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(output, 'webview2-' + port), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+  child.on('error', error => { failures.push({ launch: String(error) }); });
+}
+function command(method, args = {}) { return `window.__TAURI__.core.invoke('core_request',${JSON.stringify({ method, args })})`; }
+async function waitTasks(cdp, count) {
+  const started = Date.now(); let until = started + 30000;
+  while (Date.now() < until) {
+    const snapshot = await cdp.evaluate(command('snapshot'));
+    if (snapshot.tasks.length === count && snapshot.tasks.every(t => !t.waiting_retry && !['running', 'waiting', 'deferred'].includes(t.state))) return snapshot;
+    // 普通文件 I/O 失败按产品默认 60 秒重试；有真实待重试任务时才延长，仍有总截止时间。
+    if (snapshot.tasks.some(t => t.waiting_retry)) until = started + 210000;
+    await delay(100);
+  }
+  throw new Error('真实任务未在截止时间内完成');
+}
+async function waitSnapshot(cdp, condition) {
+  const until = Date.now() + 30000;
+  while (Date.now() < until) { const snapshot = await cdp.evaluate(command('snapshot')); if (condition(snapshot)) return snapshot; await delay(50); }
+  throw new Error('等待实际监控状态超时');
+}
+async function verifySettingsAppearance(settings) {
+  await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
+  for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 4; i++) await delay(50);
+  const previews = await settings.evaluate(`[...document.querySelectorAll('.theme-preview')].map(preview => ({
+    name: preview.nextElementSibling.textContent,
+    height: preview.offsetHeight,
+    width: preview.offsetWidth,
+    cardWidth: preview.parentElement.clientWidth,
+    base: getComputedStyle(preview.querySelector('.preview-window')).backgroundColor,
+    menu: getComputedStyle(preview.querySelector('.preview-menu')).backgroundColor,
+    selected: preview.querySelectorAll('.preview-selected').length
+  }))`);
+  assert.deepEqual(previews.map(item => [item.name, item.base, item.menu]), [
+    ['默认主题', 'rgb(255, 255, 255)', 'rgb(243, 246, 250)'],
+    ['暖纸', 'rgb(244, 239, 229)', 'rgb(255, 249, 239)'],
+    ['雾蓝', 'rgb(35, 48, 59)', 'rgb(46, 61, 73)'],
+    ['暗夜模式', 'rgb(0, 0, 0)', 'rgb(20, 20, 20)'],
+  ]);
+  assert.ok(previews.every(item => item.height === 85 && item.width >= item.cardWidth - 17 && item.selected === 1), JSON.stringify(previews));
+  assert.equal(await settings.evaluate(`getComputedStyle(
+    document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
+  await settings.screenshot('17-appearance.png');
+  await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  assert.deepEqual(await settings.evaluate(`({
+    swatch: getComputedStyle(document.querySelector('.theme-preview[data-palette="system"] .preview-window')).backgroundColor,
+    title: document.querySelector('.theme-card .theme-name').textContent,
+    page: getComputedStyle(document.body).backgroundColor,
+    mode: getComputedStyle(document.documentElement).colorScheme
+  })`), { swatch: 'rgb(255, 255, 255)', title: '默认主题', page: 'rgb(255, 255, 255)', mode: 'light' });
+  await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  assert.equal(await settings.evaluate(`(() => {
+    const probe = document.createElement('span');
+    probe.style.cssText = 'background-color: Canvas; forced-color-adjust: none';
+    document.body.append(probe);
+    const bodyColor = getComputedStyle(document.body).backgroundColor;
+    const systemColor = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return matchMedia('(forced-colors: active)').matches && bodyColor === systemColor;
+  })()`), true);
+  await settings.send('Emulation.setEmulatedMedia', { features: [] });
+  await settings.evaluate("document.querySelector('[data-tab=general]').click()");
+  assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
+  await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
+  assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
+  results.push('四套主题对照预览、默认主题在深色模拟下保持白底、高对比度系统色和设置下拉宽度');
+}
+async function verifyTicketLogin(settings) {
+  await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
+  assert.deepEqual(await settings.evaluate(`[
+    document.querySelector('#ticket-account').textContent,
+    document.querySelector('#ticket-login').textContent,
+    document.querySelectorAll('#tickets input[type=password]').length
+  ]`), ['未登录', '登录', 0]);
+  await settings.screenshot('33-ticket-authorization.png');
+  await settings.evaluate("document.querySelector('#ticket-login').onclick()");
+  assert.match(await settings.evaluate("document.querySelector('#ticket-error').textContent"), /隔离预览/);
+  const state = await settings.evaluate(`(async () => {
+    const original = ticketAccountAction;
+    const actions = [];
+    ticketAccountAction = async action => {
+      actions.push(action);
+      ticketAccount({ username: action === 'login' ? '验收账号' : '', shifts: [] });
+    };
+    try {
+      await document.querySelector('#ticket-login').onclick();
+      const signedIn = !document.querySelector('#ticket-logout').hidden && document.querySelector('#ticket-login').hidden;
+      await document.querySelector('#ticket-logout').onclick();
+      return { signedIn, signedOut: !document.querySelector('#ticket-login').hidden, actions };
+    } finally { ticketAccountAction = original; }
+  })()`);
+  assert.deepEqual(state, { signedIn: true, signedOut: true, actions: ['login', 'logout'] });
+  await settings.evaluate("ticketAccount({expired:true, remember:true, error:'工单登录已失效，请重新登录。'})");
+  assert.equal(await settings.evaluate("document.querySelector('#ticket-account').textContent"), '授权已过期');
+  assert.equal(await settings.evaluate("document.querySelector('#ticket-remember').checked"), true);
+  await settings.evaluate("ticketAccountAction('state')");
+  results.push('真实工单设置提供独立网页授权入口，隔离模式阻止生产授权，模拟登录和退出更新账号行');
+}
+async function verifyTicketExclusions(settings) {
+  await settings.evaluate("save({ticket_mode:'exclude_shifts',ticket_excluded_shifts:['旧班次']})");
+  await settings.evaluate("ticketAccount({shifts:['A1','新增班次','新增班次']})");
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#ticket-excluded button')].map(button => button.textContent)"),
+    ['A1', 'A', 'C', 'B1', 'B']);
+  await settings.evaluate(`document.querySelector('[data-shift=A1]').click();
+    document.querySelector('[data-shift=C]').click(); configWrites`);
+  const checkSelection = () => settings.evaluate("[...document.querySelectorAll('#ticket-excluded [aria-pressed=true]')].map(button => button.textContent)");
+  assert.deepEqual(await checkSelection(), ['A1', 'C']);
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['A1', 'C']);
+  await settings.evaluate("save({ticket_mode:'same_shift'})");
+  assert.ok(await settings.evaluate("document.querySelector('#ticket-excluded-row').hidden"));
+  await settings.evaluate("save({ticket_mode:'exclude_shifts'})");
+  assert.deepEqual(await checkSelection(), ['A1', 'C']);
+  const configFile = join(output, 'data', 'rust-session.json');
+  const parkedFile = configFile + '.settings-test';
+  await rename(configFile, parkedFile);
+  try {
+    await mkdir(configFile);
+    try {
+      await settings.evaluate("document.querySelector('[data-shift=A1]').click(); configWrites");
+      assert.deepEqual(await checkSelection(), ['A1', 'C']);
+      assert.match(await settings.evaluate("document.querySelector('#settings-error').textContent"), /失败/);
+    } finally { await rmdir(configFile); }
+  } finally { await rename(parkedFile, configFile); }
+  await settings.evaluate("ticketAccount({shifts:[]}); save({ticket_excluded_shifts:['A1','C']})");
+  await settings.screenshot('18-ticket-exclusions.png');
+  results.push('五项排除班次可用，未登录可编辑，快速保存及写入失败回滚');
+}
+async function verifyCloudDirectory(settings) {
+  await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-path').textContent"), '尚未设置');
+  assert.ok(await settings.evaluate("document.querySelector('#cloud-open-folder').disabled"));
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-days').offsetWidth"), 144);
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-type').offsetWidth"), 144);
+  await settings.screenshot('19-cloud-directory-empty.png');
+  const first = join(output, '默认下载目录');
+  const second = join(output, '测试下载目录_这里包含较长的中文名称以验证窄窗时不会遮挡右侧按钮');
+  await mkdir(first);
+  await mkdir(second);
+  await settings.evaluate(`save(${JSON.stringify({ watch_dirs: [first, second], monitor_enabled: false })})`);
+  await settings.evaluate("document.querySelector('#cloud-directory').focus()");
+  await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
+  await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
+  assert.equal(await settings.evaluate("document.activeElement.getAttribute('aria-checked')"), 'true');
+  await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
+  await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
+  assert.equal(await settings.evaluate("document.activeElement.dataset.hint"), second);
+  await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+  await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+  await waitSnapshot(settings, snapshot => snapshot.config.cloud_download_dir === second);
+  assert.equal(await settings.evaluate("document.activeElement.id"), 'cloud-directory');
+  await settings.screenshot('20-cloud-directory.png');
+  await settings.evaluate("document.querySelector('#cloud-directory').click()");
+  await settings.screenshot('21-cloud-directory-menu.png');
+  await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  assert.equal(await settings.evaluate("document.querySelector('#cloud-directory-menu').matches(':popover-open')"), false);
+  assert.equal(await settings.evaluate("document.activeElement.id"), 'cloud-directory');
+  await settings.evaluate(`save(${JSON.stringify({ watch_dirs: [first] })})`);
+  assert.match(await settings.evaluate("document.querySelector('#cloud-path').textContent"), /已从监控清单移除/);
+  assert.ok(await settings.evaluate("document.querySelector('#cloud-open-folder').disabled"));
+  const dimensions = await settings.evaluate("window.__TAURI__.window.getCurrentWindow().innerSize()");
+  try {
+    await settings.evaluate("window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.LogicalSize(480,340))");
+    for (let i = 0; i < 20 && (await settings.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()')).width >= dimensions.width; i++) await delay(50);
+    await delay(150);
+    const narrow = await settings.evaluate(`(() => {
+      const content = document.querySelector('.settings-content');
+      const path = document.querySelector('#cloud-path');
+      const button = document.querySelector('#cloud-open-folder');
+      return { width: innerWidth, fits: content.scrollWidth === content.clientWidth,
+        truncated: path.scrollWidth > path.clientWidth, hint: path.dataset.hint,
+        height: path.getBoundingClientRect().height,
+        right: button.getBoundingClientRect().right, vertical: content.scrollHeight > content.clientHeight };
+    })()`);
+    const resized = await settings.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()');
+    assert.ok(resized.width < dimensions.width && narrow.fits && narrow.right < narrow.width, JSON.stringify(narrow));
+    assert.ok(narrow.truncated);
+    assert.ok(narrow.hint.endsWith(second));
+    await settings.evaluate("document.querySelector('#cloud-path').focus()");
+    const hintOpen = "document.querySelector('#settings-hint').matches(':popover-open')";
+    for (let i = 0; i < 20 && !await settings.evaluate(hintOpen); i++) await delay(20);
+    assert.equal(await settings.evaluate(hintOpen), true);
+    assert.ok((await settings.evaluate("document.querySelector('#settings-hint').textContent")).endsWith(second));
+    assert.equal(await settings.evaluate("document.querySelector('#cloud-path').getBoundingClientRect().height"), narrow.height);
+    await settings.screenshot('22-cloud-directory-narrow.png');
+    await settings.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    assert.equal(await settings.evaluate(hintOpen), false);
+  } finally {
+    await settings.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.PhysicalSize(${dimensions.width}, ${dimensions.height}))`);
+  }
+  await settings.evaluate("save({watch_dirs:[], monitor_enabled:true})");
+  results.push('下载位置菜单键盘选择与 Esc 返回焦点，真实保存路径，监控目录移除后禁用打开，最窄窗口长路径浮层保持正文高度');
+}
+
+async function verifySettingsAlignment(settings) {
+  for (const tab of ['general', 'tickets', 'cloud']) {
+    const geometry = await settings.evaluate(`(() => {
+      document.querySelector('[data-tab=${tab}]').click();
+      const section = document.getElementById('${tab}');
+      const controls = [...section.querySelectorAll('.setting-row :is(button.action-link, select, .switch, .setting-stepper, #ticket-excluded)')]
+        .filter(control => control.getClientRects().length && !control.matches('#cloud-directory'));
+      return {
+        ends: controls.map(control => control.getBoundingClientRect().right),
+        widths: controls.filter(control => control.tagName === 'SELECT').map(control => control.offsetWidth)
+      };
+    })()`);
+    assert.ok(geometry.ends.length >= 3 && Math.max(...geometry.ends) - Math.min(...geometry.ends) < 1, JSON.stringify(geometry));
+    assert.ok(geometry.widths.length && geometry.widths.every(width => width === 144), JSON.stringify(geometry));
+    await settings.screenshot('settings-aligned-' + tab + '.png');
+  }
+  const toastGeometry = await settings.evaluate(`(async () => {
+    const layout = () => [...document.querySelectorAll('#cloud .setting-row')].map(row => row.getBoundingClientRect().toJSON());
+    const before = layout();
+    notice('设置操作反馈预览');
+    await new Promise(requestAnimationFrame);
+    const popup = document.querySelector('#settings-feedback-popup');
+    const bounds = popup.getBoundingClientRect();
+    return { before, after: layout(), shown: popup.matches(':popover-open'),
+      centered: Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) <= 1,
+      upper: bounds.top >= document.querySelector('.titlebar').getBoundingClientRect().bottom && bounds.top < innerHeight / 3 };
+  })()`);
+  assert.equal(toastGeometry.shown, true);
+  assert.equal(toastGeometry.centered && toastGeometry.upper, true);
+  assert.deepEqual(toastGeometry.after, toastGeometry.before);
+  await settings.screenshot('settings-toast.png');
+  await settings.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
+  assert.equal(await settings.evaluate("$('#settings-feedback-popup').matches(':popover-open')"), false);
+  results.push('常规、工单、日志平台右边线对齐，下拉宽度统一，设置 Toast 出现时各行的位置与尺寸保持稳定');
+}
+async function verifyMonitoring(main, settings) {
+  const root = join(output, 'watch'); await mkdir(root, { recursive: true });
+  for (const name of ['diag_已有一.tgz', 'diag_已有二.tgz']) await copyFile(good, join(root, name));
+  let count = (await main.evaluate(command('snapshot'))).tasks.length;
+  await main.evaluate(command('config', { config: { watch_dirs: [root], monitor_enabled: true } }));
+  const ready = await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'ready');
+  assert.equal(ready.monitor.folders[0].mode, 'events'); assert.equal(ready.tasks.length, count);
+  results.push('实际原生目录监听就绪，添加根仅登记已有包');
+  const final = join(root, 'diag_新增旧时间戳.tgz'); await copyFile(good, final); await utimes(final, new Date('2020-01-01'), new Date('2020-01-01'));
+  await delay(1000); assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count, '最终包必须先等待稳定');
+  await waitTasks(main, ++count);
+  const temporary = join(root, 'diag_临时包.tgz（1）.temp'); await copyFile(good, temporary);
+  await delay(2400); assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count, '临时包不能使用最终包的 2 秒窗口');
+  await waitTasks(main, ++count);
+  results.push('默认稳定时限实跑：最终包 2 秒、临时包 6 秒，旧创建/修改日期不漏收');
+  await main.evaluate(command('monitor', { enabled: false })); await waitSnapshot(main, s => !s.monitor.enabled);
+  const paused = join(root, 'diag_暂停后新增.tgz'); await copyFile(good, paused); await delay(2400);
+  assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
+  assert.ok((await main.evaluate("document.getElementById('monitor').textContent")).includes('已暂停'));
+  await main.evaluate("document.getElementById('toggle-monitor').click()"); await waitSnapshot(main, s => s.monitor.enabled); await waitTasks(main, ++count);
+  results.push('主窗口启停与后端生效快照一致，暂停不新增，恢复后核对并分析');
+  await mkdir(join(root, 'Temp'), { recursive: true }); await copyFile(good, join(root, 'Temp/diag_排除.tgz'));
+  const movedFrom = join(output, 'incoming'); await mkdir(movedFrom, { recursive: true });
+  execFileSync('python', ['-c', 'import tarfile,sys; source=tarfile.open(sys.argv[1]); target=tarfile.open(sys.argv[2],"w:gz"); [(setattr(member,"name","diag_synthetic/"+member.name),target.addfile(member,source.extractfile(member))) for member in source]; target.close(); source.close()', good, join(movedFrom, 'hash.tgz')]);
+  await rename(movedFrom, join(root, 'incoming')); await waitTasks(main, ++count);
+  await delay(2400); assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
+  results.push('实际移入子目录发现哈希改名诊断包，Temp 与分析产物不重复入队');
+  await main.evaluate(command('monitor', { enabled: false })); await waitSnapshot(main, s => !s.monitor.enabled);
+  const tarGz = join(root, 'diag_合并.TAR.GZ');
+  const tgzTemp = join(root, 'diag_合并临时.TGZ.TEMP');
+  const zip = join(root, '客户端.ZIP');
+  await copyFile(good, tarGz);
+  await copyFile(good, tgzTemp);
+  execFileSync('python', ['-c', 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"w"); z.writestr("logs/mainprocess_win32_1.log","UGREEN NAS synthetic"); z.writestr("logs/ugreennaspro_win32_1.log","UGREEN NAS synthetic"); z.close()', zip]);
+  await settings.evaluate("document.querySelector('[data-tab=folders]').click()");
+  await settings.evaluate("document.querySelector('.watch-folder button').click()");
+  await waitSnapshot(main, s => s.tasks.length === count);
+  const scanReady = "document.querySelector('#candidate-list .file-category-count')?.textContent";
+  for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
+  assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#candidate-list label')]
+    .map(row => [row.querySelector('.file-category-name').textContent, row.querySelector('.file-category-count').textContent])`), [['TGZ 日志', '4 项'], ['ZIP 日志', '1 项']]);
+  assert.equal(await settings.evaluate("document.querySelectorAll('#candidate-list input:checked').length"), 0);
+  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
+  await settings.screenshot('10-scan-candidates.png');
+  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  assert.equal(await settings.evaluate("document.activeElement.getAttribute('aria-label').startsWith('扫描')"), true);
+  assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
+  await settings.evaluate("document.querySelector('.watch-folder button').click()");
+  for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
+  await settings.evaluate("document.querySelector('#candidate-list input').click()");
+  assert.equal(await settings.evaluate("document.getElementById('scan-submit').textContent"), '分析 4 个');
+  await settings.evaluate("document.getElementById('scan-submit').click()");
+  const batch = await waitTasks(main, count += 4);
+  assert.ok(batch.tasks.slice(-4).every(t => t.suppress_auto_open && t.state === 'succeeded'));
+  assert.ok(batch.tasks.some(t => t.source === tarGz) && batch.tasks.some(t => t.source === tgzTemp));
+  assert.ok(batch.tasks.every(t => t.source !== zip));
+  await settings.evaluate("document.querySelector('.watch-folder button').click()");
+  for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#candidate-list input')].map(input => input.value)"), ['ZIP']);
+  await settings.evaluate("document.querySelector('#candidate-list input').click(); document.getElementById('scan-submit').click()");
+  const zipBatch = await waitTasks(main, ++count);
+  assert.ok(zipBatch.tasks.some(t => t.source === zip && t.state === 'succeeded'));
+  await settings.evaluate("document.querySelector('.watch-folder button').click()");
+  const emptyScan = "document.querySelector('#scan-description').textContent === '没有可分析的日志包。'";
+  for (let i = 0; i < 100 && !await settings.evaluate(emptyScan); i++) await delay(50);
+  assert.equal(await settings.evaluate(emptyScan), true);
+  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
+  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  const directoryLayout = `(() => {
+    const content = document.querySelector('.settings-content');
+    const edges = [...document.querySelectorAll('#folders :is(.folder-heading > button, .watch-folder > button:last-child, .setting-row > input)')]
+      .map(control => control.getBoundingClientRect().right);
+    const title = document.querySelector('.titlebar');
+    const tabs = document.querySelector('.settings-tabs');
+    const firstTab = tabs.firstElementChild;
+    const lastTab = tabs.lastElementChild;
+    const row = document.querySelector('#folders .setting-row');
+    const contentGap = row.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
+    const tabLeft = firstTab.getBoundingClientRect().left + parseFloat(getComputedStyle(firstTab).paddingLeft);
+    const tabRight = lastTab.getBoundingClientRect().right - parseFloat(getComputedStyle(lastTab).paddingRight);
+    const thumb = getComputedStyle(content, '::-webkit-scrollbar-thumb');
+    const scrollbar = getComputedStyle(content, '::-webkit-scrollbar');
+    return {
+      scrollbar: content.offsetWidth - content.clientWidth,
+      thumbWidth: parseFloat(scrollbar.width) - parseFloat(thumb.borderLeftWidth) - parseFloat(thumb.borderRightWidth),
+      insets: [getComputedStyle(title).paddingLeft, getComputedStyle(tabs).paddingLeft,
+        getComputedStyle(content).paddingLeft, getComputedStyle(content).marginRight,
+        getComputedStyle(content).paddingBottom],
+      tabsFit: tabs.scrollWidth <= tabs.clientWidth,
+      contentGap: Math.round(contentGap),
+      tabsAligned: Math.abs(tabLeft - row.querySelector('label').getBoundingClientRect().left) < 1
+        && Math.abs(tabRight - row.querySelector('input').getBoundingClientRect().right) < 1,
+      aligned: Math.max(...edges) - Math.min(...edges) <= 1,
+      horizontalOverflow: content.scrollWidth > content.clientWidth,
+      buttonsHidden: getComputedStyle(content, '::-webkit-scrollbar-button').display === 'none'
+    };
+  })()`;
+  await settings.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+  const defaultLayout = await settings.evaluate(directoryLayout);
+  assert.ok(defaultLayout.scrollbar >= 11 && defaultLayout.scrollbar <= 13, JSON.stringify(defaultLayout));
+  assert.ok([2, 8].includes(defaultLayout.thumbWidth), JSON.stringify(defaultLayout));
+  assert.deepEqual(defaultLayout.insets, ['10px', '8px', '8px', '8px', '5px']);
+  assert.ok(defaultLayout.tabsFit && defaultLayout.tabsAligned, JSON.stringify(defaultLayout));
+  assert.equal(defaultLayout.contentGap, 0);
+  assert.equal(defaultLayout.aligned, true);
+  assert.equal(defaultLayout.buttonsHidden, true);
+  await settings.screenshot('11-directory-settings.png');
+  const scrollbarPoint = await settings.evaluate(`(() => {
+    const area = document.querySelector('.settings-content').getBoundingClientRect();
+    return { x: area.right - 6, y: area.top + 44 };
+  })()`);
+  await settings.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...scrollbarPoint });
+  await settings.screenshot('38-directory-scrollbar-hover.png');
+  await settings.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+  const { thumbWidth: restingThumb, ...stableLayout } = defaultLayout;
+  const { thumbWidth: currentThumb, ...afterHover } = await settings.evaluate(directoryLayout);
+  assert.ok([2, 8].includes(currentThumb) && [2, 8].includes(restingThumb));
+  assert.deepEqual(afterHover, stableLayout);
+
+  const settingsSize = await settings.evaluate("window.__TAURI__.window.getCurrentWindow().innerSize()");
+  try {
+    await settings.evaluate("window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.LogicalSize(480, 340))");
+    for (let i = 0; i < 20 && (await settings.evaluate("window.__TAURI__.window.getCurrentWindow().innerSize()")).width >= settingsSize.width; i++) await delay(50);
+    await delay(150);
+    assert.ok((await settings.evaluate("window.__TAURI__.window.getCurrentWindow().innerSize()")).width < settingsSize.width);
+    const narrowLayout = await settings.evaluate(directoryLayout);
+    assert.ok(narrowLayout.aligned && !narrowLayout.horizontalOverflow && narrowLayout.buttonsHidden && narrowLayout.tabsFit && narrowLayout.tabsAligned,
+      JSON.stringify(narrowLayout));
+    assert.deepEqual(narrowLayout.insets, defaultLayout.insets);
+    assert.equal(narrowLayout.contentGap, 0);
+    assert.equal(await settings.evaluate(`(() => {
+      const content = document.querySelector('.settings-content');
+      content.scrollTop = content.scrollHeight;
+      return document.querySelector('#retention-days').getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1;
+    })()`), true);
+    await settings.screenshot('37-directory-settings-narrow.png');
+  } finally {
+    await settings.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.PhysicalSize(${settingsSize.width}, ${settingsSize.height}))`);
+    await settings.evaluate("document.querySelector('.settings-content').scrollTop = 0");
+  }
+  const plan = (await settings.evaluate(command('snapshot'))).cleanup_schedule;
+  assert.ok(plan.next_check > Date.now() && !plan.checking);
+  await settings.evaluate("save({cleanup_enabled:true})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"),
+    await settings.evaluate(`localCheckTime.format(${plan.next_check})`));
+  const scopeButtons = "Array.from(document.querySelectorAll('#cleanup-kinds button'))";
+  assert.deepEqual(await settings.evaluate(scopeButtons + ".map(button => [button.textContent, button.getAttribute('aria-pressed')])"),
+    [['固件','false'], ['移动端','false'], ['PC','false'], ['播放器','false'], ['解压结果','true']]);
+  await settings.evaluate("const scope = $('#cleanup-kinds'); scope.querySelector('[data-cleanup-kind=mobile]').click(); scope.querySelector('[data-cleanup-kind=player]').click(); configWrites");
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.cleanup_kinds, ['mobile','player','results']);
+  const selectedColors = await settings.evaluate(scopeButtons + ".filter(button => button.getAttribute('aria-pressed') === 'true').map(button => getComputedStyle(button).backgroundColor)");
+  assert.equal(selectedColors.length, 3);
+  assert.equal(new Set(selectedColors).size, 1);
+  assert.notEqual(selectedColors[0], 'rgba(0, 0, 0, 0)');
+  await settings.evaluate("$('#cleanup-next').scrollIntoView({block:'nearest'})");
+  await settings.screenshot('55-directory-cleanup-scope.png');
+  await settings.evaluate("save({cleanup_kinds:[]})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '未选择清理范围');
+  await settings.evaluate("save({cleanup_kinds:['results']})");
+  const stableRetention = await settings.evaluate(`(async () => {
+    const control = $('#retention-days');
+    const content = $('.settings-content');
+    control.focus();
+    const button = $('.directory-action');
+    const scroll = content.scrollTop;
+    for (const days of [4, 5, 6]) {
+      control.value = days;
+      control.dispatchEvent(new Event('change'));
+    }
+    await configWrites;
+    return [$('.directory-action') === button, document.activeElement === control,
+      content.scrollTop === scroll, control.valueAsNumber];
+  })()`);
+  assert.deepEqual(stableRetention, [true, true, true, 6]);
+  await settings.send('Input.dispatchKeyEvent', { type:'keyDown', key:'ArrowUp', code:'ArrowUp', windowsVirtualKeyCode:38 });
+  await settings.send('Input.dispatchKeyEvent', { type:'keyUp', key:'ArrowUp', code:'ArrowUp', windowsVirtualKeyCode:38 });
+  await waitSnapshot(settings, s => s.config.retention_days === 7);
+  const increment = await settings.evaluate(`(() => {
+    const control = $('#retention-days');
+    control.scrollIntoView({block:'nearest'});
+    const bounds = control.getBoundingClientRect();
+    const style = getComputedStyle(control);
+    return {x:bounds.right - parseFloat(style.paddingRight) - 7, y:bounds.top + bounds.height * .3};
+  })()`);
+  await settings.send('Input.dispatchMouseEvent', { type:'mouseMoved', ...increment });
+  for (let index = 0; index < 2; index++) {
+    await settings.send('Input.dispatchMouseEvent', { type:'mousePressed', button:'left', clickCount:1, ...increment });
+    await settings.send('Input.dispatchMouseEvent', { type:'mouseReleased', button:'left', clickCount:1, ...increment });
+  }
+  await settings.evaluate('configWrites');
+  assert.equal((await settings.evaluate(command('snapshot'))).config.retention_days, 9);
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).cleanup_schedule, plan);
+  await settings.send('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+  await settings.send('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+  await settings.evaluate("$('#cleanup-next').scrollIntoView({block:'nearest'})");
+  await settings.screenshot('54-directory-next-cleanup.png');
+  const configFile = join(output, 'data', 'rust-session.json');
+  const parkedConfig = configFile + '.retention-test';
+  await rename(configFile, parkedConfig);
+  try {
+    await mkdir(configFile);
+    try {
+      await settings.evaluate("$('#retention-days').value = 8; $('#retention-days').onchange(); configWrites");
+      assert.equal(await settings.evaluate("$('#retention-days').valueAsNumber"), 9);
+      assert.match(await settings.evaluate("$('#settings-feedback-popup').textContent"), /失败/);
+    } finally { await rmdir(configFile); }
+  } finally { await rename(parkedConfig, configFile); }
+  await settings.evaluate("window.__TAURI__.event.emit('core-event', {event:'cleanup_schedule', data:{checking:true, next_check:null}})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '正在检查');
+  await settings.evaluate(`window.__TAURI__.event.emit('core-event', {event:'cleanup_schedule', data:${JSON.stringify(plan)}})`);
+  const roots = (await settings.evaluate(command('snapshot'))).config.watch_dirs;
+  await settings.evaluate("save({watch_dirs:[]})");
+  assert.equal(await settings.evaluate("$('#cleanup-next').textContent"), '未配置监控目录');
+  await settings.evaluate(`save(${JSON.stringify({ watch_dirs: roots, cleanup_enabled: false, retention_days: 3 })})`);
+  assert.equal(await settings.evaluate("$('#cleanup-next-row').hidden"), true);
+  results.push('真实保留天数连续保存及键盘调节，保留目录按钮节点、键盘焦点和滚动，保存失败回滚；实际清理计划和模拟检查中事件显示正确');
+  results.push('设置滚动条有 2 像素空闲滑块和内侧留边，目录管理默认和窄窗操作右对齐，可滚动至保留天数');
+  results.push('TGZ、TGZ.TEMP、TAR.GZ 合并计数，ZIP 单列，按组入队和空结果，取消不入队');
+  await main.evaluate(command('monitor', { enabled: true })); await waitSnapshot(main, s => s.monitor.enabled);
+  const parked = join(output, 'watch-parked'); await rename(root, parked); await main.evaluate(command('scan'));
+  await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'unavailable');
+  assert.ok((await main.evaluate("document.getElementById('monitor').textContent")).includes('需检查'));
+  const warningCount = async () => (await main.evaluate("window.__TAURI__.core.invoke('runtime_logs')")).filter(t => t.includes('监控目录无法读取')).length;
+  const warnings = await warningCount(); await main.evaluate(command('scan')); await delay(400); assert.equal(await warningCount(), warnings);
+  await rename(parked, root); await main.evaluate(command('scan')); await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'ready');
+  results.push('目录消失与恢复显示实际状态，相同错误不重复刷日志');
+  const locked = join(root, 'diag_写入占用.tgz'); const lockReady = join(output, 'writer.ready'); const release = join(output, 'writer.release'); await copyFile(good, locked);
+  const writer = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$ErrorActionPreference="Stop"; $stream=[IO.File]::Open($env:NASDIAG_TEST_FILE,"Open","Write",[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete); try { [IO.File]::WriteAllText($env:NASDIAG_TEST_READY,"ready"); while (!(Test-Path -LiteralPath $env:NASDIAG_TEST_RELEASE)) { Start-Sleep -Milliseconds 100 } } finally { $stream.Dispose() }'], { windowsHide: true, stdio: 'ignore', env: { ...process.env, NASDIAG_TEST_FILE: locked, NASDIAG_TEST_READY: lockReady, NASDIAG_TEST_RELEASE: release } });
+  try {
+    let held = false;
+    for (let i = 0; i < 100; i++) { try { await readFile(lockReady); held = true; break; } catch {} await delay(50); }
+    assert.ok(held, '隔离写句柄未能打开');
+    const [id] = await main.evaluate(command('enqueue', { paths: [locked] })); ++count;
+    await waitSnapshot(main, s => s.tasks.find(t => t.id === id)?.state === 'deferred');
+    await main.evaluate(command('config', { config: { watch_dirs: [] } })); await waitSnapshot(main, s => !s.monitor.folders.length);
+    await delay(2400); assert.equal((await main.evaluate(command('snapshot'))).tasks.find(t => t.id === id).state, 'deferred');
+    assert.equal(await main.evaluate("Boolean(document.getElementById(" + JSON.stringify('task-' + id) + ").querySelector('.task-duration'))"), false);
+    await main.screenshot('12-waiting-write.png');
+    const exit = once(writer, 'exit'); await writeFile(release, 'release'); await Promise.race([exit, delay(5000).then(() => { throw new Error('隔离写句柄未释放'); })]);
+    const completed = await waitTasks(main, count); assert.equal(completed.tasks.find(t => t.id === id).runs, 1); assert.equal(completed.tasks.find(t => t.id === id).state, 'succeeded');
+  } finally { await writeFile(release, 'release'); if (writer.exitCode === null) writer.kill(); }
+  results.push('真实共享写句柄阻止分析；暂停并移除根后已入队任务仍以原 ID 完成');
+  await main.evaluate(command('config', { config: { watch_dirs: [root], monitor_enabled: true } })); await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'ready');
+  const geometry = await main.evaluate("({ heights: [...document.querySelectorAll('.task')].map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth })");
+  assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false);
+  await main.screenshot('09-monitored-results.png');
+  const finalSnapshot = await main.evaluate(command('snapshot'));
+  return { count, root, tasks: finalSnapshot.tasks.map(({ id, source, state, attempt, runs, suppress_auto_open }) => ({ id, source, state, attempt, runs, suppress_auto_open })) };
+}
+async function close(cdp) {
+  await cdp.evaluate(command('config', { config: { close_mode: 'exit' } }));
+  const exit = once(child, 'exit');
+  await cdp.evaluate('window.__TAURI__.window.getCurrentWindow().close()').catch(() => {});
+  await Promise.race([exit, delay(10000).then(() => { throw new Error('正常关闭未等到进程退出'); })]);
+  cdp.ws.close();
+}
+
+async function nativeClick(target, selector) {
+  const [x, y] = await target.evaluate(`(async () => {
+    const origin = await __TAURI__.window.getCurrentWindow().innerPosition();
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return [Math.round(origin.x + (r.left + r.width / 2) * devicePixelRatio),
+      Math.round(origin.y + (r.top + r.height / 2) * devicePixelRatio)];
+  })()`);
+  execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
+}
+
+async function verifyCloudTitlebarDrag(cloud) {
+  const focused = () => cloud.evaluate('document.hasFocus()');
+  for (let i = 0; i < 60 && !await focused(); i++) await delay(50);
+  assert.equal(await focused(), true, '原生拖动前云端日志窗口应在前台');
+  const outer = () => cloud.evaluate(`(async () => {
+    const current = __TAURI__.window.getCurrentWindow();
+    return { position: await current.outerPosition(), size: await current.outerSize() };
+  })()`);
+  const drag = async (selector, direction, name) => {
+    const before = await outer();
+    const [x, y] = await cloud.evaluate(`(async () => {
+      const origin = await __TAURI__.window.getCurrentWindow().innerPosition();
+      const target = $(${JSON.stringify(selector)});
+      const rect = target.getBoundingClientRect();
+      const left = target.matches('.cloud-title-path') ? $('#folder').getBoundingClientRect().right : rect.left;
+      const x = (left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      if (document.elementFromPoint(x, y) !== target) throw new Error('鼠标起点没有命中标题栏拖动区');
+      return [Math.round(origin.x + x * devicePixelRatio), Math.round(origin.y + y * devicePixelRatio)];
+    })()`);
+    execFileSync('python', ['-c', `from ctypes import windll
+import sys, time
+u = windll.user32
+u.SetProcessDPIAware()
+x, y, direction = map(int, sys.argv[1:])
+u.SetCursorPos(x, y)
+time.sleep(.08)
+u.mouse_event(2, 0, 0, 0, 0)
+try:
+    time.sleep(.25)
+    for step in range(1, 5):
+        u.SetCursorPos(x + 16 * step * direction, y + 10 * step * direction)
+        time.sleep(.05)
+finally:
+    u.mouse_event(4, 0, 0, 0, 0)
+`, String(x), String(y), String(direction)]);
+    const after = await outer();
+    assert.ok((after.position.x - before.position.x) * direction > 30 &&
+      (after.position.y - before.position.y) * direction > 20, `${name}应能拖动窗口`);
+    assert.deepEqual(after.size, before.size, '拖动标题栏不应改变窗口尺寸');
+  };
+  await drag('.cloud-title-path', 1, '下载路径旁的空白处');
+  await drag('.titlebar h1', -1, '标题文字');
+  await nativeClick(cloud, '#folder');
+  assert.equal(await cloud.evaluate("$('#cloud-directory-menu').matches(':popover-open')"), true, '目录按钮仍应打开菜单');
+  await cloud.evaluate('directoryMenu.close()');
+  await nativeClick(cloud, '#close');
+  const visible = () => cloud.evaluate('__TAURI__.window.getCurrentWindow().isVisible()');
+  for (let i = 0; i < 60 && await visible(); i++) await delay(50);
+  assert.equal(await visible(), false, '关闭按钮仍应关闭小窗');
+  results.push('Windows 原生鼠标验证云端日志标题和空白处可拖动，目录和关闭按钮仍可点击');
+}
+
+async function verifyBallTransferArtwork(ball) {
+  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
+  const cases = [
+    ['0%', {stage:'下载中', received:0, total:100}, 'download', 0],
+    ['50%', {stage:'下载中', received:50, total:100}, 'download', .5],
+    ['63%', {stage:'下载中', received:63, total:100}, 'download', .63],
+    ['100%', {stage:'下载中', received:100, total:100}, 'download', 1],
+    ['上传 42%', {stage:'上传中', received:42, total:100}, 'download', .42],
+    ['未知总量', {stage:'下载结果', received:10}, 'download', null],
+    ['获取结果', {stage:'获取结果'}, 'download', null],
+    ['核验', {stage:'核验中'}, 'download', null],
+    ['解压', {stage:'解压中'}, 'download', null],
+    ['待登录', {stage:'授权已过期'}, 'authorization', null],
+  ];
+  const images = [];
+  // 记录相同姿态的静态帧，避免过渡时间影响对照。
+  await ball.send('Emulation.setEmulatedMedia', {
+    features: [{name:'prefers-reduced-motion', value:'reduce'}],
+  });
+  try {
+    for (const [label, fixture, state, fraction] of cases) {
+      const image = await ball.evaluate(`(async () => {
+        updateTransfers([{${JSON.stringify(fixture).slice(1,-1)}, log:{id:'test-progress',name:'test.zip'}}]);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { state: requested, fraction: transfer?.fraction ?? null, animation, image: canvas.toDataURL() };
+      })()`);
+      assert.equal(image.state, state, label);
+      assert.equal(image.fraction, fraction, label);
+      assert.equal(image.animation, 0, label);
+      images.push([label, image.image]);
+    }
+    assert.equal(new Set(images.map(([,image]) => image)).size, images.length, '每个阶段的机器人画面应有区别');
+    const chart = await ball.evaluate(`(async () => {
+      const entries = ${JSON.stringify(images)};
+      const comparison = document.createElement('canvas');
+      comparison.width = entries.length * 92 + 80;
+      comparison.height = 234;
+      const paint = comparison.getContext('2d');
+      paint.textAlign = 'center';
+      paint.font = '13px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+      for (const [size, top, title] of [[64, 0, '100%'], [80, 112, '125%']]) {
+        paint.fillStyle = top ? '#182532' : '#eef4fb';
+        paint.fillRect(0, top, comparison.width, top ? 122 : 112);
+        paint.fillStyle = top ? '#eef4fb' : '#182532';
+        paint.fillText(title, 36, top + 49);
+        for (const [index, [label, data]] of entries.entries()) {
+          const portrait = new Image();
+          portrait.src = data;
+          await portrait.decode();
+          const x = 92 * index + 80 + (92 - size) / 2;
+          paint.drawImage(portrait, x, top + 10, size, size);
+          paint.fillText(label, x + size / 2, top + 29 + size);
+        }
+      }
+      return comparison.toDataURL().split(',')[1];
+    })()`);
+    await writeFile(join(output, '悬浮球进度与阶段.png'), Buffer.from(chart, 'base64'));
+
+    assert.equal(await ball.evaluate(`(() => {
+      downloads = [];
+      update = {state:'downloading', bytes:29, candidate:{size:100}};
+      reportStatus();
+      return transfer.percent === 29 && transfer.installer;
+    })()`), true);
+    assert.equal(await ball.evaluate(`(() => {
+      updateTransfers([{stage:'下载中',received:63,total:100,log:{id:'cloud-priority',name:'test.zip'}}]);
+      return transfer.percent === 63 && !transfer.installer;
+    })()`), true);
+    assert.equal(await ball.evaluate(`(() => {
+      update = {state:'waiting'};
+      reportStatus();
+      return requested;
+    })()`), 'paused', '准备安装优先于传输');
+    assert.equal(await ball.evaluate(`(() => {
+      downloads = [];
+      update = {state:'available',candidate:{version:'99.0.0'}};
+      config = {...config,monitor_enabled:false};
+      duty = {available:true,self_online:true};
+      reportStatus();
+      return requested;
+    })()`), 'paused', '监控暂停优先于值班及候选更新');
+    assert.equal(await ball.evaluate(`(() => {
+      updateTask({id:'ball-feedback',state:'running',source:'manual.tgz'});
+      updateTask({id:'ball-feedback',state:'succeeded',source:'manual.tgz',completion_feedback:true});
+      reportStatus();
+      return requested;
+    })()`), 'complete');
+    await delay(760);
+    assert.equal(await ball.evaluate('requested'), 'paused');
+    assert.equal(await ball.evaluate(`(() => {
+      updateTask({id:'ball-feedback',state:'running',source:'automatic.tgz'});
+      updateTask({id:'ball-feedback',state:'succeeded',source:'automatic.tgz'});
+      reportStatus();
+      return requested;
+    })()`), 'paused');
+  } finally {
+    await ball.evaluate(`(() => {
+      ({downloads, update, config, duty, desktopAlert} = ${original});
+      tasks.delete('ball-feedback');
+      stopCompletion();
+      reportStatus();
+    })()`);
+    await ball.send('Emulation.setEmulatedMedia', {features:[]});
+  }
+  results.push('Windows WebView2 验证整机进度遮罩、面罩圆环、等比例对照、解密授权、更新优先级和手动完成回执');
+}
+
+async function verifyBallCloudShortcut(ball) {
+  const shortcut = await connect('ball-cloud');
+  const effect = await connect('ball-cloud-effect');
+  const { x, y, size, gap, scale } = await ball.evaluate(`(async () => {
+    const ballWindow = __TAURI__.window.getCurrentWindow();
+    const {x,y} = await ballWindow.innerPosition();
+    const scale = await ballWindow.scaleFactor();
+    return {x,y,scale,size:Math.round(64 * scale),gap:Math.round(4 * scale)};
+  })()`);
+  const native = (point = [], click = false) => JSON.parse(execFileSync('python', ['-c', `
+from ctypes import windll, wintypes, byref
+import sys, json
+u = windll.user32
+u.SetProcessDPIAware()
+if len(sys.argv) > 1:
+    u.SetCursorPos(int(sys.argv[1]), int(sys.argv[2]))
+    if len(sys.argv) > 3:
+        u.mouse_event(2, 0, 0, 0, 0)
+        u.mouse_event(4, 0, 0, 0, 0)
+shortcut = u.FindWindowW(None, '云端日志')
+effect = u.FindWindowW(None, '云端日志悬停动效')
+bounds = wintypes.RECT()
+u.GetWindowRect(shortcut, byref(bounds))
+print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisible(shortcut)),
+    effect=bool(u.IsWindowVisible(effect)), edges=[bounds.left,bounds.top,bounds.right,bounds.bottom])))
+`, ...point.map(String), ...(click ? ['click'] : [])], {encoding:'utf8'}));
+  const wait = async (test, message) => {
+    for (let index=0; index<60; index++) {
+      if (await test()) return;
+      await delay(25);
+    }
+    assert.fail(message);
+  };
+  const center = [x + Math.floor(size / 2), y + Math.floor(size / 2)];
+  const outside = [x - size, center[1]];
+  const focus = native(outside).focus;
+  native(center);
+  native(outside);
+  await delay(160);
+  assert.equal(native().visible, false, '快速经过球体时不显示云朵');
+  native(center);
+  await wait(() => native().visible, '悬停球体后应显示云朵');
+  const { edges: [left, top, right, bottom] } = native();
+  assert.equal(bottom + gap, y, '常规位置应在球体上方');
+  assert.deepEqual([right-left,bottom-top], [Math.round(44*scale),Math.round(36*scale)]);
+  assert.ok(Math.abs((left + right) / 2 - (x + size / 2)) < 1);
+  const cloudPoint = [Math.floor((left + right)/2), Math.floor((top + bottom)/2)];
+  const downloadMark = "document.querySelector('.cloud-download')";
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'cloud-download-pulse');
+  const canvasActive = 'Boolean(frame && geometry)';
+  native(cloudPoint);
+  await wait(() => effect.evaluate("!label.hidden && label.textContent === '云端日志'"), '悬停时应立即显示云端日志文字');
+  await wait(() => effect.evaluate(canvasActive), '从球体移到云朵应启动汇聚动画');
+  await wait(() => ball.evaluate('Boolean(cloudCue)'), '机器人应与光片同步进入接收姿态');
+  const cue = await effect.evaluate('geometry');
+  assert.equal(await ball.evaluate('cloudCue?.start'), cue.start, '两层应共用同一个开始时间');
+  assert.ok(Math.abs(cue.direction[0]) < .02 && cue.direction[1] > .99);
+  assert.equal(native().focus, focus, '悬停云朵不应激活应用窗口');
+  native(outside);
+  await wait(async () => !await effect.evaluate(canvasActive), '离开云朵后动效应结束');
+  await wait(() => ball.evaluate('!cloudCue'), '离开云朵后机器人应恢复原状');
+  assert.equal(await effect.evaluate('label.hidden'), true);
+  await wait(() => !native().visible, '鼠标离开后应收起云朵');
+
+  await shortcut.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion', value:'reduce'}]});
+  native(center);
+  await wait(() => native().visible, '再次停在球体上应恢复云朵');
+  native(cloudPoint);
+  await wait(() => shortcut.evaluate("document.querySelector('button').matches(':hover')"), '减少动画模式下云朵应收到原生鼠标悬停');
+  await wait(() => effect.evaluate('!label.hidden'), '减少动画模式下也应显示文字');
+  assert.equal(await effect.evaluate(canvasActive), false, '减少动画模式不应播放阶梯动画');
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'none');
+  assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).opacity`), '1');
+  assert.equal(await shortcut.evaluate("getComputedStyle(document.querySelector('button')).outlineStyle"), 'solid');
+  native(outside);
+  await wait(() => !native().visible, '结束减少动画测试后应收起云朵');
+  await shortcut.send('Emulation.setEmulatedMedia', {features:[]});
+  native(center);
+  await wait(() => native().visible, '退出减少动画后应能再次打开快捷入口');
+  // 在真实鼠标触发的一次完整播放中记录两层各自绘制过的阶段。
+  await effect.evaluate(`(() => {
+    window.cloudSteps = new Set();
+    const render = draw;
+    draw = now => {
+      const state = cloudMotion.sample(geometry.start, firstFade, performance.timeOrigin + now);
+      if (state?.step >= 0 && state.step < 7) {
+        const step = Math.floor(state.step);
+        cloudSteps.add((state.descending ? '下行' : '上行') + step);
+      }
+      render(now);
+    };
+  })()`);
+  await ball.evaluate(`(() => {
+    window.cloudPoses = new Set();
+    const render = drawCloudReception;
+    drawCloudReception = (state, direction) => {
+      if (state.open > .5) cloudPoses.add('展开耳罩');
+      if (state.finish > .5) cloudPoses.add('接收完成');
+      render(state, direction);
+    };
+  })()`);
+  await shortcut.evaluate(`(() => {
+    window.cloudAbsorbed = false;
+    const animate = shape.animate;
+    shape.animate = function(frames, options) {
+      cloudAbsorbed = frames.some(frame => frame.transform === 'scale(1.085)')
+        && options.delay > 0 && options.duration > 0;
+      return animate.call(this, frames, options);
+    };
+  })()`);
+  native(cloudPoint);
+  await wait(() => ball.evaluate("cloudPoses.has('接收完成') && !cloudCue"), '机器人应完整变形后恢复原状');
+  assert.equal(await shortcut.evaluate('cloudAbsorbed'), true, '上行结束时云朵应出现吸收反馈');
+  const steps = await effect.evaluate("[...cloudSteps]");
+  for (const direction of ['上行', '下行']) {
+    const ranks = steps.filter(step => step.startsWith(direction)).map(step => Number(step.slice(2)));
+    assert.ok(ranks.length >= 3 && ranks.every((rank, i) => i === 0 || rank > ranks[i-1]), JSON.stringify(steps));
+  }
+  assert.ok(steps.findIndex(step => step.startsWith('下行')) > steps.findLastIndex(step => step.startsWith('上行')));
+  assert.deepEqual(await effect.evaluate(`Array.from({length:7}, (_, rank) => {
+    const up = cloudMotion.sample(0, null, (20 + (rank + .5) * 222 / 7) * cloudMotion.durationScale);
+    const down = cloudMotion.sample(0, null, (cloudMotion.uplinkEnd + 42 + (rank + .5) * 278 / 7) * cloudMotion.durationScale);
+    return [Math.floor(up.step), Math.floor(down.step)];
+  })`), Array.from({length:7}, (_, rank) => [rank, rank]));
+  assert.deepEqual(await ball.evaluate("[...cloudPoses]"), ['展开耳罩','接收完成']);
+  native(center);
+  await wait(() => shortcut.evaluate("!document.querySelector('button').matches(':hover')"), '移回球体后云朵应退出悬停');
+  native(cloudPoint, true);
+  const cloud = await connect('cloud');
+  await wait(() => cloud.evaluate("document.hasFocus() && document.activeElement.id === 'serial'"), '点击云朵后应聚焦序列号');
+  assert.equal(await cloud.evaluate("document.querySelector('#serial').value"), '');
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(page => page.url.endsWith('/cloud.html')).length, 1);
+  assert.equal(native().visible || native().effect, false, '直接点击时应立即清除浮层');
+  await cloud.evaluate("document.querySelector('#close').click()");
+  shortcut.ws.close();
+  effect.ws.close();
+  cloud.ws.close();
+  results.push('Windows 原生鼠标验证云朵跨窗、下载箭头、七级上下行、机器人的接收形态、动画中断、减少动画和点击聚焦序列号');
+}
+
+async function verifyWindowCenter(cdp, name) {
+  const startupPlacement = await cdp.evaluate(`(async () => {
+    const {getCurrentWindow, currentMonitor} = window.__TAURI__.window;
+    const appWindow = getCurrentWindow();
+    const {workArea} = await currentMonitor();
+    const bounds = await appWindow.outerSize();
+    const position = await appWindow.outerPosition();
+    return {position: {x: position.x, y: position.y}, expected: {
+      x: workArea.position.x + Math.max(0, Math.floor((workArea.size.width - bounds.width) / 2)),
+      y: workArea.position.y + Math.max(0, Math.floor((workArea.size.height - bounds.height) / 2))
+    }};
+  })()`);
+  assert.deepEqual(startupPlacement.position, startupPlacement.expected, name + '应居中于显示器工作区');
+  return startupPlacement;
+}
+
+try {
+  launch(); const main = await connect();
+  const startupPlacement = await verifyWindowCenter(main, '主窗口首次启动');
+  results.push('真实主窗口冷启动在当前显示器工作区居中');
+  await main.evaluate(command('config', { config: { open_mode: 'none' } }));
+  assert.deepEqual(await main.evaluate(`[...document.querySelector('.commands').children].map(control => control.id)`),
+    ['cloud', 'selection', 'analyze']);
+  assert.equal(await main.evaluate("document.querySelector('#empty button')"), null);
+  await main.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:50 });
+  assert.equal(await main.evaluate("(() => { const analyze = document.querySelector('#analyze'); " +
+    "return [...document.querySelectorAll('.commands > button')].every(button => button.offsetWidth === analyze.offsetWidth && button.offsetHeight === analyze.offsetHeight) " +
+    "&& getComputedStyle(analyze).backgroundColor === 'rgba(0, 0, 0, 0)' && analyze.getAttribute('aria-label') === '分析日志包或文件夹'; })()"), true);
+  const mainInsets = () => main.evaluate(`(() => {
+    const workspace = document.querySelector('.workspace');
+    const title = document.querySelector('.titlebar').getBoundingClientRect();
+    const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
+    const area = document.querySelector('.task-area').getBoundingClientRect();
+    return [area.left, innerWidth - area.right,
+      parseFloat(getComputedStyle(workspace).paddingBottom),
+      toolbar.top - title.bottom, area.top - toolbar.bottom].map(Math.round);
+  })()`);
+  assert.deepEqual(await mainInsets(), [8, 8, 5, 0, 0]);
+  const versionVisible = "(async () => { const version = document.querySelector('#main-version'); " +
+    "return version.textContent === 'v' + (await window.__TAURI__.core.invoke('desktop_build_info')).version " +
+    "&& version.getBoundingClientRect().right <= document.querySelector('.title-actions').getBoundingClientRect().left; })()";
+  for (let i = 0; i < 60 && !await main.evaluate(versionVisible); i++) await delay(50);
+  assert.equal(await main.evaluate(versionVisible), true);
+  await main.screenshot('01-empty.png');
+  const drag = (event, paths = []) => main.evaluate(`window.__TAURI__.event.emit(
+    'main-file-drop', ${JSON.stringify({ type: event, paths })}
+  )`);
+  const dropHidden = "document.querySelector('.drop-overlay').hidden";
+  await drag('enter', [bad, good]);
+  assert.equal(await main.evaluate(dropHidden), false);
+  await main.screenshot('36-drop-hint.png');
+  await drag('leave');
+  assert.equal(await main.evaluate(dropHidden), true);
+  assert.equal((await main.evaluate(command('snapshot'))).tasks.length, 0);
+  await drag('enter', [bad, good]);
+  await drag('drop', [bad, good]);
+  const snapshot = await waitTasks(main, 2);
+  const ids = snapshot.tasks.map(task => task.id);
+  assert.equal(await main.evaluate(dropHidden), true);
+  assert.equal(await main.evaluate("Boolean(document.querySelector('dialog[open]'))"), false);
+  results.push('模拟 Windows 拖入事件，真实 WebView 验证提示、取消和直接整批入队');
+  assert.equal(snapshot.tasks[0].state, 'failed'); assert.equal(snapshot.tasks[1].state, 'succeeded');
+  const report = await readFile(snapshot.tasks[1].report, 'utf8');
+  assert.ok(report.includes('nasdiag-tauri-report://locate-source/' + ids[1]));
+  assert.ok(report.includes('href="https://ug.link/synthetic-uglink" target="_blank" rel="noopener noreferrer"'));
+  await copyFile(snapshot.tasks[1].report, join(output, 'synthetic-report.html'));
+  assert.ok(report.includes('空指针引用，内存或者程序bug')); assert.ok(report.includes('BUG: kernel NULL pointer dereference'));
+  for (const obsolete of ['尚不等同于完整现版', '共用现版内置规则', '迁移首版']) assert.ok(!report.includes(obsolete), `报告不应夹带迁移实现说明：${obsolete}`);
+  for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', '<td>外部存储</td>', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
+  results.push('真实结构化报告：设备、SMART、内存、开关机、应用、工单模板及中文紧邻版本号规则');
+  results.push('真实 Tauri IPC → Rust 解包/规则扫描/失败继续/离线报告');
+  await delay(300);
+  const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
+  assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
+  await main.screenshot('02-real-results.png'); results.push('真实主窗口：42–43 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
+  const taskScrollbar = `(() => {
+    const area = document.querySelector('#task-list');
+    const bar = getComputedStyle(area, '::-webkit-scrollbar');
+    const thumb = getComputedStyle(area, '::-webkit-scrollbar-thumb');
+    return [area.offsetWidth - area.clientWidth, parseFloat(bar.width) - 2 * parseFloat(thumb.borderLeftWidth),
+      getComputedStyle(area, '::-webkit-scrollbar-button').display];
+  })()`;
+  await main.evaluate(`(() => {
+    const area = document.querySelector('#task-list');
+    const row = area.querySelector('.task');
+    for (let i = 0; i < 12; i++) {
+      const sample = row.cloneNode(true);
+      sample.dataset.scrollbarSample = '';
+      area.append(sample);
+    }
+  })()`);
+  assert.deepEqual(await main.evaluate(taskScrollbar), [12, 2, 'none']);
+  await main.screenshot('60-main-scrollbar.png');
+  const taskScrollbarPoint = await main.evaluate(`(() => {
+    const area = document.querySelector('#task-list').getBoundingClientRect();
+    return { x: area.right - 6, y: area.top + 24 };
+  })()`);
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...taskScrollbarPoint });
+  // CSSOM 只能读到基本伪元素样式，悬停宽度以两张 WebView 截图核对。
+  assert.equal((await main.evaluate(taskScrollbar))[0], 12);
+  await main.screenshot('61-main-scrollbar-hover.png');
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+  await main.evaluate("document.querySelectorAll('[data-scrollbar-sample]').forEach(row => row.remove())");
+  results.push('真实主窗口与设置共用滚动滑块样式，主列表静止 2 像素、悬停 8 像素，滑槽宽度保持 12 像素');
+  const overlay = await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    const text = row.querySelector('.task-text');
+    const name = row.querySelector('.task-name');
+    const actions = row.querySelector('.task-actions');
+    const bounds = () => [row.offsetHeight, text.offsetWidth, row.getBoundingClientRect().left];
+    const before = bounds();
+    const fullWidth = name.offsetWidth;
+    row.dispatchEvent(new PointerEvent('pointerenter'));
+    return {
+      before, during: bounds(), position: getComputedStyle(actions).position,
+      fill: getComputedStyle(actions).backgroundColor,
+      fits: name.getBoundingClientRect().right <= actions.getBoundingClientRect().left,
+      shortened: name.offsetWidth < fullWidth,
+      overflow: getComputedStyle(name).textOverflow,
+      buttons: [...actions.querySelectorAll('button')].map(button => button.dataset.action),
+      timing: row.querySelector('.task-duration').textContent,
+      time: row.querySelector('.task-time').textContent,
+      timingHint: row.querySelector('.task-duration').title,
+      formats: [[55, false], [12340, false], [60500, false], [3661000, false], [900, true], [2810, true]]
+        .map(([ms, running]) => formatDuration(ms, running)),
+    };
+  })()`);
+  assert.deepEqual(overlay.before, overlay.during);
+  assert.equal(overlay.position, 'absolute');
+  assert.equal(overlay.fill, 'rgba(0, 0, 0, 0)');
+  assert.ok(overlay.fits && overlay.shortened && overlay.overflow === 'ellipsis');
+  assert.deepEqual(overlay.buttons, ['report', 'locate', 'more']);
+  assert.match(overlay.time, /^· [0-9]{2}:[0-9]{2}$/);
+  assert.match(overlay.timingHint, /实际处理耗时：\d+\.\d{3} 秒\n处理次数：\d+/);
+  assert.match(overlay.timing, /^· <?\d+(\.\d)? 秒$/);
+  assert.deepEqual(overlay.formats, ['<0.1 秒', '12.3 秒', '1分00秒', '1小时01分01秒', '已用 <1 秒', '已用 2 秒']);
+  await main.screenshot('30-task-actions.png');
+  await main.evaluate(`document.querySelector('[data-id="${ids[1]}"] [data-action=more]').click()`);
+  const deleteOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent.endsWith('${label}'))`;
+  const waitDeleteMenu = async () => {
+    for (let i = 0; i < 120 && !await main.evaluate(`Boolean(${deleteOption('删除文件')})`); i++) await delay(50);
+    assert.equal(await main.evaluate(`Boolean(${deleteOption('删除文件')})`), true);
+  };
+  await waitDeleteMenu();
+  const menuGeometry = await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    const panel = document.querySelector('#task-menu > .task-menu-panel');
+    const bounds = panel.getBoundingClientRect();
+    const menuLabels = [...panel.querySelectorAll('button')].map(item => item.querySelector('.task-menu-label').textContent);
+    const operations = [...panel.querySelectorAll('button')].find(item => item.querySelector('.task-menu-label').textContent === '日志操作');
+    operations.focus();
+    operations.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const submenu = document.querySelector('.task-submenu:not([hidden])');
+    return { menuLabels, submenu: !!submenu, width: bounds.width, menuRight: bounds.right,
+      submenuLeft: submenu?.getBoundingClientRect().left, submenuRight: submenu?.getBoundingClientRect().right,
+      viewport: innerWidth, submenuFocus: submenu?.contains(document.activeElement) };
+  })()`);
+  assert.ok(menuGeometry.submenu && menuGeometry.submenuFocus);
+  assert.ok(menuGeometry.width < 174, JSON.stringify(menuGeometry));
+  assert.ok(Math.abs(menuGeometry.submenuLeft - menuGeometry.menuRight) < 2 && menuGeometry.submenuRight <= menuGeometry.viewport, JSON.stringify(menuGeometry));
+  assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '相关日志', '日志操作', '删除文件']);
+  await main.screenshot('31-task-menu.png');
+  assert.equal(await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    const more = row.querySelector('[data-action=more]');
+    const escape = () => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    escape(); escape();
+    const restored = document.activeElement === more;
+    more.blur(); row.dispatchEvent(new PointerEvent('pointerleave'));
+    return restored && getComputedStyle(row.querySelector('.task-text')).clipPath === 'none';
+  })()`), true);
+  assert.deepEqual(await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    const base = tasks.get(row.dataset.id);
+    return ['Windows', 'macOS', 'Linux', 'PC', ''].map(log_type => {
+      showTaskMenu({ ...base, log_type, source: 'test.zip' }, row, { type: 'test' });
+      const labels = [...taskMenu.querySelectorAll('[aria-label="日志操作"] .task-menu-label')];
+      const count = labels.filter(item => item.textContent.startsWith('解密 ')).length;
+      closeTaskMenu(false);
+      return count;
+    });
+  })()`), [0, 0, 0, 0, 2]);
+  const pointerAnchors = await main.evaluate(`(async () => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    const right = innerWidth - 12, bottom = innerHeight - 12;
+    const points = [[12,12],[innerWidth / 2,30],[right,12],[12,bottom],[right,bottom]];
+    const result = [];
+    for (const [x,y] of points) {
+      row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, button:2, clientX:x, clientY:y}));
+      const panel = document.querySelector('#task-menu > .task-menu-panel');
+      const anchored = () => {
+        const bounds = panel.getBoundingClientRect();
+        const near = (a,b) => Math.abs(a-b) < 2;
+        return (near(bounds.left,x) || near(bounds.right,x)) && (near(bounds.top,y) || near(bounds.bottom,y))
+          && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+      };
+      const before = anchored();
+      await new Promise(resolve => setTimeout(resolve, 75));
+      result.push(before && anchored());
+      closeTaskMenu();
+    }
+    return result;
+  })()`);
+  assert.deepEqual(pointerAnchors, [true, true, true, true, true]);
+  results.push('主列表鼠标菜单贴合光标，四角按可用空间翻转，异步菜单项加载后仍贴合光标');
+  const physicalMainSize = () => main.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()');
+  const initialMainSize = await physicalMainSize();
+  const noRightClipping = `(async () => {
+    const size = await window.__TAURI__.window.getCurrentWindow().innerSize();
+    const clipped = [...document.querySelectorAll('#close, #analyze, .task-actions')].some(control =>
+      control.getBoundingClientRect().right * devicePixelRatio > size.width + 1);
+    return !clipped && document.documentElement.scrollWidth <= innerWidth;
+  })()`;
+  assert.equal(await main.evaluate(noRightClipping), true);
+  await main.evaluate("window.__TAURI__.window.getCurrentWindow().setSize(new window.__TAURI__.window.LogicalSize(520,350))");
+  for (let i = 0; i < 60 && (await physicalMainSize()).width >= initialMainSize.width; i++) await delay(50);
+  assert.ok((await physicalMainSize()).width < initialMainSize.width);
+  await delay(200);
+  assert.deepEqual(await mainInsets(), [8, 8, 5, 0, 0]);
+  assert.equal(await main.evaluate(versionVisible), true);
+  assert.equal(await main.evaluate(noRightClipping), true);
+  await main.screenshot('50-main-minimum.png');
+  await main.evaluate(`document.querySelector('[data-id="${ids[1]}"]').dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, clientX: innerWidth - 20, clientY: 140 }))`);
+  await waitDeleteMenu();
+  const deleteGroup = deleteOption('删除文件');
+  const hoverPoint = await main.evaluate(`(() => {
+    const bounds = ${deleteGroup}.getBoundingClientRect();
+    return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+  })()`);
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 50 });
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hoverPoint });
+  const leftMenu = await main.evaluate(`(() => {
+    const menu = document.querySelector('#task-menu');
+    const parent = menu.firstElementChild;
+    const submenu = menu.querySelector('.task-submenu:not([hidden])');
+    if (!submenu) return null;
+    const bounds = submenu.getBoundingClientRect();
+    return { parentVisible: !parent.hidden, focusStayed: parent.contains(document.activeElement),
+      position: bounds.left >= 4 && Math.abs(bounds.right - parent.getBoundingClientRect().left) < 1,
+      option: { x: bounds.right - 10, y: Math.min(${hoverPoint.y}, bounds.bottom - 5) } };
+  })()`);
+  assert.ok(leftMenu?.parentVisible && leftMenu.focusStayed && leftMenu.position, JSON.stringify(leftMenu));
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...leftMenu.option });
+  assert.equal(await main.evaluate("Boolean(document.querySelector('.task-submenu:not([hidden]):hover'))"), true);
+  await main.screenshot('32-task-menu-left.png');
+  assert.deepEqual(await main.evaluate(`(() => {
+    const menu = document.querySelector('#task-menu');
+    const group = ${deleteGroup};
+    group.focus();
+    group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const focused = menu.querySelector('.task-submenu:not([hidden])').contains(document.activeElement);
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const restored = document.activeElement === group && !menu.querySelector('.task-submenu:not([hidden])');
+    document.querySelector('#task-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    return { focused, restored, closed: menu.hidden };
+  })()`), { focused: true, restored: true, closed: true });
+  await main.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(
+    new window.__TAURI__.window.PhysicalSize(${initialMainSize.width}, ${initialMainSize.height}))`);
+  for (let i = 0; i < 60 && (await physicalMainSize()).width !== initialMainSize.width; i++) await delay(50);
+  assert.deepEqual(await physicalMainSize(), initialMainSize);
+  await delay(200);
+  assert.equal(await main.evaluate(noRightClipping), true);
+  results.push('真实 Windows 主窗口缩小及恢复，窄窗子菜单悬浮向左展开，键盘焦点恢复');
+  const failureMenu = await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[0]}"]');
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }));
+    const menu = document.querySelector('#task-menu');
+    const labels = [...menu.querySelectorAll('.task-menu-label')].map(item => item.textContent);
+    const assertMenuFocus = menu.contains(document.activeElement);
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return { labels, restored: row === document.activeElement, focused: assertMenuFocus };
+  })()`);
+  assert.ok(failureMenu.focused && failureMenu.restored);
+  assert.ok(failureMenu.labels.includes('复制失败原因'));
+  assert.ok(!failureMenu.labels.some(label => ['重试', '从列表移除', '归档原包…'].includes(label)));
+  results.push('失败项可删除、可复制原因，归档和移除入口隐藏');
+  await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${ids[0]}"]');
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 340, clientY: 135 }));
+  })()`);
+  await waitDeleteMenu();
+  await main.evaluate(`${deleteOption('删除文件')}.click()`);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅源日志包')})`), true);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅解压结果（含报告）')})`), false);
+  assert.equal(await main.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
+  await main.screenshot('48-task-delete-source-only.png');
+  await main.evaluate(`${deleteOption('仅源日志包')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  assert.equal(await main.evaluate("document.querySelector('#task-menu').hidden"), true);
+  assert.ok(await readFile(bad));
+  results.push('失败任务立即显示可用删除范围，Esc 退出后原包保留');
+  await main.evaluate(`(() => {
+    document.querySelector('#monitor').click();
+    document.querySelector('#completion').click();
+    document.querySelector('.task').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  })()`);
+  assert.equal(await main.evaluate("document.querySelector('#monitor-menu').hidden && document.querySelector('#completion-menu').hidden"), true);
+  results.push('点击窗口内其他区域关闭监控菜单和完成后子菜单');
+  await main.evaluate("document.querySelector('#monitor').click()");
+  const mouseTo = async selector => {
+    const point = await main.evaluate(`(() => {
+      const bounds = document.querySelector('${selector}').getBoundingClientRect();
+      return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+    })()`);
+    await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    return point;
+  };
+  const beforeHover = await main.evaluate('document.activeElement.id');
+  await mouseTo('#completion');
+  assert.equal(await main.evaluate("!$('#completion-menu').hidden && document.activeElement.id === " + JSON.stringify(beforeHover)), true);
+  await mouseTo('#completion-menu [data-mode=folder]');
+  assert.equal(await main.evaluate("!$('#completion-menu').hidden"), true);
+  assert.ok(await main.evaluate("[...document.querySelectorAll('#monitor-menu, #completion-menu')].every(menu => menu.offsetWidth < 185)"));
+  await main.screenshot('51-monitor-completion-hover.png');
+  await mouseTo('#folders');
+  assert.equal(await main.evaluate("$('#completion-menu').hidden && !$('#monitor-menu').hidden"), true);
+  await main.evaluate(`(() => {
+    const button = document.querySelector('#completion');
+    button.focus();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  })()`);
+  assert.equal(await main.evaluate("$('#completion-menu').contains(document.activeElement)"), true);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  assert.equal(await main.evaluate("$('#completion-menu').hidden && document.activeElement.id === 'completion'"), true);
+  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  results.push('真实 WebView 鼠标悬停展开完成后选项，移向子菜单保持展开，移到同级菜单收起，方向键和 Esc 恢复焦点');
+
+  await main.evaluate("document.getElementById('monitor').click(); document.getElementById('folders').click()");
+  const settings = await connect('settings');
+  const settingsPlacement = await verifyWindowCenter(settings, '首次打开设置窗口');
+  assert.equal(await settings.evaluate("document.getElementById('folders').hidden"), false);
+  await settings.screenshot('13-directory-entry.png');
+  await settings.evaluate("document.querySelector('[data-tab=about]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('#about img').length"), 0);
+  await settings.screenshot('03-settings.png');
+  results.push('主窗口目录管理入口直接打开对应设置页');
+  await settings.evaluate("document.getElementById('view-logs').click()");
+  const logs = await connect('logs');
+  const logsPlacement = await verifyWindowCenter(logs, '运行日志窗口');
+  await delay(100);
+  assert.ok((await logs.evaluate("document.getElementById('text').textContent")).includes('Rust'));
+  assert.equal(await logs.evaluate("document.querySelector('.titlebar h1').textContent"), '运行日志');
+  const logBehavior = await logs.evaluate(`(async () => {
+    const text = document.querySelector('#text');
+    const before = text.textContent;
+    const selection = getSelection();
+    selection.selectAllChildren(text);
+    await window.__TAURI__.event.emit('core-event', { event: 'log', data: { text: '合成日志选择验证' } });
+    const paused = text.textContent === before && selection.toString() === before;
+    selection.removeAllRanges();
+    render();
+    return paused && text.textContent.endsWith('合成日志选择验证');
+  })()`);
+  assert.equal(logBehavior, true);
+  await logs.screenshot('04-runtime-logs.png');
+  results.push('设置 → 独立运行日志，内容来自真实 Rust 事件');
+  const ball = await connect('ball');
+  await settings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
+  await logs.evaluate("void setTimeout(() => window.__TAURI__.window.getCurrentWindow().close(), 100)");
+  await delay(250);
+  await main.evaluate("document.querySelector('#minimize').click()");
+  for (let i = 0; i < 30 && !(await ball.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
+  assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), true);
+  assert.equal(await ball.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), true);
+  assert.deepEqual(await ball.evaluate(`(async () => {
+    const window = self.__TAURI__.window.getCurrentWindow();
+    const scale = await window.scaleFactor();
+    const { width, height } = await window.innerSize();
+    return { width: Math.round(width / scale), height: Math.round(height / scale) };
+  })()`), { width: 64, height: 64 });
+  await verifyBallTransferArtwork(ball);
+  if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
+  const bubble = await connect('ball-status');
+  const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
+  const bubbleText = "document.querySelector('main').textContent";
+  const waitBubble = async (visible, pattern) => {
+    for (let i = 0; i < 60; i++) {
+      if (await bubble.evaluate(bubbleVisible) === visible && (!pattern || pattern.test(await bubble.evaluate(bubbleText)))) return;
+      await delay(50);
+    }
+    assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
+  };
+  await ball.evaluate("setHover(false); updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic.tgz'}); updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await delay(350);
+  await waitBubble(false);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
+  await waitBubble(true, /正在解压.*排队 1/);
+  await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
+  await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
+  await ball.evaluate("desktopAlert = true; reportStatus()");
+  await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
+  await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
+  await waitBubble(true, /就绪|监控已暂停/);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await waitBubble(false);
+  results.push('主窗最小化时气泡仅由球体悬停触发，下载和分析并行、异常优先，任务结束切换为空闲');
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
+  for (let i = 0; i < 30 && !(await bubble.evaluate(bubbleVisible)); i++) await delay(100);
+  assert.equal(await bubble.evaluate(bubbleVisible), true);
+  assert.deepEqual(await bubble.evaluate(`(async () => {
+    const window = self.__TAURI__.window.getCurrentWindow();
+    const scale = await window.scaleFactor();
+    const { width, height } = await window.innerSize();
+    return { width: Math.round(width / scale), height: Math.round(height / scale) };
+  })()`), { width: 160, height: 52 });
+  const placement = "window.__TAURI__.window.getCurrentWindow().outerPosition()";
+  const origin = await ball.evaluate(placement);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 46, y: 30, button: 'left', buttons: 1, clickCount: 1 });
+  for (let i = 0; i < 30 && await bubble.evaluate(bubbleVisible); i++) await delay(100);
+  assert.equal(await bubble.evaluate(bubbleVisible), false);
+  assert.equal(await ball.evaluate("getComputedStyle(document.querySelector('#ball')).outlineStyle"), 'none');
+  bubble.ws.close();
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 23, button: 'left', buttons: 1 });
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 20, y: 23, button: 'left', clickCount: 1 });
+  let moved;
+  for (let i = 0; i < 30; i++) {
+    moved = await ball.evaluate(placement);
+    if (Math.abs(moved.x - origin.x) >= 16) break;
+    await delay(100);
+  }
+  assert.ok(Math.abs(moved.x - origin.x) >= 16, JSON.stringify({ origin, moved }));
+  assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), true);
+  const placementFile = join(output, 'data', 'floating-position.json');
+  let savedPlacement;
+  for (let i = 0; i < 30; i++) {
+    const contents = await readFile(placementFile, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return '';
+    });
+    if (contents) { savedPlacement = JSON.parse(contents); break; }
+    await delay(100);
+  }
+  assert.ok(savedPlacement, '拖动结束后未保存悬浮球位置');
+  assert.ok(savedPlacement.monitor && [savedPlacement.x, savedPlacement.y].every(value => value >= 0 && value <= 1));
+  await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 30, y: 30, button: 'left', clickCount: 1 });
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 30, y: 30, button: 'left', clickCount: 1 });
+  for (let i = 0; i < 30 && (await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()")); i++) await delay(100);
+  assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
+  await main.evaluate("document.querySelector('#settings').click()");
+  const themeSettings = await connect('settings');
+  await themeSettings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
+  for (let i = 0; i < 30 && await main.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
+  assert.equal(await main.evaluate("document.body.dataset.palette"), 'midnight');
+  await themeSettings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
+  themeSettings.ws.close();
+  await delay(200);
+  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 130, y: 40 });
+  const restoreTask = await main.evaluate("document.querySelector('.task').id");
+  await main.evaluate("document.getElementById(" + JSON.stringify(restoreTask) + ").focus()");
+  await main.evaluate("document.querySelector('#close').click()");
+  for (let i = 0; i < 30 && await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"); i++) await delay(100);
+  assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), false);
+  assert.equal(child.exitCode, null);
+  if (process.env.NASDIAG_NATIVE_HISTORY_TEST === '1') {
+    await nativeClick(ball, '#ball');
+  } else {
+    await ball.evaluate("document.querySelector('#ball').click()");
+  }
+  for (let i = 0; i < 30 && !(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
+  assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), true);
+  const focus = await main.evaluate("({id:document.activeElement.id, outline:getComputedStyle(document.activeElement).outlineStyle})");
+  assert.deepEqual(focus, {id:restoreTask, outline:'none'});
+  const restoreRowColors = await main.evaluate("'[' + [getComputedStyle(document.activeElement).backgroundColor, getComputedStyle(document.body).backgroundColor].join('|') + ']'");
+  assert.equal(restoreRowColors, '[rgba(0, 0, 0, 0)|rgb(0, 0, 0)]');
+  results.push('暗夜模式鼠标恢复后，焦点任务行使用透明底，窗口保持纯黑');
+  await main.screenshot('56-ball-restore-main.png');
+  await main.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+  await main.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Tab', code:'Tab', windowsVirtualKeyCode:9});
+  assert.equal(await main.evaluate("document.documentElement.hasAttribute('data-keyboard-navigation')"), true);
+  await ball.screenshot('14-floating-ball.png').catch(() => {});
+  ball.ws.close();
+  results.push('WebView 指针拖动实际改变悬浮球窗口位置并保存，最小化后点击恢复、关闭隐藏及再次恢复');
+
+  await main.evaluate("document.getElementById('settings').click()");
+  const reopened = await connect('settings');
+  const reopenedSettingsPlacement = await verifyWindowCenter(reopened, '重新打开设置窗口');
+  await reopened.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
+  results.push('设置窗口首次打开及关闭重开均居中于显示器工作区');
+  assert.equal(await reopened.evaluate("document.querySelector('[data-tab=general]').getAttribute('aria-current')"), 'page');
+  const initialStartup = await reopened.evaluate("window.__TAURI__.core.invoke('startup_state')");
+  assert.deepEqual(initialStartup, [true, false]);
+  await reopened.evaluate("window.__TAURI__.core.invoke('set_startup', { enabled: true })");
+  assert.deepEqual(await reopened.evaluate("window.__TAURI__.core.invoke('startup_state')"), [true, true]);
+  await reopened.evaluate("window.__TAURI__.core.invoke('set_startup', { enabled: false })");
+  assert.deepEqual(await reopened.evaluate("window.__TAURI__.core.invoke('startup_state')"), [true, false]);
+  assert.equal((await reopened.evaluate("window.__TAURI__.core.invoke('update_status')")).state, 'unconfigured');
+  results.push('隔离自启模拟读写复原，独立预览的更新联网保持停用');
+  await reopened.evaluate(`(() => {
+    const control = document.querySelector('#open-mode');
+    for (const value of ['folder', 'report', 'both', 'none']) {
+      control.value = value;
+      control.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    document.querySelector('#ball-enabled').click();
+    document.querySelector('#ball-enabled').click();
+  })()`);
+  await delay(350);
+  const immediatelySaved = await reopened.evaluate(command('snapshot'));
+  assert.equal(immediatelySaved.config.open_mode, 'none');
+  assert.equal(immediatelySaved.config.floating_ball, true);
+  assert.equal(await reopened.evaluate("document.querySelector('#notice').textContent"), '');
+  assert.equal(await reopened.evaluate("document.querySelector('#settings-error').textContent"), '');
+  await reopened.screenshot('15-settings-immediate.png');
+  await reopened.evaluate("document.querySelector('[data-tab=shortcuts]').click(); document.querySelector('#shortcut-enabled').click()");
+  await waitSnapshot(reopened, s => s.config.hotkey === 'Ctrl+Alt+O');
+  await reopened.evaluate(`(() => {
+    const key = document.querySelector('#shortcut-key');
+    key.value = 'F8';
+    key.dispatchEvent(new Event('change',{bubbles:true}));
+    key.value = 'F9';
+    key.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  await waitSnapshot(reopened, s => s.config.hotkey === 'Ctrl+Alt+F9');
+  await reopened.screenshot('16-shortcuts-immediate.png');
+  await reopened.evaluate(`(() => {
+    const key = document.querySelector('#shortcut-key');
+    key.value = 'other';
+    const other = document.querySelector('#shortcut-other');
+    other.value = 'UnrecognizedKey';
+    other.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('#shortcut-error').hidden"); i++) await delay(70);
+  assert.equal(await reopened.evaluate("document.querySelector('#shortcut-error').hidden"), false);
+  assert.equal(await reopened.evaluate("document.querySelector('#shortcut-other').value"), 'UnrecognizedKey');
+  assert.equal((await reopened.evaluate(command('snapshot'))).config.hotkey, 'Ctrl+Alt+F9');
+  await reopened.evaluate(`(() => {
+    const action = document.querySelector('#shortcut-action');
+    action.value = 'list';
+    action.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  await waitSnapshot(reopened, s => s.config.hotkey === 'Ctrl+Alt+F9' && s.config.hotkey_action === 'list');
+  await reopened.evaluate("document.querySelector('#shortcut-enabled').click()");
+  await waitSnapshot(reopened, s => s.config.hotkey === '');
+  results.push('设置快速修改静默落盘，快捷键自动启停、合并编辑及无效组合保留已生效值');
+
+  await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
+  await reopened.evaluate(`(() => {
+    const decrease = document.querySelector('#ticket-gap-decrease');
+    decrease.click();
+    decrease.click();
+  })()`);
+  await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 0);
+  assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '0');
+  assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap-decrease').disabled"), true);
+  await reopened.evaluate(`(() => {
+    const input = document.querySelector('#ticket-gap');
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp'}));
+  })()`);
+  await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 1);
+  await reopened.evaluate(`(() => {
+    const input = document.querySelector('#ticket-gap');
+    input.value = '100';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
+  })()`);
+  await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 100);
+  assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap-increase').disabled"), true);
+  await reopened.evaluate(`(() => {
+    const input = document.querySelector('#ticket-gap');
+    input.value = '101';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '100');
+  assert.match(await reopened.evaluate("document.querySelector('#settings-error').textContent"), /0 到 100/);
+  assert.equal(await reopened.evaluate("document.querySelector('#settings-feedback-popup').matches(':popover-open')"), true);
+  await reopened.screenshot('52-settings-floating-error.png');
+  await reopened.evaluate("document.querySelector('#ticket-gap-decrease').click()");
+  await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 99);
+  results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
+
+  await verifySettingsAppearance(reopened);
+  await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
+  await verifyTicketLogin(reopened);
+  await verifyTicketExclusions(reopened);
+  await verifyCloudDirectory(reopened);
+  await verifySettingsAlignment(reopened);
+  await reopened.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  assert.equal(await reopened.evaluate("document.querySelector('#decode-remember').checked"), true);
+  await reopened.evaluate("document.querySelector('#decode-remember').click()");
+  const decodeState = "window.__TAURI__.core.invoke('decode_account', {action:'state'})";
+  for (let i = 0; i < 30 && (await reopened.evaluate(decodeState)).remember; i++) await delay(100);
+  assert.equal((await reopened.evaluate(decodeState)).remember, false);
+  await reopened.evaluate(`(() => {
+    const input = document.querySelector('#cloud-history');
+    input.value = '0';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await waitSnapshot(reopened, snapshot => snapshot.config.cloud_serial_history_limit === 0);
+  assert.equal(await reopened.evaluate("document.querySelector('#cloud-history-decrease').disabled"), true);
+  await reopened.screenshot('34-log-platform.png');
+  results.push('解密记住登录默认开启且可单独关闭，序列号历史步进器支持关闭历史建议');
+
+  const archiveRoot = join(output, 'archive'); await mkdir(archiveRoot);
+  await main.evaluate(command('config', { config: { archive_dir: archiveRoot } }));
+  const openArchiveFromMenu = `(() => {
+    const row = document.querySelector('[data-id="${ids[1]}"]');
+    row.querySelector('[data-action=more]').click();
+    [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '日志操作').closest('button').click();
+    const archive = [...document.querySelectorAll('.task-menu-label')].find(item => item.textContent === '归档原包…');
+    archive.closest('button').click();
+  })()`;
+  await main.evaluate(openArchiveFromMenu);
+  for (let i = 0; i < 30 && await main.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  assert.equal(await main.evaluate("document.activeElement.classList.contains('file-cancel')"), true);
+  await main.evaluate("document.querySelector('.file-cancel').click()");
+  assert.ok(await readFile(good));
+  await main.evaluate(openArchiveFromMenu);
+  for (let i = 0; i < 30 && await main.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  await main.evaluate("document.querySelector('.file-confirm').click()");
+  const archived = await waitSnapshot(main, s => s.tasks.some(t => t.source.toLowerCase().startsWith(archiveRoot.toLowerCase())));
+  const archivedTask = archived.tasks.find(t => t.source.toLowerCase().startsWith(archiveRoot.toLowerCase()));
+  assert.ok(await readFile(archivedTask.source));
+  await assert.rejects(readFile(good), { code: 'ENOENT' });
+  assert.ok(await readFile(archivedTask.report));
+  await copyFile(archivedTask.source, good);
+  results.push('真实归档界面预览默认取消、确认后移动原包并保留报告');
+  await main.evaluate(`(() => {
+    const row = document.querySelector('[data-id="${archivedTask.id}"]');
+    row.querySelector('[data-action=more]').click();
+    [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '日志操作').closest('button').click();
+    [...document.querySelectorAll('.task-menu-label')].find(item => item.textContent === '重新分析').closest('button').click();
+  })()`);
+  const regenerated = await waitSnapshot(main, s => s.tasks.some(t => t.id === archivedTask.id && t.state === 'succeeded'
+    && t.report_info?.identity !== archivedTask.report_info?.identity));
+  assert.equal(regenerated.tasks.length, archived.tasks.length);
+  const regeneratedTask = regenerated.tasks.find(task => task.id === archivedTask.id);
+  assert.equal(regeneratedTask.output, archivedTask.output);
+  assert.equal(regeneratedTask.report, archivedTask.report);
+  assert.ok((await readFile(regeneratedTask.report, 'utf8')).includes(archivedTask.id));
+  assert.ok(await readFile(archivedTask.report));
+  results.push('从任务菜单重新分析已归档日志，沿用原 ID、行数和结果目录，并切换到新版报告');
+  const duplicate = join(output, 'diag_同设备历史.tgz');
+  await copyFile(good, duplicate);
+  const [duplicateId] = await main.evaluate(command('enqueue', { paths: [duplicate] }));
+  await waitSnapshot(main, s => s.tasks.some(t => t.id === duplicateId && t.state === 'succeeded'));
+  const groupState = await main.evaluate(`(() => {
+    const toggle = document.querySelector('[data-id="PLACE_NEW"] .history-toggle');
+    toggle.click();
+    const rows = [...document.querySelectorAll('.task[data-group]')];
+    const other = document.querySelector('[data-id="PLACE_OTHER"]');
+    other.dispatchEvent(new PointerEvent('pointerenter'));
+    return {
+      groupRows: rows.length, persistent: rows.every(row => getComputedStyle(row).boxShadow !== 'none'),
+      otherActions: other.classList.contains('task-actions-visible'),
+      iconHeight: rows[0].querySelector('.task-kind-icon').offsetHeight
+    };
+  })()`.replace('PLACE_NEW', duplicateId).replace('PLACE_OTHER', ids[0]));
+  assert.deepEqual(groupState, { groupRows: 2, persistent: true, otherActions: true, iconHeight: 32 });
+  await main.screenshot('35-expanded-history.png');
+  results.push('展开的同设备历史在鼠标悬停其他包时仍有两行组标记，图标覆盖两行文字高度');
+
+  const cleanRoot = join(output, 'cleanup');
+  await mkdir(cleanRoot);
+  const cleanSource = join(cleanRoot, 'diag_cleanup.tgz');
+  const unprocessed = join(cleanRoot, 'diag_unprocessed.tgz');
+  await copyFile(good, cleanSource);
+  await copyFile(good, unprocessed);
+  await main.evaluate(command('config', { config: { watch_dirs: [cleanRoot], monitor_enabled: false } }));
+  await main.evaluate(command('enqueue', { paths: [cleanSource] }));
+  const cleanedTask = (await waitSnapshot(main, s => s.tasks.some(t => t.source === cleanSource && t.state === 'succeeded')))
+    .tasks.find(t => t.source === cleanSource);
+  // 用扩展路径保留尾点，并保留普通同名文件验证不会发生路径折叠。
+  const samba = join(cleanedTask.output, 'samba');
+  await mkdir(samba, { recursive: true });
+  const trailing = '\\\\?\\' + join(samba, 'log.');
+  await writeFile(trailing, 'exact Windows name');
+  await writeFile(join(samba, 'log'), 'ordinary Windows name');
+  const cleanButton = "document.querySelector('[aria-label^=清理]')";
+  const cleanClosed = "!document.querySelector('.directory-dialog[open]') && document.activeElement === " + cleanButton;
+  await reopened.evaluate("document.querySelector('[data-tab=folders]').click()");
+  assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.file-cancel').click(); " + cleanClosed), true);
+  await reopened.evaluate(cleanButton + '.click()');
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  assert.equal(await reopened.evaluate("document.querySelector('[name=sources]').checked && document.querySelector('[name=results]').checked && document.querySelector('.file-details').hidden && document.querySelector('.file-details ul').childElementCount === 0 && document.activeElement.classList.contains('file-cancel')"), true);
+  await reopened.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:5 });
+  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.file-categories label')).backgroundColor"), 'rgba(0, 0, 0, 0)');
+  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.directory-dialog[open]'), '::backdrop').backdropFilter"), 'none');
+  await reopened.screenshot('39-directory-cleanup.png');
+  const clickControl = async selector => {
+    const point = await reopened.evaluate(`(() => {
+      const {x,y,width,height} = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return {x:x + width / 2,y:y + height / 2};
+    })()`);
+    await reopened.send('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...point});
+    await reopened.send('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...point});
+  };
+  await clickControl('.file-cancel');
+  assert.equal(await reopened.evaluate(cleanClosed), true);
+  const scanControl = '#watch-folders button[aria-label^=扫描]';
+  await clickControl(scanControl);
+  await clickControl('#scan-cancel');
+  await reopened.send('Input.dispatchMouseEvent', {type:'mouseMoved', x:5, y:5});
+  await delay(180);
+  const idleFolderActions = await reopened.evaluate(`[...document.querySelectorAll('.directory-action')].map(button => {
+    const style = getComputedStyle(button);
+    return [style.backgroundColor, style.outlineStyle];
+  })`);
+  assert.deepEqual(idleFolderActions, [['rgba(0, 0, 0, 0)', 'none'], ['rgba(0, 0, 0, 0)', 'none']]);
+  await reopened.screenshot('44-directory-actions-rest.png');
+  await reopened.evaluate("document.querySelector('.watch-folder-name').focus()");
+  await reopened.send('Input.dispatchKeyEvent', {type:'keyDown', code:'Tab', key:'Tab', windowsVirtualKeyCode:9});
+  await reopened.send('Input.dispatchKeyEvent', {type:'keyUp', code:'Tab', key:'Tab', windowsVirtualKeyCode:9});
+  assert.equal(await reopened.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(scanControl)})`), true);
+  assert.deepEqual(await reopened.evaluate("['content', 'backgroundColor'].map(key => getComputedStyle(document.activeElement, '::after')[key])"),
+    ['""', 'rgb(29, 95, 193)']);
+  await reopened.screenshot('45-directory-actions-keyboard.png');
+  await reopened.evaluate('document.activeElement.click()');
+  assert.ok(await reopened.evaluate("document.querySelector('#scan-dialog').open"));
+  await reopened.send('Input.dispatchKeyEvent', {type:'keyDown', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
+  await reopened.send('Input.dispatchKeyEvent', {type:'keyUp', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
+  const focusAfterEscape = await reopened.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(scanControl)});
+    const style = getComputedStyle(button);
+    return [document.activeElement === button, style.outlineStyle, getComputedStyle(button, '::after').content];
+  })()`);
+  assert.deepEqual(focusAfterEscape, [true, 'none', 'none']);
+  await reopened.screenshot('46-directory-actions-after-escape.png');
+  await clickControl('#add-folder');
+  // 仅向本次隔离进程的原生文件夹选择器发送关闭消息。
+  const cancelPicker = `Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class FolderDialog {
+    public delegate bool WindowCheck(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(WindowCheck check, IntPtr data);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool Cancel(uint pid) {
+        bool canceled = false;
+        EnumWindows((window, data) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) return true;
+            var text = new StringBuilder(128);
+            GetWindowText(window, text, text.Capacity);
+            if (text.ToString() != "选择文件夹") return true;
+            canceled = PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+            return false;
+        }, IntPtr.Zero);
+        return canceled;
+    }
+}
+'@
+for ($attempt = 0; $attempt -lt 50; $attempt++) {
+    if ([FolderDialog]::Cancel(${child.pid})) { exit 0 }
+    Start-Sleep -Milliseconds 100
+}
+exit 1`;
+  execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(cancelPicker, 'utf16le').toString('base64')]);
+  await reopened.send('Input.dispatchMouseEvent', {type:'mouseMoved', x:5, y:5});
+  await delay(180);
+  assert.deepEqual(await reopened.evaluate(`(() => {
+    const button = document.querySelector('#add-folder');
+    const style = getComputedStyle(button);
+    return [style.backgroundColor, style.outlineStyle, getComputedStyle(button, '::after').content];
+  })()`), ['rgba(0, 0, 0, 0)', 'none', 'none']);
+  await reopened.screenshot('47-directory-actions-picker-return.png');
+  results.push('真实鼠标关闭扫描、清理及系统文件夹选择器后入口恢复透明。Tab 显示短线，Esc 返回后收起');
+
+  const settingsControls = await reopened.evaluate(`(() => {
+    let count = 0;
+    const lingering = [];
+    for (const tab of document.querySelectorAll('[data-tab]')) {
+      tab.click();
+      for (const control of document.querySelectorAll('.settings-content :is(button, input[type=checkbox], select):not(:disabled)')) {
+        if (!control.getClientRects().length) continue;
+        const before = getComputedStyle(control).backgroundColor;
+        control.focus({preventScroll:true});
+        const style = getComputedStyle(control);
+        count++;
+        if (style.outlineStyle !== 'none' || style.backgroundColor !== before
+            || getComputedStyle(control, '::after').content !== 'none') {
+          lingering.push(control.id || control.title || control.textContent);
+        }
+        control.blur();
+      }
+    }
+    document.querySelector('[data-tab=folders]').click();
+    return {count, lingering};
+  })()`);
+  assert.ok(settingsControls.count >= 20);
+  assert.deepEqual(settingsControls.lingering, []);
+  results.push('遍查七个设置分类的 ' + settingsControls.count + ' 个可用按钮、开关和下拉控件，操作返回后没有额外描边或底色');
+  await reopened.evaluate(cleanButton + '.click()');
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  await writeFile(join(samba, 'arrived-after-preview'), 'new');
+  await reopened.evaluate("document.querySelector('.file-confirm').click()");
+  const cleanError = "document.querySelector('.file-status').textContent.includes('请重新确认')";
+  for (let i = 0; i < 30 && !await reopened.evaluate(cleanError); i++) await delay(100);
+  assert.equal(await reopened.evaluate(cleanError), true);
+  assert.equal(await readFile(trailing, 'utf8'), 'exact Windows name');
+  await reopened.evaluate("document.querySelector('.file-cancel').click()");
+  assert.equal(await reopened.evaluate(cleanClosed), true);
+  await reopened.evaluate(cleanButton + '.click()');
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  await reopened.evaluate("document.querySelector('[name=sources]').click()");
+  await reopened.evaluate("document.querySelector('.file-confirm').click()");
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await assert.rejects(readFile(cleanedTask.report), { code: 'ENOENT' });
+  await assert.rejects(readFile(trailing), { code: 'ENOENT' });
+  assert.ok(await readFile(cleanSource));
+  assert.ok(await readFile(unprocessed));
+  await reopened.evaluate("document.querySelector('[aria-label^=清理]').click()");
+  for (let i = 0; i < 30 && await reopened.evaluate("!document.querySelector('[name=sources]')"); i++) await delay(100);
+  assert.equal(await reopened.evaluate("!document.querySelector('.file-confirm').disabled && !document.querySelector('[name=results]')"), true);
+  await reopened.evaluate("document.querySelector('.file-confirm').click()");
+  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await assert.rejects(readFile(cleanSource), { code: 'ENOENT' });
+  await assert.rejects(readFile(unprocessed), { code: 'ENOENT' });
+  results.push('真实目录清理尾点与同名文件，变化后拒绝执行，取消关闭并恢复焦点，按类别清理');
+  await main.evaluate(command('config', { config: { watch_dirs: [], monitor_enabled: true } }));
+  const monitoring = await verifyMonitoring(main, reopened);
+  reopened.ws.close();
+  const children = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}' | Select-Object -ExpandProperty Name | ConvertTo-Json -Compress`], { windowsHide: true, encoding: 'utf8' }) || '[]');
+  const processNames = Array.isArray(children) ? children : [children];
+  assert.ok(processNames.every(name => !/^(go|ugreen-diag-core).*\.exe$/i.test(name)));
+  results.push(`已检查运行子进程：${processNames.join(', ')}`);
+  await close(main); settings.ws.close(); logs.ws.close();
+  results.push('正常关闭真实进程，已等待 Rust worker 结束');
+  await copyFile(good, join(monitoring.root, 'diag_停机期间新增.tgz'));
+  launch(); const restored = await connect();
+  const restartedPlacement = await verifyWindowCenter(restored, '主窗口重新启动');
+  const history = await restored.evaluate(command('snapshot'));
+  assert.deepEqual(history.config.ticket_excluded_shifts, ['A1', 'C']);
+  assert.equal(history.config.cloud_serial_history_limit, 0);
+  assert.equal((await restored.evaluate("window.__TAURI__.core.invoke('decode_account', {action:'state'})")).remember, false);
+  assert.equal(history.tasks.length, monitoring.count); assert.ok(history.tasks.every(t => t.historical));
+  await waitSnapshot(restored, s => s.monitor.folders[0]?.state === 'ready'); await delay(2400);
+  assert.equal((await restored.evaluate(command('snapshot'))).tasks.length, monitoring.count);
+  const historyTimes = await restored.evaluate("[...document.querySelectorAll('.task .task-time')].map(time => time.textContent)");
+  assert.ok(historyTimes.length && historyTimes.every(time => /^· [0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$/.test(time)));
+  await restored.screenshot('05-restored.png');
+  results.push('真实程序重启后主窗口仍居中，恢复历史，不重排队，停机期间新增包也先登记');
+  const large = join(output, 'diag_退出取消验证.tgz');
+  execFileSync('python', ['-c', 'import tarfile,io,sys; b=b"2026-10-05 10:00:00 kernel: ordinary heartbeat\\n"*1000000; t=tarfile.open(sys.argv[1],"w:gz"); h=tarfile.TarInfo("log/kern.log"); h.size=len(b); t.addfile(h,io.BytesIO(b)); t.close()', large]);
+  const activeIds = await restored.evaluate(command('enqueue', { paths: [large] }));
+  let active; const activeUntil = Date.now() + 10000;
+  do {
+    active = (await restored.evaluate(command('snapshot'))).tasks.find(t => t.id === activeIds[0]);
+    if (active?.state === 'running') break;
+    await delay(10);
+  } while (Date.now() < activeUntil);
+  assert.equal(active?.state, 'running', '必须在真实任务运行期间验证退出取消');
+  await restored.screenshot('07-real-running.png'); await close(restored);
+  launch(); const afterCancel = await connect(); const cancelled = await afterCancel.evaluate(command('snapshot'));
+  assert.equal(cancelled.tasks.find(t => t.id === activeIds[0]).state, 'interrupted');
+  assert.ok(cancelled.tasks.every(t => !t.waiting_retry && !['running', 'waiting', 'deferred'].includes(t.state)));
+  assert.equal(await afterCancel.evaluate("document.querySelectorAll('.task-duration[data-running]').length"), 0);
+  await afterCancel.screenshot('08-interrupted-restored.png'); await close(afterCancel);
+  results.push('真实任务运行中关闭：等待 Rust worker 取消，重启恢复为中断且不重新入队');
+  const shellInput = join(output, 'diag_shell_test.tgz');
+  await copyFile(good, shellInput);
+  launch(['--silent']); const silent = await connect(); const silentBall = await connect('ball');
+  for (let i = 0; i < 30 && !(await silentBall.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
+  assert.equal(await silent.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), false);
+  assert.equal(await silentBall.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), true);
+  assert.deepEqual(await silentBall.evaluate("window.__TAURI__.window.getCurrentWindow().outerPosition().then(p => [p.x,p.y])"), [moved.x, moved.y]);
+  await close(silent); silentBall.ws.close();
+  launch(['--shell-archive', shellInput]); const shell = await connect();
+  const archiveReady = "document.querySelector('dialog[open] .file-confirm:not(:disabled)')?.textContent === '归档'";
+  for (let i = 0; i < 100 && !(await shell.evaluate(archiveReady)); i++) await delay(100);
+  assert.ok(await shell.evaluate(archiveReady), JSON.stringify(await shell.evaluate(`({
+    archiveDirectory: config.archive_dir,
+    feedback: $('#feedback-text').textContent,
+    dialog: document.querySelector('dialog').open,
+    status: document.querySelector('.file-status').textContent,
+    confirm: document.querySelector('.file-confirm').textContent
+  })`)));
+  assert.equal(await shell.evaluate("document.querySelector('.file-confirm').disabled"), false);
+  assert.ok(await readFile(shellInput));
+  await shell.evaluate("document.querySelector('.file-cancel').click()");
+  assert.ok(await readFile(shellInput));
+  await close(shell);
+  results.push('实际静默启动显示悬浮球、重启恢复坐标，模拟资源管理器参数进入归档确认并可取消');
+  launch(['--shell-analyze', shellInput]); const shellAnalyze = await connect();
+  await waitSnapshot(shellAnalyze, s => s.tasks.some(t => t.source === shellInput && t.state === 'succeeded'));
+  assert.equal(await shellAnalyze.evaluate('window.__TAURI__.window.getCurrentWindow().isVisible()'), false);
+  results.push('模拟 Explorer 参数触发真实后台分析，主窗口保持隐藏');
+  const expireRoot = join(output, 'expire');
+  await mkdir(expireRoot);
+  const aged = join(expireRoot, 'diag_aged.tgz');
+  const recent = join(expireRoot, 'diag_recent.tgz');
+  await copyFile(good, aged);
+  await copyFile(good, recent);
+  await shellAnalyze.evaluate(command('config', { config: { watch_dirs: [expireRoot], monitor_enabled: false, cleanup_enabled: true, retention_days: 3 } }));
+  const expireIds = await shellAnalyze.evaluate(command('enqueue', { paths: [aged, recent] }));
+  const expireState = await waitSnapshot(shellAnalyze, s => expireIds.every(id => s.tasks.some(t => t.id === id && t.state === 'succeeded')));
+  const [agedTask, recentTask] = expireIds.map(id => expireState.tasks.find(t => t.id === id));
+  await close(shellAnalyze);
+  const historyPath = join(output, 'data', 'rust-session.json');
+  // 保留历史中的 64 位 Windows 文件身份和时间戳，避免 JSON.parse 转为双精度。
+  execFileSync('python', ['-c', `import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+session = json.loads(path.read_text(encoding='utf-8'))
+next(task for task in session['tasks'] if task['id'] == sys.argv[2])['time'] -= 4 * 86400000
+path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
+`, historyPath, agedTask.id]);
+  await writeFile(join(output, 'data', 'tauri-proadmin-recent-serials.json'), JSON.stringify(
+    Array.from({ length: 7 }, (_, index) => 'SYNTHETIC-NAS-' + (index + 1))));
+  const mobileId = 'synthetic-needs-decode-login';
+  await writeFile(join(output, 'data', 'tauri-proadmin-downloads.json'), JSON.stringify({
+    [mobileId]: { log: {id: mobileId, serial:'SYNTHETIC-MOBILE', file_path:'pending.zip', name:'pending.zip', kind:'client', label:'iOS', created:'2026-10-05 10:00:00'},
+      root: output, source:'', stage:'授权已过期', error:'', received:0, core:false }
+  }));
+  launch(); const expired = await connect();
+  await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id) && !s.tasks.some(t => t.id === agedTask.id));
+  await assert.rejects(readFile(agedTask.report), { code: 'ENOENT' });
+  for (const file of [aged, recent, recentTask.report]) assert.ok(await readFile(file));
+  const mobileRow = `document.getElementById(${JSON.stringify('task-cloud-' + mobileId)})`;
+  for (let i = 0; i < 60 && !await expired.evaluate(`Boolean(${mobileRow})`); i++) await delay(50);
+  assert.ok(await expired.evaluate(`Boolean(${mobileRow})`), '历史数据加载后应显示等待授权的任务');
+  assert.deepEqual(await expired.evaluate(`[ ${mobileRow}.querySelector('.state').textContent,
+    ${mobileRow}.querySelector('.task-login').textContent ]`), ['授权已过期', '登录']);
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).some(target => target.url.includes('/decode/index.html')), false);
+  await expired.evaluate(`${mobileRow}.querySelector('.task-login').click()`);
+  for (let i = 0; i < 60 && !await expired.evaluate("$('#feedback-text').textContent.includes('隔离预览禁用正式解密授权')"); i++) await delay(50);
+  assert.match(await expired.evaluate("$('#feedback-text').textContent"), /隔离预览禁用正式解密授权/);
+  const toastLayout = await expired.evaluate(`(() => {
+    const bounds = () => $('#drop-area').getBoundingClientRect().toJSON();
+    const before = bounds();
+    const popup = $('#feedback');
+    const shownBefore = popup.matches(':popover-open');
+    const toastBounds = popup.getBoundingClientRect();
+    const centered = Math.abs(toastBounds.left + toastBounds.width / 2 - innerWidth / 2) <= 1;
+    const upper = toastBounds.top >= $('.titlebar').getBoundingClientRect().bottom && toastBounds.top < innerHeight / 3;
+    document.querySelector('.toast-dismiss').click();
+    return { before, after: bounds(), shownBefore, centered, upper, shownAfter: popup.matches(':popover-open') };
+  })()`);
+  assert.equal(toastLayout.shownBefore && toastLayout.centered && toastLayout.upper, true, JSON.stringify(toastLayout));
+  assert.equal(toastLayout.shownAfter, false);
+  assert.deepEqual(toastLayout.before, toastLayout.after);
+  await expired.evaluate("feedback('已请求扫描。')");
+  await expired.screenshot('main-toast.png');
+  results.push('主窗操作反馈使用可关闭的 Toast，显示与关闭时任务区尺寸一致');
+  assert.equal(await expired.evaluate(`${mobileRow}.querySelector('.state').textContent`), '授权已过期');
+  results.push('真实主列表重启恢复待授权解密任务，只在点击登录后调用授权入口，隔离模式保留任务');
+  const customerRoot = join(output, '日志收集');
+  const alternateRoot = join(output, '测试下载目录_' + '较长的中文文件夹名称'.repeat(7), '客户日志');
+  const missingRoot = join(output, '模拟已拔出的下载目录');
+  await mkdir(customerRoot);
+  await mkdir(alternateRoot, { recursive: true });
+  await mkdir(missingRoot);
+  await expired.evaluate(command('config', { config: {
+    watch_dirs: [customerRoot, alternateRoot, missingRoot], cloud_download_dir: customerRoot, monitor_enabled: false, cleanup_enabled: false,
+    cloud_serial_history_limit: 7
+  } }));
+  await rmdir(missingRoot);
+  await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
+  const cloud = await connect('cloud');
+  const cloudPlacement = await verifyWindowCenter(cloud, '首次打开云端日志');
+  const cloudReady = "document.querySelector('#download-path').textContent.length && document.activeElement.id === 'serial'";
+  for (let i = 0; i < 60 && !await cloud.evaluate(cloudReady); i++) await delay(50);
+  assert.equal(await cloud.evaluate(cloudReady), true);
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 76; i++) await delay(50);
+  const loginHeight = await cloud.evaluate('innerHeight');
+  assert.ok(loginHeight > 76 && loginHeight < 112, String(loginHeight));
+  assert.deepEqual(await cloud.evaluate("({width: innerWidth, sameHeight: $('#serial').offsetHeight === $('#customer').offsetHeight})"),
+    { width: 480, sameHeight: true });
+  assert.equal(await cloud.evaluate("!$('#cloud-login-row').hidden && $('#cloud-login-row').textContent === '登录日志平台后即可查询和下载日志。'"), true);
+  const pathAligned = `(() => {
+    const title = $('.titlebar h1').getBoundingClientRect();
+    const path = $('#download-path').getBoundingClientRect();
+    const close = $('#close').getBoundingClientRect();
+    return Math.abs(title.bottom - path.bottom) <= 3
+      && path.left >= title.right && path.left - title.right <= 12 && path.right <= close.left;
+  })()`;
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-login-row').getBoundingClientRect().bottom");
+  assert.ok(bottomInset >= 5 && bottomInset <= 8, String(bottomInset));
+  await cloud.evaluate(`(() => {
+    window.cloudPathFixture = platform;
+    const directory = ${JSON.stringify('C:\\测试\\Downloads')};
+    platformState({ ...platform, directory, watch_dirs: [directory] });
+  })()`);
+  assert.equal(await cloud.evaluate("$('#download-path').textContent"), 'C:\\测试\\Downloads');
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  await cloud.screenshot('53-cloud-compact-short-path.png');
+  if (process.env.NASDIAG_NATIVE_CLOUD_DRAG_TEST === '1') {
+    await verifyCloudTitlebarDrag(cloud);
+    await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
+  }
+  await cloud.evaluate('platformState(window.cloudPathFixture); delete window.cloudPathFixture');
+  await cloud.evaluate("input.value = 'SYNTHETIC-DIRECTORY'; customer.value = '客户A'; customer.dispatchEvent(new Event('input')); picks.add('existing-draft'); $('#folder').focus()");
+  const cloudKey = async (key, windowsVirtualKeyCode) => {
+    for (const eventType of ['keyDown', 'keyUp']) {
+      await cloud.send('Input.dispatchKeyEvent', { type:eventType, key, code:key, windowsVirtualKeyCode });
+    }
+  };
+  const menuHeight = await cloud.evaluate('innerHeight');
+  await cloudKey('ArrowDown', 40);
+  assert.deepEqual(await cloud.evaluate("[innerHeight, $('#cloud-directory-menu').matches(':popover-open'), document.activeElement.getAttribute('aria-checked')]"),
+    [menuHeight, true, 'true']);
+  await cloud.screenshot('55-cloud-download-directory-menu.png');
+  await cloudKey('ArrowDown', 40);
+  await cloudKey('Enter', 13);
+  await waitSnapshot(cloud, s => s.config.cloud_download_dir === alternateRoot);
+  const draft = await cloud.evaluate("[input.value, customer.value, type.value, [...picks], $('#folder').title, $('#download-path').textContent]");
+  assert.deepEqual(draft.slice(0, 5), ['SYNTHETIC-DIRECTORY', '客户A', '', ['existing-draft'], join(alternateRoot, '客户A')]);
+  assert.match(draft[5], /^[A-Za-z]:\\.*….*客户A$/);
+  await expired.evaluate("document.getElementById('settings').click()");
+  const syncedSettings = await connect('settings');
+  await syncedSettings.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  assert.equal(await syncedSettings.evaluate("$('#cloud-path').textContent"), alternateRoot);
+  await syncedSettings.evaluate(`save(${JSON.stringify({ cloud_download_dir: customerRoot })})`);
+  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  await syncedSettings.evaluate("$('#close').click()");
+  await cloud.evaluate("$('#folder').click()");
+  await cloudKey('End', 35);
+  await cloudKey('Enter', 13);
+  for (let i = 0; i < 60 && !await cloud.evaluate("$('#cloud-message').textContent"); i++) await delay(50);
+  assert.match(await cloud.evaluate("$('#cloud-message').textContent"), /无法|监控文件夹/);
+  assert.equal((await cloud.evaluate(command('snapshot'))).config.cloud_download_dir, customerRoot);
+  await cloud.evaluate("message(); picks.clear(); input.value = ''; customer.value = ''; updatePath(); $('#folder').click()");
+  await cloudKey('Escape', 27);
+  assert.equal(await cloud.evaluate("!$('#cloud-directory-menu').matches(':popover-open') && document.activeElement === $('#folder')"), true);
+  await cloud.evaluate("$('#folder').click()");
+  await cloud.send('Input.dispatchMouseEvent', { type:'mousePressed', button:'left', clickCount:1, x:25, y:45 });
+  await cloud.send('Input.dispatchMouseEvent', { type:'mouseReleased', button:'left', clickCount:1, x:25, y:45 });
+  assert.equal(await cloud.evaluate("$('#cloud-directory-menu').matches(':popover-open')"), false);
+  results.push('真实云端路径下拉保持窗口高度，键盘选择保存后与设置互相同步，保留查询草稿，失效路径由 Rust 拒绝');
+  await cloud.evaluate("input.value = 'SYNTHETIC-SN'; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight} && !$('#filters').hidden`));
+  await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') !== loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight === ${loginHeight} && $('#filters').hidden`));
+  await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
+  assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
+    getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
+  await cloud.send('Emulation.setEmulatedMedia', { features: [] });
+  assert.equal(await cloud.evaluate("$('#folder').title"), customerRoot);
+  assert.equal(await cloud.evaluate("type.value"), '');
+  assert.equal(await cloud.evaluate("!recentToggle.hidden && recent.hidden"), true);
+  await cloud.evaluate("input.click()");
+  assert.equal(await cloud.evaluate("recent.hidden"), true);
+  const cloudHistory = await connect('cloud-history');
+  await cloud.evaluate("input.value = platform.recent[0]; input.dispatchEvent(new Event('input'))");
+  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
+  assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
+  await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
+  const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
+  for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
+  assert.equal(await cloudHistory.evaluate(visibleHistory), true);
+  assert.equal(await cloud.evaluate("innerHeight === historyTestHeight && document.activeElement === input"), true);
+  assert.equal(await cloudHistory.evaluate(`(() => {
+    const list = document.querySelector('#history-items');
+    return list.children.length === 7 && list.clientHeight <= 142 && list.scrollHeight > list.clientHeight;
+  })()`), true);
+  await cloud.evaluate("input.dispatchEvent(new CompositionEvent('compositionstart')); input.value = 'NAS-7'; input.dispatchEvent(new InputEvent('input', {isComposing:true}))");
+  assert.equal(await cloudHistory.evaluate("document.querySelector('#history-items').children.length"), 7);
+  await cloud.evaluate("input.dispatchEvent(new CompositionEvent('compositionend'))");
+  for (let i = 0; i < 60 && await cloudHistory.evaluate("document.querySelector('#history-items').children.length") !== 1; i++) await delay(50);
+  assert.match(await cloudHistory.evaluate("document.querySelector('#history-items').textContent"), /NAS-7/);
+  await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'})); input.value = platform.recent[0]; input.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown'}))");
+  for (let i = 0; i < 60 && await cloudHistory.evaluate("document.querySelector('#history-items').children.length") !== 7; i++) await delay(50);
+  assert.equal(await cloudHistory.evaluate("document.querySelector('#history-items').children.length"), 7);
+  const historyGeometry = await cloud.evaluate(`(async () => {
+    const { getCurrentWindow, currentMonitor } = window.__TAURI__.window;
+    const origin = await getCurrentWindow().innerPosition();
+    const { workArea } = await currentMonitor();
+    const { left, top, width, height } = input.getBoundingClientRect();
+    return { origin, workArea, anchor: [left, top, width, height].map(value => Math.round(value * devicePixelRatio)),
+      gap: Math.round(3 * devicePixelRatio) };
+  })()`);
+  const readHistoryBounds = () => cloudHistory.evaluate(`(async () => {
+    const window = __TAURI__.window.getCurrentWindow();
+    return { position: await window.outerPosition(), size: await window.outerSize() };
+  })()`);
+  const historyBounds = await readHistoryBounds();
+  assert.equal(historyBounds.position.x, historyGeometry.origin.x + historyGeometry.anchor[0]);
+  assert.equal(historyBounds.size.width, historyGeometry.anchor[2]);
+  await cloudHistory.screenshot('46-cloud-recent.png');
+  const { origin: historyOrigin, workArea, gap, anchor } = historyGeometry;
+  const edgeTop = workArea.position.y + workArea.size.height - anchor[3] - gap - 1;
+  await cloud.evaluate(`request('history_layout', { visible: true,
+    anchor: ${JSON.stringify([anchor[0], edgeTop - historyOrigin.y, ...anchor.slice(2)])}, rows: 5 })`);
+  const flipped = await readHistoryBounds();
+  assert.equal(flipped.position.y + flipped.size.height + gap, edgeTop);
+  assert.equal(await cloud.evaluate("innerHeight === historyTestHeight && document.activeElement === input"), true);
+  results.push('真实 Windows 历史下拉贴合输入框并保持焦点和窗口尺寸，模拟靠近屏幕底部的锚点验证原生窗口向上翻转');
+  await cloud.evaluate("input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))");
+  assert.equal(await cloud.evaluate("recent.hidden && document.activeElement === input"), true);
+  if (process.env.NASDIAG_NATIVE_HISTORY_TEST === '1') {
+    const waitVisible = async (wanted) => {
+      for (let i = 0; i < 60 && await cloudHistory.evaluate(visibleHistory) !== wanted; i++) await delay(50);
+      assert.equal(await cloudHistory.evaluate(visibleHistory), wanted);
+    };
+    await waitVisible(false);
+    assert.equal(await cloud.evaluate("request('history_foreground')"), true, '云端日志需要处于 Windows 前台');
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(true);
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(false);
+    await nativeClick(cloud, '#recent-toggle');
+    await waitVisible(true);
+    const expectedSerial = await cloudHistory.evaluate("document.querySelector('#history-items button').textContent");
+    await nativeClick(cloudHistory, '#history-items button');
+    await waitVisible(false);
+    assert.equal(await cloud.evaluate('input.value'), expectedSerial);
+    assert.equal(await cloud.evaluate('document.activeElement === input'), true);
+    await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
+    results.push('Windows 原生鼠标连续开关历史下拉，点击历史项后回填并恢复输入焦点');
+  }
+  const cloudFlow = await cloud.evaluate(`(async () => {
+    const original = request;
+    const actions = [];
+    let finishQuery;
+    request = (action, args) => {
+      if (['window_layout','history_layout'].includes(action)) return original(action, args);
+      actions.push([action, args]);
+      if (action === 'query') return new Promise(resolve => { finishQuery = resolve; });
+      if (action === 'latest') return Promise.resolve({queued:0, existing:[{id:'firmware',path:'synthetic.tgz'}]});
+      throw new Error('Unexpected action: ' + action);
+    };
+    const key = (key, extra = {}) => input.dispatchEvent(new KeyboardEvent('keydown', {key, ...extra}));
+    const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+    try {
+      key('ArrowDown');
+      key('Enter', {isComposing:true});
+      const composingDidNotSelect = actions.length === 0 && !recent.hidden;
+      key('Enter');
+      const selectionOnlyQueried = actions.length === 1 && actions[0][0] === 'query' && recent.hidden;
+      key('Enter');
+      finishQuery({epoch:4,rows:[]});
+      await wait();
+      const empty = $('#cloud-message').textContent;
+      const noDownload = actions.length === 1 && input.value === 'SYNTHETIC-NAS-1';
+      type.value = 'client';
+      type.dispatchEvent(new Event('change'));
+      finishQuery({epoch:5,rows:[{firmware:false,log:{id:'pc',name:'client.zip',label:'Windows',created:''}}]});
+      await wait();
+      key('Enter');
+      const client = $('#cloud-message').textContent;
+      type.value = '';
+      type.dispatchEvent(new Event('change'));
+      finishQuery({epoch:6,rows:[{firmware:true,log:{id:'firmware',name:'synthetic.tgz',label:'固件',created:''}}]});
+      await wait();
+      key('Enter');
+      await wait();
+      const latest = actions.at(-1);
+      return {composingDidNotSelect, selectionOnlyQueried, empty, noDownload, client,
+        latest: [latest[0], latest[1].epoch, latest[1].type]};
+    } finally {
+      request = original;
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+    }
+  })()`);
+  assert.deepEqual(cloudFlow, {
+    composingDidNotSelect: true, selectionOnlyQueried: true, empty: '下载失败：当前条件下没有日志。',
+    noDownload: true, client: '当前条件下没有可下载的固件日志。', latest: ['latest', 6, '']
+  });
+  results.push('真实 WebView 验证历史按需展开、五行滚动和焦点。模拟云接口验证历史只查询、空结果及客户端结果不下载、固件沿用当前筛选');
+  const cloudLoginFlow = await cloud.evaluate(`(async () => {
+    const originalRequest = request, initialPlatform = platform;
+    const actions = [];
+    request = async (action, args) => {
+      if (['window_layout','history_layout'].includes(action)) return originalRequest(action, args);
+      actions.push({action, args});
+      if (action === 'query') {
+        if (!platform.username) throw '日志平台授权已过期，请重新登录。';
+        return {epoch:7, rows:[]};
+      }
+      if (action === 'login') return true;
+      throw new Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SYNTHETIC-AUTH';
+      customer.value = '验收客户';
+      type.value = 'client';
+      const args = filters();
+      await queryLogs(args);
+      const beforeLogin = [$('#cloud-login-row').textContent, $('#login').textContent, actions.length];
+      $('#login').click();
+      await window.__TAURI__.event.emit('cloud-auth-closed');
+      const afterCancel = [input.value, customer.value, type.value, !$('#cloud-login-row').hidden];
+      $('#login').click();
+      platformState({...platform, username:'验收账号', expired:false});
+      await runningQuery.promise;
+      return {beforeLogin, afterCancel, actions:actions.map(entry => entry.action),
+        sameFilters: Object.keys(args).every(key => actions.at(-1).args[key] === args[key])};
+    } finally {
+      request = originalRequest;
+      input.value = customer.value = '';
+      type.value = '';
+      input.dispatchEvent(new Event('input'));
+      platformState(initialPlatform);
+    }
+  })()`);
+  assert.deepEqual(cloudLoginFlow, {
+    beforeLogin:['登录已过期，重新登录后即可查询和下载日志。','重新登录',1],
+    afterCancel:['SYNTHETIC-AUTH','验收客户','client',true],
+    actions:['query','login','login','query'], sameFilters:true
+  });
+  results.push('模拟日志平台过期时显示状态，点击才请求授权，取消保留输入，再登录续接原查询');
+  const supersededQuery = await cloud.evaluate(`(async () => {
+    const original = request, pendingRequests = [], actions = [];
+    const fixture = id => ({firmware:true,log:{id,name:id+'.tgz',label:'固件',created:''}});
+    request = async (action, args) => {
+      if (['window_layout', 'history_layout'].includes(action)) return original(action, args);
+      actions.push({action,args});
+      if (action === 'query') return new Promise(resolve => pendingRequests.push(resolve));
+      if (action === 'cancel_query') return true;
+      throw Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SUPERSEDED-NAS';
+      type.value = '';
+      const a = queryLogs(filters());
+      const samePromise = a === queryLogs(filters());
+      type.value = 'firmware';
+      const b = queryLogs(filters());
+      pendingRequests[1]({epoch:12, rows:[fixture('new')]});
+      await b;
+      pendingRequests[0]({epoch:11, rows:[fixture('old')]});
+      await a;
+      const newestSurvived = queryResult.epoch === 12 && rows[0].log.id === 'new';
+      input.value = 'SUPERSEDED-NAS-2';
+      input.dispatchEvent(new Event('input'));
+      const cancelRevision = actions.at(-1).args.revision;
+      const c = queryLogs(filters());
+      await window.__TAURI__.event.emit('cloud-closed');
+      for (let i = 0; runningQuery && i < 30; i++) await new Promise(resolve => setTimeout(resolve,10));
+      pendingRequests[2]({epoch:13, rows:[fixture('closed')]});
+      await c;
+      return {samePromise, newestSurvived, cancelled:actions[2].action === 'cancel_query',
+        ordered:cancelRevision < actions[3].args.revision, closedRows:rows.length};
+    } finally {
+      request = original;
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      type.value = '';
+    }
+  })()`);
+  assert.deepEqual(supersededQuery, {samePromise:true, newestSurvived:true, cancelled:true, ordered:true, closedRows:0});
+  results.push('连续查询复用同条件，过期及关窗后的响应不会改写结果，取消与新查询按编号排序');
+  const duplicateDownload = await cloud.evaluate(`(async () => {
+    const original = request;
+    const root = platform.directory;
+    const oldPath = root + '/original.tgz';
+    const fixtures = [false, true].map((firmware, index) => ({
+      firmware, log: {id:String(index), name:index ? 'new.tgz' : 'original.tgz', label:'固件', created:''}
+    }));
+    const calls = [];
+    request = async (action, args) => {
+      if (['window_layout','history_layout'].includes(action)) return original(action,args);
+      if (action === 'query') return {epoch:42, rows:fixtures};
+      calls.push([action, args]);
+      if (action === 'start') return {queued:Number(args.ids.includes('1')), existing:[{id:'0',path:oldPath}]};
+      if (action === 'open_existing') return true;
+      throw new Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SYNTHETIC-DUPLICATE';
+      customer.value = '验收客户';
+      updatePath();
+      const pathPreview = $('#folder').title;
+      await queryLogs(filters());
+      picks.add('0');
+      await run('start', {ids:[...picks],epoch:42});
+      const exclusive = [picks.size, input.readOnly, customer.readOnly, customer.value, $('#cloud-message').textContent];
+      $('#cloud-rows .cloud-existing').click();
+      picks.add('0');
+      picks.add('1');
+      await run('start', {ids:[...picks],epoch:42});
+      return {exclusive, pathPreview, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
+        mixed:[picks.size, customer.value, $('#cloud-message').textContent], calls};
+    } finally {
+      request = original;
+      input.value = customer.value = '';
+      input.dispatchEvent(new Event('input'));
+      updatePath();
+    }
+  })()`);
+  assert.deepEqual(duplicateDownload.exclusive, [0, false, false, '验收客户', '日志已下载，可打开原保存目录。']);
+  assert.equal(duplicateDownload.pathPreview, join(customerRoot, '验收客户'));
+  assert.deepEqual(duplicateDownload.mixed, [0, '', '新日志已开始下载，已下载的日志可打开原保存目录。']);
+  assert.equal(duplicateDownload.allowedAgain, true);
+  assert.deepEqual(duplicateDownload.calls.map(([action])=>action), ['start','open_existing','start']);
+  assert.equal(duplicateDownload.calls[0][1].customer, '验收客户');
+  results.push('模拟云端混合批次与全部重复，核对原位置入口、标题路径、取消勾选和控件恢复');
+  await cloud.screenshot('40-cloud-default.png');
+  await cloud.evaluate("$('#customer').focus()");
+  await cloud.send('Input.insertText', { text: '客户A' });
+  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  assert.ok(await cloud.evaluate("$('#download-path').scrollWidth <= $('#download-path').clientWidth"));
+  assert.equal(await cloud.evaluate(pathAligned), true);
+  assert.ok((await cloud.evaluate("$('#download-path').textContent")).endsWith('客户A'));
+  await cloud.screenshot('41-cloud-customer.png');
+
+  assert.equal(await cloud.evaluate(`(() => {
+    $('#customer').dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', isComposing:true, cancelable:true }));
+    return document.activeElement.id;
+  })()`), 'customer');
+  await cloud.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+  await cloud.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
+  assert.equal(await cloud.evaluate("document.activeElement.id"), 'serial');
+  await cloud.evaluate("$('#close').click()");
+  for (let i = 0; i < 60 && await cloud.evaluate("$('#customer').value"); i++) await delay(50);
+  assert.equal(await cloud.evaluate("$('#customer').value"), '');
+  await cloud.evaluate("new Promise(resolve => { const until = performance.now() + 3000; const timer = setInterval(() => { if ((!layoutWriting && !layoutFrame) || performance.now() > until) { clearInterval(timer); resolve(true); } }, 20); })");
+  await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
+  const reopenedCloudPlacement = await verifyWindowCenter(cloud, '重新打开云端日志');
+  await cloud.evaluate("$('#close').click()");
+  results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
+  results.push('云端小窗宽 480，紧贴输入框和登录提示，验证路径、默认焦点、中文输入、Enter 和关闭后清空，输入法组合态用模拟事件');
+
+  const customerGroup = await expired.evaluate(`(() => {
+    const previous = tasks;
+    const previousTransfers = cloudTransfers;
+    cloudTransfers = [];
+    const entry = (id, name, serial, log_type, customer, time) => ({
+      id, source:name, serial, log_type, customer, time, state:'succeeded', report:'sample.html'
+    });
+    tasks = new Map(Object.entries({
+      a1: entry('a1', 'diag_客户A_固件日志.tgz', 'SYNTHETIC-NAS-1', '固件', '客户A', 20000),
+      a2: entry('a2', 'diag_客户A_客户端.zip', 'SYNTHETIC-NAS-2', 'Windows', '客户A', 18000),
+      b1: entry('b1', 'diag_客户B_固件日志.tgz', 'SYNTHETIC-NAS-1', '固件', '客户B', 16000),
+      n1: entry('n1', 'diag_未标记_固件日志.tgz', 'SYNTHETIC-NAS-1', '固件', '', 12000),
+    }));
+    window.restoreCustomerFixture = () => {
+      tasks = previous;
+      cloudTransfers = previousTransfers;
+      changeFilter();
+      render();
+    };
+    render();
+    const count = list.querySelectorAll('.task').length;
+    const toggle = list.querySelector('[data-id=a1] .history-toggle');
+    const label = toggle.textContent;
+    toggle.click();
+    return { count, label, expanded: [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id) };
+  })()`);
+  assert.deepEqual(customerGroup, { count: 3, label: '共 2 份 ▸', expanded: ['a1','a2'] });
+  await expired.screenshot('42-customer-history.png');
+  for (const opener of ["row.querySelector('[data-action=more]').click()", "row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, clientX:150, clientY:144}))"]) {
+    const expanded = await expired.evaluate(`(() => {
+      const toggle = list.querySelector('[data-id=a1] .history-toggle');
+      toggle.click();
+      const row = list.querySelector('[data-id=a1]');
+      ${opener};
+      [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '相关日志').closest('button').click();
+      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该客户的日志').closest('button').click();
+      return { visible: [...list.querySelectorAll('.task')].map(task => task.dataset.id),
+        grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
+        filterHidden: $('#device-filter-bar').hidden };
+    })()`);
+    assert.deepEqual(expanded, { visible: ['a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
+  }
+  await expired.screenshot('43-customer-expanded-in-list.png');
+  await expired.evaluate("window.restoreCustomerFixture()");
+  const heldSource = recent + '.held';
+  await rename(recent, heldSource);
+  await expired.evaluate(`(() => {
+    $('#selection').click();
+    selected.add(${JSON.stringify(recentTask.id)});
+    render();
+    $('#delete-selected').click();
+  })()`);
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`Boolean(${deleteOption('仅源日志包')})`), false);
+  assert.equal(await expired.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
+  await expired.screenshot('47-task-delete-result-only.png');
+  await expired.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+  await rename(heldSource, recent);
+  await expired.evaluate("$('#delete-selected').click()");
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('源日志包和解压结果')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`getComputedStyle(${deleteOption('源日志包和解压结果')}).display`), 'flex');
+  await expired.screenshot('47-task-delete-menu.png');
+  // 菜单打开后撤走原包，制造实际执行时的身份变化。日志必须早于错误提示可读取。
+  await rename(recent, heldSource);
+  await expired.evaluate(`${deleteOption('仅源日志包')}.click()`);
+  for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent.includes('所选文件已移除')"); i++) await delay(50);
+  assert.match(await expired.evaluate("$('#feedback-text').textContent"), /所选文件已移除/);
+  await expired.evaluate("$('#feedback-log').click()");
+  const deletionLogs = await connect('logs');
+  for (let i = 0; i < 30 && !await deletionLogs.evaluate("document.querySelector('#text').textContent.includes('删除任务文件失败')"); i++) await delay(50);
+  assert.match(await deletionLogs.evaluate("document.querySelector('#text').textContent"), /删除任务文件失败：所选文件已移除/);
+  await deletionLogs.screenshot('47-task-delete-runtime-log.png');
+  await deletionLogs.evaluate("void setTimeout(() => document.querySelector('#close').click(), 50)");
+  deletionLogs.ws.close();
+  await rename(heldSource, recent);
+  await expired.evaluate("$('#delete-selected').click()");
+  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
+  await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}.click()`);
+  for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent === '已删除。'"); i++) await delay(50);
+  assert.equal(await expired.evaluate("$('#feedback-text').textContent"), '已删除。');
+  assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);
+  await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
+  assert.ok(await readFile(recent));
+  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包');
+  cloudHistory.ws.close();
+  cloud.ws.close();
+  results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
+  if (process.env.NASDIAG_IOS_FIXTURE) {
+    const copy = join(output, '隔离-iOS-原包.zip');
+    const xlog = join(output, '合成移动端.xlog');
+    const encoded = await readFile(process.env.NASDIAG_IOS_FIXTURE);
+    await writeFile(copy, encoded);
+    await writeFile(xlog, 'synthetic xlog');
+    const ids = await expired.evaluate(command('enqueue', { paths: [copy, xlog] }));
+    assert.equal(ids.length, 2);
+    const snapshot = () => expired.evaluate("cloudRequest('state')");
+    let mobile;
+    for (let i = 0; i < 80; i++) {
+      mobile = (await snapshot()).transfers.filter(row => ids.includes(row.log.id));
+      if (mobile.length === 2 && mobile.every(row => row.stage === '未登录')) break;
+      await delay(50);
+    }
+    assert.deepEqual(mobile.map(row => row.log.label).sort(), ['iOS', '安卓／鸿蒙'].sort());
+    assert.ok(mobile.every(row => row.stage === '未登录' && row.local));
+    assert.deepEqual(await expired.evaluate(command('enqueue', { paths: [copy, xlog] })), []);
+    assert.deepEqual(await readFile(copy), encoded);
+    results.push('真实 iOS 原包隔离副本及合成 XLOG 分流到解密等候授权，原包完整，重复提交无新增');
+  }
+  await close(expired);
+  results.push('模拟资源管理器分析参数成功，真实进程启动时只清理合成过期结果，保留源包和未过期报告');
+  assert.equal(failures.length, 0, JSON.stringify(failures));
+  await writeFile(join(output, 'results.json'), JSON.stringify({ executable, results, startupPlacement, restartedPlacement, settingsPlacement, reopenedSettingsPlacement, logsPlacement, cloudPlacement, reopenedCloudPlacement, geometry, monitoring, tasks: snapshot.tasks.map(t => ({ state: t.state, summary: t.summary, error: t.error })), exceptions: failures }, null, 2));
+  console.log(JSON.stringify({ output, passed: results }, null, 2));
+} catch (error) {
+  await writeFile(join(output, 'failure.json'), JSON.stringify({ error: String(error), results, exceptions: failures }, null, 2));
+  console.error(error); process.exitCode = 1;
+  // 只结束本脚本启动的隔离实例；不接触现版或其他会话进程。
+  if (child?.pid && child.exitCode === null) child.kill();
+}

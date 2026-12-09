@@ -1,0 +1,137 @@
+name: Windows CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      full_check:
+        description: 完整检查（包含安装包构建和隔离安装验收）
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# 只取消同一 PR 的过期检查；手动 main 验收按运行隔离，不能互相取消。
+concurrency:
+  group: windows-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APPDATA: ${{ github.workspace }}/dev-data/ci-user
+
+jobs:
+  windows:
+    name: Windows x64 / Rust + Tauri
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v7
+        with:
+          # PR 默认检出合并提交；保留父提交即可比较本次实际合入的变更。
+          fetch-depth: 2
+
+      - name: 准备 Rust 和 Node.js
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 工具链准备失败。' }
+          rustup component add rustfmt clippy --toolchain stable
+          if ($LASTEXITCODE -ne 0) { throw 'Rust 静态检查工具准备失败。' }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust x64 MSVC 工具链设置失败。' }
+          node --version
+
+      - name: 恢复 Rust 依赖编译缓存
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+          workspaces: desktop-tauri/src-tauri -> target
+          cache-workspace-crates: 'false'
+          cache-bin: 'false'
+          # PR 恢复 main 的依赖缓存，避免每次检查后再上传大体积缓存。
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # setup-python 尚未收录 3.15 稳定包，直接使用 Python 官方安装器。
+      - name: 准备 Python 3.15 稳定版
+        run: |
+          $ciPythonInstaller = Join-Path $env:RUNNER_TEMP 'python-3.15.0-amd64.exe'
+          $ciPythonDirectory = Join-Path $env:RUNNER_TEMP 'arclet-python'
+          Invoke-WebRequest 'https://www.python.org/ftp/python/3.15.0/python-3.15.0-amd64.exe' -OutFile $ciPythonInstaller
+          $ciPythonProcess = Start-Process -FilePath $ciPythonInstaller -ArgumentList "/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 PrependPath=0 TargetDir=`"$ciPythonDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($ciPythonProcess.ExitCode -ne 0) { throw 'Python 官方稳定版安装失败。' }
+          $ciPythonDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $ciPythonDirectory 'python.exe') --version
+
+      - name: 规范测试临时目录
+        run: |
+          # Shell 快捷方式检查使用 runner 的正常临时路径，避免用户 TEMP 的 8.3 别名。
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: 判断安装检查范围
+        id: scope
+        env:
+          FULL_CHECK: ${{ inputs.full_check }}
+        run: python scripts/ci_scope.py
+
+      - name: Python 脚本回归
+        run: |
+          python -m pip install -r scripts/requirements-publish.txt
+          if ($LASTEXITCODE -ne 0) { throw '发布验签依赖准备失败。' }
+          python -m unittest discover -s scripts -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw '环境、构建或发布工具回归失败。' }
+
+      - name: 准备官方 Inno Setup 7.1 x64
+        if: steps.scope.outputs.installer == 'true'
+        run: |
+          $innoInstaller = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.0-x64.exe'
+          $innoDirectory = Join-Path $env:RUNNER_TEMP 'arclet-inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/innosetup-7.1.0-x64.exe' -OutFile $innoInstaller
+          $signature = Get-AuthenticodeSignature $innoInstaller
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Pyrsys') { throw 'Inno 官方安装器签名无效。' }
+          $install = Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR=`"$innoDirectory`"" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Inno 编译器安装失败。' }
+          "ISCC=$innoDirectory\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & (Join-Path $innoDirectory 'ISCC.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Inno 版本检查失败。' }
+
+      - name: 桌面构建
+        if: steps.scope.outputs.installer != 'true'
+        run: |
+          python scripts/dev.py doctor --profile desktop
+          if ($LASTEXITCODE -ne 0) { throw '桌面环境检查失败。' }
+          python build_release.py
+
+      - name: Windows 安装包构建与隔离验收
+        if: steps.scope.outputs.installer == 'true'
+        run: |
+          python scripts/dev.py doctor --profile installer
+          if ($LASTEXITCODE -ne 0) { throw '安装环境检查失败。' }
+          $version = (Get-Content desktop-tauri/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          python build_release.py --installer --release-notes "@docs/releases/v$version.md"
+          if ($LASTEXITCODE -ne 0) { throw '安装包构建失败。' }
+          python scripts/verify_tauri_installer.py
+
+      - name: 检查构建对源码的影响
+        run: git diff --exit-code
+
+      - name: 保存 main 已验收安装候选
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.scope.outputs.installer == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          # 重跑使用独立名称，发布不能误取上一次失败轮次留下的产物。
+          name: nasdiag-main-installer-${{ github.run_attempt }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            desktop-tauri/src-tauri/target/release/nasdiag-tauri.exe
+            desktop-tauri/src-tauri/target/release/ugreen-diag-core.exe
+            dev-data/tauri/installer/*/UGREEN-NasDiag-*-Setup.exe
+            dev-data/tauri/installer/*/latest.json

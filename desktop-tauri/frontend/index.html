@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NAS诊断助手</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="runtime.css">
+  <link rel="stylesheet" href="workbench.css">
+<script defer src="control-focus.js"></script></head>
+<body class="desktop-ui main-page">
+<main class="app-window">
+  <header class="titlebar" data-tauri-drag-region>
+    <img src="assets/normal.png" width="16" height="16" alt="" data-tauri-drag-region>
+    <h1 data-tauri-drag-region>NAS诊断助手<span id="main-version" data-tauri-drag-region></span></h1>
+    <div class="title-actions">
+      <button id="settings" class="icon-button" title="设置" aria-label="设置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
+      <div class="caption-buttons">
+        <button id="minimize" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9"/></svg></button>
+        <button id="maximize" aria-label="最大化或还原"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg></button>
+        <button id="close" aria-label="关闭主窗口"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="workspace">
+    <div class="toolbar">
+      <div class="monitor-wrap">
+        <button id="monitor" class="monitor" title="正在读取监控状态" aria-expanded="false" aria-controls="monitor-menu" aria-haspopup="menu"><i class="dot paused" aria-hidden="true"></i><span>正在读取监控状态</span><svg aria-hidden="true"><use href="assets/symbols.svg#icon-chevron"/></svg></button>
+        <div id="monitor-menu" class="popover command-menu" role="menu" aria-label="监控" hidden>
+          <div id="monitor-menu-items" role="presentation">
+            <button id="toggle-monitor" role="menuitem" tabindex="-1"><span class="menu-glyph" aria-hidden="true">Ⅱ</span><span>暂停监控</span></button>
+            <button id="scan-monitor" role="menuitem" tabindex="-1"><span class="menu-glyph" aria-hidden="true">⟳</span><span>立即扫描</span></button>
+            <hr role="separator">
+            <button id="completion" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="completion-menu">
+              <span class="menu-glyph" aria-hidden="true">◷</span><span id="completion-label">完成后：打开报告</span><span class="menu-arrow" aria-hidden="true">›</span>
+            </button>
+            <hr role="separator">
+            <button id="folders" role="menuitem" tabindex="-1"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-folder"/></svg><span>管理文件夹…</span></button>
+          </div>
+          <div id="completion-menu" class="popover command-menu" role="menu" aria-label="完成后" hidden>
+            <button id="completion-back" role="menuitem" tabindex="-1" hidden><span aria-hidden="true">‹</span><span>返回监控菜单</span></button>
+            <button data-mode="none" role="menuitemradio" tabindex="-1" aria-checked="false">不自动打开</button>
+            <button data-mode="report" role="menuitemradio" tabindex="-1" aria-checked="true">打开报告</button>
+            <button data-mode="folder" role="menuitemradio" tabindex="-1" aria-checked="false">打开文件夹</button>
+            <button data-mode="both" role="menuitemradio" tabindex="-1" aria-checked="false">打开报告和文件夹</button>
+          </div>
+        </div>
+      </div>
+      <div class="commands" aria-label="分析操作">
+        <button id="cloud" class="icon-button" title="云端日志" aria-label="云端日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-cloud"/></svg></button>
+        <button id="selection" class="icon-button" aria-label="选择多个任务" title="选择多个任务" aria-pressed="false"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-select"/></svg></button>
+        <button id="analyze" class="icon-button" title="分析日志包或文件夹" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
+      </div>
+    </div>
+    <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
+    <div class="task-area" id="drop-area" aria-busy="true" tabindex="-1" role="region" aria-label="任务列表">
+      <div id="empty" class="empty" hidden>
+        <img src="assets/empty-analysis.png" width="80" height="80" alt="">
+        <h2>拖入日志包或已解压目录</h2>
+      </div>
+      <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
+      <div id="task-list" role="list" aria-label="任务记录" hidden></div>
+      <div class="drop-overlay" hidden>松开以加入本次任务</div>
+    </div>
+    <div class="batch" id="batch" hidden>
+      <button id="select-all" class="action-link">全选</button><span id="selection-count">已选择 0 项</span>
+      <button id="archive-selected" class="action-link" disabled>归档…</button><button id="remove-selected" class="action-link">移除任务</button><button id="delete-selected" class="action-link" disabled>删除…</button>
+    </div>
+  </div>
+</main>
+<div id="feedback" class="toast" popover="manual">
+  <span class="toast-message" aria-hidden="true"></span><button id="feedback-log" class="action-link" type="button">查看运行日志</button><button class="icon-button toast-dismiss" type="button" aria-label="关闭提示">×</button>
+</div>
+<p id="feedback-text" class="sr-only" role="status"></p>
+<div id="task-menu" hidden></div>
+<script src="toast.js"></script>
+<script src="file-operations.js"></script>
+  <script src="app.js"></script><script src="theme.js"></script></body></html>

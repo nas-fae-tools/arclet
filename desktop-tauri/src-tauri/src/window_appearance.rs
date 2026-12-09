@@ -1,0 +1,354 @@
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{Manager, WebviewWindow};
+
+#[derive(Default)]
+pub struct FirstFrame(Mutex<HashMap<String, Frame>>);
+
+#[derive(Default)]
+struct Frame {
+    ready: bool,
+    show: Option<bool>,
+}
+
+pub fn ready(window: &WebviewWindow) -> bool {
+    window
+        .state::<FirstFrame>()
+        .0
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .is_some_and(|frame| frame.ready)
+}
+
+pub fn forget(app: &tauri::AppHandle, label: &str) {
+    app.state::<FirstFrame>().0.lock().unwrap().remove(label);
+}
+
+fn show(window: &WebviewWindow, centered: bool) -> tauri::Result<()> {
+    window.show()?;
+    if !centered {
+        window.unminimize()?;
+    }
+    window.set_focus()
+}
+
+pub fn show_themed(window: &WebviewWindow, centered: bool) -> tauri::Result<()> {
+    let state = window.state::<FirstFrame>();
+    let mut frames = state.0.lock().unwrap();
+    let frame = frames.entry(window.label().into()).or_default();
+    if !frame.ready {
+        frame.show = Some(centered);
+        return Ok(());
+    }
+    drop(frames);
+    if centered {
+        show_centered(window)
+    } else {
+        show(window, false)
+    }
+}
+
+pub fn hide_themed(window: &WebviewWindow) {
+    if let Some(frame) = window
+        .state::<FirstFrame>()
+        .0
+        .lock()
+        .unwrap()
+        .get_mut(window.label())
+    {
+        frame.show = None;
+    }
+    let _ = window.hide();
+}
+
+#[tauri::command]
+pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result: tauri::Result<()> = (|| {
+                // 尺寸换算与页面配色都在隐藏时完成，避免展示默认底板。
+                if !ready(&target) {
+                    scale_content(&target);
+                }
+                if let Some([r, g, b]) = color.filter(|_| {
+                    matches!(
+                        target.label(),
+                        "main" | "settings" | "logs" | "update" | "cloud" | "cloud-history"
+                    )
+                }) {
+                    target.set_background_color(Some(tauri::webview::Color(r, g, b, 255)))?;
+                }
+                let frames = target.state::<FirstFrame>();
+                let mut frames = frames.0.lock().unwrap();
+                let frame = frames.entry(target.label().into()).or_default();
+                let first = !frame.ready;
+                frame.ready = true;
+                let pending = frame.show.take();
+                drop(frames);
+                if let Some(centered) = pending {
+                    if centered {
+                        show_centered(&target)?;
+                    } else {
+                        show(&target, false)?;
+                    }
+                }
+                if first && matches!(target.label(), "ball" | "ticket-badge" | "ticket-roster") {
+                    crate::ball::sync(target.app_handle());
+                }
+                if first && target.label() == "ball-cloud" {
+                    crate::ball::cloud_shortcut::ready(target.app_handle());
+                }
+                Ok(())
+            })();
+            let _ = tx.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    rx.await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        WindowsAndMessaging::{
+            GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, SWP_HIDEWINDOW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
+        },
+    },
+};
+
+pub fn size_and_center_window(window: &WebviewWindow, width: i32, height: i32) {
+    let Ok(handle) = window.hwnd() else { return };
+    let hwnd = handle.0 as HWND;
+    // Tauri 按客户区定尺寸，WinUI 的设计尺寸按外框计，避免重复加上系统边框。
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+    if dpi == 0 {
+        return;
+    }
+    let width = (width * dpi + 48) / 96;
+    let height = (height * dpi + 48) / 96;
+    place_window(window, hwnd, width, height, 0);
+}
+
+pub fn show_centered(window: &WebviewWindow) -> tauri::Result<()> {
+    if !window.is_visible()?
+        && let Ok(handle) = window.hwnd()
+    {
+        let hwnd = handle.0 as HWND;
+        let mut rect = RECT::default();
+        // 保留 WebView 客户区和系统标题栏的实际尺寸，只移动整个外框。
+        if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+            place_window(
+                window,
+                hwnd,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOSIZE,
+            );
+        }
+    }
+    window.show()?;
+    window.set_focus()
+}
+
+fn place_window(window: &WebviewWindow, hwnd: HWND, width: i32, height: i32, flags: u32) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    // 在首次显示前同时调整外框和位置，以工作区为准避开任务栏。
+    let (x, y, placement) = monitor.as_ref().map_or((0, 0, SWP_NOMOVE), |monitor| {
+        let work = monitor.work_area();
+        (
+            work.position.x + ((work.size.width as i32 - width) / 2).max(0),
+            work.position.y + ((work.size.height as i32 - height) / 2).max(0),
+            0,
+        )
+    });
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | placement | flags,
+        );
+    }
+}
+
+pub fn fit_cloud_height(window: &WebviewWindow, logical_height: f64) {
+    let (Ok(handle), Ok(Some(monitor))) = (window.hwnd(), window.current_monitor()) else {
+        return;
+    };
+    let hwnd = handle.0 as HWND;
+    let work = monitor.work_area();
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // 同一次原生调用调整位置和尺寸，列表优先向下增长并避开任务栏。
+    unsafe {
+        if GetWindowRect(hwnd, &mut outer) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+            || IsIconic(hwnd) != 0
+        {
+            return;
+        }
+        let width = outer.right - outer.left;
+        let frame = outer.bottom - outer.top - client.bottom;
+        let scale = f64::from(GetDpiForWindow(hwnd)) / 96.;
+        let zoom = (f64::from(client.right) / (480. * scale)).max(1.);
+        let height =
+            ((logical_height * scale * zoom).ceil() as i32 + frame).min(work.size.height as i32);
+        if (outer.bottom - outer.top - height).abs() <= 1 {
+            return;
+        }
+        let top = outer.top.clamp(
+            work.position.y,
+            work.position.y + work.size.height as i32 - height,
+        );
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            outer.left,
+            top,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+pub fn place_cloud_history(
+    owner: &WebviewWindow,
+    popup: &WebviewWindow,
+    [left, top, width, input_height]: [i32; 4],
+    rows: i32,
+) -> Result<(), String> {
+    let error = || "无法定位历史下拉窗口。".to_owned();
+    let origin = owner.inner_position().map_err(|_| error())?;
+    let monitor = owner
+        .current_monitor()
+        .map_err(|_| error())?
+        .ok_or_else(error)?;
+    let work = monitor.work_area();
+    let handle = popup.hwnd().map_err(|_| error())?.0 as HWND;
+    let scale = monitor.scale_factor();
+    let row_height = (28. * scale).round() as i32;
+    let gap = (3. * scale).round() as i32;
+    let area_right = work.position.x + work.size.width as i32;
+    let area_bottom = work.position.y + work.size.height as i32;
+    let input_top = origin.y.saturating_add(top);
+    let below = input_top.saturating_add(input_height).saturating_add(gap);
+    let above = input_top.saturating_sub(gap);
+    let desired = row_height * rows + 2;
+    let room_below = (area_bottom - below).max(0);
+    let room_above = (above - work.position.y).max(0);
+    let opens_up = room_below < desired && room_above > room_below;
+    let height = desired
+        .min(if opens_up { room_above } else { room_below })
+        .max(1);
+    let width = width.clamp(1, work.size.width as i32);
+    let x = origin
+        .x
+        .saturating_add(left)
+        .clamp(work.position.x, area_right - width);
+    let y = (if opens_up { above - height } else { below })
+        .clamp(work.position.y, area_bottom - height);
+    // 这是拥有窗口，使用当前窗口的层级，显示时保持输入框焦点。
+    if unsafe {
+        SetWindowPos(
+            handle,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        )
+    } == 0
+    {
+        return Err(error());
+    }
+    Ok(())
+}
+
+pub fn hide_cloud_history(popup: &WebviewWindow) -> tauri::Result<()> {
+    let handle = popup.hwnd()?.0 as HWND;
+    // 显示直接经过 Win32，隐藏也使用同一入口，避免读取窗口框架缓存的显示状态。
+    if unsafe {
+        SetWindowPos(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+pub fn cloud_history_has_foreground(owner: &WebviewWindow, popup: &WebviewWindow) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    [owner, popup].iter().any(|window| {
+        window
+            .hwnd()
+            .is_ok_and(|handle| std::ptr::eq(handle.0, front))
+    })
+}
+
+pub fn scale_content(window: &WebviewWindow) {
+    let (width, height) = match window.label() {
+        "main" => (600.0, 360.0),
+        "settings" => (580.0, 350.0),
+        "update" => (480.0, 420.0),
+        "cloud" => (480.0, 120.0),
+        _ => return,
+    };
+    let Ok(handle) = window.hwnd() else { return };
+    let hwnd = handle.0 as HWND;
+    let cloud = window.label() == "cloud";
+    let mut rect = RECT::default();
+    // 以原生像素读取一次窗口尺寸，系统 DPI 与正文缩放分别处理。
+    let factor = unsafe {
+        if IsIconic(hwnd) != 0 {
+            return;
+        }
+        let scale = f64::from(GetDpiForWindow(hwnd)) / 96.0;
+        let valid = if cloud {
+            GetClientRect(hwnd, &mut rect)
+        } else {
+            GetWindowRect(hwnd, &mut rect)
+        };
+        if valid == 0 || scale <= 0.0 {
+            return;
+        }
+        let horizontal = f64::from(rect.right - rect.left) / (scale * width);
+        if cloud {
+            horizontal.max(1.0)
+        } else {
+            horizontal.min(f64::from(rect.bottom - rect.top) / (scale * height))
+        }
+    };
+    if !(0.5..=3.0).contains(&factor) {
+        return;
+    }
+    let _ = window.set_zoom(factor);
+    if matches!(window.label(), "main" | "settings") {
+        // 自绘标题栏模拟系统固定大小，缩放只应用于正文。
+        let _ = window.eval(format!(
+            "document.querySelector('.titlebar')?.style.setProperty('zoom', '{}')",
+            1.0 / factor
+        ));
+    }
+}
