@@ -1,6 +1,5 @@
 use super::{
-    Bounds, Desktop, DutyOverlay, handle, hide_status, place_overlay, set_visible_no_activate,
-    window_bounds,
+    Bounds, Desktop, DutyOverlay, handle, place_overlay, set_visible_no_activate, window_bounds,
 };
 use crate::window_appearance;
 use serde_json::json;
@@ -138,12 +137,23 @@ fn position(ball: Bounds, work: Bounds, scale: f64, occupied: &[Bounds]) -> Opti
 }
 
 fn show(app: &AppHandle) {
+    if show_button(app)
+        && app
+            .get_webview_window(EFFECT)
+            .is_some_and(|window| window_appearance::ready(&window))
+        && let Some(ball) = app.get_webview_window("ball")
+    {
+        let _ = ball.emit("ball-cloud-motion", json!({"kind": "request"}));
+    }
+}
+
+fn show_button(app: &AppHandle) -> bool {
     let (Some(ball), Some(button), Some(bounds)) = (
         app.get_webview_window("ball"),
         app.get_webview_window(BUTTON),
         visible_bounds(app, "ball"),
     ) else {
-        return;
+        return false;
     };
     let state = app.state::<Desktop>();
     if !window_appearance::ready(&button)
@@ -157,13 +167,13 @@ fn show(app: &AppHandle) {
             .unwrap()
             .drop_inside
     {
-        return;
+        return false;
     }
     if visible_bounds(app, BUTTON).is_some() {
-        return;
+        return true;
     }
     let Ok(Some(monitor)) = ball.current_monitor() else {
-        return;
+        return false;
     };
     let area = monitor.work_area();
     let work = Bounds {
@@ -179,7 +189,9 @@ fn show(app: &AppHandle) {
     if let Some(bounds) = position(bounds, work, monitor.scale_factor(), &occupied) {
         place_overlay(&button, bounds);
         set_visible_no_activate(&button, true);
+        return true;
     }
+    false
 }
 
 pub(crate) fn ready(app: &AppHandle) {
@@ -272,7 +284,8 @@ fn show_effect(app: &AppHandle, animate: bool) {
     ) else {
         return;
     };
-    if !window_appearance::ready(&effect) || !cursor_inside(button, true) {
+    let hover_target = if animate { ball } else { button };
+    if !window_appearance::ready(&effect) || !cursor_inside(hover_target, true) {
         return;
     }
     let Ok(Some(monitor)) = button_window.current_monitor() else {
@@ -349,7 +362,7 @@ fn show_effect(app: &AppHandle, animate: bool) {
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
     }
-    let text = json!({"kind": "label", "position": label.map(|r| [
+    let text = json!({"kind": "label", "position": label.filter(|_| !animate).map(|r| [
         f64::from(r.x - x) / f64::from(width), f64::from(r.y - y) / f64::from(height),
     ])});
     let _ = effect.emit("ball-cloud-motion", &text);
@@ -374,11 +387,7 @@ fn show_effect(app: &AppHandle, animate: bool) {
 }
 
 #[tauri::command]
-pub(crate) async fn ball_cloud_action(
-    window: WebviewWindow,
-    action: String,
-    motion: Option<bool>,
-) -> Result<(), String> {
+pub(crate) async fn ball_cloud_action(window: WebviewWindow, action: String) -> Result<(), String> {
     let permitted = match window.label() {
         "ball" => matches!(
             action.as_str(),
@@ -402,20 +411,12 @@ pub(crate) async fn ball_cloud_action(
             }
             "hide" => hide(&ui),
             "leave" => {
-                if window.label() == BUTTON {
-                    motion_event(&ui, json!({"kind": "fade", "time": clock_ms()}));
-                }
+                clear_motion(&ui, window.label() == BUTTON);
                 leave(&ui);
             }
             "enter" => {
                 if visible_bounds(&ui, BUTTON).is_some_and(|bounds| cursor_inside(bounds, true)) {
-                    hide_status(&ui);
                     show_effect(&ui, false);
-                    if motion == Some(true)
-                        && let Some(ball) = ui.get_webview_window("ball")
-                    {
-                        let _ = ball.emit("ball-cloud-motion", json!({"kind": "request"}));
-                    }
                 }
             }
             "animate" => show_effect(&ui, true),
@@ -423,7 +424,6 @@ pub(crate) async fn ball_cloud_action(
             "open" => {
                 open = visible_bounds(&ui, BUTTON).is_some();
                 if open {
-                    hide_status(&ui);
                     hide(&ui);
                 }
             }

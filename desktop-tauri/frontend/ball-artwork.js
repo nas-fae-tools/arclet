@@ -5,7 +5,7 @@ const ball = document.querySelector('#ball');
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
 const cloudStatic = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
-let cloudCue = null, cloudFade = null;
+let cloudCue = null;
 
 function acceptsCloudMotion() {
   return visible && !pressed && !frozen && !cloudStatic.matches
@@ -14,9 +14,6 @@ function acceptsCloudMotion() {
 function receiveCloudMotion(payload) {
   if (payload.kind === 'start' && acceptsCloudMotion()) {
     cloudCue = payload;
-    cloudFade = null;
-  } else if (payload.kind === 'fade' && cloudCue) {
-    cloudFade ??= payload.time;
   } else if (payload.kind === 'clear') {
     cloudCue = null;
   }
@@ -214,9 +211,7 @@ function draw(now) {
     drawVisorSymbol(requested === 'authorization' ? 'key' : 'done');
   }
   if (cloudCue && acceptsCloudMotion()) {
-    const state = cloudMotion.sample(cloudCue.start, cloudFade, performance.timeOrigin + now);
-    if (state) drawCloudReception(state, cloudCue.direction);
-    else cloudCue = null;
+    drawCloudReception(cloudMotion.sample(cloudCue.start, performance.timeOrigin + now), cloudCue.direction);
   } else cloudCue = null;
   if (warning && requested === 'drop') {
     ctx.fillStyle = '#ec791e';

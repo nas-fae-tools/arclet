@@ -51,7 +51,8 @@ function listTasks() {
     core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: row.stage + progress,
-      error: row.error, sourceIncomplete: row.source_incomplete,
+       error: row.error, localSource: Boolean(row.source), sourceIncomplete: row.source_incomplete,
+       cloudFailed: row.stage === '失败',
       decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
   }
   return core;
@@ -67,12 +68,14 @@ function historyScope() {
   if (!scopes.has(key)) scopes.set(key, { loaded: new Set(), folds: new Map(), scroll: 0 });
   return scopes.get(key);
 }
+const finalFailure = task => task.state === 'failed' && (!task.cloudId || task.cloudFailed) && !task.waiting_retry;
 function taskGroup(task) {
+  if (finalFailure(task)) return 'task:' + task.id;
   const customer = customerKey(task.customer), device = deviceKey(task);
   return customer ? 'customer:' + customer : device ? 'device:' + device : 'task:' + task.id;
 }
 function taskPinned(task) {
-  return active(task) || (!task.historical && task.state !== 'succeeded');
+  return active(task) || (!task.historical && task.state !== 'succeeded' && !finalFailure(task));
 }
 function shownTasks(entries) {
   const order = config.task_order === 'oldest' ? -1 : 1;
@@ -674,6 +677,31 @@ function createTaskRow(task, key, children, fold) {
   name.className = 'task-name';
   name.textContent = task.source.split(/[\\/]/).pop();
   name.title = name.textContent;
+  const canDrag = !selecting && !task.directory && !active(task)
+    && (!task.cloudId || task.localSource && !task.sourceIncomplete);
+  image.draggable = false;
+  for (const handle of canDrag ? [image, name] : []) {
+    handle.classList.add('task-file-handle');
+    handle.title = name.textContent + '\n拖出源日志文件';
+  }
+  if (canDrag) {
+    let dragStart;
+    row.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'mouse' || event.button !== 0 || !event.target.closest('.task-file-handle')) return;
+      dragStart = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
+      row.setPointerCapture(event.pointerId);
+    });
+    row.addEventListener('lostpointercapture', () => { dragStart = null; });
+    row.addEventListener('pointermove', event => {
+      if (dragStart?.pointer !== event.pointerId || !(event.buttons & 1)) return;
+      if (Math.hypot(event.clientX - dragStart.x, event.clientY - dragStart.y) < 5) return;
+      dragStart = null;
+      row.releasePointerCapture(event.pointerId);
+      closeTaskMenu(false);
+      // 由 Windows 交接真实文件，避免与 WebView 自己的拖放抢占鼠标。
+      attempt(() => invoke('drag_task_file', { id: task.cloudId || task.id, cloud: Boolean(task.cloudId) }));
+    });
+  }
   text.append(name);
   const meta = document.createElement('div');
   meta.className = 'task-meta';

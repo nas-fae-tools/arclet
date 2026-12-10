@@ -151,6 +151,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   background: transparent;
 }
 .main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; }
+.main-page .task .task-file-handle { cursor: grab; user-select: none; }
 .main-page .task[data-group] {
   border-radius: 0;
   background: var(--wash);

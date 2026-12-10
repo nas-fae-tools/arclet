@@ -37,4 +37,6 @@ node scripts/verify_tauri_report.mjs "C:/隔离样例/report.html"
 
 桌面脚本使用独立数据和 WebView2 用户目录，报告脚本使用独立无头 Edge。安装验收使用随机 AppId、测试注册表路径和临时目录。涉及窗口、真实鼠标或显示设置的检查安排在交互式 Windows 桌面。
 
+在交互式桌面运行桌面脚本时，可设置 `NASDIAG_NATIVE_FILE_DRAG_TEST=1` 验证日志拖往独立 Windows 附件区，设置 `NASDIAG_NATIVE_BALL_CLOUD_TEST=1` 验证真实鼠标悬停球体时的动画循环和停止。
+
 Windows CI 在 PR 和手动触发时执行 Python 回归和桌面构建。安装链路变更或手动完整检查额外构建安装包并执行隔离安装。在 Actions 的 Windows CI 选择 `main` 手动运行完整检查，可为后续 PR 准备 Rust 依赖编译缓存。缓存范围为 Cargo 依赖，应用和安装包按当前提交构建。正式发布使用集中签名流程，独立核对 GitHub 和工具商店。发布操作见 [正式发布](RELEASING.md)。

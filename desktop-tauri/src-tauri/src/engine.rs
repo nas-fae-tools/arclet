@@ -1204,6 +1204,36 @@ impl Engine {
         Ok(path)
     }
 
+    pub fn task_drag_file(&self, id: &str) -> Result<PathBuf, String> {
+        let state = self.state.lock().unwrap();
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| task.id == id && !task.active() && !task.directory)
+            .ok_or("请选择已结束且有源日志文件的任务。")?;
+        let source = paths::local_path(&task.source)?;
+        if let Some(record) = state
+            .archives
+            .values()
+            .find(|entry| entry.matches_destination(&source))
+        {
+            return record.checked_destination();
+        }
+        let info = paths::report_info(&source)?;
+        if task
+            .source_info
+            .as_ref()
+            .is_some_and(|expected| *expected != info)
+            || task
+                .signature
+                .as_ref()
+                .is_some_and(|expected| Signature::read(&source).ok().as_ref() != Some(expected))
+        {
+            return Err("原日志文件已变化，请重新选择。".into());
+        }
+        Ok(source)
+    }
+
     pub fn archived_download(&self, source: &Path, identity: &ReportInfo) -> Option<PathBuf> {
         self.state
             .lock()

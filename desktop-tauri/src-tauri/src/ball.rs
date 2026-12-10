@@ -640,7 +640,6 @@ pub async fn ball_action(
                 let _ = main.emit("ball-restore-main", ());
             }
             show_main(&app);
-            hide_status(&app);
         }
         "drag-start" => {
             cloud_shortcut::hide(&app);

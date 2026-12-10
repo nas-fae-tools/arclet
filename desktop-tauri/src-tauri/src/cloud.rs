@@ -1041,6 +1041,21 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
     cloud.finish_batch();
 }
 
+pub(crate) fn task_drag_file(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let row = app
+        .state::<Cloud>()
+        .state
+        .lock()
+        .unwrap()
+        .transfers
+        .get(id)
+        .filter(|row| !row.hidden)
+        .cloned()
+        .ok_or("该任务已移除。")?;
+    existing_download(&app.state::<Desktop>().engine, &row)
+        .ok_or_else(|| "源日志文件尚未下载完成，或文件已移除。".into())
+}
+
 fn existing_download(engine: &Engine, row: &Transfer) -> Option<PathBuf> {
     if row.source_incomplete {
         return None;

@@ -1,5 +1,5 @@
 use std::{collections::HashMap, sync::Mutex};
-use tauri::{Manager, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 
 #[derive(Default)]
 pub struct FirstFrame(Mutex<HashMap<String, Frame>>);
@@ -97,8 +97,14 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
                 if first && matches!(target.label(), "ball" | "ticket-badge" | "ticket-roster") {
                     crate::ball::sync(target.app_handle());
                 }
-                if first && target.label() == "ball-cloud" {
+                if first && matches!(target.label(), "ball-cloud" | "ball-cloud-effect") {
                     crate::ball::cloud_shortcut::ready(target.app_handle());
+                }
+                if first
+                    && target.label() == "ball-status"
+                    && let Some(ball) = target.app_handle().get_webview_window("ball")
+                {
+                    let _ = ball.emit("ball-status-ready", ());
                 }
                 Ok(())
             })();

@@ -573,6 +573,160 @@ async function nativeClick(target, selector) {
   execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
 }
 
+async function verifyNativeFileDrag(main, task) {
+  const received = join(output, 'dropped-attachment.bin');
+  const { x, y, right } = await main.evaluate(`(async () => {
+    const win = __TAURI__.window.getCurrentWindow();
+    const pos = await win.innerPosition();
+    const {x: outerX} = await win.outerPosition();
+    const {width} = await win.outerSize();
+    const r = document.querySelector('[data-id="${task.id}"] .task-kind-icon').getBoundingClientRect();
+    const x = Math.round(pos.x + (r.left + r.width/2) * devicePixelRatio);
+    return {x, y: Math.round(pos.y + (r.top + r.height/2) * devicePixelRatio), right: outerX + width + 20};
+  })()`);
+  const receiver = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+    using System;
+    using System.IO;
+    using System.Windows.Forms;
+    public static class TestAttachment {
+      public static void Run() {
+        using (var form = new Form()) {
+          form.Text = "NASDiag attachment verification";
+          form.StartPosition = FormStartPosition.Manual;
+          form.Bounds = new System.Drawing.Rectangle(${right}, ${y - 65}, 420, 320);
+          form.TopMost = true;
+          form.AllowDrop = true;
+          form.DragEnter += Accept;
+          form.DragOver += Accept;
+          form.DragDrop += (_, e) => {
+            var files = e.Data.GetData(DataFormats.FileDrop, false) as string[];
+            if (files != null && files.Length == 1 &&
+                String.Equals(files[0], Environment.GetEnvironmentVariable("NASDIAG_TEST_SOURCE"), StringComparison.OrdinalIgnoreCase)) {
+              File.Copy(files[0], Environment.GetEnvironmentVariable("NASDIAG_TEST_RECEIVED"));
+            }
+          };
+          Application.Run(form);
+        }
+      }
+      static void Accept(object sender, DragEventArgs e) {
+        e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop, false) ? DragDropEffects.Copy : DragDropEffects.None;
+      }
+    }
+'@
+    [TestAttachment]::Run()
+  `], { stdio: ['ignore', 'ignore', 'inherit'], env: {
+    ...process.env, NASDIAG_TEST_SOURCE: task.source, NASDIAG_TEST_RECEIVED: received,
+  } });
+  try {
+    const nativeDrag = cancel => JSON.parse(execFileSync('python', ['-c', `
+from ctypes import windll, wintypes as w, Structure, byref, sizeof
+import sys, time, json
+u, g = windll.user32, windll.gdi32
+u.SetProcessDPIAware()
+x, y, right, cancel, receiver_pid = map(int, sys.argv[1:])
+class CursorInfo(Structure):
+    _fields_ = [('size', w.DWORD), ('flags', w.DWORD), ('handle', w.HANDLE), ('position', w.POINT)]
+class IconInfo(Structure):
+    _fields_ = [('icon', w.BOOL), ('x', w.DWORD), ('y', w.DWORD), ('mask', w.HBITMAP), ('color', w.HBITMAP)]
+def cursor():
+    c = CursorInfo(sizeof(CursorInfo))
+    assert u.GetCursorInfo(byref(c))
+    i = IconInfo()
+    assert u.GetIconInfo(w.HANDLE(c.handle), byref(i))
+    for bitmap in (i.mask, i.color):
+        if bitmap: g.DeleteObject(w.HBITMAP(bitmap))
+    return [c.handle, i.x, i.y, c.position.x, c.position.y]
+from ctypes import WINFUNCTYPE, create_unicode_buffer
+matches = []
+@WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+def find_window(hwnd, _):
+    title = create_unicode_buffer(512)
+    u.GetWindowTextW(w.HWND(hwnd), title, len(title))
+    pid = w.DWORD()
+    u.GetWindowThreadProcessId(w.HWND(hwnd), byref(pid))
+    if pid.value == receiver_pid and title.value == 'NASDiag attachment verification' and u.IsWindowVisible(w.HWND(hwnd)):
+        matches.append(hwnd)
+    return True
+for _ in range(80):
+    u.EnumWindows(find_window, 0)
+    if matches: break
+    time.sleep(.1)
+hwnd = w.HWND(matches[0] if matches else 0)
+assert hwnd.value, 'Attachment receiver window was not found'
+# 将测试窗口提到前台，使 Windows 接受置顶；测试不改其他窗口的层级。
+u.keybd_event(0x12, 0, 0, 0)
+u.keybd_event(0x12, 0, 2, 0)
+u.SetForegroundWindow(hwnd)
+assert u.SetWindowPos(hwnd, w.HWND(-1), right, y - 65, 420, 320, 0x50)
+time.sleep(.25)
+def move(x, y):
+    left, top, width, height = [u.GetSystemMetrics(index) for index in range(76, 80)]
+    u.mouse_event(0xC001, ((x-left)*65536+width-1)//width, ((y-top)*65536+height-1)//height, 0, 0)
+u.WindowFromPoint.restype = w.HWND
+u.WindowFromPoint.argtypes = [w.POINT]
+def hit(x, y):
+    target = u.WindowFromPoint(w.POINT(x, y))
+    pid = w.DWORD()
+    u.GetWindowThreadProcessId(w.HWND(target), byref(pid))
+    title = create_unicode_buffer(512)
+    u.GetWindowTextW(w.HWND(target), title, len(title))
+    return pid.value, title.value
+rect = w.RECT()
+assert u.GetWindowRect(hwnd, byref(rect))
+assert hit(right + 145, y + 125)[0] == receiver_pid, (rect.left, rect.top, rect.right, rect.bottom, hit(right + 145, y + 125))
+move(x, y)
+time.sleep(.12)
+u.mouse_event(2,0,0,0,0)
+u.mouse_event(4,0,0,0,0)
+time.sleep(.15)
+before = cursor()
+u.mouse_event(2,0,0,0,0)
+try:
+    time.sleep(.10)
+    move(x + 45, y)
+    time.sleep(.40)
+    blocked = cursor()
+    move(right + 85, y + 85)
+    time.sleep(.40)
+    first = cursor()
+    move(right + 145, y + 125)
+    time.sleep(.16)
+    second = cursor()
+    if cancel:
+        u.keybd_event(27,0,0,0)
+        time.sleep(.20)
+        u.keybd_event(27,0,2,0)
+        time.sleep(.15)
+finally:
+    u.mouse_event(4,0,0,0,0)
+time.sleep(.15)
+move(right + 151, y + 130)
+time.sleep(.10)
+after = cursor()
+move(x, y - 100)
+print(json.dumps([before, blocked, first, second, after]))
+`, ...[x, y, right, Number(cancel), receiver.pid].map(String)], { encoding:'utf8' }));
+    for (const cancel of [true, false]) {
+      const [before, blocked, first, second, after] = nativeDrag(cancel);
+      assert.notEqual(first[0], blocked[0], JSON.stringify({ before, blocked, first, second, after }));
+      assert.notEqual(first[0], before[0], '附件区需要显示自定义手抓日志光标');
+      assert.deepEqual(first.slice(1, 3), [10, 11], JSON.stringify({before, first, second, after,
+        feedback: await main.evaluate("document.querySelector('#feedback-text').textContent")}));
+      assert.equal(second[0], first[0]);
+      assert.deepEqual([second[3] - first[3], second[4] - first[4]], [60, 40]);
+      assert.notEqual(after[0], first[0], '按 Esc 或松开后应恢复普通光标');
+      if (cancel) await assert.rejects(readFile(received), {code: 'ENOENT'});
+    }
+    assert.deepEqual(await readFile(received), await readFile(task.source));
+  } finally {
+    if (receiver.exitCode === null) receiver.kill();
+  }
+  await main.evaluate("document.querySelector('#drop-area').focus({preventScroll:true})");
+  results.push('真实鼠标拖出日志：手抓日志光标跟随鼠标，Esc 恢复且不投递，松开后独立 Windows 附件区收到原始文件字节');
+}
+
 async function verifyBallTransferArtwork(ball) {
   const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
   const cases = [
@@ -730,23 +884,26 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   const downloadMark = "document.querySelector('.cloud-download')";
   assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'cloud-download-pulse');
   const canvasActive = 'Boolean(frame && geometry)';
-  native(cloudPoint);
-  await wait(() => effect.evaluate("!label.hidden && label.textContent === '云端日志'"), '悬停时应立即显示云端日志文字');
-  await wait(() => effect.evaluate(canvasActive), '从球体移到云朵应启动汇聚动画');
+  await wait(() => effect.evaluate(canvasActive), '鼠标停在球体上应启动汇聚动画');
   await wait(() => ball.evaluate('Boolean(cloudCue)'), '机器人应与光片同步进入接收姿态');
   const cue = await effect.evaluate('geometry');
   assert.equal(await ball.evaluate('cloudCue?.start'), cue.start, '两层应共用同一个开始时间');
   assert.ok(Math.abs(cue.direction[0]) < .02 && cue.direction[1] > .99);
-  assert.equal(native().focus, focus, '悬停云朵不应激活应用窗口');
+  assert.equal(native().focus, focus, '悬停球体不应激活应用窗口');
+  native(cloudPoint);
+  await wait(() => effect.evaluate("!label.hidden && label.textContent === '云端日志'"), '移到云朵上应显示云端日志文字');
+  await wait(async () => !await effect.evaluate(canvasActive), '移到云朵上应停止球体悬停动画');
+  await wait(() => ball.evaluate('!cloudCue'), '离开球体后机器人应恢复原状');
   native(outside);
-  await wait(async () => !await effect.evaluate(canvasActive), '离开云朵后动效应结束');
-  await wait(() => ball.evaluate('!cloudCue'), '离开云朵后机器人应恢复原状');
-  assert.equal(await effect.evaluate('label.hidden'), true);
   await wait(() => !native().visible, '鼠标离开后应收起云朵');
+  assert.equal(await effect.evaluate('label.hidden'), true);
 
-  await shortcut.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion', value:'reduce'}]});
+  for (const page of [ball, shortcut, effect]) {
+    await page.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion', value:'reduce'}]});
+  }
   native(center);
   await wait(() => native().visible, '再次停在球体上应恢复云朵');
+  assert.equal(await effect.evaluate(canvasActive), false, '减少动画模式悬停球体时保持静态');
   native(cloudPoint);
   await wait(() => shortcut.evaluate("document.querySelector('button').matches(':hover')"), '减少动画模式下云朵应收到原生鼠标悬停');
   await wait(() => effect.evaluate('!label.hidden'), '减少动画模式下也应显示文字');
@@ -756,57 +913,60 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   assert.equal(await shortcut.evaluate("getComputedStyle(document.querySelector('button')).outlineStyle"), 'solid');
   native(outside);
   await wait(() => !native().visible, '结束减少动画测试后应收起云朵');
-  await shortcut.send('Emulation.setEmulatedMedia', {features:[]});
-  native(center);
-  await wait(() => native().visible, '退出减少动画后应能再次打开快捷入口');
-  // 在真实鼠标触发的一次完整播放中记录两层各自绘制过的阶段。
+  for (const page of [ball, shortcut, effect]) await page.send('Emulation.setEmulatedMedia', {features:[]});
+  // 持续悬停，分别记录头两轮光片和机器人绘制过的阶段。
   await effect.evaluate(`(() => {
-    window.cloudSteps = new Set();
+    window.cloudSteps = [new Set(), new Set()];
     const render = draw;
     draw = now => {
-      const state = cloudMotion.sample(geometry.start, firstFade, performance.timeOrigin + now);
-      if (state?.step >= 0 && state.step < 7) {
+      const time = performance.timeOrigin + now;
+      const state = cloudMotion.sample(geometry.start, time);
+      const round = Math.floor(Math.max(0, time - geometry.start) / cloudMotion.cycleDuration);
+      if (state.step >= 0 && state.step < 7) {
         const step = Math.floor(state.step);
-        cloudSteps.add((state.descending ? '下行' : '上行') + step);
+        cloudSteps[round]?.add((state.descending ? '下行' : '上行') + step);
       }
       render(now);
     };
   })()`);
   await ball.evaluate(`(() => {
-    window.cloudPoses = new Set();
+    window.cloudPoses = [new Set(), new Set()];
+    let lastPhase = 0, round = 0;
     const render = drawCloudReception;
     drawCloudReception = (state, direction) => {
-      if (state.open > .5) cloudPoses.add('展开耳罩');
-      if (state.finish > .5) cloudPoses.add('接收完成');
+      if (state.time < lastPhase) round++;
+      lastPhase = state.time;
+      if (state.open > .5) cloudPoses[round]?.add('展开耳罩');
+      if (state.finish > .5) cloudPoses[round]?.add('接收完成');
       render(state, direction);
     };
   })()`);
-  await shortcut.evaluate(`(() => {
-    window.cloudAbsorbed = false;
-    const animate = shape.animate;
-    shape.animate = function(frames, options) {
-      cloudAbsorbed = frames.some(frame => frame.transform === 'scale(1.085)')
-        && options.delay > 0 && options.duration > 0;
-      return animate.call(this, frames, options);
-    };
-  })()`);
-  native(cloudPoint);
-  await wait(() => ball.evaluate("cloudPoses.has('接收完成') && !cloudCue"), '机器人应完整变形后恢复原状');
-  assert.equal(await shortcut.evaluate('cloudAbsorbed'), true, '上行结束时云朵应出现吸收反馈');
-  const steps = await effect.evaluate("[...cloudSteps]");
-  for (const direction of ['上行', '下行']) {
-    const ranks = steps.filter(step => step.startsWith(direction)).map(step => Number(step.slice(2)));
-    assert.ok(ranks.length >= 3 && ranks.every((rank, i) => i === 0 || rank > ranks[i-1]), JSON.stringify(steps));
+  native(center);
+  await wait(() => shortcut.evaluate('Boolean(response)'), '停在球体上应启动云朵形变');
+  for (let i = 0; i < 60 && !await ball.evaluate("cloudPoses[1].has('接收完成')"); i++) await delay(70);
+  const poses = await ball.evaluate('({rounds:cloudPoses.map(poses => [...poses]), hover:!!cloudCue, requested, visible})');
+  assert.deepEqual(poses.rounds, [['展开耳罩','接收完成'], ['展开耳罩','接收完成']], JSON.stringify({
+    poses, cloud: await shortcut.evaluate('response?.effect.getComputedTiming().currentIteration'),
+    steps: await effect.evaluate('cloudSteps.map(steps => [...steps])'),
+  }));
+  assert.equal(await shortcut.evaluate(`response.effect.getComputedTiming().currentIteration >= 1
+    && response.effect.getKeyframes().some(frame => frame.transform === 'scale(1.085)')`), true);
+  for (const steps of await effect.evaluate('cloudSteps.map(steps => [...steps])')) {
+    for (const direction of ['上行', '下行']) {
+      const ranks = steps.filter(step => step.startsWith(direction)).map(step => Number(step.slice(2)));
+      assert.ok(ranks.length >= 3 && ranks.every((rank, i) => i === 0 || rank > ranks[i-1]), JSON.stringify(steps));
+    }
+    assert.ok(steps.findIndex(step => step.startsWith('下行')) > steps.findLastIndex(step => step.startsWith('上行')));
   }
-  assert.ok(steps.findIndex(step => step.startsWith('下行')) > steps.findLastIndex(step => step.startsWith('上行')));
   assert.deepEqual(await effect.evaluate(`Array.from({length:7}, (_, rank) => {
-    const up = cloudMotion.sample(0, null, (20 + (rank + .5) * 222 / 7) * cloudMotion.durationScale);
-    const down = cloudMotion.sample(0, null, (cloudMotion.uplinkEnd + 42 + (rank + .5) * 278 / 7) * cloudMotion.durationScale);
+    const up = cloudMotion.sample(0, (20 + (rank + .5) * 222 / 7) * cloudMotion.durationScale);
+    const down = cloudMotion.sample(0, (cloudMotion.uplinkEnd + 42 + (rank + .5) * 278 / 7) * cloudMotion.durationScale);
     return [Math.floor(up.step), Math.floor(down.step)];
   })`), Array.from({length:7}, (_, rank) => [rank, rank]));
-  assert.deepEqual(await ball.evaluate("[...cloudPoses]"), ['展开耳罩','接收完成']);
-  native(center);
-  await wait(() => shortcut.evaluate("!document.querySelector('button').matches(':hover')"), '移回球体后云朵应退出悬停');
+  native(cloudPoint);
+  await wait(() => shortcut.evaluate('!response'), '移出球体后云朵应停止形变');
+  await wait(() => ball.evaluate('!cloudCue'), '移出球体后机器人应停止变形');
+  await wait(async () => !await effect.evaluate(canvasActive), '移出球体后光片应停止');
   native(cloudPoint, true);
   const cloud = await connect('cloud');
   await wait(() => cloud.evaluate("document.hasFocus() && document.activeElement.id === 'serial'"), '点击云朵后应聚焦序列号');
@@ -817,7 +977,7 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   shortcut.ws.close();
   effect.ws.close();
   cloud.ws.close();
-  results.push('Windows 原生鼠标验证云朵跨窗、下载箭头、七级上下行、机器人的接收形态、动画中断、减少动画和点击聚焦序列号');
+  results.push('Windows 原生鼠标验证悬停球体播放两轮同步动画，移到云朵时停止，减少动画和点击聚焦序列号');
 }
 
 async function verifyWindowCenter(cdp, name) {
@@ -882,6 +1042,21 @@ try {
   assert.equal(await main.evaluate("Boolean(document.querySelector('dialog[open]'))"), false);
   results.push('模拟 Windows 拖入事件，真实 WebView 验证提示、取消和直接整批入队');
   assert.equal(snapshot.tasks[0].state, 'failed'); assert.equal(snapshot.tasks[1].state, 'succeeded');
+  const taskRows = "[...document.querySelectorAll('.task')].map(row => row.dataset.id)";
+  for (const [order, expected] of [['oldest', ids], ['newest', [...ids].reverse()]]) {
+    await main.evaluate(command('config', { config: { task_order: order } }));
+    for (let i = 0; i < 30 && JSON.stringify(await main.evaluate(taskRows)) !== JSON.stringify(expected); i++) await delay(50);
+    assert.deepEqual(await main.evaluate(taskRows), expected, order);
+  }
+  assert.deepEqual(await main.evaluate(`(() => {
+    const common = {serial:'同设备', log_type:'固件', customer:'同客户'};
+    return [
+      taskGroup({...common,id:'failed',state:'failed'}) !== taskGroup({...common,id:'done',state:'succeeded'}),
+      taskPinned({state:'failed',waiting_retry:true}),
+    ];
+  })()`), [true, true]);
+  results.push('最终失败随任务时间正反排序，不折叠入成功历史；待重试仍置顶');
+  if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') await verifyNativeFileDrag(main, snapshot.tasks[1]);
   const report = await readFile(snapshot.tasks[1].report, 'utf8');
   assert.ok(report.includes('nasdiag-tauri-report://locate-source/' + ids[1]));
   assert.ok(report.includes('href="https://ug.link/synthetic-uglink" target="_blank" rel="noopener noreferrer"'));
@@ -895,6 +1070,7 @@ try {
   const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
   assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
   await main.screenshot('02-real-results.png'); results.push('真实主窗口：42–43 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
+  await main.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:50 });
   const taskScrollbar = `(() => {
     const area = document.querySelector('#task-list');
     const bar = getComputedStyle(area, '::-webkit-scrollbar');
@@ -1188,20 +1364,36 @@ try {
     }
     assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
   };
-  await ball.evaluate("setHover(false); updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic.tgz'}); updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
-  await delay(350);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await ball.evaluate('setHover(false)');
   await waitBubble(false);
+  await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await waitBubble(true, /排队 1/);
+  await ball.evaluate("updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic.tgz'}); reportStatus()");
+  await waitBubble(true, /正在解压.*排队 1/);
+  const elapsed = (await bubble.evaluate(bubbleText)).match(/已用 \d+ 秒/)[0];
+  for (let i = 0; i < 40 && (await bubble.evaluate(bubbleText)).includes(elapsed); i++) await delay(50);
+  assert.ok(!(await bubble.evaluate(bubbleText)).includes(elapsed), '未悬停时处理耗时仍应更新');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
   await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
   await ball.evaluate("desktopAlert = true; reportStatus()");
   await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
-  await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
+  await ball.evaluate("desktopAlert = false; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
+  await waitBubble(true, /下载中.*50%/);
+  await ball.evaluate('downloads = []; reportStatus()');
+  await waitBubble(false);
+  await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
+  await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await waitBubble(true, /排队 1/);
+  await delay(350);
+  await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await waitBubble(true, /就绪|监控已暂停/);
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(false);
-  results.push('主窗最小化时气泡仅由球体悬停触发，下载和分析并行、异常优先，任务结束切换为空闲');
+  results.push('主窗最小化时排队、分析和下载气泡常驻，移开后耗时继续更新；任务结束后按悬停状态收起或切回空闲');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   for (let i = 0; i < 30 && !(await bubble.evaluate(bubbleVisible)); i++) await delay(100);
   assert.equal(await bubble.evaluate(bubbleVisible), true);
@@ -1213,11 +1405,12 @@ try {
   })()`), { width: 160, height: 52 });
   const placement = "window.__TAURI__.window.getCurrentWindow().outerPosition()";
   const origin = await ball.evaluate(placement);
+  await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
+  await waitBubble(true, /排队 1/);
   await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 46, y: 30, button: 'left', buttons: 1, clickCount: 1 });
   for (let i = 0; i < 30 && await bubble.evaluate(bubbleVisible); i++) await delay(100);
   assert.equal(await bubble.evaluate(bubbleVisible), false);
   assert.equal(await ball.evaluate("getComputedStyle(document.querySelector('#ball')).outlineStyle"), 'none');
-  bubble.ws.close();
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 23, button: 'left', buttons: 1 });
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 20, y: 23, button: 'left', clickCount: 1 });
   let moved;
@@ -1228,6 +1421,9 @@ try {
   }
   assert.ok(Math.abs(moved.x - origin.x) >= 16, JSON.stringify({ origin, moved }));
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), true);
+  await waitBubble(true, /排队 1/);
+  await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
+  bubble.ws.close();
   const placementFile = join(output, 'data', 'floating-position.json');
   let savedPlacement;
   for (let i = 0; i < 30; i++) {

@@ -7,6 +7,7 @@ mod ball_drop_target;
 mod cloud;
 mod desktop;
 mod diagnostics;
+mod file_drag;
 mod installer;
 mod mobile;
 mod notifications;
@@ -683,6 +684,7 @@ fn main() {
                 core_request,
                 select_inputs,
                 open_result,
+                file_drag::drag_task_file,
                 open_task_source,
                 open_auxiliary,
                 open_archive_folder,

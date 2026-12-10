@@ -51,6 +51,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if crate::file_drag::in_progress() {
+            self.accepted.set(false);
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        }
         let paths = read_paths(data);
         let accepted = unsafe { (*effect).contains(DROPEFFECT_COPY) } && self.accepts(&paths);
         self.accepted.set(accepted);
@@ -83,7 +88,9 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         self.accepted.set(false);
-        self.emit("leave", Vec::new());
+        if !crate::file_drag::in_progress() {
+            self.emit("leave", Vec::new());
+        }
         Ok(())
     }
 
@@ -94,6 +101,11 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        if crate::file_drag::in_progress() {
+            self.accepted.set(false);
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        }
         let paths = read_paths(data);
         let accepted = unsafe { (*effect).contains(DROPEFFECT_COPY) } && self.accepts(&paths);
         self.accepted.set(false);
