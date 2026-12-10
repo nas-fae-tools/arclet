@@ -136,7 +136,7 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
             raise RuntimeError('Beta 私钥须保存在仓库外')
         beta_key = load_private_key(path)
         public = public_key_base64(beta_key)
-        if public in (builtin_public_key(), builtin_public_key(legacy=True)):
+        if public in (builtin_public_key(), builtin_public_key(legacy=True), builtin_public_key(release_version='1.1.4')):
             raise RuntimeError('Beta 须使用独立签名密钥')
         display_version = f'{version}-beta.{beta}'
         env['NASDIAG_BETA_VERSION'] = display_version

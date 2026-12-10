@@ -60,7 +60,7 @@ class ReleasePipelineTests(unittest.TestCase):
         legacy['sig'] = base64.b64encode(sign_manifest.to_raw(legacy_key.sign(
             sign_manifest.canonical(legacy), ec.ECDSA(hashes.SHA256())))).decode()
         self.path.write_text(json.dumps(legacy), encoding='utf-8')
-        def public_key(legacy=False):
+        def public_key(legacy=False, release_version=None):
             return sign_manifest.public_key_base64(legacy_key if legacy else self.key)
         with patch.object(sign_manifest, 'builtin_public_key', side_effect=public_key):
             sign_manifest.verify(argparse.Namespace(manifest=str(self.path), public_key=''))
@@ -85,7 +85,13 @@ class ReleasePipelineTests(unittest.TestCase):
             with self.subTest(material='empty' if not material else 'invalid-or-wrong'), \
                  patch.dict(os.environ, {'TEST_SIGNING_KEY': material}), self.assertRaises(ValueError):
                 sign_manifest.sign(argparse.Namespace(key_env='TEST_SIGNING_KEY', manifest=str(self.path)))
-            self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_signing_identity_switches_after_bridge(self):
+        with patch.object(sign_manifest, 'builtin_public_key', wraps=self.public.temp_original):
+            old = sign_manifest.builtin_public_key(release_version='1.1.3')
+            new = sign_manifest.builtin_public_key(release_version='1.1.4')
+        self.assertNotEqual(old, new)
 
     def test_select_only_successful_main_commit_ci(self):
         good = dict(databaseId=1, headSha='a' * 40, event='push', status='completed', conclusion='success')
