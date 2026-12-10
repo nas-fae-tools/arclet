@@ -373,12 +373,16 @@ pub(super) fn publish_state(app: &AppHandle) {
     app.state::<Cloud>().publish(app);
 }
 
-pub fn http_client(seconds: u64) -> Result<Client, String> {
+pub(super) fn http_client_builder(seconds: u64) -> reqwest::ClientBuilder {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(12))
-        .read_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(seconds))
+}
+
+pub fn http_client(seconds: u64) -> Result<Client, String> {
+    http_client_builder(seconds)
+        .read_timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| "无法启动网络客户端。".into())
 }
