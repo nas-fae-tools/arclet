@@ -105,8 +105,13 @@ def public_key_base64(key) -> str:
     return base64.b64encode(der).decode('ascii')
 
 
-def builtin_public_key(legacy=False) -> str:
-    name = 'release-legacy.spki.b64' if legacy else 'release-current.spki.b64'
+def builtin_public_key(legacy=False, release_version=None) -> str:
+    if legacy:
+        name = 'release-legacy.spki.b64'
+    elif release_version is not None and version(release_version) >= (1, 1, 4):
+        name = 'release-rotated.spki.b64'
+    else:
+        name = 'release-current.spki.b64'
     return (PUBLIC_KEYS / name).read_text(encoding='ascii').strip()
 
 
@@ -145,12 +150,12 @@ def sign(args) -> None:
         key = load_private_key(Path(args.key))
     if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != 'secp256r1':
         raise SystemExit('私钥必须是 ECDSA P-256（secp256r1）')
-    if public_key_base64(key) != builtin_public_key():
-        raise ValueError('签名私钥与客户端内置公钥不匹配，拒绝修改清单')
     path = Path(args.manifest)
     manifest = json.loads(path.read_text(encoding='utf-8'))
     if manifest.get('channel') is not None:
         raise ValueError('正式签名工具不能给 Beta 清单签名，请通过 --beta 构建')
+    if public_key_base64(key) != builtin_public_key(release_version=manifest['version']):
+        raise ValueError('签名私钥与本版本内置公钥不匹配，拒绝修改清单')
     # 历史签名如仍存在，必须有效；不能给带有失效旧签名的清单再签名，使旧客户端被阻断。
     if manifest.get('sig'):
         verify_signature(manifest, 'sig', builtin_public_key(legacy=True))
@@ -181,8 +186,11 @@ def verify(args) -> None:
         raise SystemExit('清单签名必须是 Base64 字符串')
     if not fields:
         raise SystemExit(f'清单没有有效签名字段：{path}')
+    if not args.public_key and version(manifest['version']) >= (1, 1, 4) and 'sig_v2' not in fields:
+        raise SystemExit('清单缺少新发布者签名')
     for field in fields:
-        verify_signature(manifest, field, args.public_key or builtin_public_key(legacy=field == 'sig'))
+        verify_signature(manifest, field, args.public_key or builtin_public_key(
+            legacy=field == 'sig', release_version=manifest['version']))
     print(f'签名校验通过：{path}（版本 {manifest["version"]}）')
 
 

@@ -26,6 +26,7 @@ const KEYS: [&str; 2] = [
     include_str!("../assets/release-legacy.spki.b64").trim_ascii(),
     include_str!("../assets/release-current.spki.b64").trim_ascii(),
 ];
+const ROTATED_KEY: &str = include_str!("../assets/release-rotated.spki.b64").trim_ascii();
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Manifest {
@@ -179,13 +180,16 @@ impl Source {
     }
 
     fn available(&self, client: &Client) -> Result<Option<Manifest>, String> {
-        let response = send(client, self.url("latest?platform=windows&arch=x64"))?;
+        let mut url = self.url("latest?platform=windows&arch=x64");
+        url.query_pairs_mut()
+            .append_pair("client_version", build_version());
+        let response = send(client, url)?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         self.read_discovery(
             client,
-            &release_keys(self.1),
+            authenticate_release,
             read_response(ok(response)?, LIMIT)?,
         )
         .map(Some)
@@ -194,13 +198,13 @@ impl Source {
     #[cfg(test)]
     fn read_manifest(&self, client: &Client, keys: &[&str; 2]) -> Result<Manifest, String> {
         let body = read_small(client, self.url("latest?platform=windows&arch=x64"), LIMIT)?;
-        self.read_discovery(client, keys, body)
+        self.read_discovery(client, |manifest| authenticate(manifest, keys), body)
     }
 
     fn read_discovery(
         &self,
         client: &Client,
-        keys: &[&str; 2],
+        verify: impl FnOnce(&Manifest) -> Result<(), String>,
         body: Vec<u8>,
     ) -> Result<Manifest, String> {
         let metadata: Discovery =
@@ -233,10 +237,10 @@ impl Source {
         }
         let manifest: Manifest = serde_json::from_slice(&read_small(client, original, LIMIT)?)
             .map_err(|_| "原始更新清单格式无效。")?;
-        authenticate(&manifest, keys)?;
         if manifest.is_beta() != self.1 {
             return Err("更新清单与请求渠道不一致。".into());
         }
+        verify(&manifest)?;
         let installer = metadata.installer;
         if manifest.version != metadata.version
             || installer.asset.name != manifest.filename()
@@ -399,6 +403,17 @@ impl Manifest {
 }
 
 pub(super) fn authenticate_release(manifest: &Manifest) -> Result<(), String> {
+    // 过渡版及更早的正式清单沿用既有公钥。后续正式版本必须由新身份签名。
+    if !manifest.is_beta() && manifest.version >= Version::new(1, 1, 4) {
+        if manifest
+            .sig_v2
+            .as_deref()
+            .is_none_or(|sig| sig.trim().is_empty())
+        {
+            return Err("更新清单缺少新发布者签名。".into());
+        }
+        return authenticate(manifest, &[KEYS[0], ROTATED_KEY]);
+    }
     authenticate(manifest, &release_keys(manifest.is_beta()))
 }
 

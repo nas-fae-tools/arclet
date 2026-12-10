@@ -175,7 +175,7 @@ def publish():
         raise ValueError('管理员尚未配置 NASDIAG_MANIFEST_PRIVATE_KEY；日常发布者无需提供私钥')
     try:
         key = load_pem_private_key(material.encode('utf-8'), password=None)
-        matches = sign_manifest.public_key_base64(key) == sign_manifest.builtin_public_key()
+        matches = sign_manifest.public_key_base64(key) == sign_manifest.builtin_public_key(release_version=version)
     except (ValueError, TypeError):
         raise ValueError('签名 Secret 格式无效，请管理员核对集中签名身份') from None
     if not matches:
