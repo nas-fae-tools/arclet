@@ -414,18 +414,33 @@ fn report_renders_real_device_and_original_editable_templates_and_raw_block_file
 fn re2_word_boundary_preserves_mcu_diagnosis_next_to_chinese() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "kern.log", "DMI: UGREEN DH4300 Plus/Default\n");
-    write(
-        dir.path(),
-        "syslog",
-        "2026-10-05T10:00:00+08:00 前mcu_ver:13後\n",
-    );
-    let (_, scan) = collect(dir.path());
-    let mcu = scan
-        .rules
-        .iter()
-        .find(|r| r.rule.keyword.term.contains("mcu_ver"))
-        .expect("Go 相同输入命中 MCU 规则，Rust 不能因默认 Unicode 边界漏报");
-    assert_eq!(mcu.count, 1);
-    assert!(mcu.rule.keyword.major);
-    assert!(mcu.rule.keyword.result.contains("当前 13"));
+    for (version, major) in [(13, true), (15, false)] {
+        write(
+            dir.path(),
+            "syslog",
+            &format!("2026-10-05T10:00:00+08:00 前mcu_ver:{version}後\n"),
+        );
+        let (_, scan) = collect(dir.path());
+        let mcu = scan
+            .rules
+            .iter()
+            .find(|r| r.rule.keyword.term.contains("mcu_ver"))
+            .expect("Go 相同输入命中 MCU 规则，Rust 不能因默认 Unicode 边界漏报");
+        assert_eq!(mcu.count, 1);
+        assert_eq!(mcu.rule.keyword.major, major);
+        if major {
+            assert!(mcu.rule.keyword.result.contains("当前 13"));
+        }
+        let report = analyzer::analyze(dir.path(), &AtomicBool::new(false), |_| {}).unwrap();
+        let html = fs::read_to_string(report.report).unwrap();
+        let (_, body) = html.split_once(r#" mcu-version" id="rule-"#).unwrap();
+        assert_eq!(
+            html.contains(r#"class="fold-disk fault mcu-version""#),
+            major
+        );
+        assert_eq!(
+            body.split_once("</summary>").unwrap().0.contains('⚠'),
+            major
+        );
+    }
 }

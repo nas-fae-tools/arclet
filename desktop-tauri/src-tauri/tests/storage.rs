@@ -72,6 +72,48 @@ fn database_preserves_missing_zero_original_status_nvme_names_and_complete_histo
     let html = fs::read_to_string(report.report).unwrap();
     assert!(html.contains("未确认成功（状态0）") && html.contains("未知状态（原值9）"));
     assert!(html.contains("完整SMART记录") && html.contains("data_units_read"));
+    assert!(html.contains(
+        r#"<span class="dbad">失败</span> · 2 项属性 <span class="dbad">⚠ 待映射12</span></summary>"#
+    ));
+    assert!(html.contains(r#"<span>未知状态（原值9）</span> · 1 项属性</summary>"#));
+}
+
+#[test]
+fn database_summary_warns_when_a_disk_reports_far_fewer_detections() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Connection::open(root.path().join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    // 7 / 2 = 3（整数）：2 次提示，3 次和无记录均不提示。
+    for (id, count) in [(1, 7), (2, 2), (3, 3), (4, 0)] {
+        db.execute(
+            "INSERT INTO disk VALUES(?1,'SYNTHETIC-HDD',?2,'hdd',1000000000000,'','')",
+            params![id, format!("TEST-SN-{id}")],
+        )
+        .unwrap();
+        for index in 0..count {
+            db.execute(
+                "INSERT INTO disk_detection_result VALUES(?1,?2,?3,1,1,NULL)",
+                params![
+                    id * 10 + index,
+                    id,
+                    format!("2026-10-0{} 10:00:00", index + 1)
+                ],
+            )
+            .unwrap();
+        }
+    }
+    drop(db);
+    let report = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    assert_eq!(html.matches("检测次数远低于其他盘").count(), 1);
+    let summary = html
+        .split_once("硬盘#2：SYNTHETIC-HDD")
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    assert!(summary.contains(r#"class="dbad">⚠ 检测次数远低于其他盘（最多 7 次）"#));
 }
 #[test]
 fn database_result_rows_survive_missing_disk_table() {
