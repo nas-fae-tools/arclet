@@ -442,10 +442,25 @@ fn boots(html: &mut String, data: &Structured) {
     let boot_count = data.boots.iter().filter(|e| e.kind == "开机").count();
     let abnormal = data.boots.iter().filter(|e| e.abnormal).count();
     let risk = data.boots.iter().filter(|e| e.risk).count();
-    let off_count = data.boots.len() - boot_count;
+    let total = data.boots.len();
+    let off_count = total - boot_count;
+    // 沿用 WinUI 的折叠栏警告；同时有两类证据时保留红色异常关机提示。
+    let (fault, warning) = if abnormal > 0 {
+        (
+            " fault",
+            r#"<span class="fic" aria-hidden="true">⚠</span> "#,
+        )
+    } else if risk > 0 {
+        (
+            "",
+            r#"<span style="color:#b45309" aria-hidden="true">⚠</span> "#,
+        )
+    } else {
+        ("", "")
+    };
     let _ = write!(
         html,
-        r#"<details class="fold-disk" id="boot-records" data-report-search><summary><span>开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh"><table class="smart-table"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>"#
+        r#"<details class="fold-disk{fault}" id="boot-records" data-report-search><summary><span>{warning}开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span><span class="cnt">{total} 条</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh"><table class="smart-table"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>"#
     );
     for event in &data.boots {
         let (kind, color) = if event.abnormal {

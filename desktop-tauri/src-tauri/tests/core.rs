@@ -69,6 +69,55 @@ fn real_tgz_scan_uses_embedded_rules_and_original_report_assets() {
 }
 
 #[test]
+fn boot_report_warns_in_the_collapsed_summary() {
+    const ACTIVITY: &str =
+        "2026-10-05T01:00:00+08:00 NAS-TEST dhclient[100]: bound to 192.0.2.10\n";
+    const BOOT: &str =
+        "2026-10-05T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n";
+    const RECOVERY: &str = "2026-10-05T10:00:01+08:00 NAS-TEST kernel: [ 3.735263] EXT4-fs (mmcblk0p3): recovery complete\n";
+    const RISK: &str =
+        "2026-10-05T10:00:02+08:00 NAS-TEST systemd[1]: Started shutdown.service - Auto Shutdown\n";
+
+    for (abnormal, risk) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("log")).unwrap();
+        let mut syslog = String::new();
+        if abnormal {
+            syslog.push_str(ACTIVITY);
+        }
+        syslog.push_str(BOOT);
+        if abnormal {
+            syslog.push_str(RECOVERY);
+        }
+        if risk {
+            syslog.push_str(RISK);
+        }
+        fs::write(dir.path().join("log/syslog"), syslog).unwrap();
+
+        let report = fs::read_to_string(analyze(dir.path()).unwrap().report).unwrap();
+        let (before, after) = report.split_once(r#" id="boot-records""#).unwrap();
+        let opening = before.rsplit_once("<details").unwrap().1;
+        let summary = after.split_once("</summary>").unwrap().0;
+        let expected_class = if abnormal {
+            "fold-disk fault"
+        } else {
+            "fold-disk"
+        };
+        assert_eq!(opening, format!(r#" class="{expected_class}""#));
+        assert!(summary.starts_with(" data-report-search><summary>"));
+        assert!(summary.contains(&format!(
+            "异常 {} 次 · 风险服务 {} 次",
+            usize::from(abnormal),
+            usize::from(risk)
+        )));
+        assert_eq!(summary.contains('⚠'), abnormal || risk);
+        assert!(summary.contains(r#"<span class="cnt">1 条</span>"#));
+        assert_eq!(summary.contains(r#"class="fic""#), abnormal);
+        assert_eq!(summary.contains("color:#b45309"), risk && !abnormal);
+    }
+}
+
+#[test]
 fn raw_evidence_is_escaped_and_distinct_devices_are_retained() {
     let dir = tempfile::tempdir().unwrap();
     let body = format!(

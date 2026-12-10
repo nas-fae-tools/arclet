@@ -4,6 +4,14 @@ use std::{fmt::Write, path::Path};
 const CSS: &str = include_str!("../assets/report.css");
 const JS: &str = include_str!("../assets/report.js");
 
+pub(crate) fn mcu_class(term: &str) -> &str {
+    if term.to_ascii_lowercase().contains("mcu_ver") {
+        " mcu-version"
+    } else {
+        ""
+    }
+}
+
 pub fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -149,6 +157,7 @@ pub fn render(
         {
             let kw = &result.rule.keyword;
             let fault = if kw.major { " fault" } else { "" };
+            let mcu = mcu_class(&kw.term);
             let warn = if kw.major {
                 r#"<span class="fic">⚠</span> "#
             } else {
@@ -156,7 +165,7 @@ pub fn render(
             };
             let _ = write!(
                 html,
-                r#"<details class="fold-disk{fault}" id="rule-{ci}-{ri}" data-report-search data-t="{}"><summary><span>{warn}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span></summary>"#,
+                r#"<details class="fold-disk{fault}{mcu}" id="rule-{ci}-{ri}" data-report-search data-t="{}"><summary><span>{warn}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span></summary>"#,
                 escape(&format!("{} {}", kw.term, kw.result).to_lowercase()),
                 escape(&kw.result),
                 escape(&kw.term),

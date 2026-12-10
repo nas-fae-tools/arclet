@@ -1,7 +1,7 @@
 //! 存储结果展示。保留现版 fold-disk / rec / smart-table / identity-candidates 的样式和交互。
 use crate::{
     analyzer::Evidence,
-    report::escape as e,
+    report::{escape as e, mcu_class},
     rules::storage::{
         Candidate, Identity, Storage,
         database::{self, Database, DiskHistory},
@@ -28,12 +28,13 @@ fn badge(html: &mut String, warnings: &[String]) {
     if !warnings.is_empty() {
         let _ = write!(
             html,
-            r#"<span class="dbad">⚠ {}</span>"#,
+            r#" <span class="dbad">⚠ {}</span>"#,
             e(&warnings.join(" · "))
         );
     }
 }
-fn disk_summary(html: &mut String, disk: &DiskHistory, complete: bool) {
+fn disk_summary(html: &mut String, disk: &DiskHistory, max_detection_count: Option<usize>) {
+    let count = disk.records.len();
     let _ = write!(
         html,
         r#"<details class="fold-disk" data-report-search><summary class="disk-info"><span>硬盘#{}：{}</span><span class="dsub">{}（{}）</span><span class="dsub">{} {} 条</span>"#,
@@ -41,13 +42,23 @@ fn disk_summary(html: &mut String, disk: &DiskHistory, complete: bool) {
         e(&disk.model),
         e(&disk.serial),
         e(&disk.size_text()),
-        if complete {
-            "完整记录"
-        } else {
+        if max_detection_count.is_some() {
             "SMART检测"
+        } else {
+            "完整记录"
         },
-        disk.records.len()
+        count
     );
+    // 沿用 WinUI 的整数阈值；没有检测记录的盘不参与这条提醒。
+    if let Some(max) = max_detection_count
+        && count > 0
+        && count < max / 2
+    {
+        let _ = write!(
+            html,
+            r#"<span class="dbad">⚠ 检测次数远低于其他盘（最多 {max} 次）——可能提前停止上报（早期故障信号）</span>"#,
+        );
+    }
     badge(html, &disk.warnings());
     html.push_str(r#"</summary><div class="fold-body">"#);
 }
@@ -176,8 +187,9 @@ pub fn database(html: &mut String, storage: &Storage) {
             "<p>SMART 检测失败记录（status=6）：{} 条</p>",
             db.failures
         );
+        let max = db.disks.iter().map(|disk| disk.records.len()).max();
         for disk in &db.disks {
-            disk_summary(html, disk, false);
+            disk_summary(html, disk, max);
             let _ = write!(
                 html,
                 r#"<div class="loc">注册 {} · 最后注册 {}</div>"#,
@@ -228,11 +240,16 @@ pub fn database(html: &mut String, storage: &Storage) {
             html.push_str(r#"<div class="loc">storage_db 存在，但未找到硬盘注册记录或 SMART 检测记录。</div>"#);
         }
         for disk in &db.disks {
-            disk_summary(html, disk, true);
+            disk_summary(html, disk, None);
             for record in disk.records.iter().rev() {
+                let failed = if record.status == 6 {
+                    r#" class="dbad""#
+                } else {
+                    ""
+                };
                 let _ = write!(
                     html,
-                    r#"<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">{} · {} · {} · {} 项属性"#,
+                    r#"<details class="rec" style="margin-top:6px;border:1px solid #e5e7eb;border-radius:6px;padding:4px 10px"><summary style="cursor:pointer;font-size:12.5px;color:#1565c0;font-weight:600">{} · {} · <span{failed}>{}</span> · {} 项属性"#,
                     e(&database::human_time(&record.created)),
                     e(&database::run_type(record.run_type)),
                     e(&database::status_text(record.status)),
@@ -347,8 +364,9 @@ pub fn groups(
         let count: usize = groups.iter().map(|g| g.count).sum();
         let _ = write!(
             html,
-            r#"<details class="fold-disk{}" id="rule-{category_index}-{rule_index}" data-report-search><summary><span>{}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span>"#,
+            r#"<details class="fold-disk{}{}" id="rule-{category_index}-{rule_index}" data-report-search><summary><span>{}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span>"#,
             if rule.major { " fault" } else { "" },
+            mcu_class(term),
             if rule.major {
                 r#"<span class="fic">⚠</span> "#
             } else {
