@@ -23,6 +23,7 @@ use webview2_com::{
 
 const ORIGIN: &str = "http://192.168.74.30:8900";
 const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+const TRANSFER_TIMEOUT_SECS: u64 = 1800;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Checkpoint {
@@ -350,6 +351,13 @@ enum DecodeError {
     InvalidZip(ZipStats, ZipIssue),
 }
 
+fn upload_client() -> Result<Client, String> {
+    // 服务端处理完毕才返回响应，上传请求使用总时限容纳这段等待。
+    cloud::http_client_builder(TRANSFER_TIMEOUT_SECS)
+        .build()
+        .map_err(|_| "无法启动解密上传客户端，请重试。".into())
+}
+
 async fn upload(
     client: &Client,
     origin: &str,
@@ -404,10 +412,13 @@ async fn upload(
     if !token.is_empty() {
         request = request.header("token", token);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|_| DecodeError::Message("上传原包失败，请检查解密服务连接。".into()))?;
+    let response = request.send().await.map_err(|error| {
+        DecodeError::Message(if error.is_timeout() && !error.is_connect() {
+            "上传原包或等待解密响应超时，原包已保留，请重试。".into()
+        } else {
+            "上传原包失败，请检查解密服务连接。".into()
+        })
+    })?;
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(DecodeError::Authorization);
     }
@@ -657,7 +668,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
             "{}-decoded.zip",
             source.file_stem().unwrap_or_default().to_string_lossy()
         );
-        let client = cloud::http_client(1800)?;
+        let client = cloud::http_client(TRANSFER_TIMEOUT_SECS)?;
         let session = app.state::<DecodeSession>();
         let (revision, token, expired) = session.snapshot();
         if token.is_empty() {
@@ -685,9 +696,17 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                 cloud::transfer_stage(app, id, "上传中");
                 let handle = app.clone();
                 let transfer_id = id.to_owned();
-                let upload = upload(&client, ORIGIN, source, ios, &token, move |sent, total| {
-                    cloud::transfer_progress(&handle, &transfer_id, sent, Some(total));
-                });
+                let upload_http = upload_client()?;
+                let upload = upload(
+                    &upload_http,
+                    ORIGIN,
+                    source,
+                    ios,
+                    &token,
+                    move |sent, total| {
+                        cloud::transfer_progress(&handle, &transfer_id, sent, Some(total));
+                    },
+                );
                 match while_active(app, id, upload).await? {
                     Ok(result) => {
                         session.verified(app, revision);
@@ -887,6 +906,9 @@ mod tests {
                         assert!(has(
                             &[b"name=\"type\"\r\n\r\n".as_slice(), kind, b"\r\n"].concat()
                         ));
+                        if ios {
+                            std::thread::sleep(Duration::from_secs(16));
+                        }
                         let json = br#"{"code":0,"data":"result-1"}"#;
                         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len()).unwrap();
                         stream.write_all(json).unwrap();
@@ -901,10 +923,18 @@ mod tests {
                 }
             });
             let client = cloud::http_client(4).unwrap();
+            let upload_http = upload_client().unwrap();
             let (progress, uploaded) = std::sync::mpsc::channel();
-            let id = upload(&client, &origin, &input, ios, "test", move |sent, size| {
-                progress.send((sent, size)).unwrap();
-            })
+            let id = upload(
+                &upload_http,
+                &origin,
+                &input,
+                ios,
+                "test",
+                move |sent, size| {
+                    progress.send((sent, size)).unwrap();
+                },
+            )
             .await
             .ok()
             .unwrap();
