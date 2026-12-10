@@ -112,7 +112,6 @@ ball.addEventListener('pointercancel', finishDrag);
 ball.addEventListener('lostpointercapture', finishDrag);
 ball.addEventListener('click', event => {
   if (dragged && event.detail !== 0) return;
-  sendStatus(null);
   action('show');
 });
 ball.addEventListener('contextmenu', async event => {
@@ -126,7 +125,7 @@ ball.addEventListener('contextmenu', async event => {
 });
 listen('ball-cloud-motion', ({ payload }) => {
   if (payload.kind === 'request') {
-    if (acceptsCloudMotion() && !draggingInput && !menu) {
+    if (shortcutHover && acceptsCloudMotion() && !draggingInput && !menu) {
       invoke('ball_cloud_action', { action: 'animate' }).catch(notify);
     }
   } else {
@@ -262,7 +261,8 @@ function reportStatus() {
   }
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
-  const allowed = visible && hoverReady && !pointer && !draggingInput && !menu;
+  // 有任务时持续显示进度；空闲提示才等待鼠标悬停。
+  const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
   const displayed = lines.slice(0, 4);
   const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
   sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename } : null);
@@ -292,6 +292,11 @@ listen('ball-file-drop', async ({ payload }) => {
   }
 });
 (async () => {
+  await listen('ball-status-ready', () => {
+    // 静默启动时，排队气泡可能先于气泡窗口准备好，首帧就绪后补发当前状态。
+    lastStatus = '';
+    reportStatus();
+  });
   await listen('ball-visibility', ({ payload }) => {
     const wasVisible = visible;
     setArtworkVisible(payload.visible);

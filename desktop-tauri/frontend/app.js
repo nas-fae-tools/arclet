@@ -82,7 +82,7 @@ function listTasks() {
     core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: row.stage + progress,
-      error: row.error, sourceIncomplete: row.source_incomplete,
+      error: row.error, sourceIncomplete: row.source_incomplete, cloudFailed: row.stage === '失败',
       decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
   }
   return core;
@@ -98,12 +98,14 @@ function historyScope() {
   if (!scopes.has(key)) scopes.set(key, { loaded: new Set(), folds: new Map(), scroll: 0 });
   return scopes.get(key);
 }
+const finalFailure = task => task.state === 'failed' && (!task.cloudId || task.cloudFailed) && !task.waiting_retry;
 function taskGroup(task) {
+  if (finalFailure(task)) return 'task:' + task.id;
   const customer = customerKey(task.customer), device = deviceKey(task);
   return customer ? 'customer:' + customer : device ? 'device:' + device : 'task:' + task.id;
 }
 function taskPinned(task) {
-  return active(task) || (!task.historical && task.state !== 'succeeded');
+  return active(task) || (!task.historical && task.state !== 'succeeded' && !finalFailure(task));
 }
 function shownTasks(entries) {
   const order = config.task_order === 'oldest' ? -1 : 1;
