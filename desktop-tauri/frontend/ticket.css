@@ -30,3 +30,5 @@
 .duty-shift { white-space: pre; flex: none; }
 .duty-person > :last-child { text-align: end; }
 #status { margin: 0; line-height: 26px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#next-duty h2 { margin: 0; font: inherit; line-height: 26px; color: var(--muted); }
+.upcoming-person { grid-template-columns: minmax(0, 1fr) auto; }

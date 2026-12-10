@@ -259,7 +259,7 @@ pub fn sync(app: &AppHandle) {
     if state.ball_menu.load(Ordering::SeqCst) {
         return;
     }
-    let duty = app.state::<crate::tickets::Tickets>().available();
+    let duty = app.state::<crate::tickets::Tickets>().panel_available();
     let front = foreground(app);
     if front {
         super::notifications::clear_alert(app);

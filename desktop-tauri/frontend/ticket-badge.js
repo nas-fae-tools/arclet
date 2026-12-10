@@ -12,7 +12,8 @@ function request(action, args = {}) {
 }
 function refresh({ view }) {
   caption.textContent = view.badge;
-  badge.title = view.badge;
+  badge.title = [view.badge, view.badge_detail].filter(Boolean).join('\n');
+  badge.setAttribute('aria-label', badge.title);
   measure.selectNodeContents(caption);
   const style = getComputedStyle(badge);
   const arrow = badge.querySelector('i');
@@ -20,7 +21,8 @@ function refresh({ view }) {
     .reduce((total, property) => total + parseFloat(style[property]), 0);
   const width = Math.ceil(measure.getBoundingClientRect().width + insets
     + arrow.offsetWidth + parseFloat(getComputedStyle(arrow).marginRight)) + 2;
-  const people = view.people.length;
+  const upcoming = view.upcoming?.length || 0;
+  const people = view.people.length + (upcoming ? upcoming + 1 : 0);
   const key = JSON.stringify([width, people]);
   if (key === lastMeasure) return;
   lastMeasure = key;

@@ -209,7 +209,7 @@ function reportStatus() {
   else if (availableUpdate) state = 'update';
   else if (duty.available && duty.self_online === false) state = 'offline';
   else if (duty.available && duty.self_online === true) {
-    state = ['gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
+    state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
   setArtwork(state, Boolean(working), hasWarning, transfer);
   if (cloudCue && !acceptsCloudMotion()) {

@@ -4,15 +4,18 @@ const { listen } = window.__TAURI__.event;
 const list = document.querySelector('#roster');
 const content = document.querySelector('.roster-content');
 const status = document.querySelector('#status');
+const nextDuty = document.querySelector('#next-duty');
+const nextList = document.querySelector('#next-roster');
 let peopleKey = '';
 
 function render(state) {
   const people = state.view.people;
-  const key = JSON.stringify(people);
+  const upcoming = state.view.upcoming || [];
+  const key = JSON.stringify([people, upcoming]);
   if (key !== peopleKey) {
     peopleKey = key;
     const offset = content.scrollTop;
-    list.replaceChildren(...people.map(person => {
+    function dutyRow(person, upcoming = false) {
       const row = document.createElement('div');
       row.className = 'duty-person';
       row.setAttribute('role', 'listitem');
@@ -26,14 +29,18 @@ function render(state) {
       left.title = person.name + detail.textContent;
       left.append(name, detail);
       const count = document.createElement('span');
-      count.textContent = person.count ?? '—';
+      count.textContent = upcoming ? person.starts : (person.count ?? '—');
+      if (upcoming) row.classList.add('upcoming-person');
       row.append(left, count);
       return row;
-    }));
+    }
+    list.replaceChildren(...people.map(person => dutyRow(person)));
+    nextList.replaceChildren(...upcoming.map(person => dutyRow(person, true)));
+    nextDuty.hidden = !upcoming.length;
     content.scrollTop = offset;
   }
-  status.hidden = Boolean(people.length);
-  status.textContent = people.length ? '' : state.error || '当前无值班人员';
+  status.hidden = Boolean(people.length || upcoming.length);
+  status.textContent = status.hidden ? '' : state.error || '当前无值班人员';
 }
 content.addEventListener('pointerleave', event => {
   if (event.pointerType === 'mouse') invoke('ticket_request', { action: 'roster_leave', args: {} }).catch(console.error);

@@ -17,8 +17,12 @@ use time::{
     macros::{format_description, offset},
 };
 
+#[path = "tickets_smart.rs"]
+mod smart;
+
 const ORIGIN: &str = "https://go.axname.top:3001/";
 const EXPIRED: &str = "工单登录已失效，请重新登录。";
+const HANDOVER: time::Duration = time::Duration::minutes(30);
 
 #[derive(Serialize, Deserialize)]
 struct Session {
@@ -94,6 +98,7 @@ struct State {
     roster_retry: Option<OffsetDateTime>,
     schedule_date: Option<Date>,
     reminders: Reminders,
+    smart: smart::Tracker,
 }
 
 #[derive(Default)]
@@ -125,13 +130,10 @@ impl Reminders {
                 self.previous = reason;
             }
         }
-        if self.last_end.is_some_and(|end| now >= end)
-            && view.shift_end.is_none()
-            && !view.shift.is_empty()
-        {
+        if self.last_end.is_some_and(|end| now >= end) && view.shift_end != self.last_end {
             output = Some("今日班次已结束，记得下班打卡。辛苦了。".into());
         }
-        if !view.shift.is_empty() {
+        if view.shift_end.is_some() || self.last_end.is_some_and(|end| now >= end) {
             self.last_end = view.shift_end;
         }
         output
@@ -171,14 +173,14 @@ impl Tickets {
         })
     }
 
-    pub fn available(&self) -> bool {
+    pub fn panel_available(&self) -> bool {
         let state = self.state.lock().unwrap();
         state
             .session
             .as_ref()
             .zip(state.roster.as_ref())
             .is_some_and(|(session, (_, schedules, definitions))| {
-                active_shift(
+                panel_shift(
                     &session.user.id,
                     OffsetDateTime::now_utc(),
                     schedules,
@@ -247,13 +249,13 @@ impl Tickets {
     ) -> Result<(Vec<User>, Vec<Schedule>, Vec<Definition>), String> {
         let users = self.get("api/users", session).await?;
         let definitions = self.get("api/shifts/definitions", session).await?;
-        let yesterday = today.previous_day().unwrap_or(today);
-        let mut dates = vec![today];
-        if (today.year(), today.month()) != (yesterday.year(), yesterday.month()) {
-            dates.push(yesterday);
-        }
+        let days = [today.previous_day(), Some(today), today.next_day()];
+        let mut months = HashSet::new();
         let mut schedules = Vec::new();
-        for date in dates {
+        for date in days.into_iter().flatten() {
+            if !months.insert((date.year(), date.month())) {
+                continue;
+            }
             let path = format!(
                 "api/shifts/schedules?year={}&month={}",
                 date.year(),
@@ -261,7 +263,7 @@ impl Tickets {
             );
             schedules.extend(self.get::<Vec<Schedule>>(&path, session).await?);
         }
-        schedules.retain(|row| matches!(beijing_date(row.schedule_date), date if date == today || date == yesterday));
+        schedules.retain(|row| days.contains(&Some(beijing_date(row.schedule_date))));
         Ok((users, schedules, definitions))
     }
 }
@@ -348,6 +350,34 @@ struct Shift<'a> {
     end: OffsetDateTime,
 }
 
+impl Shift<'_> {
+    fn rest(&self) -> Option<(OffsetDateTime, OffsetDateTime)> {
+        let start = minutes(self.definition.break_start.as_deref()?)?;
+        let end = minutes(self.definition.break_end.as_deref()?)?;
+        if start == end {
+            return None;
+        }
+        let day = self.start.date().midnight().assume_offset(offset!(+8));
+        let mut start = day + time::Duration::minutes(start);
+        let mut end = day + time::Duration::minutes(end);
+        if start < self.start {
+            start += time::Duration::DAY;
+        }
+        while end < start {
+            end += time::Duration::DAY;
+        }
+        (self.start <= start && start < end && end <= self.end).then_some((start, end))
+    }
+
+    fn covers(&self, start: OffsetDateTime, end: OffsetDateTime) -> bool {
+        self.start <= start
+            && end < self.end
+            && self
+                .rest()
+                .is_none_or(|(from, until)| end < from || start >= until)
+    }
+}
+
 fn interval<'a>(schedule: &'a Schedule, definitions: &'a [Definition]) -> Option<Shift<'a>> {
     let mut relevant = definitions
         .iter()
@@ -381,12 +411,51 @@ fn active_shift<'a>(
     schedules: &'a [Schedule],
     definitions: &'a [Definition],
 ) -> Option<Shift<'a>> {
+    unique_shift(id, now, schedules, definitions, |shift| {
+        shift.start <= now && now < shift.end
+    })
+}
+
+fn panel_shift<'a>(
+    id: &str,
+    now: OffsetDateTime,
+    schedules: &'a [Schedule],
+    definitions: &'a [Definition],
+) -> Option<Shift<'a>> {
+    active_shift(id, now, schedules, definitions).or_else(|| {
+        // 相邻班次显示期可能重叠；先取即将开始的班次。
+        upcoming_shift(id, now, schedules, definitions).or_else(|| {
+            unique_shift(id, now, schedules, definitions, |shift| {
+                shift.end <= now && now < shift.end + HANDOVER
+            })
+        })
+    })
+}
+
+fn upcoming_shift<'a>(
+    id: &str,
+    now: OffsetDateTime,
+    schedules: &'a [Schedule],
+    definitions: &'a [Definition],
+) -> Option<Shift<'a>> {
+    unique_shift(id, now, schedules, definitions, |shift| {
+        now < shift.start && shift.start <= now + HANDOVER
+    })
+}
+
+fn unique_shift<'a>(
+    id: &str,
+    now: OffsetDateTime,
+    schedules: &'a [Schedule],
+    definitions: &'a [Definition],
+    includes: impl Fn(&Shift<'_>) -> bool,
+) -> Option<Shift<'a>> {
     let mut dates = HashSet::new();
     let mut found = None;
     let today = beijing_date(now);
     for row in schedules.iter().filter(|row| row.engineer_id == id) {
         let date = beijing_date(row.schedule_date);
-        if date != today && Some(date) != today.previous_day() {
+        if date != today && Some(date) != today.previous_day() && Some(date) != today.next_day() {
             continue;
         }
         if !dates.insert(date) {
@@ -396,8 +465,7 @@ fn active_shift<'a>(
             continue;
         }
         if let Some(shift) = interval(row, definitions)
-            && shift.start <= now
-            && now < shift.end
+            && includes(&shift)
         {
             if found.is_some() {
                 return None;
@@ -411,6 +479,7 @@ fn active_shift<'a>(
 #[derive(Default, Serialize)]
 struct View {
     available: bool,
+    badge_detail: String,
     badge: String,
     shift: String,
     countdown: String,
@@ -422,6 +491,7 @@ struct View {
     #[serde(skip)]
     comparison: bool,
     people: Vec<Person>,
+    upcoming: Vec<Upcoming>,
 }
 
 #[derive(Serialize)]
@@ -431,6 +501,13 @@ struct Person {
     online: Option<bool>,
     own: bool,
     shift: String,
+}
+
+#[derive(Serialize)]
+struct Upcoming {
+    name: String,
+    shift: String,
+    starts: String,
 }
 
 fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetDateTime) -> View {
@@ -451,11 +528,13 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         return view;
     };
     let shift = active_shift(&session.user.id, now, schedules, definitions);
-    if let Some(shift) = &shift {
+    if panel_shift(&session.user.id, now, schedules, definitions).is_some() {
         view.available = true;
         let online = stats.map_or("—".into(), |_| online.to_string());
         let count = own.map_or("—".into(), |row| row.recep.to_string());
         view.badge = format!("在线 {online} · 接待 {count}");
+    }
+    if let Some(shift) = &shift {
         let clock = format_description!("[hour]:[minute]");
         let next_day = if shift.start.date() != shift.end.date() {
             "次日"
@@ -468,24 +547,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             shift.start.format(clock).unwrap(),
             shift.end.format(clock).unwrap()
         );
-        let elapsed = (now - shift.start).whole_minutes();
-        let during_break = shift
-            .definition
-            .break_start
-            .as_deref()
-            .and_then(minutes)
-            .zip(shift.definition.break_end.as_deref().and_then(minutes))
-            .is_some_and(|(start, end)| {
-                let midnight = shift.start.date().midnight().assume_offset(offset!(+8));
-                let shift_minute = (shift.start - midnight).whole_minutes();
-                let start = if start < shift_minute {
-                    start + 1440
-                } else {
-                    start
-                };
-                let end = if end < start { end + 1440 } else { end };
-                (start..end).contains(&(shift_minute + elapsed))
-            });
+        let during_break = !shift.covers(now, now);
         let left = (shift.end - now).whole_minutes();
         let countdown = if left < 1 {
             "距下班不足 1 分钟".into()
@@ -523,13 +585,41 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                 }),
             },
         };
+        if let Some(panel) = panel_shift(&session.user.id, now, schedules, definitions) {
+            let clock = format_description!("[hour]:[minute]");
+            view.shift = if panel.start > now {
+                format!(
+                    "{} · {} 开始",
+                    panel.schedule.shift_code,
+                    panel.start.format(clock).unwrap()
+                )
+            } else {
+                format!("班次已结束 · {} 结束", panel.end.format(clock).unwrap())
+            };
+        }
     }
     let mut comparison = Vec::new();
+    let mut upcoming = Vec::new();
     for user in users
         .iter()
         .filter(|user| user.role != "assistant_engineer" && unique_user(user, users))
     {
         let Some(active) = active_shift(&user.id, now, schedules, definitions) else {
+            if view.available
+                && let Some(next) = upcoming_shift(&user.id, now, schedules, definitions)
+            {
+                upcoming.push((
+                    next.start,
+                    Upcoming {
+                        name: user.username.clone(),
+                        shift: next.schedule.shift_code.clone(),
+                        starts: next
+                            .start
+                            .format(format_description!("[hour]:[minute]"))
+                            .unwrap(),
+                    },
+                ));
+            }
             continue;
         };
         let statistic = rows.iter().find(|row| row.name == user.username);
@@ -558,6 +648,8 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             }
         }
     }
+    upcoming.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.name.cmp(&b.1.name)));
+    view.upcoming = upcoming.into_iter().map(|(_, row)| row).collect();
     view.people
         .sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
     view.comparison = shift.is_some() && stats.is_some();
@@ -572,7 +664,8 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         if own.online && online == 1 {
             view.reason = "alone";
             view.fact = "当前仅你在线".into();
-        } else if own.online
+        } else if config.ticket_mode != "smart"
+            && own.online
             && config.ticket_gap > 0
             && let Some(minimum) = minimum
             && own.recep.saturating_sub(minimum) >= config.ticket_gap
@@ -590,6 +683,47 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         {
             view.reason = "resume";
             view.fact = "接待量已达到上线条件".into();
+        }
+    }
+    if config.ticket_mode == "smart" && view.available {
+        let display = shift
+            .as_ref()
+            .filter(|shift| shift.covers(now, now))
+            .and_then(|_| {
+                stats.and_then(|_| {
+                    state
+                        .smart
+                        .display(config, state.stats.as_ref()?.updated_at, own?.online)
+                })
+            });
+        let value = display.map_or_else(|| "—".into(), smart::Display::signed);
+        view.badge.push_str(&format!(" · 差 {value}"));
+        view.badge_detail = display.map_or_else(String::new, smart::Display::detail);
+        let highlighted = shift
+            .as_ref()
+            .filter(|shift| shift.covers(now, now))
+            .and_then(|_| {
+                stats.and_then(|_| {
+                    state
+                        .smart
+                        .highlighted(config, state.stats.as_ref()?.updated_at)
+                })
+            });
+        if let Some(display) = highlighted.or(display) {
+            if view.reason.is_empty() {
+                view.fact = display.summary();
+                if display.highlight {
+                    view.reason = "smart_gap";
+                }
+            }
+        } else if shift.as_ref().is_some_and(|shift| shift.covers(now, now)) && view.fact.is_empty()
+        {
+            view.fact = if own.is_some_and(|row| !row.online) || state.smart.compared(config) {
+                "智能比较：可比数据不足"
+            } else {
+                "智能比较：积累数据中"
+            }
+            .into();
         }
     }
     view
@@ -669,11 +803,14 @@ pub fn start(app: &AppHandle) {
                     }
                 }
             }
+            // 网络等待可能跨过班次边界；使用处理统计时的实际时间判断。
+            let now = OffsetDateTime::now_utc();
             let config = desktop.engine.configuration();
             let notice = {
                 let mut state = tickets.state.lock().unwrap();
+                let smart_notice = smart::update(&mut state, &config, now);
                 let view = calculate(&state, &config, now);
-                state.reminders.observe(&view, now)
+                state.reminders.observe(&view, now).or(smart_notice)
             };
             if let Some(notice) = notice {
                 crate::notifications::info(&app, "工单值班提醒", &notice);
@@ -933,6 +1070,42 @@ pub async fn ticket_request(
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn ticket_panel_handover_crosses_midnight_without_extending_duty() {
+        let schedules = ["mine", "peer"].map(|id| Schedule {
+            engineer_id: id.into(),
+            schedule_date: datetime!(2026-12-01 00:00 +8),
+            shift_code: "夜".into(),
+        });
+        let definitions = [Definition {
+            shift_code: "夜".into(),
+            start_time: "00:10".into(),
+            end_time: "05:00".into(),
+            break_start: None,
+            break_end: None,
+        }];
+        let starts = datetime!(2026-12-01 00:10 +8);
+        let before = starts - HANDOVER;
+        let end = datetime!(2026-12-01 05:00 +8);
+        assert!(
+            panel_shift(
+                "mine",
+                before - time::Duration::SECOND,
+                &schedules,
+                &definitions
+            )
+            .is_none()
+        );
+        assert!(panel_shift("mine", before, &schedules, &definitions).is_some());
+        assert!(upcoming_shift("peer", before, &schedules, &definitions).is_some());
+        assert!(active_shift("mine", before, &schedules, &definitions).is_none());
+        assert!(upcoming_shift("peer", starts, &schedules, &definitions).is_none());
+        assert!(active_shift("peer", starts, &schedules, &definitions).is_some());
+        assert!(panel_shift("mine", end, &schedules, &definitions).is_some());
+        assert!(active_shift("mine", end, &schedules, &definitions).is_none());
+        assert!(panel_shift("mine", end + HANDOVER, &schedules, &definitions).is_none());
+    }
 
     #[test]
     fn username_wins_and_real_name_requires_two_unique_identities() {

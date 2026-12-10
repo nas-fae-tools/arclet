@@ -1025,6 +1025,7 @@ fn imports_legacy_session_once_and_rechecks_old_report_identity() {
     std::fs::write(old.join("processed.json"), &history).unwrap();
     let engine = super::Engine::start_with_legacy(&new, Some(&old), |_| {}).unwrap();
     assert_eq!(engine.configuration().tool_store_url, "");
+    assert_eq!(engine.configuration().ticket_mode, "same_shift");
     let id = "rust-1700000000000-1";
     assert_eq!(engine.result_path(id, true).unwrap(), report);
     assert_eq!(super::Engine::legacy_report(&old, &output).unwrap(), output);
@@ -1038,6 +1039,46 @@ fn imports_legacy_session_once_and_rechecks_old_report_identity() {
     assert_eq!(restarted.configuration().tool_store_url, "");
     assert!(restarted.result_path(id, false).is_ok());
     restarted.shutdown();
+}
+
+#[test]
+fn ticket_smart_default_and_independent_exclusions() {
+    let fresh = tempfile::tempdir().unwrap();
+    let engine = super::Engine::start(fresh.path(), |_| {}).unwrap();
+    assert_eq!(engine.configuration().ticket_mode, "smart");
+    engine
+        .configure(super::ConfigPatch {
+            ticket_mode: Some("exclude_shifts".into()),
+            ticket_excluded_shifts: Some(vec!["A1".into()]),
+            ticket_smart_excluded_shifts: Some(vec!["B".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        engine
+            .configure(super::ConfigPatch {
+                ticket_mode: Some("smart".into()),
+                ticket_smart_excluded_shifts: Some(vec!["B\n".into()]),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert_eq!(engine.configuration().ticket_mode, "exclude_shifts");
+    engine.shutdown();
+    let engine = super::Engine::start(fresh.path(), |_| {}).unwrap();
+    assert_eq!(engine.configuration().ticket_excluded_shifts, ["A1"]);
+    assert_eq!(engine.configuration().ticket_smart_excluded_shifts, ["B"]);
+    engine.shutdown();
+
+    let old = tempfile::tempdir().unwrap();
+    std::fs::write(
+        old.path().join("rust-session.json"),
+        r#"{"config":{"monitor_enabled":false},"tasks":[]}"#,
+    )
+    .unwrap();
+    let engine = super::Engine::start(old.path(), |_| {}).unwrap();
+    assert_eq!(engine.configuration().ticket_mode, "same_shift");
+    engine.shutdown();
 }
 
 #[test]
