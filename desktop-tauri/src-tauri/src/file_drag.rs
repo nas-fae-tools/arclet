@@ -17,7 +17,10 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
             Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName},
-            WindowsAndMessaging::{GetForegroundWindow, GetSystemMetrics, SM_SWAPBUTTON},
+            WindowsAndMessaging::{
+                CreateCursor, DestroyCursor, GetCursor, GetForegroundWindow, GetSystemMetrics,
+                HCURSOR, SM_SWAPBUTTON, SetCursor,
+            },
         },
     },
     core::{BOOL, HRESULT, PCWSTR, implement},
@@ -43,7 +46,100 @@ impl Drop for DragSession {
 }
 
 #[implement(IDropSource)]
-struct FileDropSource;
+struct FileDropSource {
+    copy: Option<HCURSOR>,
+    blocked: Option<HCURSOR>,
+    previous: HCURSOR,
+}
+
+impl Drop for FileDropSource {
+    fn drop(&mut self) {
+        for cursor in [self.copy, self.blocked].into_iter().flatten() {
+            unsafe {
+                if GetCursor() == cursor {
+                    SetCursor(Some(self.previous));
+                }
+                let _ = DestroyCursor(cursor);
+            }
+        }
+    }
+}
+
+fn log_cursor(blocked: bool) -> Option<HCURSOR> {
+    // 黑白握拳扣住折角日志页；两个光标使用相同的热点。
+    let art = [
+        "            #########",
+        "            #++++++##",
+        "            #++++++#+#",
+        "            #++++++####",
+        "            #+++++++++#",
+        "            #+######++#",
+        "    ####    #+++++++++#",
+        "   #++++#   #+######++#",
+        "   #++++########++++++#",
+        "   #++#++++#++++####++#",
+        "   #++#++++#++++#+++#+#",
+        "   #++#++#+#++#+#+++++#",
+        "   #++#++#####++#+++++#",
+        " ###++####++++++++++#+#",
+        "#++#++++++++++++++++####",
+        "#+++#++++++++++++++#",
+        " #+++#+++++++++++++#",
+        "  #++++++++++++++++#",
+        "   #++++++++++++++#",
+        "    #+++++++++++++#",
+        "     #+++++++++++#",
+        "      #++++++++++#",
+        "      ############",
+    ];
+    let mut and = [0xffu8; 128];
+    let mut xor = [0u8; 128];
+    let mut paint = |rows: &[&str], left: usize, top: usize| {
+        for (y, row) in rows.iter().enumerate() {
+            for (x, pixel) in row.bytes().enumerate().filter(|&(_, pixel)| pixel != b' ') {
+                let x = x + left;
+                let index = (y + top) * 4 + x / 8;
+                let bit = 0x80u8 >> (x % 8);
+                and[index] &= !bit;
+                if pixel == b'+' {
+                    xor[index] |= bit;
+                } else {
+                    xor[index] &= !bit;
+                }
+            }
+        }
+    };
+    paint(&art, 0, 0);
+    if blocked {
+        paint(
+            &[
+                "  #####",
+                " ##+++##",
+                "##+#+++##",
+                "#+#++#++#",
+                "#+++#+++#",
+                "#++++#++#",
+                "##++++###",
+                " ##+++##",
+                "  #####",
+            ],
+            22,
+            20,
+        );
+    }
+    unsafe {
+        CreateCursor(
+            None,
+            10,
+            11,
+            32,
+            32,
+            and.as_ptr().cast(),
+            xor.as_ptr().cast(),
+        )
+    }
+    .ok()
+}
 
 impl IDropSource_Impl for FileDropSource_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
@@ -56,8 +152,18 @@ impl IDropSource_Impl for FileDropSource_Impl {
         }
     }
 
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        let cursor = if effect.contains(DROPEFFECT_COPY) {
+            self.copy
+        } else {
+            self.blocked
+        };
+        if let Some(cursor) = cursor {
+            unsafe { SetCursor(Some(cursor)) };
+            HRESULT(0)
+        } else {
+            DRAGDROP_S_USEDEFAULTCURSORS
+        }
     }
 }
 
@@ -114,7 +220,12 @@ fn start(window: &WebviewWindow, file: DragFile, started: Instant) -> Result<(),
     if !gesture_held(window, started) {
         return Ok(());
     }
-    let source: IDropSource = FileDropSource.into();
+    let source: IDropSource = FileDropSource {
+        copy: log_cursor(false),
+        blocked: log_cursor(true),
+        previous: unsafe { GetCursor() },
+    }
+    .into();
     let mut effect = DROPEFFECT_NONE;
     unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) }
         .ok()
