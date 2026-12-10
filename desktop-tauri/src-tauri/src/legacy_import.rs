@@ -275,6 +275,7 @@ fn config(old: LegacyConfig) -> Config {
             .filter(|name| name.len() <= 80 && !name.chars().any(char::is_control))
             .take(30)
             .collect(),
+        ticket_smart_excluded_shifts: Vec::new(),
     }
 }
 

@@ -850,8 +850,12 @@ function renderTicketSettings(config) {
   ticketGap.render(config.ticket_gap ?? 2);
   $('#ticket-resume').checked = Boolean(config.ticket_resume);
   $('#ticket-mode').value = config.ticket_mode || 'same_shift';
-  $('#ticket-excluded-row').hidden = config.ticket_mode !== 'exclude_shifts';
-  const excluded = config.ticket_excluded_shifts || [];
+  $('#ticket-excluded-row').hidden = !['exclude_shifts', 'smart'].includes(config.ticket_mode);
+  document.querySelector('label[for="ticket-gap"]').dataset.hint = config.ticket_mode === 'smart'
+    ? '比较最近 10 和 60 分钟的同期接待量；此值是最低门槛，0 关闭差值提醒'
+    : '0 关闭接待差值提醒，1–100 设置提醒阈值';
+  const exclusionKey = mode => mode === 'smart' ? 'ticket_smart_excluded_shifts' : 'ticket_excluded_shifts';
+  const excluded = config[exclusionKey(config.ticket_mode)] || [];
   const container = $('#ticket-excluded');
   const shifts = defaultTicketShifts;
   const existing = [...container.children];
@@ -866,8 +870,10 @@ function renderTicketSettings(config) {
       button.setAttribute('aria-label', button.dataset.hint);
       button.onclick = () => {
         // 连续点击读取最新的待保存配置，避免覆盖还在提交中的选择。
-        const previous = (pendingConfig().ticket_excluded_shifts || []).filter(code => shifts.includes(code));
-        save({ ticket_excluded_shifts: previous.includes(shift)
+        const config = pendingConfig();
+        const key = exclusionKey(config.ticket_mode);
+        const previous = (config[key] || []).filter(code => shifts.includes(code));
+        save({ [key]: previous.includes(shift)
           ? previous.filter(code => code !== shift) : [...previous, shift] });
       };
       return button;

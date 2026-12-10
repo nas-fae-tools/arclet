@@ -189,6 +189,11 @@ async function verifyTicketExclusions(settings) {
   assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['A1', 'C']);
   await settings.evaluate("save({ticket_mode:'same_shift'})");
   assert.ok(await settings.evaluate("document.querySelector('#ticket-excluded-row').hidden"));
+  await settings.evaluate("save({ticket_mode:'smart'})");
+  assert.deepEqual(await checkSelection(), []);
+  await settings.evaluate("document.querySelector('[data-shift=B]').click(); configWrites");
+  assert.deepEqual(await checkSelection(), ['B']);
+  assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_smart_excluded_shifts, ['B']);
   await settings.evaluate("save({ticket_mode:'exclude_shifts'})");
   assert.deepEqual(await checkSelection(), ['A1', 'C']);
   const configFile = join(output, 'data', 'rust-session.json');
@@ -205,6 +210,23 @@ async function verifyTicketExclusions(settings) {
   await settings.evaluate("ticketAccount({shifts:[]}); save({ticket_excluded_shifts:['A1','C']})");
   await settings.screenshot('18-ticket-exclusions.png');
   results.push('五项排除班次可用，未登录可编辑，快速保存及写入失败回滚');
+}
+async function verifyTicketPanels() {
+  const badge = await connect('ticket-badge');
+  const roster = await connect('ticket-roster');
+  const person = { name:'同事甲', shift:'A', count:6, online:true };
+  const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
+  const view = { badge:'在线 1 · 接待 6 · 差 +3', badge_detail:'17:40–17:50：本人 6 单，2 位同期同事均值 3 单', people:[person], upcoming:[upcoming] };
+  await badge.evaluate(`refresh({view:${JSON.stringify(view)}})`);
+  assert.equal(await badge.evaluate("document.querySelector('#badge span').textContent"), view.badge);
+  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /2 位同期同事均值/);
+  await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
+  assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6/);
+  assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
+  await roster.evaluate(`render({view:${JSON.stringify({...view, people:[person,{...upcoming,count:0}], upcoming:[]})}})`);
+  assert.equal(await roster.evaluate("document.querySelector('#next-duty').hidden"), true);
+  assert.equal(await roster.evaluate("document.querySelectorAll('#roster [role=listitem]').length"), 2);
+  results.push('真实接待窗口展示紧凑差值及悬浮详情，接班预告独立展示并随工单状态移入当班名单');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -1679,6 +1701,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
   await verifyTicketLogin(reopened);
   await verifyTicketExclusions(reopened);
+  await verifyTicketPanels();
   await verifyCloudDirectory(reopened);
   await verifySettingsAlignment(reopened);
   await reopened.evaluate("document.querySelector('[data-tab=cloud]').click()");

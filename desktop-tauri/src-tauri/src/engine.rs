@@ -151,6 +151,7 @@ pub struct Config {
     pub ticket_mode: String,
     pub ticket_resume: bool,
     pub ticket_excluded_shifts: Vec<String>,
+    pub ticket_smart_excluded_shifts: Vec<String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -178,6 +179,7 @@ impl Default for Config {
             ticket_mode: "same_shift".into(),
             ticket_resume: false,
             ticket_excluded_shifts: Vec::new(),
+            ticket_smart_excluded_shifts: Vec::new(),
         }
     }
 }
@@ -208,6 +210,7 @@ pub struct ConfigPatch {
     pub ticket_mode: Option<String>,
     pub ticket_resume: Option<bool>,
     pub ticket_excluded_shifts: Option<Vec<String>>,
+    pub ticket_smart_excluded_shifts: Option<Vec<String>>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum WaitKind {
@@ -381,7 +384,10 @@ impl Engine {
         let history = data.join("rust-session.json");
         let fresh = !history.exists();
         let mut state: State = if fresh {
-            State::default()
+            let mut state = State::default();
+            // 仅新建状态启用智能；反序列化旧文件时仍使用原默认值。
+            state.config.ticket_mode = "smart".into();
+            state
         } else {
             paths::without_links(&history)?;
             serde_json::from_slice(&fs::read(&history).map_err(|e| format!("读取历史失败：{e}"))?)
@@ -651,12 +657,27 @@ impl Engine {
         if patch.ticket_gap.is_some_and(|gap| gap > 100) {
             return Err("接待差值请输入 0 到 100 的整数。".into());
         }
-        if patch
-            .ticket_mode
-            .as_deref()
-            .is_some_and(|mode| !matches!(mode, "same_shift" | "all_online" | "exclude_shifts"))
-        {
+        if patch.ticket_mode.as_deref().is_some_and(|mode| {
+            !matches!(
+                mode,
+                "same_shift" | "all_online" | "exclude_shifts" | "smart"
+            )
+        }) {
             return Err("请选择有效的工单比较设置。".into());
+        }
+        if [
+            &patch.ticket_excluded_shifts,
+            &patch.ticket_smart_excluded_shifts,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|shifts| {
+            shifts.len() > 30
+                || shifts
+                    .iter()
+                    .any(|shift| shift.len() > 80 || shift.chars().any(char::is_control))
+        }) {
+            return Err("排除班次列表无效。".into());
         }
         let previous = state.config.clone();
         if let Some(mode) = patch.open_mode {
@@ -744,15 +765,10 @@ impl Engine {
             state.config.cloud_download_dir = root.clone();
         }
         if let Some(shifts) = patch.ticket_excluded_shifts {
-            if shifts.len() > 30
-                || shifts
-                    .iter()
-                    .any(|shift| shift.len() > 80 || shift.chars().any(char::is_control))
-            {
-                state.config = previous;
-                return Err("排除班次列表无效。".into());
-            }
             state.config.ticket_excluded_shifts = shifts;
+        }
+        if let Some(shifts) = patch.ticket_smart_excluded_shifts {
+            state.config.ticket_smart_excluded_shifts = shifts;
         }
         if let Err(error) = self.persist(&state) {
             state.config = previous;
