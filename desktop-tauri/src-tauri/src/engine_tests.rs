@@ -475,6 +475,7 @@ fn write_handle_waiting_continues_while_paused_and_root_removed() {
     assert!(engine.snapshot()["tasks"].as_array().unwrap().is_empty());
     let id = engine.enqueue(&[text(&file)]).unwrap()[0].clone();
     wait(engine, |s| s["tasks"][0]["state"] == "deferred");
+    assert!(engine.drag_file(&id).is_err());
     assert!(
         engine.enqueue(&[text(&file)]).unwrap().is_empty(),
         "等待写入仍是活动任务"
@@ -531,6 +532,10 @@ fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
     assert_eq!(snapshot["tasks"][0]["id"], ids[0]);
     assert_eq!(snapshot["tasks"][0]["attempt"], 3);
     assert_eq!(snapshot["tasks"][0]["runs"], 4);
+    assert_eq!(
+        engine.drag_file(&ids[0]).unwrap().path,
+        paths::local_path(&text(&failure)).unwrap()
+    );
     assert_eq!(snapshot["tasks"][1]["state"], "succeeded");
 }
 
@@ -580,6 +585,12 @@ fn corrupt_archive_is_terminal_without_automatic_retry() {
     assert_eq!(snapshot["tasks"][0]["attempt"], 0);
     assert_eq!(snapshot["tasks"][0]["runs"], 1);
     assert!(
+        owner
+            .0
+            .drag_file(snapshot["tasks"][0]["id"].as_str().unwrap())
+            .is_err()
+    );
+    assert!(
         snapshot["tasks"][0]["error"]
             .as_str()
             .unwrap()
@@ -587,6 +598,64 @@ fn corrupt_archive_is_terminal_without_automatic_retry() {
     );
     thread::sleep(Duration::from_millis(150));
     assert_eq!(owner.0.snapshot()["tasks"][0]["runs"], 1);
+}
+
+#[test]
+fn drag_source_is_pinned_and_replacement_is_rejected() {
+    let fixture = tempfile::tempdir().unwrap();
+    let file = fixture.path().join("diag_拖动 测试.tgz");
+    sample(&file, "original log fixture");
+    let owner = Running(engine(&fixture.path().join("data")));
+    let id = owner.0.enqueue(&[text(&file)]).unwrap().remove(0);
+    assert_eq!(finish(&owner.0, 1)["tasks"][0]["state"], "succeeded");
+    let drag = owner.0.drag_file(&id).unwrap();
+    assert_eq!(drag.path, paths::local_path(&text(&file)).unwrap());
+    assert!(fs::File::open(&file).is_ok());
+    assert!(fs::rename(&file, file.with_extension("old")).is_err());
+    drop(drag);
+    fs::rename(&file, file.with_extension("old")).unwrap();
+    assert!(owner.0.drag_file(&id).is_err());
+    // 同路径另一个文件不能冒用过往任务的源包身份。
+    fs::copy(file.with_extension("old"), &file).unwrap();
+    assert!(owner.0.drag_file(&id).is_err());
+}
+
+#[test]
+fn drag_source_does_not_fall_back_to_the_decrypted_zip() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("mobile.xlog");
+    let archive = fixture.path().join("mobile-decoded.zip");
+    let output = fixture.path().join("mobile-decoded");
+    fs::write(&source, b"synthetic original").unwrap();
+    fs::write(&archive, b"synthetic decoded archive").unwrap();
+    fs::create_dir(&output).unwrap();
+    let engine = Running(engine(&fixture.path().join("data")));
+    engine
+        .0
+        .state
+        .lock()
+        .unwrap()
+        .transfer_roots
+        .push(fixture.path().into());
+    engine
+        .0
+        .register_mobile_result(MobileResult {
+            task_id: None,
+            source: source.clone(),
+            archive: archive.clone(),
+            output: output.clone(),
+            output_identity: paths::directory_identity(&output).unwrap(),
+            serial: String::new(),
+            log_type: "安卓".into(),
+            customer: String::new(),
+        })
+        .unwrap();
+    let snapshot = engine.0.snapshot();
+    let id = snapshot["tasks"][0]["id"].as_str().unwrap();
+    assert_eq!(engine.0.drag_file(id).unwrap().path, source);
+    fs::remove_file(&source).unwrap();
+    assert!(engine.0.drag_file(id).is_err());
+    assert!(archive.is_file());
 }
 
 #[test]
@@ -649,8 +718,12 @@ fn timeout_and_shutdown_wait_until_cooperative_work_has_finished() {
             .unwrap()
             .contains("30 分钟")
     );
-    owner.0.enqueue(&[text(&file)]).unwrap();
+    let active_id = owner.0.enqueue(&[text(&file)]).unwrap().remove(0);
     wait(&owner.0, |s| s["tasks"][1]["state"] == "running");
+    assert_eq!(
+        owner.0.drag_file(&active_id).unwrap().path,
+        paths::local_path(&text(&file)).unwrap()
+    );
     owner.0.shutdown();
     assert_eq!(FINISHED.load(Ordering::SeqCst), 5);
     assert_eq!(owner.0.snapshot()["tasks"][1]["state"], "interrupted");

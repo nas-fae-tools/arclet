@@ -1,6 +1,6 @@
 #[path = "engine_files.rs"]
 mod file_operations;
-pub use file_operations::CLOUD_DOWNLOADS_FILE;
+pub use file_operations::{CLOUD_DOWNLOADS_FILE, DragFile};
 #[path = "legacy_import.rs"]
 mod legacy_import;
 
@@ -57,6 +57,8 @@ pub struct Task {
     report_unavailable: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_info: Option<ReportInfo>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    source_incomplete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_directory_id: Option<String>,
     #[serde(default)]
@@ -1492,9 +1494,13 @@ impl Engine {
                 saved.extracted_at = (!saved.directory).then_some(saved.time);
                 saved.historical = false;
                 saved.error.clear();
+                saved.source_incomplete = false;
                 published = Some((analysis.report, report));
             }
-            Err(error) => saved.error = format!("重新分析失败：{error}"),
+            Err(error) => {
+                saved.source_incomplete |= matches!(error, analyzer::AnalysisError::Incomplete(_));
+                saved.error = format!("重新分析失败：{error}");
+            }
         }
         state.tasks[index] = saved;
         if let Err(error) = self.persist(&state) {
@@ -1590,6 +1596,7 @@ impl Engine {
             legacy_report_info: None,
             report_unavailable: String::new(),
             source_info: Some(source_info),
+            source_incomplete: false,
             source_directory_id: None,
             client_output_id: Some(output_identity),
             client_archive: Some((archive, archive_info)),
@@ -1780,7 +1787,13 @@ impl Engine {
                 report_info: None,
                 legacy_report_info: None,
                 report_unavailable: String::new(),
-                source_info: None,
+                source_info: download.map(|(_, identity)| identity.clone()).or_else(|| {
+                    let signature = signature?;
+                    paths::report_info(&path)
+                        .ok()
+                        .filter(|info| signature.matches_filetime(info.size, info.write_time))
+                }),
+                source_incomplete: false,
                 source_directory_id: None,
                 client_output_id: None,
                 client_archive: None,
@@ -1857,6 +1870,8 @@ impl Engine {
         };
         let task = &mut state.tasks[index];
         if task.signature != Some(signature) {
+            task.source_info = None;
+            task.source_incomplete = false;
             task.signature = Some(signature);
             task.attempt = 0;
             let id = task.id.clone();
@@ -2148,6 +2163,10 @@ impl Engine {
         let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        if task.signature != signature {
+            task.source_info = None;
+            task.source_incomplete = false;
+        }
         task.signature = signature;
         task.attempt = 0;
         task.state = "deferred".into();
@@ -2207,6 +2226,7 @@ impl Engine {
                     task.legacy_report_info = None;
                     task.report_unavailable.clear();
                     task.source_info = source_info;
+                    task.source_incomplete = false;
                     task.source_directory_id = source_directory_id;
                     task.client_output_id = client;
                     task.extracted_at = (!task.directory).then(now);
@@ -2232,6 +2252,7 @@ impl Engine {
                 }
                 Err(error) => {
                     task.state = "failed".into();
+                    task.source_incomplete |= bad_archive;
                     task.error = error.to_string();
                     if !matches!(error, analyzer::AnalysisError::Incomplete(_)) && task.attempt < 3
                     {
@@ -2373,6 +2394,14 @@ impl Engine {
             }
             state.pending.remove(&task.id);
             let current = state.tasks.iter_mut().find(|t| t.id == task.id).unwrap();
+            if deadline.kind == WaitKind::Stable
+                && current.source_info.is_none()
+                && let Some(signature) = current.signature
+            {
+                current.source_info = paths::report_info(Path::new(&current.source))
+                    .ok()
+                    .filter(|info| signature.matches_filetime(info.size, info.write_time));
+            }
             current.state = "waiting".into();
             current.stage = "等待分析".into();
             current.waiting_retry = false;

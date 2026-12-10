@@ -78,10 +78,12 @@ fn archive_preserves_report_and_rejects_occupied_destination() {
     assert!(output.is_file());
     assert_eq!(engine.result_path(&ids[0], true).unwrap(), output);
     assert_eq!(engine.snapshot()["tasks"][0]["source"], string(&actual));
+    assert_eq!(engine.drag_file(&ids[0]).unwrap().path, actual);
     engine.shutdown();
     let restart = Engine::start(&data, |_| {}).unwrap();
     assert_eq!(restart.result_path(&ids[0], true).unwrap(), output);
     assert_eq!(restart.snapshot()["tasks"][0]["source"], string(&actual));
+    assert_eq!(restart.drag_file(&ids[0]).unwrap().path, actual);
     restart.shutdown();
 }
 

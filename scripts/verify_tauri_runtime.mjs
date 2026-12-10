@@ -1,8 +1,10 @@
 // 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序。部分原生鼠标用例需显式启用。
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { basename, resolve, join } from 'node:path';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 
 const executable = resolve(process.argv[2] || 'desktop-tauri/src-tauri/target/debug/nasdiag-tauri.exe');
@@ -888,7 +890,235 @@ async function verifyWindowCenter(cdp, name) {
   return startupPlacement;
 }
 
-try {
+async function verifyNativeFileDrag(main) {
+  const source = join(output, 'diag_拖出 中文.tgz');
+  await copyFile(good, source);
+  await main.evaluate(command('config', { config: { open_mode: 'none' } }));
+  const [id] = await main.evaluate(command('enqueue', { paths: [source] }));
+  await waitTasks(main, 1);
+  const uploads = [];
+  const browserEvents = [];
+  const server = createServer(async (request, response) => {
+    if (request.url.startsWith('/drag-event?')) {
+      browserEvents.push(request.url);
+      response.end();
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/upload') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      uploads.push({ name: decodeURIComponent(request.headers['test-name']), count: request.headers['test-count'], bytes: Buffer.concat(chunks) });
+      response.end('received');
+      return;
+    }
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.end(`<!doctype html><title>Arclet native drag upload test</title>
+      <style>body{margin:0;height:100vh;display:grid;place-items:center;background:#e3effb;font:24px system-ui}</style>
+      <p>Drop an actual file here</p><script>
+      addEventListener('dragenter', event => navigator.sendBeacon('/drag-event?enter=' + Array.from(event.dataTransfer.types).join(',')));
+      addEventListener('dragover', event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; });
+      addEventListener('drop', async event => {
+        event.preventDefault();
+        const files = event.dataTransfer.files;
+        navigator.sendBeacon('/drag-event?drop=' + files.length);
+        if (!files.length) return;
+        await fetch('/upload', {method: 'POST', headers: {'Test-Name': encodeURIComponent(files[0].name), 'Test-Count': String(files.length)}, body: files[0]});
+      });</script>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const edgePath = process.env.NASDIAG_EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  const edge = spawn(edgePath, ['--no-first-run', '--no-default-browser-check', '--disable-features=msEdgeFirstRunExperience,msEdgeFRE,msWelcomePage', `--user-data-dir=${join(output, 'edge')}`, `--app=http://127.0.0.1:${server.address().port}/`], { stdio: 'ignore' });
+  try {
+    await once(edge, 'spawn');
+    // 不给产品增加窗口移动权限；只移动本脚本启动的隔离实例。
+    execFileSync('python', ['-c', `
+from ctypes import windll, wintypes, byref, WINFUNCTYPE
+import sys, time
+u = windll.user32
+u.SetProcessDPIAware()
+pid = int(sys.argv[1])
+@WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+def move(hwnd, _):
+    owner = wintypes.DWORD()
+    u.GetWindowThreadProcessId(hwnd, byref(owner))
+    if owner.value == pid and u.IsWindowVisible(hwnd):
+        if u.IsZoomed(hwnd):
+            u.ShowWindow(hwnd, 9)
+            time.sleep(.2)
+        assert u.SetWindowPos(hwnd, 0, 80, 90, 0, 0, 0x15), 'Could not place Arclet test window'
+    return True
+u.EnumWindows(move, 0)
+time.sleep(.2)
+`, String(child.pid)]);
+    const rowPoint = () => main.evaluate(`(async () => {
+      const window = __TAURI__.window.getCurrentWindow();
+      const deadline = performance.now() + 3000;
+      const name = () => document.getElementById(${JSON.stringify(`task-${id}`)})?.querySelector('.task-name');
+      while (!name() && performance.now() < deadline) await new Promise(r => setTimeout(r, 30));
+      const rect = name().getBoundingClientRect();
+      const origin = await window.innerPosition();
+      return [Math.round(origin.x + (rect.left + 32) * devicePixelRatio), Math.round(origin.y + (rect.top + rect.bottom) / 2 * devicePixelRatio)];
+    })()`);
+    await main.evaluate(`window.nativeDragEvents = []; for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'blur']) addEventListener(type, event => { if (window.nativeDragEvents.length < 100) window.nativeDragEvents.push([type, event.clientX, event.clientY, event.buttons, event.target?.className]); }, true); true`);
+    // 原生鼠标运行期间必须让本地 HTTP 服务继续处理 Edge 的页面和上传请求。
+    const drag = async mode => {
+      const [x, y] = await rowPoint();
+      await promisify(execFile)('python', ['-c', `
+from ctypes import windll, wintypes, byref, c_void_p, create_unicode_buffer, WINFUNCTYPE
+import sys, time
+u = windll.user32
+u.SetProcessDPIAware()
+x, y = map(int, sys.argv[1:3])
+mode = sys.argv[3]
+edge_pid = int(sys.argv[4])
+app_pid = int(sys.argv[5])
+edge = None
+ball = None
+@WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+def find(hwnd, _):
+    global edge, ball
+    owner = wintypes.DWORD()
+    u.GetWindowThreadProcessId(hwnd, byref(owner))
+    title = create_unicode_buffer(256)
+    u.GetWindowTextW(hwnd, title, len(title))
+    if owner.value == edge_pid and u.IsWindowVisible(hwnd) and title.value.startswith('Arclet native drag upload test'):
+        edge = hwnd
+    if owner.value == app_pid and title.value.endswith('\u60ac\u6d6e\u7403'):
+        ball = hwnd
+    return True
+for _ in range(100):
+    u.EnumWindows(find, 0)
+    if edge: break
+    time.sleep(.1)
+assert edge, 'Edge test window is missing'
+if u.IsZoomed(edge) or u.IsIconic(edge): u.ShowWindow(edge, 9)
+u.keybd_event(18, 0, 0, 0)
+u.SetForegroundWindow(edge)
+u.keybd_event(18, 0, 2, 0)
+time.sleep(.15)
+if u.GetForegroundWindow() == edge:
+    u.keybd_event(27, 0, 0, 0)
+    u.keybd_event(27, 0, 2, 0)
+assert u.SetWindowPos(edge, c_void_p(-1), min(u.GetSystemMetrics(0) - 420, x + 680), 120, 410, 450, 0x10), 'Could not place Edge test window'
+time.sleep(.35)
+rect = wintypes.RECT()
+assert u.GetWindowRect(edge, byref(rect)), 'Could not read Edge bounds'
+destination = ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+u.WindowFromPoint.argtypes = [wintypes.POINT]
+u.WindowFromPoint.restype = wintypes.HWND
+u.GetAncestor.restype = wintypes.HWND
+for point in [destination, (rect.left + 55, rect.bottom - 55), (rect.right - 55, rect.bottom - 55), (rect.left + 55, rect.top + 130)]:
+    hit = u.WindowFromPoint(wintypes.POINT(*point))
+    if hit and u.GetAncestor(hit, 2) == edge:
+        destination = point
+        break
+else:
+    raise AssertionError('Edge test window is covered')
+u.SetCursorPos(x, y)
+time.sleep(.08)
+u.mouse_event(2, 0, 0, 0, 0)
+try:
+    time.sleep(.12)
+    u.SetCursorPos(x + 24, y + 2)
+    time.sleep(.35)
+    if mode == 'return': destination = (x, y)
+    if mode == 'ball':
+        assert ball, 'Arclet floating ball window is missing'
+        # 主窗前台时默认隐藏悬浮球；仅在测试中把隔离实例的原生接收窗显示出来。
+        assert u.SetWindowPos(ball, c_void_p(-1), x + 270, y + 110, 0, 0, 0x51)
+        bounds = wintypes.RECT()
+        assert u.GetWindowRect(ball, byref(bounds))
+        destination = ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+        assert u.GetAncestor(u.WindowFromPoint(wintypes.POINT(*destination)), 2) == ball
+    for step in range(1, 9):
+        u.SetCursorPos(x + 24 + (destination[0] - x - 24) * step // 8,
+                       y + 2 + (destination[1] - y - 2) * step // 8)
+        time.sleep(.045)
+    if mode == 'escape':
+        u.keybd_event(27, 0, 0, 0)
+        time.sleep(.08)
+        u.keybd_event(27, 0, 2, 0)
+    time.sleep(.25)
+finally:
+    u.mouse_event(4, 0, 0, 0, 0)
+`, String(x), String(y), mode, String(edge.pid), String(child.pid)], { timeout: 15000 });
+    };
+    await drag('return');
+    await delay(250);
+    assert.equal((await main.evaluate(command('snapshot'))).tasks.length, 1);
+    assert.equal(await main.evaluate("$('.drop-overlay').hidden"), true);
+    const ball = await connect('ball');
+    try {
+      await ball.evaluate(`(async () => {
+        window.nativeDropCount = 0;
+        await __TAURI__.event.listen('ball-file-drop', ({ payload }) => {
+          if (payload.type === 'enter' || payload.type === 'drop') window.nativeDropCount++;
+        });
+      })()`);
+      await drag('ball');
+      await delay(250);
+      assert.equal(await ball.evaluate('window.nativeDropCount'), 0, '悬浮球不应转发本应用拖出的文件');
+      assert.equal((await main.evaluate(command('snapshot'))).tasks.length, 1);
+    } finally {
+      ball.ws.close();
+    }
+    await drag('escape');
+    await delay(250);
+    assert.equal(uploads.length, 0, 'Esc 不应交给网页文件');
+    const verifyUpload = async (index, file) => {
+      await drag('upload');
+      for (let wait = 0; wait < 50 && uploads.length <= index; wait++) await delay(100);
+      if (uploads.length !== index + 1) {
+        const details = await main.evaluate(`({ events: window.nativeDragEvents, toast: document.querySelector('.toast-message')?.textContent, pending: fileDragInFlight })`);
+        await writeFile(join(output, 'drag-failure.json'), JSON.stringify({ ...details, browserEvents }, null, 2));
+        assert.equal(uploads.length, index + 1, `Windows 原生拖放应让 Edge 实际上传：${details.toast} ${browserEvents.join(' ')}`);
+      }
+      assert.equal(uploads[index].name, basename(file));
+      assert.equal(uploads[index].count, '1');
+      assert.deepEqual(uploads[index].bytes, await readFile(file));
+    };
+    await verifyUpload(0, source);
+    await verifyUpload(1, source);
+    const archiveRoot = join(output, 'archive');
+    await mkdir(archiveRoot);
+    await main.evaluate(command('config', { config: { archive_dir: archiveRoot } }));
+    const archive = await main.evaluate(command('file_preview', { kind: 'archive', task_ids: [id] }));
+    const outcome = await main.evaluate(command('file_confirm', { kind: 'archive', id: archive.id }));
+    assert.equal(outcome.completed, 1);
+    const archived = await waitSnapshot(main, s => s.tasks.some(t => t.id === id && t.source !== source));
+    const archivedPath = archived.tasks.find(t => t.id === id).source;
+    await assert.rejects(readFile(source), { code: 'ENOENT' });
+    const [newest] = await main.evaluate(command('enqueue', { paths: [good] }));
+    await waitTasks(main, 2);
+    await main.evaluate(`(async () => {
+      const selector = ${JSON.stringify(`[data-id="${newest}"] .history-toggle`)};
+      const until = performance.now() + 3000;
+      while (!document.querySelector(selector) && performance.now() < until) await new Promise(r => setTimeout(r, 30));
+      document.querySelector(selector).click();
+    })()`);
+    await verifyUpload(2, archivedPath);
+  } finally {
+    edge.kill();
+    server.close();
+  }
+  results.push('真实 Windows 鼠标：拖回主窗或悬浮球不入队，Esc 不上传，Edge 连续两次完整上传中文空格文件名原包，并从历史子行上传单个已归档文件');
+}
+
+if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
+  try {
+    launch();
+    const main = await connect();
+    await verifyNativeFileDrag(main);
+    await close(main);
+    assert.equal(failures.length, 0, JSON.stringify(failures));
+    await writeFile(join(output, 'results.json'), JSON.stringify({ executable, results }, null, 2));
+    console.log(JSON.stringify({ output, passed: results }, null, 2));
+  } catch (error) {
+    if (child?.pid && child.exitCode === null) child.kill();
+    throw error;
+  }
+} else try {
   launch(); const main = await connect();
   const startupPlacement = await verifyWindowCenter(main, '主窗口首次启动');
   results.push('真实主窗口冷启动在当前显示器工作区居中');

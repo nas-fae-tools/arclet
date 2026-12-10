@@ -106,6 +106,49 @@ fn inspect(path: &Path) -> Result<Identity, String> {
     )?)
 }
 
+/// 只在原生拖动期间持有读句柄，允许目标应用读取，同时拒绝写入、改名和删除。
+pub struct DragFile {
+    pub path: PathBuf,
+    _file: File,
+    _parents: Vec<File>,
+}
+
+impl DragFile {
+    pub fn checked(path: &Path, expected: &paths::ReportInfo) -> Result<Self, String> {
+        Self::pin(path, |actual| actual == expected)
+    }
+
+    fn pin(path: &Path, matches: impl FnOnce(&paths::ReportInfo) -> bool) -> Result<Self, String> {
+        let path = paths::local_path(&path.to_string_lossy())
+            .map_err(|_| "日志包已不存在或不再是普通本地文件，请重新选择原包。")?;
+        let parents = pin_parents(&path)?;
+        let file = open(&path, false, FILE_SHARE_READ)
+            .map_err(|_| "日志包正在写入或暂不可读，请稍后重试。")?;
+        let info = identity(&file)?;
+        if info.directory {
+            return Err("该任务没有可拖出的日志包。".into());
+        }
+        let actual = paths::ReportInfo {
+            size: info.size,
+            write_time: info.modified,
+            identity: format!(
+                "{:08X}:{:08X}:{:08X}",
+                info.volume,
+                info.number >> 32,
+                info.number as u32
+            ),
+        };
+        if !matches(&actual) {
+            return Err("日志包已变化或无法核对，请重新选择原包。".into());
+        }
+        Ok(Self {
+            path,
+            _file: file,
+            _parents: parents,
+        })
+    }
+}
+
 fn mark_deleted(file: &File) -> Result<(), String> {
     let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     if unsafe {
@@ -692,6 +735,56 @@ fn normalize_targets(mut targets: Vec<Deletion>) -> Vec<Deletion> {
 }
 
 impl Engine {
+    pub fn drag_file(&self, id: &str) -> Result<DragFile, String> {
+        let state = self.state.lock().unwrap();
+        let task = state
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .ok_or("任务已移除，请从列表重新选择。")?;
+        if task.directory {
+            return Err("该任务使用的是目录，没有可拖出的日志包。".into());
+        }
+        if task.state == "deferred" {
+            return Err("日志包尚未写入完成，请稍后重试。".into());
+        }
+        if task.source_incomplete {
+            return Err("日志包不完整或已损坏，请重新下载原包。".into());
+        }
+        let source = Path::new(&task.source);
+        if pending_archive(&state, source) {
+            return Err("日志包正在归档，请完成归档后重试。".into());
+        }
+        // 归档会主动更新行的源路径；此时要核对副本身份，而不是旧原包的身份。
+        if let Some(record) = state
+            .archives
+            .values()
+            .find(|record| record.matches_destination(source))
+        {
+            let copy = &record.copy_id;
+            return DragFile::pin(source, |actual| {
+                actual.size == copy.size
+                    && actual.write_time == copy.modified
+                    && actual.identity
+                        == format!(
+                            "{:08X}:{:08X}:{:08X}",
+                            copy.volume,
+                            copy.number >> 32,
+                            copy.number as u32
+                        )
+            });
+        }
+        DragFile::pin(source, |actual| {
+            task.source_info.as_ref().map_or_else(
+                || {
+                    task.signature.is_some_and(|signature| {
+                        signature.matches_filetime(actual.size, actual.write_time)
+                    })
+                },
+                |expected| expected == actual,
+            )
+        })
+    }
     pub fn delete_preview(&self, ids: &[String], root: Option<&str>) -> Result<Value, String> {
         self.preview_delete(ids, root, None)
     }
