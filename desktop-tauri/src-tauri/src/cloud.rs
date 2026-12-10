@@ -967,6 +967,28 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn drag_file(
+    app: &AppHandle,
+    id: &str,
+) -> Result<nasdiag_tauri::engine::DragFile, String> {
+    let cloud = app.state::<Cloud>();
+    let state = cloud.state.lock().unwrap();
+    let row = state
+        .transfers
+        .get(id)
+        .filter(|row| !row.hidden)
+        .ok_or("日志任务已移除，请从列表重新选择。")?;
+    if row.source_incomplete {
+        return Err("日志包不完整，请重新下载原包。".into());
+    }
+    let identity = row
+        .identity
+        .as_ref()
+        .filter(|_| !matches!(row.stage.as_str(), "等待下载" | "下载中"))
+        .ok_or("本机原包尚未就绪，请等待下载完成或重新下载。")?;
+    nasdiag_tauri::engine::DragFile::checked(&row.source, identity)
+}
+
 pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
     let cloud = app.state::<Cloud>();
     if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {

@@ -462,6 +462,7 @@ pub(super) fn read_history_matching(
             legacy_report_info,
             report_unavailable,
             source_info,
+            source_incomplete: false,
             source_directory_id: None,
             client_output_id,
             client_archive,

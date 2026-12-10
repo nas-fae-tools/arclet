@@ -14,6 +14,37 @@ const matchesFilter = task => !taskFilter || task.serial?.trim().toLowerCase() =
 const resultTime = task => task.extracted_at || task.time;
 const newest = (a, b) => resultTime(b) - resultTime(a) || b.id.localeCompare(a.id);
 const list = $('#task-list');
+let fileDragGesture = null, fileDragInFlight = false;
+const fileDragControls = 'button,input,a,select,textarea,[data-action],.task-reason,.state[tabindex]';
+
+// 只在用户越过拖动阈值后启动系统拖放；批量勾选和键盘交互不参与。
+list.addEventListener('pointerdown', event => {
+  fileDragGesture = null;
+  if (fileDragInFlight || event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest(fileDragControls)) return;
+  const row = event.target.closest('.task');
+  if (!row) return;
+  // 避免 WebView2 先为选中文字启动自己的系统拖放，与任务文件的拖放冲突。
+  event.preventDefault();
+  row.focus({ preventScroll: true });
+  fileDragGesture = { row, id: row.dataset.id, cloudId: row.dataset.cloudId, x: event.clientX, y: event.clientY };
+});
+list.addEventListener('dragstart', event => {
+  if (event.target.closest('.task') && !event.target.closest('.task-reason')) event.preventDefault();
+});
+window.addEventListener('pointermove', event => {
+  const gesture = fileDragGesture;
+  if (!gesture || event.pointerType !== 'mouse') return;
+  if (event.buttons !== 1 || !gesture.row.isConnected) { fileDragGesture = null; return; }
+  if (Math.max(Math.abs(event.clientX - gesture.x), Math.abs(event.clientY - gesture.y)) < 5) return;
+  fileDragGesture = null;
+  fileDragInFlight = true;
+  attempt(() => invoke('drag_task_file', { id: gesture.id, cloudId: gesture.cloudId ?? null }))
+    .finally(() => { fileDragInFlight = false; });
+}, true);
+for (const event of ['pointerup', 'pointercancel', 'blur']) {
+  window.addEventListener(event, () => { fileDragGesture = null; }, true);
+}
+window.addEventListener('keydown', event => { if (event.key === 'Escape') fileDragGesture = null; }, true);
 let cloudTransfers = [], cloudIdentities = [];
 const decodeLogins = new Set();
 const cloudActive = row => !['失败', '已取消', '已下载', '已解密', '待继续', '已解密 · 待登记', '等待分析', '未登录', '授权已过期'].includes(row.stage);
@@ -643,6 +674,8 @@ function createTaskRow(task, key, children, fold) {
   row.className = 'task' + (selected.has(task.id) ? ' selected' : '');
   row.setAttribute('role', 'listitem');
   row.dataset.id = task.id;
+  if (task.cloudId) row.dataset.cloudId = task.cloudId;
+  if (!task.directory && task.state !== 'deferred' && !task.source_incomplete && !task.sourceIncomplete) row.dataset.fileDrag = '';
   row.id = 'task-' + task.id;
   row.tabIndex = 0;
   if (fold?.open) {
@@ -663,6 +696,7 @@ function createTaskRow(task, key, children, fold) {
   image.src = task.log_type === 'Windows' || task.log_type === 'PC' ? 'assets/windows.svg' : 'assets/firmware.svg';
   image.className = 'task-kind-icon';
   image.alt = '';
+  image.draggable = false;
   row.append(image);
   const text = document.createElement('div');
   text.className = 'task-text';
