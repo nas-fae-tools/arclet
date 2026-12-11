@@ -450,7 +450,7 @@ function primaryTaskAction(task) {
   }
   if (task.state === 'succeeded') {
     if (task.report) return { key: 'report', label: '打开报告', icon: 'report', run: () => openResult(task, true) };
-    if (task.client_output_id) return { key: 'folder', label: '打开结果目录', icon: 'folder', run: () => openResult(task, false) };
+    if (task.client_output_id) return task.output ? { key: 'folder', label: '打开结果目录', icon: 'folder', run: () => openResult(task, false) } : null;
     return { key: 'retry', label: '重新分析', icon: 'refresh', run: () => request('reanalyze', { id: task.id }) };
   }
   if (task.state === 'interrupted' || task.state === 'failed' && /\.zip$/i.test(task.source)) {
@@ -1001,7 +1001,7 @@ async function event(message) {
       }
     }
     scheduleRender();
-    if (task.state === 'succeeded' && !task.historical && !task.error && !task.suppress_auto_open && autoOpened.get(task.id) !== task.report) {
+    if (task.state === 'succeeded' && task.output && !task.historical && !task.error && !task.suppress_auto_open && autoOpened.get(task.id) !== task.report) {
       autoOpened.set(task.id, task.report);
       if (task.report && ['report', 'both'].includes(config.open_mode)) await openResult(task, true);
       if (['folder', 'both'].includes(config.open_mode) || !task.report && config.open_mode === 'report') await openResult(task, false);

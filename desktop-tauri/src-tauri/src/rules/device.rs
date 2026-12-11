@@ -192,7 +192,7 @@ impl<'a> Logs<'a> {
                     None
                 };
                 let file = File::open(&path).map_err(|e| format!("读取 {relative} 失败：{e}"))?;
-                let mut decoder = MultiGzDecoder::new(file);
+                let mut decoder = analyzer::gzip_reader(file);
                 let write_error = |e: std::io::Error| {
                     format!("生成 {relative} 的明文副本失败：{e}。请检查磁盘空间和权限。")
                 };
@@ -274,6 +274,16 @@ impl<'a> Logs<'a> {
 
     pub(crate) fn publish_unpacked_sources(&mut self) {
         self.unpacked_sources.clear();
+    }
+
+    pub(crate) fn has_unpublished_plaintext(&self, output: &Path) -> bool {
+        self.unpacked_sources.keys().any(|path| {
+            let relative = path
+                .strip_prefix(self.root)
+                .expect("解压文件位于暂存目录内");
+            let target = output.join(relative);
+            crate::paths::without_links(&target).is_err() || !target.is_file()
+        })
     }
     pub fn lines(&self, path: &Path, mut action: impl FnMut(usize, &str)) -> Result<(), String> {
         let file =

@@ -69,7 +69,7 @@ fn scan_file(
         .max()
         .unwrap_or(0);
     let down = down.max(crate::rules::scsi::WINDOW);
-    let mut reader = BufReader::new(reader);
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
     let mut ahead = VecDeque::<String>::new();
     let mut behind = VecDeque::<String>::new();
     let mut line_no = 0;
@@ -96,7 +96,12 @@ fn scan_file(
             while bytes.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
                 bytes.pop();
             }
-            let line = String::from_utf8_lossy(&bytes).replace('\0', "");
+            let text = String::from_utf8_lossy(&bytes);
+            let line = if bytes.contains(&0) {
+                text.replace('\0', "")
+            } else {
+                text.into_owned()
+            };
             ahead.push_back(line);
         }
         let Some(line) = ahead.pop_front() else {
@@ -106,10 +111,10 @@ fn scan_file(
         if ignores.iter().any(|p| p.is_match(&line)) {
             scan.ignored += 1;
         } else {
-            let lower = line.to_lowercase();
+            let literal_text = super::literal_text(&line);
             hits.clear();
             for matcher in matchers {
-                matcher.matches(&line, &lower, &mut hits);
+                matcher.matches(&line, &literal_text, &mut hits);
             }
             hits.sort_unstable();
             hits.dedup();

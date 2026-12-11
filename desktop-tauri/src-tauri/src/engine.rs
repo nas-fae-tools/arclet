@@ -2056,7 +2056,10 @@ impl Engine {
             self.emit_task(&state.tasks[index]);
             drop(state);
             let started = Instant::now();
-            self.log("开始本地 Rust 日志扫描与结构化诊断。");
+            self.log(&format!(
+                "开始本地 Rust 日志扫描与结构化诊断（第 {} 次处理）。",
+                task.runs + 1
+            ));
             if self.stopping.load(Ordering::SeqCst) {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -2069,6 +2072,8 @@ impl Engine {
                 .directory
                 .then(|| paths::directory_identity(Path::new(&task.source)).ok())
                 .flatten();
+            // 一次处理的阶段耗时独立记录；列表仍累计实际处理时间，不计排队和重试间隔。
+            let timings = std::cell::RefCell::new(Vec::new());
             let result = thread::scope(|scope| {
                 let (done, wait) = mpsc::channel();
                 let timeout_cancel = &cancel;
@@ -2080,11 +2085,16 @@ impl Engine {
                     }
                 });
                 let stage = |stage: &str| {
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    // 损坏轮转日志的警告共用此回调，但不是分析阶段。
+                    if stage.starts_with("正在") {
+                        timings.borrow_mut().push((stage.to_owned(), elapsed));
+                    }
                     self.update(
                         &id,
                         |t| {
                             t.stage = stage.into();
-                            t.elapsed_ms = task.elapsed_ms + started.elapsed().as_millis() as u64;
+                            t.elapsed_ms = task.elapsed_ms + elapsed;
                         },
                         false,
                     );
@@ -2098,11 +2108,29 @@ impl Engine {
                 let _ = done.send(());
                 result
             });
-            self.update(
-                &id,
-                |t| t.elapsed_ms = task.elapsed_ms + started.elapsed().as_millis() as u64,
-                false,
-            );
+            let elapsed = started.elapsed().as_millis() as u64;
+            let timings = timings.into_inner();
+            let stages: Vec<_> = timings
+                .iter()
+                .zip(
+                    timings
+                        .iter()
+                        .skip(1)
+                        .map(|(_, start)| *start)
+                        .chain([elapsed]),
+                )
+                .map(|((stage, start), end)| format!("{stage} {} 毫秒", end - start))
+                .collect();
+            let details = if stages.is_empty() {
+                String::new()
+            } else {
+                format!("（{}）", stages.join("；"))
+            };
+            self.log(&format!(
+                "第 {} 次处理耗时 {elapsed} 毫秒{details}。",
+                task.runs + 1
+            ));
+            self.update(&id, |t| t.elapsed_ms = task.elapsed_ms + elapsed, false);
             if reanalysis.is_none()
                 && !self.stopping.load(Ordering::SeqCst)
                 && !task.directory

@@ -1487,7 +1487,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   const logs = await connect('logs');
   const logsPlacement = await verifyWindowCenter(logs, '运行日志窗口');
   await delay(100);
-  assert.ok((await logs.evaluate("document.getElementById('text').textContent")).includes('Rust'));
+  const analysisLogs = await logs.evaluate("document.getElementById('text').textContent");
+  assert.match(analysisLogs, /Rust/);
+  assert.match(analysisLogs, /第 1 次处理耗时 \d+ 毫秒（正在解压日志包 \d+ 毫秒；正在扫描日志 \d+ 毫秒；正在解析设备、磁盘与硬件诊断 \d+ 毫秒；正在生成诊断报告 \d+ 毫秒）/);
   assert.equal(await logs.evaluate("document.querySelector('.titlebar h1').textContent"), '运行日志');
   const logBehavior = await logs.evaluate(`(async () => {
     const text = document.querySelector('#text');
@@ -2632,7 +2634,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);
   await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
   assert.ok(await readFile(recent));
-  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包');
+  await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id && !t.output && !t.report));
+  assert.equal(await expired.evaluate(`Boolean(document.getElementById(${JSON.stringify('task-' + recentTask.id)}))`), true);
+  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包和主窗口任务行');
   cloudHistory.ws.close();
   cloud.ws.close();
   results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');

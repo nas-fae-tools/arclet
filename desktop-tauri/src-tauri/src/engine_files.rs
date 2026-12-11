@@ -916,7 +916,7 @@ impl Engine {
             return Err("所选文件已移除、改变或正在使用，请重新选择删除范围。".into());
         }
         let _operations = self.file_operations.lock().unwrap();
-        self.execute_delete(0, None, targets, false, None)
+        self.execute_delete(0, None, targets, false, None, results && !sources)
     }
 
     pub fn delete_transfer_files(
@@ -958,7 +958,7 @@ impl Engine {
         if targets.is_empty() {
             return Err("所选文件已移除或被替换。".into());
         }
-        self.execute_delete(0, None, targets, false, None)
+        self.execute_delete(0, None, targets, false, None, false)
     }
 
     fn delete_candidates(
@@ -1226,7 +1226,8 @@ impl Engine {
             .into_iter()
             .filter(|target| if target.directory { results } else { sources })
             .collect();
-        self.execute_delete(id, root, targets, true, None)
+        let keep_tasks = root.is_none() && results && !sources;
+        self.execute_delete(id, root, targets, true, None, keep_tasks)
     }
 
     fn execute_delete(
@@ -1236,6 +1237,7 @@ impl Engine {
         targets: Vec<Deletion>,
         verify_preview: bool,
         cleanup_config: Option<&Config>,
+        keep_tasks: bool,
     ) -> Result<Value, String> {
         let automatic = cleanup_config.is_some();
         let mut targets = targets;
@@ -1371,7 +1373,21 @@ impl Engine {
                             .entry(parent.to_owned())
                             .or_insert((exact.to_owned(), identity));
                     }
-                    if target.directory {
+                    if target.directory && keep_tasks {
+                        // 仅删除结果时保留原任务和原包身份，供用户在同一行重新分析。
+                        for task in &mut state.tasks {
+                            if !task.output.is_empty()
+                                && contains(&target.path, Path::new(&task.output))
+                            {
+                                task.output.clear();
+                                task.report.clear();
+                                task.report_info = None;
+                                task.legacy_report_info = None;
+                                task.report_unavailable = "解压结果已删除，请重新分析。".into();
+                                self.emit_task(task);
+                            }
+                        }
+                    } else if target.directory {
                         state.tasks.retain(|task| {
                             if !task.output.is_empty()
                                 && contains(&target.path, Path::new(&task.output))
@@ -1513,7 +1529,7 @@ impl Engine {
                         Err(error) => self.log(&format!("无法核对自动清理目标：{error}")),
                     }
                 }
-                self.execute_delete(0, Some(root.clone()), targets, false, Some(&config))
+                self.execute_delete(0, Some(root.clone()), targets, false, Some(&config), false)
             })();
             match result {
                 Ok(result) => {

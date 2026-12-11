@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -189,10 +189,11 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
         .tempdir_in(parent)
         .map_err(|e| format!("创建解压暂存目录失败 {}：{e}", parent.display()))?;
     let result = (|| {
-        let decoder = MultiGzDecoder::new(
-            File::open(path).map_err(|e| format!("打开源日志包失败 {}：{e}", path.display()))?,
-        );
-        let mut archive = tar::Archive::new(decoder);
+        let file =
+            File::open(path).map_err(|e| format!("打开源日志包失败 {}：{e}", path.display()))?;
+        let decoder = gzip_reader(file);
+        // 合并 tar 头和小成员的短读，让解码器按块产出数据。
+        let mut archive = tar::Archive::new(BufReader::with_capacity(64 * 1024, decoder));
         let mut names = BTreeMap::new();
         for entry in archive
             .entries()
@@ -257,6 +258,10 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
         Ok(output)
     })();
     result.map(|output| Extracted { staging, output })
+}
+pub(crate) fn gzip_reader(file: File) -> impl Read {
+    // 大块读取压缩输入，减少解包时的文件系统调用。
+    flate2::bufread::MultiGzDecoder::new(BufReader::with_capacity(64 * 1024, file))
 }
 fn copy_cancel(
     input: &mut impl Read,
@@ -506,9 +511,11 @@ pub(crate) fn analyze_output(
         Some(extract(input, cancel)?)
     };
     let root = extracted.as_ref().map_or(input, |e| e.staging.path());
-    let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
     // 整包分析的内层 gzip 与外层解包同属解压阶段，扫描收到的清单只有已解出的文件。
     let mut logs = crate::structured::Logs::load(root, cancel, extracted.is_some())?;
+    // 旧版本的结果目录可能只有 gzip。此时整体发布新结果，避免只更新报告而看不到解压文件。
+    let reuse = reuse.filter(|output| !logs.has_unpublished_plaintext(output));
+    let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
     if reuse.is_none() {
         logs.publish_unpacked_sources();
     }

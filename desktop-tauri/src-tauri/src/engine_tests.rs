@@ -299,6 +299,75 @@ fn reanalysis_updates_one_task_and_preserves_report_when_input_is_replaced() {
 }
 
 #[test]
+fn reanalysis_publishes_plaintext_missing_from_legacy_result() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("diag_rotations.tgz");
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    std::io::Write::write_all(&mut gzip, b"synthetic log\n").unwrap();
+    let compressed = gzip.finish().unwrap();
+    let writer = GzEncoder::new(fs::File::create(&source).unwrap(), Compression::default());
+    let mut archive = tar::Builder::new(writer);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(compressed.len() as u64);
+    header.set_cksum();
+    archive
+        .append_data(
+            &mut header,
+            "capture/log/syslog.2.gz",
+            compressed.as_slice(),
+        )
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap();
+
+    let owner = Running(engine(&fixture.path().join("state")));
+    let id = owner.0.enqueue(&[text(&source)]).unwrap().pop().unwrap();
+    let first = finish(&owner.0, 1);
+    let old_output = PathBuf::from(first["tasks"][0]["output"].as_str().unwrap());
+    let relative = "capture/log/syslog.2";
+    fs::remove_file(old_output.join(relative)).unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let updated = finish(&owner.0, 1);
+    let task = &updated["tasks"][0];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["state"], "succeeded");
+    let new_output = Path::new(task["output"].as_str().unwrap());
+    assert_ne!(new_output, old_output);
+    assert_eq!(
+        fs::read(new_output.join(relative)).unwrap(),
+        b"synthetic log\n"
+    );
+    assert!(old_output.join("capture/log/syslog.2.gz").is_file());
+
+    assert_eq!(
+        owner
+            .0
+            .delete_tasks(std::slice::from_ref(&id), false, true)
+            .unwrap()["completed"],
+        1
+    );
+    assert!(!new_output.exists());
+    assert!(source.is_file());
+    let snapshot = owner.0.snapshot();
+    assert_eq!(snapshot["tasks"][0]["id"], id);
+    assert_eq!(snapshot["tasks"][0]["output"], "");
+    assert_eq!(snapshot["tasks"][0]["report"], "");
+    drop(owner);
+    let owner = Running(engine(&fixture.path().join("state")));
+    assert_eq!(owner.0.snapshot()["tasks"][0]["id"], id);
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let rebuilt = finish(&owner.0, 1);
+    let task = &rebuilt["tasks"][0];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["state"], "succeeded");
+    assert!(
+        Path::new(task["output"].as_str().unwrap())
+            .join(relative)
+            .is_file()
+    );
+}
+
+#[test]
 fn report_replacement_can_restore_original_identity_and_rejects_locked_destination() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path();
