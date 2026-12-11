@@ -1,5 +1,6 @@
 //! 离线 storage_db 规则。SQLite 随程序编译，只读源文件，不依赖 Go 或系统 SQLite。
 use crate::{analyzer, structured::Logs};
+use flate2::read::MultiGzDecoder;
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
 use std::{
@@ -316,26 +317,57 @@ pub(super) fn read(
     analyzer::check_cancel(logs.cancel)?;
     crate::paths::without_links(path)?;
     let mut data = Database {
-        source: logs.relative(path),
+        source: logs.evidence_path(path),
         ..Database::default()
     };
     // immutable 会跳过 WAL，不能用于有未检查点事务的采集库。此时复制 DB+WAL，
     // 让 SQLite 在临时目录重建 shm。打包程序的 Windows VFS 还受 MAX_PATH 限制，
     // 深层解包路径同样只读暂存；避免源文件可读却静默缺少整段 SMART 历史。
     // 源文件始终只读，临时连接和文件均在任务返回前释放。
-    let wal = path.with_file_name(format!(
+    let compressed = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"));
+    let plain = if compressed {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    };
+    let plain_wal = plain.with_file_name(format!(
         "{}-wal",
-        path.file_name().unwrap_or_default().to_string_lossy()
+        plain.file_name().unwrap_or_default().to_string_lossy()
     ));
-    let has_wal = wal.is_file();
-    let snapshot = if has_wal || path.as_os_str().encode_wide().count() >= 260 {
-        if has_wal {
-            crate::paths::without_links(&wal)?;
-        }
+    let compressed_wal = format!(
+        "{}.gz",
+        plain_wal.file_name().unwrap_or_default().to_string_lossy()
+    );
+    // WAL 可能独立压缩。只用已通过 gzip 校验、与数据库同目录的配套文件。
+    let wal = logs
+        .paths
+        .iter()
+        .find(|candidate| {
+            candidate.parent() == path.parent()
+                && candidate
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&compressed_wal))
+        })
+        .map(|candidate| (candidate.as_path(), true))
+        .or_else(|| plain_wal.is_file().then_some((plain_wal.as_path(), false)));
+    let snapshot = if compressed || wal.is_some() || path.as_os_str().encode_wide().count() >= 260 {
         let directory = tempfile::tempdir().map_err(|e| format!("创建数据库临时目录失败：{e}"))?;
-        copy_snapshot(path, &directory.path().join("storage_db"), logs.cancel)?;
-        if has_wal {
-            copy_snapshot(&wal, &directory.path().join("storage_db-wal"), logs.cancel)?;
+        copy_snapshot(
+            path,
+            &directory.path().join("storage_db"),
+            logs.cancel,
+            compressed,
+        )?;
+        if let Some((wal, compressed)) = wal {
+            crate::paths::without_links(wal)?;
+            copy_snapshot(
+                wal,
+                &directory.path().join("storage_db-wal"),
+                logs.cancel,
+                compressed,
+            )?;
         }
         Some(directory)
     } else {
@@ -467,8 +499,18 @@ pub(super) fn read(
     Ok(data)
 }
 
-fn copy_snapshot(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    let mut input = File::open(source).map_err(|e| format!("无法读取数据库快照：{e}"))?;
+fn copy_snapshot(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    compressed: bool,
+) -> Result<(), String> {
+    let file = File::open(source).map_err(|e| format!("无法读取数据库快照：{e}"))?;
+    let mut input: Box<dyn Read> = if compressed {
+        Box::new(MultiGzDecoder::new(file))
+    } else {
+        Box::new(file)
+    };
     let mut output = File::create(destination).map_err(|e| format!("无法暂存数据库快照：{e}"))?;
     let mut buffer = [0; 64 * 1024];
     loop {

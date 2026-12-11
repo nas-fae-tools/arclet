@@ -219,6 +219,7 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 }
 .tauri-report :is(.disktbl,.smart-table) td{padding:8px 10px;border-bottom-color:var(--line)}
 .tauri-report #boot-records .smart-table{min-width:560px}
+.tauri-report .boot-time-copy{appearance:none;border:0;background:none;padding:0;color:inherit;font:inherit;white-space:nowrap;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
 .tauri-report .template-toolbar{gap:8px;margin:8px 0}
 .tauri-report .template-tabs .btn{min-height:30px;padding:4px 10px}
 .tauri-report .template-editor{padding:10px 12px;font-size:13px;line-height:1.65}

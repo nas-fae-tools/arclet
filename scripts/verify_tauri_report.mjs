@@ -52,6 +52,31 @@ try {
   while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof filterAll === 'function'")) await delay(50);
   assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
   assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
+  assert.equal(await evaluate(`(async () => {
+    const times = [...document.querySelectorAll('#boot-records tbody tr td:first-child button')];
+    if (!times.length) return false;
+    const clipboard = navigator.clipboard;
+    const original = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+    try {
+      let copied;
+      Object.defineProperty(clipboard, 'writeText', {configurable: true, value: async value => { copied = value; }});
+      for (const button of times) {
+        const timestamp = button.textContent;
+        filterAll(timestamp.slice(0, 10));
+        if (!button.querySelector('mark.search-hit')) return false;
+        copied = undefined;
+        button.click();
+        await Promise.resolve();
+        if (copied !== timestamp || button.textContent !== timestamp || !document.getElementById('copyToast')?.textContent.includes('已复制')) return false;
+      }
+      return true;
+    } finally {
+      filterAll('');
+      if (original) Object.defineProperty(clipboard, 'writeText', original);
+      else delete clipboard.writeText;
+    }
+  })()`), true);
+  results.push('开关机时间可搜索、高亮；点击高亮后的时间复制完整时间戳，原文和提示均正常');
   assert.ok(await evaluate("document.querySelectorAll('.attention-link').length > 0 && [...document.querySelectorAll('.attention-link')].every(a => document.getElementById(a.getAttribute('href').slice(1)))"), '重点关注必须定位到本次真实证据');
   results.push('真实报告载入原样式与脚本，内存和启动结构化数据存在');
   const templates = await evaluate(String.raw`(() => {

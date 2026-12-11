@@ -481,7 +481,7 @@ fn boots(html: &mut String, data: &Structured) {
         };
         let _ = write!(
             html,
-            r#"<tr><td style="white-space:nowrap">{}</td><td style="{color}white-space:nowrap">{}</td><td>{}</td></tr>"#,
+            r#"<tr><td><button class="boot-time-copy" type="button" title="点击复制时间戳" onclick="copyReportText(this.textContent)">{}</button></td><td style="{color}white-space:nowrap">{}</td><td>{}</td></tr>"#,
             e(&event.time),
             e(kind),
             e(detail)

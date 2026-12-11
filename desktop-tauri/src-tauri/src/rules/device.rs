@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -129,13 +129,23 @@ pub struct Logs<'a> {
     pub(crate) match_root: &'a Path,
     pub paths: Vec<PathBuf>,
     path_set: HashSet<String>,
+    unpacked_sources: BTreeMap<PathBuf, PathBuf>,
     pub(crate) warnings: Vec<String>,
     pub cancel: &'a AtomicBool,
 }
 impl<'a> Logs<'a> {
     pub fn new(root: &'a Path, cancel: &'a AtomicBool) -> Result<Self, String> {
+        Self::load(root, cancel, false)
+    }
+
+    pub(crate) fn load(
+        root: &'a Path,
+        cancel: &'a AtomicBool,
+        extract_gzip: bool,
+    ) -> Result<Self, String> {
         let mut paths = Vec::new();
         let mut warnings = Vec::new();
+        let mut unpacked_sources = BTreeMap::new();
         // 外层包损坏仍使任务失败；内层轮转日志沿用现版的整文件跳过语义。
         // 在任何规则读取前流式校验一次，避免 CRC 尾部失败后留下部分命中，
         // 也避免设备、开关机等多次采集各自贡献不同的损坏前缀。源文件不改写。
@@ -146,14 +156,62 @@ impl<'a> Logs<'a> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
             {
                 let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+                let plaintext = if extract_gzip {
+                    // 解包暂存目录由本任务独占。若包内已经提供同名明文，就保留并使用它。
+                    let target = path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| crate::paths::archive_member(name).ok())
+                        .filter(|path| {
+                            path.file_name()
+                                .is_some_and(|name| !name.eq_ignore_ascii_case("report"))
+                                && !path
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
+                        })
+                        .map(|name| path.with_file_name(name));
+                    let Some(target) = target else {
+                        warnings.push(format!(
+                            "已跳过无法安全生成明文的压缩日志 {relative}。请检查包内文件名。"
+                        ));
+                        continue;
+                    };
+                    match target.symlink_metadata() {
+                        Ok(existing) => {
+                            if !existing.is_file() {
+                                warnings.push(format!(
+                                    "已跳过压缩日志 {relative}：解压文件名与已有目录冲突。"
+                                ));
+                            }
+                            continue;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(target),
+                        Err(e) => return Err(format!("检查 {relative} 的解压目标失败：{e}")),
+                    }
+                } else {
+                    None
+                };
                 let file = File::open(&path).map_err(|e| format!("读取 {relative} 失败：{e}"))?;
                 let mut decoder = MultiGzDecoder::new(file);
+                let write_error = |e: std::io::Error| {
+                    format!("生成 {relative} 的明文副本失败：{e}。请检查磁盘空间和权限。")
+                };
+                let mut plaintext = plaintext
+                    .map(|target| {
+                        tempfile::NamedTempFile::new_in(root).map(|output| (output, target))
+                    })
+                    .transpose()
+                    .map_err(write_error)?;
                 let mut buffer = [0; 64 * 1024];
                 let damaged = loop {
                     analyzer::check_cancel(cancel)?;
                     match decoder.read(&mut buffer) {
                         Ok(0) => break None,
-                        Ok(_) => {}
+                        Ok(n) => {
+                            if let Some((output, _)) = &mut plaintext {
+                                output.write_all(&buffer[..n]).map_err(write_error)?;
+                            }
+                        }
                         Err(e)
                             if matches!(
                                 e.kind(),
@@ -171,9 +229,20 @@ impl<'a> Logs<'a> {
                     warnings.push(format!("已跳过损坏的压缩日志 {relative}：{error}。其余日志继续分析；如需补全该文件证据，请重新导出日志包。"));
                     continue;
                 }
+                if let Some((output, target)) = plaintext {
+                    analyzer::check_cancel(cancel)?;
+                    output
+                        .persist_noclobber(&target)
+                        .map_err(|e| write_error(e.error))?;
+                    // 本次生成且已校验的明文直接供各规则读取，原件只保留在结果目录。
+                    unpacked_sources.insert(target.clone(), path);
+                    paths.push(target);
+                    continue;
+                }
             }
             paths.push(path);
         }
+        paths.sort();
         let path_set = paths
             .iter()
             .map(|p| p.to_string_lossy().to_lowercase())
@@ -183,6 +252,7 @@ impl<'a> Logs<'a> {
             match_root: root,
             paths,
             path_set,
+            unpacked_sources,
             warnings,
             cancel,
         })
@@ -192,6 +262,18 @@ impl<'a> Logs<'a> {
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/")
+    }
+    pub(crate) fn evidence_path(&self, path: &Path) -> String {
+        // 重新分析复用旧结果目录时，仅替换报告；临时解出的明文不属于旧目录。
+        self.relative(
+            self.unpacked_sources
+                .get(path)
+                .map_or(path, PathBuf::as_path),
+        )
+    }
+
+    pub(crate) fn publish_unpacked_sources(&mut self) {
+        self.unpacked_sources.clear();
     }
     pub fn lines(&self, path: &Path, mut action: impl FnMut(usize, &str)) -> Result<(), String> {
         let file =
@@ -237,20 +319,37 @@ impl<'a> Logs<'a> {
     }
     pub fn evidence(&self, path: &Path, line_no: usize, line: &str) -> Evidence {
         Evidence {
-            file: self.relative(path),
+            file: self.evidence_path(path),
             line_no,
             line: line.into(),
             context: Vec::new(),
         }
     }
     pub fn primary_paths(&self) -> impl Iterator<Item = &PathBuf> {
-        // 压缩原件优先于以前分析留下的明文副本，避免重复/陈旧证据。
+        // 若同一清单里仍有压缩原件和同名明文，说明明文不是本次生成的，不能替代原件。
         self.paths.iter().filter(|p| {
             !self
                 .path_set
                 .contains(&format!("{}.gz", p.to_string_lossy().to_lowercase()))
         })
     }
+}
+
+fn source_name_is(path: &Path, expected: &str) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let stem = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
+    {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(name)
+    } else {
+        name
+    };
+    stem.eq_ignore_ascii_case(expected)
 }
 
 #[derive(Default, Debug, Clone, Serialize)]
@@ -592,10 +691,10 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
     let mut warnings = logs.warnings.clone();
     let device = device(logs, &mut warnings)?;
     let mut disks = Vec::new();
-    if let Some(path) = logs.paths.iter().find(|p| {
-        p.file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("sysinfo.json"))
-    }) {
+    if let Some(path) = logs
+        .primary_paths()
+        .find(|p| source_name_is(p, "sysinfo.json"))
+    {
         match logs.text(path).and_then(|text| {
             serde_json::from_str::<Value>(&text).map_err(|e| {
                 format!("sysinfo.json 无法解析，已省略磁盘信息；请重新导出日志包：{e}")
@@ -626,21 +725,17 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
         }
     }
     let raids = if let Some(path) = logs
-        .paths
-        .iter()
-        .find(|p| p.file_name().is_some_and(|n| n == "mdstat.log"))
+        .primary_paths()
+        .find(|p| source_name_is(p, "mdstat.log"))
     {
         parse_mdstat(&logs.text(path)?)
     } else {
         Vec::new()
     };
     let mut blocks = Vec::new();
-    for path in &logs.paths {
-        if path
-            .file_name()
-            .is_some_and(|s| s.eq_ignore_ascii_case("lsblk.log"))
-        {
-            blocks.push((logs.relative(path), logs.text(path)?));
+    for path in logs.primary_paths() {
+        if source_name_is(path, "lsblk.log") {
+            blocks.push((logs.evidence_path(path), logs.text(path)?));
         }
     }
     if !blocks.is_empty() {

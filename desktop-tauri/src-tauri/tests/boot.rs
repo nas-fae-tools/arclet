@@ -32,7 +32,7 @@ fn gzip_rotations_are_read_in_order_and_plain_copies_are_not_double_counted() {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(old.as_bytes()).unwrap();
     fs::write(
-        root.path().join("log/syslog.2.gz"),
+        root.path().join("log/syslog.2.GZ"),
         encoder.finish().unwrap(),
     )
     .unwrap();

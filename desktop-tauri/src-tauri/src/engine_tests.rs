@@ -83,6 +83,29 @@ fn monitor(engine: &Engine, root: &Path, enabled: bool) {
 }
 
 #[test]
+fn locating_log_directory_uses_the_same_capture_boundary_as_storage() {
+    let output = tempfile::tempdir().unwrap();
+    let capture = output.path().join("capture");
+    for name in ["log/syslog.2.gz", "log_serv/storage_serv.slog"] {
+        let path = capture.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "synthetic evidence").unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        capture_directory(output.path(), &stop).unwrap(),
+        Some(capture)
+    );
+    fs::create_dir_all(output.path().join("another/log")).unwrap();
+    fs::write(
+        output.path().join("another/log/kern.log"),
+        "separate capture",
+    )
+    .unwrap();
+    assert_eq!(capture_directory(output.path(), &stop).unwrap(), None);
+}
+
+#[test]
 fn client_zip_details_return_only_the_registered_result_directory() {
     use std::io::Write;
 

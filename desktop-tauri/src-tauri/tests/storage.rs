@@ -173,6 +173,19 @@ fn wal_snapshot_reads_pending_records_without_creating_shm_or_changing_source() 
     assert_eq!(data.storage.database.disks[0].model, "WAL-ONLY");
     assert!(!capture.join("storage_db-shm").exists());
     assert_eq!(fs::read(capture.join("storage_db-wal")).unwrap(), before);
+    for name in ["storage_db", "storage_db-wal"] {
+        let path = capture.join(name);
+        let mut encoder = flate2::write::GzEncoder::new(
+            fs::File::create(capture.join(format!("{name}.GZ"))).unwrap(),
+            flate2::Compression::default(),
+        );
+        std::io::copy(&mut fs::File::open(&path).unwrap(), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+        fs::remove_file(path).unwrap();
+    }
+    let (compressed, _) = collect(&capture);
+    assert_eq!(compressed.storage.database.disks[0].model, "WAL-ONLY");
+    assert_eq!(fs::read_dir(&capture).unwrap().count(), 2);
     drop(db);
 }
 
@@ -393,6 +406,61 @@ fn multiple_capture_roots_are_not_combined() {
     let (data, _) = collect(root.path());
     assert!(data.storage.groups.is_empty());
     assert!(data.storage.notice.contains("单独分析"));
+}
+
+#[test]
+fn standard_capture_subfolders_do_not_hide_database_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let line =
+        "2026-10-01T12:00:00+08:00 NAS kernel: BTRFS error (device sda): I/O error sector 1\n";
+    write(root, "capture/log/kern.log", line);
+    write(root, "capture/cmd/dmesg.log", line);
+    write(
+        root,
+        "capture/pstore/normal/20261001_120000/dmesg-ramoops-0",
+        "synthetic previous session snapshot\n",
+    );
+    write(
+        root,
+        "capture/log_serv/storage_serv.slog",
+        "synthetic storage log\n",
+    );
+    let db = Connection::open(root.join("capture/storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO disk VALUES(1,'SYNTHETIC-HDD','TEST-SN','hdd',4000000000000,'1700000000','1700001000'); INSERT INTO disk_detection_result VALUES(1,1,'2026-10-01 10:00:00',1,1,'{}');").unwrap();
+    drop(db);
+    let (data, _) = collect(root);
+    assert!(data.storage.notice.is_empty());
+    assert_eq!(data.storage.database.disks[0].records.len(), 1);
+    let result = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let output = fs::read_to_string(result.report).unwrap();
+    assert!(output.contains("数据库分析") && output.contains("完整SMART记录"));
+}
+
+#[test]
+fn compressed_storage_database_is_read_without_writing_into_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db_path = root.join("storage_db");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO disk VALUES(1,'SYNTHETIC-HDD','GZIP-DB-SN','hdd',4000000000000,'1700000000','1700001000');").unwrap();
+    drop(db);
+    let compressed = root.join("storage_db.gz");
+    let mut encoder = flate2::write::GzEncoder::new(
+        fs::File::create(&compressed).unwrap(),
+        flate2::Compression::default(),
+    );
+    std::io::copy(&mut fs::File::open(&db_path).unwrap(), &mut encoder).unwrap();
+    encoder.finish().unwrap();
+    fs::remove_file(&db_path).unwrap();
+    let before = fs::read(&compressed).unwrap();
+    let (data, _) = collect(root);
+    assert_eq!(data.storage.database.source, "storage_db.gz");
+    assert_eq!(data.storage.database.disks[0].serial, "GZIP-DB-SN");
+    assert_eq!(fs::read(&compressed).unwrap(), before);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
 
 #[test]

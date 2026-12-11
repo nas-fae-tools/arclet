@@ -235,10 +235,11 @@ pub(crate) fn scan_logs(logs: &crate::structured::Logs<'_>) -> Result<Scan, Stri
             continue;
         }
         scan.files += 1;
+        let evidence_path = logs.evidence_path(path);
         scan_file(
             std::io::Cursor::new(prefix).chain(reader),
             FileRules {
-                relative: &relative,
+                relative: &evidence_path,
                 indices: &indices,
                 matchers: &matchers,
             },

@@ -2761,26 +2761,13 @@ fn capture_directory(output: &Path, stop: &AtomicBool) -> Result<Option<PathBuf>
             if kind.is_dir() && name != "report" {
                 pending.push(path);
             } else if kind.is_file()
-                && (matches!(name.as_str(), "sysinfo.json" | "mdstat.log")
-                    || crate::parser_regex!(r"(?i)^storage[\s_.-]*db(\.\w+)?$").is_match(&name)
-                    || !name.ends_with(".gz")
-                        && ["kern.log", "syslog", "storage_serv"]
-                            .iter()
-                            .any(|prefix| name.starts_with(prefix)))
+                && let Some(root) = crate::rules::storage::root_for(&path, output)
             {
                 paths::without_links(&path)?;
-                let parent = directory.file_name().unwrap_or_default().to_string_lossy();
-                let root = if directory != output
-                    && (parent.eq_ignore_ascii_case("log") || parent.eq_ignore_ascii_case("applog"))
-                {
-                    directory.parent().unwrap_or(&directory)
-                } else {
-                    &directory
-                };
-                if found.as_deref().is_some_and(|old| old != root) {
+                if found.as_ref().is_some_and(|old| *old != root) {
                     return Ok(None);
                 }
-                found = Some(root.to_path_buf());
+                found = Some(root);
             }
         }
     }

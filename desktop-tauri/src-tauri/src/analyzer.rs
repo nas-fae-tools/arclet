@@ -507,8 +507,12 @@ pub(crate) fn analyze_output(
     };
     let root = extracted.as_ref().map_or(input, |e| e.staging.path());
     let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
+    // 整包分析的内层 gzip 与外层解包同属解压阶段，扫描收到的清单只有已解出的文件。
+    let mut logs = crate::structured::Logs::load(root, cancel, extracted.is_some())?;
+    if reuse.is_none() {
+        logs.publish_unpacked_sources();
+    }
     stage("正在扫描日志");
-    let mut logs = crate::structured::Logs::new(root, cancel)?;
     logs.match_root = output;
     for warning in &logs.warnings {
         stage(warning);

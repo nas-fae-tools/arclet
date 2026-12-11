@@ -135,7 +135,7 @@ function fallbackCopy(text){
     var nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       var node = walker.currentNode;
-      if (!node.parentElement.closest('[data-search-ignore], [hidden], button, .evidence-preview')) nodes.push(node);
+      if (!node.parentElement.closest('[data-search-ignore], [hidden], button:not(.boot-time-copy), .evidence-preview')) nodes.push(node);
     }
     return nodes;
   }
