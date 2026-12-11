@@ -213,9 +213,8 @@ fn start(window: &WebviewWindow, file: DragFile, started: Instant) -> Result<(),
         .map_err(|error| format!("无法启动 Windows 文件拖放：{error}"))?;
     OUTBOUND.set(true);
     let _session = DragSession;
-    let data = file_data(&file).map_err(|error| {
-        format!("Windows 无法拖出此日志包，请用「定位日志包」后再拖动：{error}")
-    })?;
+    let data = file_data(&file)
+        .map_err(|error| format!("Windows 无法拖出此文件，请用「定位文件」后再拖动：{error}"))?;
     // 生成 Shell 数据对象期间，用户也可能已松开鼠标或切换窗口。
     if !gesture_held(window, started) {
         return Ok(());
@@ -250,6 +249,7 @@ pub(super) async fn drag_task_file(
         }
         match cloud_id {
             Some(cloud_id) => cloud::drag_file(&app, &cloud_id),
+            None if id.starts_with("document-") => desktop.engine.document_file(&id),
             None => desktop.engine.drag_file(&id),
         }
     })

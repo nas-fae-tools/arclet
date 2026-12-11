@@ -80,13 +80,14 @@ function mountFileOperations(request, feedback) {
     busy = true;
     const args = { id: plan.id, kind: plan.kind,
       sources: Boolean(categories.querySelector('[name=sources]:checked')),
-      results: Boolean(categories.querySelector('[name=results]:checked')) };
+      results: Boolean(categories.querySelector('[name=results]:checked')),
+      documents: Boolean(categories.querySelector('[name=documents]:checked')) };
     confirm.disabled = true;
     categories.querySelectorAll('input').forEach(input => { input.disabled = true; });
     cancel.disabled = plan.kind !== 'archive';
     status.textContent = plan.kind === 'archive' ? '正在归档…' : '正在核对所选文件…';
     try {
-      const outcome = await request('file_confirm', args);
+      const outcome = await request(plan.kind === 'documents' ? 'document_delete_confirm' : 'file_confirm', args);
       if (outcome.failures.length) {
         const messages = outcome.failures.join('\n');
         status.textContent = '已完成 ' + outcome.completed + ' 项。\n' + messages;
@@ -134,13 +135,14 @@ function mountFileOperations(request, feedback) {
     if (plan) request('file_cancel', { id: plan.id }).catch(error => feedback(error, 'error'));
     plan = null;
     const cleanup = kind === 'cleanup';
+    const documents = kind === 'documents';
     // WebView 重开后时间编号仍递增，旧搜索的取消信号不会影响新请求。
     const cleanupId = cleanup ? Date.now() * 1000 + sequence % 1000 : undefined;
     cleanupRequest = cleanupId;
     cleanupOpener = cleanup ? opener : null;
     dialog.classList.toggle('directory-dialog', cleanup);
     confirm.classList.toggle('danger-action', cleanup);
-    title.textContent = labels[kind];
+    title.textContent = documents ? '删除刷机包链接文档' : labels[kind];
     confirm.textContent = kind === 'archive' ? '归档' : cleanup ? '清理' : '删除';
     confirm.disabled = true; cancel.disabled = false; cancel.textContent = '取消'; progress.hidden = true;
     categories.replaceChildren(); list.replaceChildren(); details.open = false; details.hidden = true;
@@ -148,17 +150,27 @@ function mountFileOperations(request, feedback) {
     if (!dialog.open) dialog.showModal();
     cancel.focus();
     try {
-      const result = await request('file_preview', { kind, task_ids: [], request: cleanupId, ...params });
+      const result = documents ? params.document_preview : await request('file_preview', { kind, task_ids: [], request: cleanupId, ...params });
       if (sequence !== requestNumber) {
         await request('file_cancel', { id: result.id });
         return;
       }
       plan = { kind, id: result.id };
+      if (documents) {
+        status.textContent = '仅删除下面的刷机包链接 TXT，不删除任何日志包或解压结果。';
+        confirm.textContent = '删除 ' + result.documents.length + ' 份文档';
+        confirm.disabled = !result.documents.length;
+        details.hidden = false;
+        details.open = true;
+        for (const document of result.documents) { const row = document.createElement('li'); row.textContent = document.path; list.append(row); }
+        return;
+      }
       if (cleanup) {
-        const { sources, results } = result.counts;
-        status.textContent = sources || results ? '' : '没有符合操作条件的文件。';
+        const { sources, results, documents } = result.counts;
+        status.textContent = sources || results || documents ? '' : '没有符合操作条件的文件。';
         if (sources) categories.append(fileCategory('sources', '日志包', sources, true));
         if (results) categories.append(fileCategory('results', '解压结果', results, true));
+        if (documents) categories.append(fileCategory('documents', '刷机包链接文档', documents, true));
         updateDeleteButton();
         return;
       }

@@ -1,6 +1,9 @@
 #[path = "engine_files.rs"]
 mod file_operations;
 pub use file_operations::{CLOUD_DOWNLOADS_FILE, DragFile};
+#[path = "engine_documents.rs"]
+mod documents;
+pub use documents::{Document, DocumentSave};
 #[path = "legacy_import.rs"]
 mod legacy_import;
 
@@ -123,6 +126,7 @@ pub enum CleanupKind {
     Pc,
     Player,
     Results,
+    FlashingLink,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -236,6 +240,11 @@ struct State {
     processed: HashMap<String, Signature>,
     #[serde(default)]
     archives: HashMap<String, file_operations::ArchiveRecord>,
+    #[serde(default)]
+    documents: Vec<Document>,
+    // 发布前只记文件身份和路径，不持久化带令牌链接；中断后只接回本次文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_publication: Option<documents::Publication>,
     #[serde(default)]
     legacy_archives_imported: bool,
     #[serde(default)]
@@ -496,6 +505,10 @@ impl Engine {
             legacy_data: legacy.map(Path::to_path_buf),
             event: Box::new(event),
         });
+        if let Err(error) = engine.recover_document_publication() {
+            // 单份文档恢复受阻不能阻止整套日志工具启动；保留准备记录并禁止新发布。
+            migration_messages.push(format!("文档保存/登记恢复未完成：{error}"));
+        }
         if imported_archives
             || restored_reports
             || fresh && {
@@ -544,7 +557,7 @@ impl Engine {
     }
     pub fn snapshot(&self) -> Value {
         let state = self.state.lock().unwrap();
-        json!({"config":state.config,"tasks":state.tasks,"monitor":state.monitor,
+        json!({"config":state.config,"tasks":state.tasks,"documents":documents::visible(&state),"monitor":state.monitor,
             "cleanup_schedule":state.cleanup_schedule,"scope":analyzer::SCOPE})
     }
     pub fn config(&self, open_mode: &str) -> Result<Value, String> {
@@ -702,6 +715,7 @@ impl Engine {
                 CleanupKind::Pc,
                 CleanupKind::Player,
                 CleanupKind::Results,
+                CleanupKind::FlashingLink,
             ]
             .into_iter()
             .filter(|kind| kinds.contains(kind))

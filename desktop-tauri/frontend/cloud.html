@@ -37,9 +37,11 @@
     <p id="cloud-login-row" hidden><span id="cloud-account-status" role="status"></span><button id="login" class="action-link" type="button">登录日志平台</button>后即可查询和下载日志。</p>
     <div id="cloud-message" role="status" hidden></div>
     <div id="cloud-rows" role="list" hidden></div>
-    <footer id="cloud-selection" hidden>
-      <label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span><button id="download" class="primary" disabled>下载所选</button>
+    <footer id="cloud-selection">
+      <div id="cloud-selection-controls" hidden><label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span></div>
+      <div class="cloud-actions"><button id="generate-flashing" type="button" disabled>生成刷机包链接</button><button id="download" class="primary" disabled>下载所选</button></div>
     </footer>
+    <dialog id="flashing-confirm"><p id="flashing-confirm-text"></p><div class="cloud-confirm-actions"><button type="button" id="flashing-cancel">取消</button><button type="button" id="flashing-confirm-ok" class="primary">确认</button></div></dialog>
   </main>
   <script src="theme.js"></script><script src="directory-menu.js"></script><script src="cloud.js"></script>
 </body>

@@ -390,7 +390,7 @@ function createWatchFolder(path) {
   text.append(name, state); row.append(text);
   const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.onclick = () => scanCandidates(path, scan); row.append(scan);
   const cleanup = document.createElement('button');
-  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包和解压结果…';
+  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包、解压结果和已登记链接文档…';
   cleanup.setAttribute('aria-label', '清理 ' + path);
   cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
   cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };

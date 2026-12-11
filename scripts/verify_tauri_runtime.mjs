@@ -31,6 +31,33 @@ with tarfile.open(sys.argv[1], "w:gz") as archive:
 `, good, JSON.stringify(fixture)]);
 await writeFile(bad, 'broken archive');
 const results = [], failures = [];
+
+// 仅测试脚本构造独立数据登记，不给产品增加生成模拟或生产接口覆盖入口。
+function seedDocument(historyPath, path, id = 'document-synthetic-runtime') {
+  execFileSync('python', ['-c', `import ctypes, json, sys
+from ctypes import wintypes
+from pathlib import Path
+class Info(ctypes.Structure):
+    _fields_ = [('attributes',wintypes.DWORD),('creation',wintypes.FILETIME),('access',wintypes.FILETIME),('write',wintypes.FILETIME),('volume',wintypes.DWORD),('sizeHigh',wintypes.DWORD),('sizeLow',wintypes.DWORD),('links',wintypes.DWORD),('indexHigh',wintypes.DWORD),('indexLow',wintypes.DWORD)]
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+k.CreateFileW.argtypes = [wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,ctypes.c_void_p,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
+k.CreateFileW.restype = wintypes.HANDLE
+k.GetFileInformationByHandle.argtypes = [wintypes.HANDLE,ctypes.POINTER(Info)]
+k.CloseHandle.argtypes = [wintypes.HANDLE]
+handle = k.CreateFileW(sys.argv[2], 0x80000000, 7, None, 3, 0x200000, None)
+assert handle not in (None,ctypes.c_void_p(-1).value)
+info = Info()
+try: assert k.GetFileInformationByHandle(handle,ctypes.byref(info))
+finally: k.CloseHandle(handle)
+assert info.links == 1 and not info.attributes & (0x10|0x400)
+history = Path(sys.argv[1])
+session = json.loads(history.read_text(encoding='utf-8'))
+record = {'id':sys.argv[3],'serial':'SYNTHETIC0000001','customer':'隔离文档客户','path':sys.argv[2],'generated_at':1796969813753,
+          'identity':{'size':(info.sizeHigh<<32)|info.sizeLow,'write_time':(info.write.dwHighDateTime<<32)|info.write.dwLowDateTime,'identity':f'{info.volume:08X}:{info.indexHigh:08X}:{info.indexLow:08X}'},'hidden':False}
+session['documents'] = [row for row in session.get('documents',[]) if row['id'] != record['id']] + [record]
+history.write_text(json.dumps(session,ensure_ascii=False),encoding='utf-8')
+`, historyPath, path, id]);
+}
 const delay = ms => new Promise(done => setTimeout(done, ms));
 let child;
 
@@ -477,7 +504,7 @@ async function verifyMonitoring(main, settings) {
     await settings.evaluate(`localCheckTime.format(${plan.next_check})`));
   const scopeButtons = "Array.from(document.querySelectorAll('#cleanup-kinds button'))";
   assert.deepEqual(await settings.evaluate(scopeButtons + ".map(button => [button.textContent, button.getAttribute('aria-pressed')])"),
-    [['固件','false'], ['移动端','false'], ['PC','false'], ['播放器','false'], ['解压结果','true']]);
+    [['固件','false'], ['移动端','false'], ['PC','false'], ['播放器','false'], ['解压结果','true'], ['链接文档','false']]);
   await settings.evaluate("const scope = $('#cleanup-kinds'); scope.querySelector('[data-cleanup-kind=mobile]').click(); scope.querySelector('[data-cleanup-kind=player]').click(); configWrites");
   assert.deepEqual((await settings.evaluate(command('snapshot'))).config.cleanup_kinds, ['mobile','player','results']);
   const selectedColors = await settings.evaluate(scopeButtons + ".filter(button => button.getAttribute('aria-pressed') === 'true').map(button => getComputedStyle(button).backgroundColor)");
@@ -549,7 +576,14 @@ async function verifyMonitoring(main, settings) {
   results.push('设置滚动条有 2 像素空闲滑块和内侧留边，目录管理默认和窄窗操作右对齐，可滚动至保留天数');
   results.push('TGZ、TGZ.TEMP、TAR.GZ 合并计数，ZIP 单列，按组入队和空结果，取消不入队');
   await main.evaluate(command('monitor', { enabled: true })); await waitSnapshot(main, s => s.monitor.enabled);
-  const parked = join(output, 'watch-parked'); await rename(root, parked); await main.evaluate(command('scan'));
+  const parked = join(output, 'watch-parked');
+  // 配置落盘后监控线程仍可能短暂持有初始化扫描句柄；有界等待它释放，
+  // 不强制关闭核心句柄，也不把真实持续占用当作成功。
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(root, parked); break; }
+    catch (error) { if (!['EPERM','EBUSY'].includes(error.code) || attempt >= 60) throw error; await delay(50); }
+  }
+  await main.evaluate(command('scan'));
   await waitSnapshot(main, s => s.monitor.folders[0]?.state === 'unavailable');
   assert.ok((await main.evaluate("document.getElementById('monitor').textContent")).includes('需检查'));
   const warningCount = async () => (await main.evaluate("window.__TAURI__.core.invoke('runtime_logs')")).filter(t => t.includes('监控目录无法读取')).length;
@@ -903,6 +937,13 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
 }
 
 async function verifyWindowCenter(cdp, name) {
+  // DOM 就绪不代表主题首帧已经显示；等待真实原生可见后再核对坐标，
+  // 不能把窗口创建时的默认坐标误判成最终位置，也不放宽居中断言。
+  for (let i = 0; i < 100; i++) {
+    if (await cdp.evaluate('window.__TAURI__.window.getCurrentWindow().isVisible()')) break;
+    await delay(50);
+  }
+  assert.equal(await cdp.evaluate('window.__TAURI__.window.getCurrentWindow().isVisible()'), true, name + '应完成首次显示');
   const startupPlacement = await cdp.evaluate(`(async () => {
     const {getCurrentWindow, currentMonitor} = window.__TAURI__.window;
     const appWindow = getCurrentWindow();
@@ -919,10 +960,17 @@ async function verifyWindowCenter(cdp, name) {
 }
 
 async function verifyNativeFileDrag(main) {
+  await main.evaluate(command('config', { config: { open_mode: 'none' } }));
+  const documentPath = join(output, 'SYNTHETIC0000001.txt');
+  await writeFile(documentPath, 'https://api-zh.ugnas.com/api/system/v1/ua/temp/flashing/downloadUrl?sn=SYNTHETIC0000001&tokenId=synthetic-only');
+  await close(main);
+  seedDocument(join(output, 'data', 'rust-session.json'), documentPath);
+  launch();
+  main = await connect();
   const source = join(output, 'diag_拖出 中文.tgz');
   await copyFile(good, source);
   await main.evaluate(command('config', { config: { open_mode: 'none' } }));
-  const [id] = await main.evaluate(command('enqueue', { paths: [source] }));
+  let [id] = await main.evaluate(command('enqueue', { paths: [source] }));
   await waitTasks(main, 1);
   const uploads = [];
   const browserEvents = [];
@@ -1126,18 +1174,26 @@ finally:
       document.querySelector(selector).click();
     })()`);
     await verifyUpload(2, archivedPath);
+    id = 'document-synthetic-runtime';
+    await drag('return');
+    await drag('escape');
+    await delay(250);
+    assert.equal(uploads.length, 3, '文档拖回本应用或 Esc 不应上传');
+    await verifyUpload(3, documentPath);
   } finally {
     edge.kill();
     server.close();
   }
   results.push('真实 Windows 鼠标：拖回主窗或悬浮球不入队，Esc 不上传，Edge 连续两次完整上传中文空格文件名原包，并从历史子行上传单个已归档文件');
+  results.push('真实 Windows 鼠标：独立刷机链接 TXT 拖入本机上传页，收到字节与合成正文完全一致');
+  return main;
 }
 
 if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   try {
     launch();
-    const main = await connect();
-    await verifyNativeFileDrag(main);
+    let main = await connect();
+    main = await verifyNativeFileDrag(main);
     await close(main);
     assert.equal(failures.length, 0, JSON.stringify(failures));
     await writeFile(join(output, 'results.json'), JSON.stringify({ executable, results }, null, 2));
@@ -1804,6 +1860,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await copyFile(good, duplicate);
   const [duplicateId] = await main.evaluate(command('enqueue', { paths: [duplicate] }));
   await waitSnapshot(main, s => s.tasks.some(t => t.id === duplicateId && t.state === 'succeeded'));
+  for (let i = 0; i < 100 && !await main.evaluate(`Boolean(document.querySelector('[data-id="${duplicateId}"] .history-toggle'))`); i++) await delay(50);
   const groupState = await main.evaluate(`(() => {
     const toggle = document.querySelector('[data-id="PLACE_NEW"] .history-toggle');
     toggle.click();
@@ -2061,6 +2118,9 @@ exit 1`;
   const [agedTask, recentTask] = expireIds.map(id => expireState.tasks.find(t => t.id === id));
   await close(shellAnalyze);
   const historyPath = join(output, 'data', 'rust-session.json');
+  const syntheticDocument = join(expireRoot, 'SYNTHETIC0000001.txt');
+  await writeFile(syntheticDocument, 'https://api-zh.ugnas.com/api/system/v1/ua/temp/flashing/downloadUrl?sn=SYNTHETIC0000001&tokenId=synthetic-only');
+  seedDocument(historyPath, syntheticDocument);
   // 保留历史中的 64 位 Windows 文件身份和时间戳，避免 JSON.parse 转为双精度。
   execFileSync('python', ['-c', `import json, sys
 from pathlib import Path
@@ -2077,6 +2137,29 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       root: output, source:'', stage:'授权已过期', error:'', received:0, core:false }
   }));
   launch(); const expired = await connect();
+  await waitSnapshot(expired, s => s.documents?.some(document => document.id === 'document-synthetic-runtime')
+    && !s.cleanup_schedule.checking && !s.tasks.some(task => task.id === agedTask.id));
+  const documentUI = await expired.evaluate(`(async () => {
+    const until = performance.now() + 3000;
+    const row = () => document.getElementById('task-document-synthetic-runtime');
+    while (!row() && performance.now() < until) await new Promise(r => setTimeout(r, 30));
+    row().querySelector('[data-action=more]').click();
+    const menu = $('#task-menu').textContent;
+    closeTaskMenu();
+    const task = listTasks().find(isDocument);
+    const details = await request('document_details', {id:task.id});
+    return {name:row().querySelector('.task-name').textContent, meta:row().querySelector('.task-meta').textContent,
+      menu, primary:primaryTaskAction(task).label, group:taskGroup(task), path:details.path};
+  })()`);
+  assert.equal(documentUI.name, 'SYNTHETIC0000001.txt');
+  assert.match(documentUI.meta, /刷机包链接文档/);
+  assert.match(documentUI.meta, /SYNTHETIC0000001/);
+  assert.match(documentUI.menu, /打开 TXT 文档.*定位文档.*复制文档路径/);
+  assert.doesNotMatch(documentUI.menu, /重新分析|解密|归档|打开报告|解压/);
+  assert.equal(documentUI.primary, '打开 TXT 文档');
+  assert.equal(documentUI.group, 'document:document-synthetic-runtime');
+  assert.equal(documentUI.path, syntheticDocument);
+  results.push('隔离真实程序恢复独立文档，设备/客户/类型正确，菜单和主操作不落入日志分析、解压或归档');
   await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id) && !s.tasks.some(t => t.id === agedTask.id));
   await assert.rejects(readFile(agedTask.report), { code: 'ENOENT' });
   for (const file of [aged, recent, recentTask.report]) assert.ok(await readFile(file));
@@ -2125,9 +2208,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   const cloudReady = "document.querySelector('#download-path').textContent.length && document.activeElement.id === 'serial'";
   for (let i = 0; i < 60 && !await cloud.evaluate(cloudReady); i++) await delay(50);
   assert.equal(await cloud.evaluate(cloudReady), true);
-  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= 76; i++) await delay(50);
+  for (let i = 0; i < 100 && !await cloud.evaluate('!layoutWriting && !layoutFrame && !layoutPending'); i++) await delay(50);
   const loginHeight = await cloud.evaluate('innerHeight');
-  assert.ok(loginHeight > 76 && loginHeight < 112, String(loginHeight));
+  assert.ok(loginHeight >= 120 && loginHeight < 180, String(loginHeight));
   assert.deepEqual(await cloud.evaluate("({width: innerWidth, sameHeight: $('#serial').offsetHeight === $('#customer').offsetHeight})"),
     { width: 480, sameHeight: true });
   assert.equal(await cloud.evaluate("!$('#cloud-login-row').hidden && $('#cloud-login-row').textContent === '登录日志平台后即可查询和下载日志。'"), true);
@@ -2139,7 +2222,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       && path.left >= title.right && path.left - title.right <= 12 && path.right <= close.left;
   })()`;
   assert.equal(await cloud.evaluate(pathAligned), true);
-  const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-login-row').getBoundingClientRect().bottom");
+  const bottomInset = await cloud.evaluate("innerHeight - $('#cloud-selection').getBoundingClientRect().bottom");
   assert.ok(bottomInset >= 5 && bottomInset <= 8, String(bottomInset));
   await cloud.evaluate(`(() => {
     window.cloudPathFixture = platform;
@@ -2174,6 +2257,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await expired.evaluate("document.getElementById('settings').click()");
   const syncedSettings = await connect('settings');
   await syncedSettings.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  for (let i = 0; i < 100 && await syncedSettings.evaluate("$('#cloud-path').textContent") !== alternateRoot; i++) await delay(50);
   assert.equal(await syncedSettings.evaluate("$('#cloud-path').textContent"), alternateRoot);
   await syncedSettings.evaluate(`save(${JSON.stringify({ cloud_download_dir: customerRoot })})`);
   assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
@@ -2196,8 +2280,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
   assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight} && !$('#filters').hidden`));
   await cloud.evaluate("input.value = ''; input.dispatchEvent(new Event('input'))");
-  for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') !== loginHeight; i++) await delay(50);
-  assert.ok(await cloud.evaluate(`innerHeight === ${loginHeight} && $('#filters').hidden`));
+  // 原生 fit_cloud_height 对 1 物理像素差不重排，避免缩放舍入造成来回抖动。
+  for (let i = 0; i < 60 && !await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1`); i++) await delay(50);
+  assert.ok(await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1 && $('#filters').hidden`), JSON.stringify(await cloud.evaluate(`({height:innerHeight,initial:${loginHeight},filtersHidden:$('#filters').hidden,layoutWriting,layoutPending})`)));
   await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
   assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
     getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
@@ -2325,6 +2410,37 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     noDownload: true, client: '当前条件下没有可下载的固件日志。', latest: ['latest', 6, '']
   });
   results.push('真实 WebView 验证历史按需展开、五行滚动和焦点。模拟云接口验证历史只查询、空结果及客户端结果不下载、固件沿用当前筛选');
+  const flashingFlow = await cloud.evaluate(`(async () => {
+    const original = request;
+    const actions = [];
+    let generations = 0;
+    request = async (action, args = {}) => {
+      if (['window_layout','history_layout'].includes(action)) return original(action, args);
+      actions.push(action);
+      if (action === 'flashing_prepare' || action === 'flashing_retarget') return {id:1, serial:args.serial, path:'synthetic.txt', overwrite:false};
+      if (action === 'flashing_execute') { generations++; return {pending_save:true,id:1,serial:'SYNTHETIC0000001',error:'合成磁盘写入失败'}; }
+      if (action === 'flashing_save') return {saved:true};
+      if (action === 'flashing_discard') return true;
+      throw new Error('Unexpected action: ' + action);
+    };
+    try {
+      input.value = 'SYNTHETIC0000001'; rows=[]; picks.clear(); renderRows();
+      const before = [!$('#cloud-selection').hidden, $('#cloud-selection-controls').hidden, !$('#generate-flashing').disabled, $('#download').disabled];
+      await generateFlashing();
+      const retry = $('#generate-flashing').textContent;
+      customer.value = '换目录重试客户';
+      await generateFlashing();
+      return {before,retry,generations,actions,done:flashingIntent === null};
+    } finally {
+      request = original;
+      flashingIntent = null; flashingBusy = flashingLogin = false;
+      input.value = customer.value = ''; selection();
+    }
+  })()`);
+  assert.deepEqual(flashingFlow, {before:[true,true,true,true],retry:'重试保存',generations:1,
+    actions:['flashing_prepare','flashing_execute','flashing_retarget','flashing_save'],done:true});
+  await assert.rejects(cloud.evaluate("request('flashing_prepare', {serial:'SYNTHETIC0000001',root:platform.directory,customer:''})"), /隔离预览禁用生产白名单/);
+  results.push('合成云接口验证无日志生成入口、保存失败原位重试且不再次生成；真实隔离程序拒绝生产白名单请求');
   const cloudLoginFlow = await cloud.evaluate(`(async () => {
     const originalRequest = request, initialPlatform = platform;
     const actions = [];
@@ -2503,9 +2619,10 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const toggle = list.querySelector('[data-id=a1] .history-toggle');
     const label = toggle.textContent;
     toggle.click();
-    return { count, label, expanded: [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id) };
+    return { count, label, documentIndependent: !document.getElementById('task-document-synthetic-runtime').dataset.group,
+      expanded: [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id) };
   })()`);
-  assert.deepEqual(customerGroup, { count: 3, label: '共 2 份 ▸', expanded: ['a1','a2'] });
+  assert.deepEqual(customerGroup, { count: 4, label: '共 2 份 ▸', documentIndependent: true, expanded: ['a1','a2'] });
   await expired.screenshot('42-customer-history.png');
   for (const opener of ["row.querySelector('[data-action=more]').click()", "row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, clientX:150, clientY:144}))"]) {
     const expanded = await expired.evaluate(`(() => {
