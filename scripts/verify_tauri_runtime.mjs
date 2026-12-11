@@ -2636,7 +2636,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
         grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
         filterHidden: $('#device-filter-bar').hidden };
     })()`);
-    assert.deepEqual(expanded, { visible: ['a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
+    assert.deepEqual(expanded, { visible: ['document-synthetic-runtime', 'a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
   }
   await expired.screenshot('43-customer-expanded-in-list.png');
   await expired.evaluate("window.restoreCustomerFixture()");
