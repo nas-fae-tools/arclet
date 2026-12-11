@@ -11,6 +11,91 @@ const input = $('#serial'), customer = $('#customer'), type = $('#type'), from =
 const picks = new Set();
 let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
 let lastDevice = '', handingOff = false;
+// 与日志查询/下载意图分开；完整链接始终只在 Rust 内存中，WebView 不接收链接。
+let flashingIntent = null, flashingBusy = false, flashingLogin = false;
+async function confirmFlashing(text, accept = '确认') {
+  const dialog = $('#flashing-confirm');
+  $('#flashing-confirm-text').textContent = text;
+  $('#flashing-confirm-ok').textContent = accept;
+  // 空态小窗也必须容得下覆盖/对账确认；关闭后交回原有内容高度计算。
+  await request('window_layout', { height: Math.max(280, innerHeight) });
+  lastLayout = '';
+  return new Promise(resolve => {
+    const done = value => { dialog.close(); resize(); resolve(value); };
+    $('#flashing-confirm-ok').onclick = () => done(true);
+    $('#flashing-cancel').onclick = () => done(false);
+    dialog.oncancel = event => { event.preventDefault(); done(false); };
+    dialog.showModal();
+    $('#flashing-cancel').focus();
+  });
+}
+function flashingControls() {
+  const locked = flashingBusy || flashingLogin || handingOff;
+  input.readOnly = locked;
+  customer.readOnly = locked;
+  directoryButton.disabled = locked || !platform;
+  for (const control of [from, to, type, $('#all')]) control.disabled = locked;
+  $('#close').disabled = flashingBusy;
+  $('#generate-flashing').textContent = flashingBusy ? '正在生成…' : flashingIntent?.pendingSave ? '重试保存' : '生成刷机包链接';
+  $('#generate-flashing').disabled = locked || handingOff || busy || !/^[A-Z0-9]{16}$/.test(input.value.trim().toUpperCase());
+}
+async function flashingResult(result) {
+  if (result.saved) {
+    flashingIntent = null;
+    message(result.locate_error || '刷机包链接文档已保存并登记。');
+  } else if (result.pending_save) {
+    flashingIntent = { ...flashingIntent, id: result.id, pendingSave: true };
+    message(result.error + ' 链接已保留，可调整目录或企微名称后点击「重试保存」。');
+  } else if (result.candidate) {
+    if (await confirmFlashing(`序列号：${result.serial}\n后台创建时间：${result.created}\n${result.warning}`, '确认保存候选')) {
+      await flashingResult(await request('flashing_accept_candidate', { id: result.id, overwrite: true }));
+    } else {
+      await request('flashing_discard');
+      flashingIntent = null;
+      message('未保存对账候选，请人工核对平台；没有再次生成。');
+    }
+  }
+}
+async function generateFlashing() {
+  if (flashingBusy || handingOff || busy || !/^[A-Z0-9]{16}$/.test(input.value.trim().toUpperCase())) return;
+  flashingBusy = true;
+  closeSuggestions();
+  directoryMenu.close();
+  flashingControls();
+  try {
+    const retry = Boolean(flashingIntent?.pendingSave);
+    if (!flashingIntent || retry) {
+      const fixed = retry ? { ...flashingIntent, root: platform.directory, customer: customer.value.trim() }
+        : { serial: input.value.trim().toUpperCase(), root: platform.directory, customer: customer.value.trim() };
+      const target = await request(retry ? 'flashing_retarget' : 'flashing_prepare', fixed);
+      if (target.saved) { await flashingResult(target); return; }
+      flashingIntent = { ...fixed, ...target, pendingSave: retry };
+    }
+    if (flashingIntent.overwrite && !await confirmFlashing(`同名 TXT 已存在：\n${flashingIntent.path}\n覆盖将更新这份文档。是否继续？`, '覆盖文档')) {
+      if (!retry) { await request('flashing_discard'); flashingIntent = null; }
+      return;
+    }
+    message(retry ? '正在重试保存，未再次生成链接…' : '正在查询白名单并生成刷机包链接，请等待…');
+    await flashingResult(await request(retry ? 'flashing_save' : 'flashing_execute', { id: flashingIntent.id, overwrite: true }));
+  } catch (error) {
+    const reason = String(error);
+    if (reason.startsWith('尚未登录日志平台') || reason.startsWith('日志平台授权已过期')) {
+      flashingLogin = true;
+      platform = { ...platform, username: null, expired: reason.startsWith('日志平台授权已过期') };
+      renderCloudAccount();
+      message('请登录日志平台，授权成功后继续本次固定设备和目录的生成；取消登录不会生成。');
+    } else {
+      message(reason);
+      if (!flashingIntent?.pendingSave) {
+        await request('flashing_discard').catch(() => {});
+        flashingIntent = null;
+      }
+    }
+  } finally {
+    flashingBusy = false;
+    selection();
+  }
+}
 let layoutFrame = 0, layoutPending = false, layoutWriting = false, lastLayout = '';
 let fullPath = '', savingDirectory = false;
 let historyReady = false, historyLayout = Promise.resolve(), historyRevision = 0;
@@ -50,13 +135,14 @@ function resize() {
         layoutPending = false;
         fitPath();
         const content = $('.cloud-content');
-        const visible = [...content.children].filter(child => !child.hidden);
+        const visible = [...content.children].filter(child => !child.hidden && child.tagName !== 'DIALOG');
         const count = visible.reduce((height, child) => height + (child.id === 'cloud-rows'
           ? Math.min(336, child.scrollHeight) : child.getBoundingClientRect().height), 0);
         const style = getComputedStyle(content);
         const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
         const gap = parseFloat(style.rowGap) * Math.max(0, visible.length - 1);
-        const height = Math.ceil($('.titlebar').offsetHeight + count + padding + gap);
+        const height = Math.max($('#flashing-confirm').open ? 280 : 0,
+          Math.ceil($('.titlebar').offsetHeight + count + padding + gap));
         const key = JSON.stringify([height, innerWidth]);
         if (key !== lastLayout) {
           await request('window_layout', { height });
@@ -111,7 +197,7 @@ function updatePath() {
   const label = $('#download-path');
   label.textContent = fullPath || (root ? '下载目录不可用' : '未设置下载目录');
   directoryButton.title = path || label.textContent;
-  directoryButton.disabled = !platform;
+  directoryButton.disabled = flashingBusy || flashingLogin || !platform;
   directoryButton.setAttribute('aria-label', '更改下载目录 · ' + (path || label.textContent));
   $('#full-path').textContent = path || '';
   $('#full-path').hidden = !path;
@@ -152,6 +238,11 @@ function platformState(state) {
   if (recentToggle.hidden) closeSuggestions();
   renderCloudAccount();
   resize();
+  if (!signedIn && state.username && flashingLogin) {
+    flashingLogin = false;
+    flashingControls();
+    generateFlashing();
+  }
   if (state.auth_error && !state.username) message(state.auth_error);
   if (!signedIn && state.username && pending) {
     const next = pending;
@@ -167,13 +258,15 @@ function platformState(state) {
       run(next.action, next.args);
     }
   }
+  selection();
 }
 function selection() {
   const count = picks.size;
   $('#all').checked = rows.length > 0 && count === rows.length;
   $('#all').indeterminate = count > 0 && count < rows.length;
   $('#selection-summary').textContent = rows.length + ' 份 · 已选 ' + count;
-  $('#download').disabled = busy || queryResult?.key !== queryKey(currentFilters()) || !count;
+  $('#download').disabled = busy || flashingBusy || flashingLogin || Boolean(flashingIntent) || queryResult?.key !== queryKey(currentFilters()) || !count;
+  flashingControls();
 }
 function renderRows() {
   const list = $('#cloud-rows');
@@ -205,7 +298,7 @@ function renderRows() {
     }
     return row;
   }));
-  list.hidden = $('#cloud-selection').hidden = !rows.length;
+  list.hidden = $('#cloud-selection-controls').hidden = !rows.length;
   selection();
   resize();
 }
@@ -230,7 +323,7 @@ function queryKey(args) {
 }
 
 function queryLogs(args) {
-  if (!args.serial || handingOff) return;
+  if (!args.serial || handingOff || flashingBusy || flashingLogin || flashingIntent) return;
   const key = queryKey(args);
   if (runningQuery?.key === key) return runningQuery.promise;
   if (queryResult?.key !== key) {
@@ -248,7 +341,7 @@ function queryLogs(args) {
 }
 
 async function downloadLatest(args = filters()) {
-  if (!args.serial || handingOff || queuedEnter) return;
+  if (!args.serial || handingOff || flashingBusy || flashingLogin || flashingIntent || queuedEnter) return;
   const key = queryKey(args);
   const intent = { key };
   queuedEnter = intent;
@@ -268,7 +361,7 @@ async function downloadLatest(args = filters()) {
 }
 
 async function run(action, args) {
-  if (handingOff || !args.serial && action !== 'start') return;
+  if (handingOff || flashingBusy || flashingLogin || flashingIntent || !args.serial && action !== 'start') return;
   const download = action !== 'query';
   if (download) {
     args = { ...args, customer: args.customer ?? customer.value.trim() };
@@ -391,7 +484,7 @@ function highlightSuggestion(index) {
 }
 
 function showSuggestions(filter = '') {
-  if (recentToggle.hidden || handingOff) return;
+  if (recentToggle.hidden || handingOff || flashingBusy || flashingIntent) return;
   const needle = filter.trim().toLowerCase();
   suggestions = platform.recent.filter(serial => serial.toLowerCase().includes(needle)).map((serial, index) => {
     const option = document.createElement('div');
@@ -431,7 +524,16 @@ customer.onkeydown = event => {
 input.addEventListener('paste', () => {
   if (recent.hidden) setTimeout(() => queryLogs(filters()), 0);
 });
-input.oninput = event => {
+input.oninput = async event => {
+  if (flashingBusy || flashingLogin) return;
+  if (flashingIntent?.pendingSave) {
+    const changed = input.value;
+    input.value = flashingIntent.serial;
+    if (!await confirmFlashing('切换序列号会放弃本次尚未保存的刷机链接，后台白名单不会撤销。是否放弃？', '放弃并切换')) { selection(); return; }
+    try { await request('flashing_discard'); } catch (error) { message(error); return; }
+    flashingIntent = null;
+    input.value = changed;
+  }
   const hadQuery = runningQuery || queryResult;
   ++sequence;
   if (hadQuery) request('cancel_query', { revision: sequence }).catch(() => {});
@@ -502,6 +604,7 @@ $('#all').onchange = () => {
 $('#download').onclick = () => {
   if (!busy && queryResult?.key === queryKey(currentFilters())) run('start', { ids: [...picks], epoch: queryResult.epoch });
 };
+$('#generate-flashing').onclick = generateFlashing;
 $('#login').onclick = () => request('login').catch(message);
 listen('cloud-history-ready', () => {
   historyReady = true;
@@ -514,6 +617,8 @@ listen('cloud-history-choice', ({ payload }) => {
 }).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
+listen('cloud-flashing-blocked', event => message(event.payload)).catch(message);
+listen('cloud-flashing-discarded', () => { flashingIntent = null; flashingLogin = false; selection(); }).catch(message);
 listen('core-event', ({ payload }) => {
   if (payload.event === 'config') syncDirectory(payload.data);
 }).catch(message);
@@ -538,6 +643,8 @@ current.listen('tauri://move', repositionHistory).catch(message);
 window.addEventListener('theme-artwork', resize);
 listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); directoryMenu.close(); input.focus(); resize(); }).catch(message);
 listen('cloud-closed', () => {
+  flashingIntent = null;
+  flashingLogin = false;
   ++sequence;
   runningQuery = null;
   pending = null;
@@ -555,7 +662,14 @@ listen('cloud-closed', () => {
   message();
   selection();
 }).catch(message);
-listen('cloud-auth-closed', () => { if (!platform?.username && !platform?.auth_error) message('已取消登录，可点击「登录」重试。'); }).catch(message);
+listen('cloud-auth-closed', () => {
+  if (!platform?.username) {
+    flashingLogin = false;
+    if (flashingIntent && !flashingIntent.pendingSave) { request('flashing_discard').catch(message); flashingIntent = null; }
+    selection();
+    if (!platform?.auth_error) message('已取消登录，可点击「登录」重试；未生成刷机包链接。');
+  }
+}).catch(message);
 listen('cloud-device', event => device(event.payload)).catch(message);
 request('state').then(state => {
   platformState(state);

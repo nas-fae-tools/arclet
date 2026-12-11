@@ -20,6 +20,8 @@ use time::{
     Date, OffsetDateTime,
     macros::{format_description, offset},
 };
+#[path = "cloud_flashing.rs"]
+mod flashing;
 
 const ORIGIN: &str = "https://proadmin.ugnas.com/";
 const AUTH_REQUIRED: &str = "尚未登录日志平台，请登录后重试。";
@@ -358,6 +360,8 @@ pub(super) fn recover_history(
     (recent_count, download_count, errors)
 }
 
+type AuthorizationLock = tokio::sync::Mutex<()>;
+
 pub struct Cloud {
     history_window: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -367,7 +371,10 @@ pub struct Cloud {
     isolated: bool,
     active: AtomicBool,
     batch_idle: tokio::sync::Notify,
-    authorization: tokio::sync::Mutex<()>,
+    authorization: AuthorizationLock,
+    flashing: Mutex<flashing::State>,
+    flashing_busy: AtomicBool,
+    stopping: AtomicBool,
 }
 
 pub(super) fn publish_state(app: &AppHandle) {
@@ -434,8 +441,11 @@ impl Cloud {
             isolated,
             active: AtomicBool::new(false),
             batch_idle: tokio::sync::Notify::new(),
-            authorization: tokio::sync::Mutex::new(()),
             history_window: tokio::sync::Mutex::new(()),
+            authorization: AuthorizationLock::default(),
+            flashing: Mutex::new(flashing::State::default()),
+            flashing_busy: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
         })
     }
 
@@ -524,6 +534,10 @@ impl Cloud {
 
     pub fn active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
     }
 
     fn finish_batch(&self) {
@@ -1331,6 +1345,9 @@ async fn begin_batch(
     resume_decode: bool,
 ) -> Result<Value, String> {
     let cloud = app.state::<Cloud>();
+    if flashing::pending(&cloud) || cloud.flashing_busy.load(Ordering::Acquire) {
+        return Err("请先保存或明确放弃刷机包链接，再下载日志。".into());
+    }
     if ids.is_empty() && !latest {
         return Err("请勾选要下载的日志。".into());
     }
@@ -1450,6 +1467,21 @@ async fn begin_batch(
 
 #[tauri::command]
 pub async fn open_cloud(app: AppHandle, serial: Option<String>) -> Result<(), String> {
+    let cloud = app.state::<Cloud>();
+    if serial.as_ref().is_some_and(|serial| !serial.is_empty()) {
+        if cloud.flashing_busy.load(Ordering::Acquire) {
+            return Err("正在生成或保存刷机包链接，暂不能切换设备，请等待结束。".into());
+        }
+        if flashing::pending(&cloud) {
+            if !flashing::confirm_discard(&app).await? {
+                return Ok(());
+            }
+            flashing::discard(&cloud)?;
+            if let Some(window) = app.get_webview_window("cloud") {
+                let _ = window.emit("cloud-flashing-discarded", ());
+            }
+        }
+    }
     show_cloud(&app, serial)
 }
 
@@ -1457,9 +1489,9 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     let cloud = app.state::<Cloud>();
     // 先按登录区是否显示确定初始尺寸，让原生居中以实际内容高度为准。
     let initial_height = if cloud.state.lock().unwrap().session.is_some() {
-        76.
+        120.
     } else {
-        108.
+        152.
     };
     if let Some(window) = app.get_webview_window("cloud") {
         if !window.is_visible().unwrap_or(false) {
@@ -1476,7 +1508,7 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
         .title("云端日志 · NAS诊断助手")
         .inner_size(480., initial_height)
-        .min_inner_size(480., 76.)
+        .min_inner_size(480., 120.)
         .max_inner_size(560., 600.)
         .decorations(false)
         .visible(false)
@@ -1485,10 +1517,34 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if let Some(history) = other.app_handle().get_webview_window("cloud-history") {
+            api.prevent_close();
+            let app = other.app_handle();
+            if app.state::<Desktop>().exiting.load(Ordering::SeqCst) {
+                return;
+            }
+            if app.state::<Cloud>().flashing_busy.load(Ordering::Acquire) {
+                let _ = other.emit(
+                    "cloud-flashing-blocked",
+                    "正在生成或保存刷机包链接，请等待结束后再关闭。",
+                );
+                return;
+            }
+            if flashing::pending(&app.state::<Cloud>()) {
+                let app = app.clone();
+                let other = other.clone();
+                tauri::async_runtime::spawn(async move {
+                    if flashing::confirm_discard(&app).await.unwrap_or(false)
+                        && flashing::discard(&app.state::<Cloud>()).is_ok()
+                    {
+                        let _ = other.emit("cloud-flashing-discarded", ());
+                        let _ = other.close();
+                    }
+                });
+                return;
+            }
+            if let Some(history) = app.get_webview_window("cloud-history") {
                 let _ = crate::window_appearance::hide_cloud_history(&history);
             }
-            api.prevent_close();
             other
                 .app_handle()
                 .state::<Cloud>()
@@ -1728,6 +1784,19 @@ pub async fn cloud_request(
 ) -> Result<Value, String> {
     let cloud = app.state::<Cloud>();
     let text = |key: &str| args[key].as_str().unwrap_or_default();
+    if action.starts_with("flashing_") {
+        if caller.label() != "cloud" {
+            return Err("请从云端日志窗口生成刷机包链接。".into());
+        }
+        let result = flashing::request(&app, &action, &args).await;
+        cloud.publish(&app);
+        return result;
+    }
+    if cloud.flashing_busy.load(Ordering::Acquire)
+        && matches!(action.as_str(), "latest" | "start" | "logout")
+    {
+        return Err("正在生成或保存刷机包链接，请等待结束后重试。".into());
+    }
     match action.as_str() {
         "state" => {
             let mut result = cloud.snapshot(&app);

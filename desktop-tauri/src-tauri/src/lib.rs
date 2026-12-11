@@ -1,6 +1,7 @@
 pub mod analyzer;
 pub mod client_zip;
 pub mod engine;
+pub mod flashing;
 pub mod paths;
 mod report;
 mod report_sections;

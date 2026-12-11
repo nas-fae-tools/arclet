@@ -5,6 +5,17 @@ const currentWindow = window.__TAURI__.window.getCurrentWindow();
 const $ = selector => document.querySelector(selector);
 let tasks = new Map(), config = { open_mode: 'report', monitor_enabled: true }, monitor = { enabled: true, folders: [] }, selecting = false;
 let choosingInput = false;
+let documents = [], receivedDocuments = false;
+const isDocument = entry => entry?.kind === 'flashing_link';
+const openDocument = (task, reveal = false) => invoke('open_document', { id: task.id, reveal });
+// 外部编辑不接管新文件；窗口重新获得焦点时只复核已登记文档，不扫描普通 TXT。
+currentWindow.listen('tauri://focus', () => {
+  if (documents.length) request('document_snapshot').then(rows => { documents = rows; scheduleRender(); }).catch(feedbackError);
+}).catch(console.error);
+async function deleteDocuments(entries) {
+  const preview = await request('document_delete_preview', { document_ids: entries.map(entry => entry.id) });
+  await fileOperations.open('documents', { document_preview: preview });
+}
 const selected = new Set(), autoOpened = new Map(), scopes = new Map();
 let taskFilter = null, visibleTasks = [], listOrder, pageTails = [], moreUnits = [];
 const batchSize = 50;
@@ -85,7 +96,8 @@ function listTasks() {
       error: row.error, sourceIncomplete: row.source_incomplete, cloudFailed: row.stage === '失败',
       decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
   }
-  return core;
+  return [...core, ...documents.map(document => ({ ...document, source: document.path, time: document.generated_at,
+    state: 'succeeded', historical: true, log_type: '刷机包链接文档', error: document.unavailable || '' }))];
 }
 function updateCloud(state) {
   cloudTransfers = state.transfers;
@@ -100,6 +112,7 @@ function historyScope() {
 }
 const finalFailure = task => task.state === 'failed' && (!task.cloudId || task.cloudFailed) && !task.waiting_retry;
 function taskGroup(task) {
+  if (isDocument(task)) return 'document:' + task.id;
   if (finalFailure(task)) return 'task:' + task.id;
   const customer = customerKey(task.customer), device = deviceKey(task);
   return customer ? 'customer:' + customer : device ? 'device:' + device : 'task:' + task.id;
@@ -192,7 +205,7 @@ const fileOperations = mountFileOperations(request, feedback);
 const auxiliary = (label, section = null) => attempt(() => invoke('open_auxiliary', { label, section }));
 async function openResult(task, report) { await attempt(() => invoke('open_result', { id: task.id, report })); }
 const active = task => task && (task.waiting_retry || ['running', 'waiting', 'deferred'].includes(task.state));
-const archivable = task => task && !task.cloudId && !task.directory && !task.client_output_id && !/\.zip$/i.test(task.source) && !active(task) && task.state !== 'failed';
+const archivable = task => task && !isDocument(task) && !task.cloudId && !task.directory && !task.client_output_id && !/\.zip$/i.test(task.source) && !active(task) && task.state !== 'failed';
 async function startArchive(params) {
   if (!config.archive_dir) {
     await auxiliary('settings', 'folders');
@@ -251,13 +264,15 @@ function closeTaskMenu(restore = true) {
   updateTaskHighlight();
 }
 function removeTask(task) {
+  if (isDocument(task)) return request('document_hide', { id: task.id });
   return task.cloudId ? cloudRequest('remove_task', { id: task.cloudId })
     : request('remove', { task_ids: [task.id] });
 }
 async function taskDeleteOptions(entries) {
   return Promise.all(entries.map(async task => ({
     task,
-    ...(task.cloudId ? await cloudRequest('delete_options', { id: task.cloudId })
+    ...(isDocument(task) ? { documents: !task.error, sources: false, results: false }
+      : task.cloudId ? await cloudRequest('delete_options', { id: task.cloudId })
       : await request('task_delete_options', { task_ids: [task.id] })),
   })));
 }
@@ -265,6 +280,8 @@ async function runFileDeletion(entries, sources, results) {
   const failures = [];
   let completed = false;
   for (const {task, sources: hasSource, results: hasResult} of entries) {
+    // 文档不属于日志删除的任何 fallback；混合选择只操作菜单明确选择的类别。
+    if (isDocument(task)) continue;
     const scope = { sources: sources && hasSource, results: results && hasResult };
     try {
       if (scope.sources || scope.results) {
@@ -285,6 +302,8 @@ async function runFileDeletion(entries, sources, results) {
   else if (completed) feedback('已删除。', 'success');
 }
 function addDeleteOptions(panel, entries) {
+  const documentEntries = entries.filter(entry => entry.documents);
+  if (documentEntries.length) menuButton('删除刷机包链接文档（' + documentEntries.length + ' 份）…', () => deleteDocuments(documentEntries.map(entry => entry.task)), false, panel);
   const options = [
     ['仅源日志包', true, false],
     ['仅解压结果（含报告）', false, true],
@@ -439,6 +458,7 @@ async function loginForDecode(id) {
 }
 
 function primaryTaskAction(task) {
+  if (isDocument(task)) return task.error ? null : { key: 'document', label: '打开 TXT 文档', icon: 'report', run: () => openDocument(task) };
   if (task.cloudId) {
     if (task.decodeLogin) return null;
     if (active(task)) return { key: 'cancel', label: '取消下载或处理', icon: 'close', run: () => cloudRequest('cancel', { id: task.cloudId }) };
@@ -471,6 +491,24 @@ function showTaskMenu(task, row, event, anchor) {
   restoreMenuFocus = anchor || row;
   const complete = task.state === 'succeeded';
   const primary = primaryTaskAction(task);
+  if (isDocument(task)) {
+    if (primary) menuButton(primary.label, primary.run, false, panel, primary.icon);
+    menuButton('定位文档', () => openDocument(task, true), Boolean(task.error), panel, 'locate');
+    menuButton('复制文档路径', async () => {
+      const { path } = await request('document_details', { id: task.id });
+      await navigator.clipboard.writeText(path);
+    }, Boolean(task.error), panel, 'copy');
+    menuButton('查看同设备记录', () => changeFilter(task.serial), false, panel);
+    if (!task.error) menuButton('删除文档…', () => deleteDocuments([task]), false, panel, 'delete');
+    menuButton('从列表移除', () => removeTask(task), false, panel, 'remove');
+    taskMenu.hidden = false;
+    const rect = (anchor || row).getBoundingClientRect();
+    if (event.type === 'contextmenu' && event.clientX) placePointerTaskMenu(panel, event.clientX, event.clientY);
+    else positionTaskPanel(panel, rect.left, rect.bottom + 4, rect.top - 4);
+    taskMenuItems(panel)[0]?.focus({ preventScroll: true });
+    updateTaskHighlight();
+    return;
+  }
   if (task.decodeLogin) menuButton('登录', () => loginForDecode(task.cloudId), decodeLogins.has(task.cloudId), panel);
   if (primary) menuButton(primary.label, primary.run, false, panel, primary.icon);
   const analyzed = complete && !task.cloudId && !task.client_output_id && !task.client_archive;
@@ -659,6 +697,7 @@ function rowChanged(task, previous) {
     || Object.keys(previous).some(key => !(key in task));
 }
 function taskStateText(task) {
+  if (isDocument(task)) return task.error ? '文档不可用' : '已保存';
   if (task.cloudId || task.client_archive) return task.stage;
   if (task.state === 'succeeded') {
     if (task.error) return '重新分析未完成';
@@ -701,6 +740,7 @@ function createTaskRow(task, key, children, fold) {
   image.alt = '';
   image.draggable = false;
   row.append(image);
+  if (isDocument(task)) { image.hidden = true; const mark = icon('report'); mark.classList.add('task-kind-icon'); mark.setAttribute('aria-hidden', 'true'); row.append(mark); }
   const text = document.createElement('div');
   text.className = 'task-text';
   const name = document.createElement('span');
@@ -734,6 +774,7 @@ function createTaskRow(task, key, children, fold) {
     type.textContent = task.log_type;
     meta.append(type);
   }
+  if (isDocument(task)) { const serial = document.createElement('span'); serial.textContent = task.serial; meta.append(serial); }
   const state = document.createElement('span');
   const complete = task.state === 'succeeded';
   state.className = 'state ' + (complete && !task.error ? 'succeeded' : active(task) ? 'running' : 'failed');
@@ -786,7 +827,7 @@ function createTaskRow(task, key, children, fold) {
   const twoDigits = part => String(part).padStart(2, '0');
   const day = task.historical ? twoDigits(date.getMonth() + 1) + '-' + twoDigits(date.getDate()) + ' ' : '';
   time.textContent = '· ' + day + twoDigits(date.getHours()) + ':' + twoDigits(date.getMinutes());
-  time.title = (task.extracted_at ? '解压时间 · ' : '处理时间 · ') + date.toLocaleString('zh-CN');
+  time.title = (isDocument(task) ? '生成时间 · ' : task.extracted_at ? '解压时间 · ' : '处理时间 · ') + date.toLocaleString('zh-CN');
   meta.append(time);
   let duration;
   if ((task.runs || task.elapsed_ms) && task.state !== 'waiting') {
@@ -829,14 +870,14 @@ function createTaskRow(task, key, children, fold) {
   }
   const primary = primaryTaskAction(task);
   if (primary) button(primary.key, primary.label, primary.icon, () => attempt(primary.run));
-  const locate = task.cloudId ? null : button('locate', '定位日志包', 'analyze', () => attempt(() => invoke('open_task_source', { id: task.id })));
-  if (locate) locate.disabled = true;
+  const locate = task.cloudId ? null : button('locate', isDocument(task) ? '定位文档' : '定位日志包', 'analyze', () => attempt(() => isDocument(task) ? openDocument(task, true) : invoke('open_task_source', { id: task.id })));
+  if (locate) locate.disabled = isDocument(task) ? Boolean(task.error) : true;
   function openMenu(event) { showTaskMenu(task, row, event, null); }
   const more = button('more', '更多', 'more', event => showTaskMenu(task, row, event, event.currentTarget));
   more.setAttribute('aria-haspopup', 'menu');
   let probing = false;
   function probe() {
-    if (!locate || selecting || probing) return;
+    if (!locate || selecting || probing || isDocument(task)) return;
     probing = true;
     request('source_location', { id: task.id }).then(location => {
       if (!row.isConnected) return;
@@ -850,6 +891,9 @@ function createTaskRow(task, key, children, fold) {
   row.addEventListener('focusin', () => { updateTaskHighlight(); probe(); });
   row.addEventListener('focusout', () => queueMicrotask(updateTaskHighlight));
   row.oncontextmenu = event => { event.preventDefault(); openMenu(event); };
+  if (isDocument(task)) row.ondblclick = event => {
+    if (!selecting && !event.target.closest('button,input') && !task.error) attempt(() => openDocument(task));
+  };
   row.onkeydown = event => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
       event.preventDefault();
@@ -981,6 +1025,7 @@ async function refresh() {
     if (!tasks.has(task.id) && !removedBeforeHistory.has(task.id)) rememberTask(task);
   }
   removedBeforeHistory.clear();
+  if (!receivedDocuments) documents = snapshot.documents || [];
   if (!receivedConfig) config = snapshot.config;
   if (!receivedMonitor) monitor = snapshot.monitor;
   historyReady = true;
@@ -990,6 +1035,7 @@ async function refresh() {
 }
 async function event(message) {
   fileOperations.event(message);
+  if (message.event === 'documents') { receivedDocuments = true; documents = message.data; scheduleRender(); return; }
   if (message.event === 'task') {
     const task = message.data;
     const finished = task.state === 'succeeded' && !task.historical && tasks.get(task.id)?.state !== 'succeeded';
@@ -1146,7 +1192,7 @@ $('#select-all').onclick = () => { for (const task of visibleTasks) selected.add
 $('#remove-selected').onclick = () => attempt(async () => {
   for (const task of visibleTasks.filter(task => selected.has(task.id))) await removeTask(task);
 });
-$('#archive-selected').onclick = () => startArchive({ task_ids: [...selected] });
+$('#archive-selected').onclick = () => startArchive({ task_ids: visibleTasks.filter(task => selected.has(task.id) && archivable(task)).map(task => task.id) });
 $('#delete-selected').onclick = async event => {
   const anchor = event.currentTarget;
   if (!taskMenu.hidden && restoreMenuFocus === anchor) return closeTaskMenu();
@@ -1165,7 +1211,7 @@ $('#delete-selected').onclick = async event => {
     const available = await taskDeleteOptions(entries);
     if (!current()) return;
     addDeleteOptions(panel, available);
-    const withoutFiles = available.filter(entry => !entry.sources && !entry.results);
+    const withoutFiles = available.filter(entry => !entry.sources && !entry.results && !isDocument(entry.task));
     if (withoutFiles.length) {
       menuButton('从列表移除', () => runFileDeletion(withoutFiles, true, false), false, panel, 'remove');
     }

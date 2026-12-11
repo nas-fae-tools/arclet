@@ -358,7 +358,7 @@ fn cleanup_discovers_client_logs_and_automatic_scope_preserves_other_files() {
     let preview = engine.cleanup_preview(&string(&watch), 1).unwrap();
     assert_eq!(
         preview["counts"],
-        serde_json::json!({"sources": 9, "results": 1})
+        serde_json::json!({"sources": 9, "results": 1, "documents": 0})
     );
     engine.cancel_plan(confirm_id(&preview));
     engine
@@ -386,7 +386,7 @@ fn cleanup_discovers_client_logs_and_automatic_scope_preserves_other_files() {
     let preview = engine.cleanup_preview(&string(&watch), 2).unwrap();
     assert_eq!(
         preview["counts"],
-        serde_json::json!({"sources": 3, "results": 1})
+        serde_json::json!({"sources": 3, "results": 1, "documents": 0})
     );
     let manual = engine
         .delete_confirm(confirm_id(&preview), true, false)
@@ -432,7 +432,10 @@ fn folder_cleanup_removes_empty_second_level_directories_in_both_modes() {
     fs::create_dir(&result).unwrap();
 
     let plan = engine.cleanup_preview(&string(&watch), 1).unwrap();
-    assert_eq!(plan["counts"], serde_json::json!({"sources":1,"results":1}));
+    assert_eq!(
+        plan["counts"],
+        serde_json::json!({"sources":1,"results":1,"documents":0})
+    );
     let completed = engine
         .delete_confirm(confirm_id(&plan), false, true)
         .unwrap();
