@@ -359,6 +359,7 @@ pub(super) fn recover_history(
 }
 
 pub struct Cloud {
+    history_window: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     api: Client,
     download: Client,
@@ -434,6 +435,7 @@ impl Cloud {
             active: AtomicBool::new(false),
             batch_idle: tokio::sync::Notify::new(),
             authorization: tokio::sync::Mutex::new(()),
+            history_window: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -1480,27 +1482,12 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(|e| format!("打开云端日志失败：{e}"))?;
-    let history = WebviewWindowBuilder::new(
-        app,
-        "cloud-history",
-        WebviewUrl::App("cloud-history.html".into()),
-    )
-    .title("最近查询 · 云端日志")
-    .owner(&window)
-    .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
-    .decorations(false)
-    .resizable(false)
-    .shadow(false)
-    .focusable(false)
-    .focused(false)
-    .skip_taskbar(true)
-    .visible(false)
-    .build()
-    .map_err(|e| format!("无法打开历史下拉窗口：{e}"))?;
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            let _ = crate::window_appearance::hide_cloud_history(&history);
+            if let Some(history) = other.app_handle().get_webview_window("cloud-history") {
+                let _ = crate::window_appearance::hide_cloud_history(&history);
+            }
             api.prevent_close();
             other
                 .app_handle()
@@ -1749,6 +1736,30 @@ pub async fn cloud_request(
             }
             Ok(result)
         }
+        "history_prepare" if caller.label() == "cloud" => {
+            // 首次展开才创建 WebView；连续点击共用同一个原生下拉窗口。
+            let _guard = cloud.history_window.lock().await;
+            if app.get_webview_window("cloud-history").is_none() {
+                WebviewWindowBuilder::new(
+                    &app,
+                    "cloud-history",
+                    WebviewUrl::App("cloud-history.html".into()),
+                )
+                .title("最近查询 · 云端日志")
+                .owner(&caller)
+                .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
+                .decorations(false)
+                .resizable(false)
+                .shadow(false)
+                .focusable(false)
+                .focused(false)
+                .skip_taskbar(true)
+                .visible(false)
+                .build()
+                .map_err(|e| format!("无法打开历史下拉窗口：{e}"))?;
+            }
+            Ok(json!(true))
+        }
         "history_layout" if caller.label() == "cloud" => {
             let popup = app
                 .get_webview_window("cloud-history")
@@ -1791,12 +1802,9 @@ pub async fn cloud_request(
             Ok(json!(true))
         }
         "history_foreground" if caller.label() == "cloud" => {
-            let popup = app
-                .get_webview_window("cloud-history")
-                .ok_or("历史下拉窗口不可用。")?;
-            Ok(json!(
-                crate::window_appearance::cloud_history_has_foreground(&caller, &popup)
-            ))
+            Ok(json!(app.get_webview_window("cloud-history").is_some_and(
+                |popup| crate::window_appearance::cloud_history_has_foreground(&caller, &popup)
+            )))
         }
         "window_layout" if caller.label() == "cloud" => {
             let height = args["height"].as_u64().unwrap_or(76).clamp(76, 600);

@@ -1504,9 +1504,14 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await logs.screenshot('04-runtime-logs.png');
   results.push('设置 → 独立运行日志，内容来自真实 Rust 事件');
   const ball = await connect('ball');
+  await settings.evaluate('window.settingsReuseProbe = true');
   await settings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
   await logs.evaluate("void setTimeout(() => window.__TAURI__.window.getCurrentWindow().close(), 100)");
   await delay(250);
+  assert.equal(await main.evaluate(`(async () => {
+    const window = await __TAURI__.webviewWindow.WebviewWindow.getByLabel('settings');
+    return window ? window.isVisible() : null;
+  })()`), false);
   await main.evaluate("document.querySelector('#minimize').click()");
   for (let i = 0; i < 30 && !(await ball.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), true);
@@ -1570,6 +1575,12 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   })()`), { width: 160, height: 52 });
   const placement = "window.__TAURI__.window.getCurrentWindow().outerPosition()";
   const origin = await ball.evaluate(placement);
+  const bubbleOrigin = await bubble.evaluate(placement);
+  const scale = await ball.evaluate('window.__TAURI__.window.getCurrentWindow().scaleFactor()');
+  const horizontalGap = bubbleOrigin.x < origin.x
+    ? origin.x - (bubbleOrigin.x + Math.ceil(160 * scale))
+    : bubbleOrigin.x - (origin.x + Math.round(64 * scale));
+  assert.ok(horizontalGap >= 0 && horizontalGap <= Math.ceil(4 * scale), `气泡横向间距过大：${horizontalGap}px`);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   await waitBubble(true, /排队 1/);
   await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 46, y: 30, button: 'left', buttons: 1, clickCount: 1 });
@@ -1642,6 +1653,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
 
   await main.evaluate("document.getElementById('settings').click()");
   const reopened = await connect('settings');
+  assert.equal(await reopened.evaluate('window.settingsReuseProbe'), true);
+  const settingsSnapshot = await reopened.evaluate(command('settings_snapshot'));
+  assert.deepEqual(Object.keys(settingsSnapshot).sort(), ['cleanup_schedule', 'config', 'monitor']);
   const reopenedSettingsPlacement = await verifyWindowCenter(reopened, '重新打开设置窗口');
   await reopened.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
   results.push('设置窗口首次打开及关闭重开均居中于显示器工作区');
@@ -2261,11 +2275,13 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await cloud.evaluate("!recentToggle.hidden && recent.hidden"), true);
   await cloud.evaluate("input.click()");
   assert.equal(await cloud.evaluate("recent.hidden"), true);
-  const cloudHistory = await connect('cloud-history');
+  const cloudTargets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  assert.ok(!cloudTargets.some(target => target.url.endsWith('/cloud-history.html')));
   await cloud.evaluate("input.value = platform.recent[0]; input.dispatchEvent(new Event('input'))");
   for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
   assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
   await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
+  const cloudHistory = await connect('cloud-history');
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);

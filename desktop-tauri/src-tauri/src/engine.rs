@@ -553,6 +553,11 @@ impl Engine {
             ..Default::default()
         })
     }
+
+    pub fn settings_snapshot(&self) -> Value {
+        let state = self.state.lock().unwrap();
+        json!({"config":state.config,"monitor":state.monitor,"cleanup_schedule":state.cleanup_schedule})
+    }
     pub fn configure(&self, mut patch: ConfigPatch) -> Result<Value, String> {
         if self.stopping.load(Ordering::SeqCst) {
             return Err("程序正在退出，未保存设置。".into());

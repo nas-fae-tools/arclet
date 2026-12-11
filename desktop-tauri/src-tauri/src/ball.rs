@@ -297,6 +297,79 @@ struct Bounds {
     height: i32,
 }
 
+fn status_layout(
+    ball: Bounds,
+    work: Bounds,
+    scale: f64,
+    width: i32,
+    height: i32,
+    occupied: &[Bounds],
+) -> Option<(Bounds, bool)> {
+    let margin = (8. * scale).ceil() as i32;
+    let gap = (3. * scale).ceil() as i32;
+    let top = work.y + margin;
+    let bottom = work.y + work.height - margin;
+    if height > bottom - top {
+        return None;
+    }
+    let center = (ball.y + (ball.height - height) / 2).clamp(top, bottom - height);
+    let mut best = None;
+    // 气泡只擦到人数标记或云端入口时，优先小幅上下错开，而不是横向让出整块浮层。
+    let rows = std::iter::once(center).chain(
+        occupied
+            .iter()
+            .flat_map(|r| [r.y - height - gap, r.y + r.height + gap]),
+    );
+    for y in rows.filter(|y| *y >= top && *y <= bottom - height) {
+        for on_left in [true, false] {
+            let ball_edge = if on_left {
+                ball.x - gap
+            } else {
+                ball.x + ball.width + gap
+            };
+            let mut edge = ball_edge;
+            for r in occupied {
+                if r.y < y + height + gap && r.y + r.height + gap > y {
+                    edge = if on_left {
+                        edge.min(r.x - gap)
+                    } else {
+                        edge.max(r.x + r.width + gap)
+                    };
+                }
+            }
+            let room = if on_left {
+                edge - work.x - margin
+            } else {
+                work.x + work.width - margin - edge
+            };
+            let actual_width = width.min(room);
+            if actual_width < ball.width {
+                continue;
+            }
+            let shift = (y - center).abs();
+            let distance = (edge - ball_edge).abs();
+            let score = (width - actual_width, shift + distance, distance, -room);
+            if best
+                .as_ref()
+                .is_none_or(|(previous, _, _)| score < *previous)
+            {
+                let x = if on_left { edge - actual_width } else { edge };
+                best = Some((
+                    score,
+                    Bounds {
+                        x,
+                        y,
+                        width: actual_width,
+                        height,
+                    },
+                    on_left,
+                ));
+            }
+        }
+    }
+    best.map(|(_, bounds, on_left)| (bounds, on_left))
+}
+
 fn duty_layout(
     ball: Bounds,
     work: Bounds,
@@ -740,68 +813,40 @@ pub async fn ball_status(
     let pos = window.outer_position().map_err(|e| e.to_string())?;
     let scale = monitor.scale_factor();
     let work = monitor.work_area();
-    let (left, top) = (work.position.x, work.position.y);
-    let (right, bottom) = (left + work.size.width as i32, top + work.size.height as i32);
     let size = (SIZE * scale).round() as i32;
     // 以 WinUI 的气泡外框计量，38 DIP 包含箭头、外缘和正文内边距。
-    let gap = (8. * scale).ceil() as i32;
     let height = ((32. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
-    if height > bottom - top - 2 * gap {
-        hide_status(&app);
-        return Ok(());
-    }
-    let mut y = (pos.y + (size - height) / 2).clamp(top + gap, bottom - gap - height);
-    let mut left_edge = pos.x - gap;
-    let mut right_edge = pos.x + size + gap;
     let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]
         .into_iter()
         .filter_map(|label| app.get_webview_window(label))
         .filter(|window| window.is_visible().unwrap_or(false))
         .filter_map(|window| window_bounds(&window))
         .collect();
-    for bounds in &occupied {
-        if bounds.y < y + height && bounds.y + bounds.height > y {
-            left_edge = left_edge.min(bounds.x - gap);
-            right_edge = right_edge.max(bounds.x + bounds.width + gap);
-        }
-    }
-    if (left_edge - left - gap).max(right - gap - right_edge) < size && !occupied.is_empty() {
-        let above = occupied.iter().map(|r| r.y).min().unwrap() - height - gap;
-        let below = occupied.iter().map(|r| r.y + r.height).max().unwrap() + gap;
-        if let Some(free) = [above, below]
-            .into_iter()
-            .find(|line| *line >= top + gap && *line + height <= bottom - gap)
-        {
-            y = free;
-            left_edge = pos.x - gap;
-            right_edge = pos.x + size + gap;
-        }
-    }
-    let left_space = (left_edge - left - gap).max(0);
-    let right_space = (right - gap - right_edge).max(0);
-    let on_left = left_space >= right_space;
-    let logical_width = (status.text_width + 38.).clamp(160., 288.);
-    let width = ((logical_width * scale).ceil() as i32).min(left_space.max(right_space));
-    if width < size {
+    let width = ((status.text_width + 38.).clamp(160., 288.) * scale).ceil() as i32;
+    let Some((bounds, on_left)) = status_layout(
+        Bounds {
+            x: pos.x,
+            y: pos.y,
+            width: size,
+            height: size,
+        },
+        Bounds {
+            x: work.position.x,
+            y: work.position.y,
+            width: work.size.width as i32,
+            height: work.size.height as i32,
+        },
+        scale,
+        width,
+        height,
+        &occupied,
+    ) else {
         hide_status(&app);
         return Ok(());
-    }
-    let x = if on_left {
-        left_edge - width
-    } else {
-        right_edge
     };
-    let tail_y =
-        (f64::from(pos.y - y) / scale + SIZE / 2.).clamp(22., f64::from(height) / scale - 22.);
-    place_overlay(
-        &bubble,
-        Bounds {
-            x,
-            y,
-            width,
-            height,
-        },
-    );
+    let tail_y = (f64::from(pos.y - bounds.y) / scale + SIZE / 2.)
+        .clamp(22., f64::from(height) / scale - 22.);
+    place_overlay(&bubble, bounds);
     bubble
         .emit(
             "ball-status",
@@ -860,6 +905,37 @@ pub async fn ball_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_stays_close_when_it_brushes_the_duty_badge() {
+        for scale in [1., 1.25, 1.5] {
+            let px = |value: f64| (value * scale).ceil() as i32;
+            let ball = Bounds {
+                x: px(760.),
+                y: px(64.),
+                width: px(64.),
+                height: px(64.),
+            };
+            let work = Bounds {
+                x: 0,
+                y: 0,
+                width: px(850.),
+                height: px(560.),
+            };
+            let badge = Bounds {
+                x: px(710.),
+                y: ball.y + ball.height,
+                width: px(152.),
+                height: px(23.),
+            };
+            let (bubble, on_left) =
+                status_layout(ball, work, scale, px(288.), px(72.), &[badge]).unwrap();
+            assert!(on_left);
+            assert_eq!(bubble.width, px(288.));
+            assert_eq!(ball.x - (bubble.x + bubble.width), px(3.));
+            assert_eq!(badge.y - (bubble.y + bubble.height), px(3.));
+        }
+    }
 
     #[test]
     fn roster_opens_inward_without_shifting_header() {

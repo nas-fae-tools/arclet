@@ -127,6 +127,7 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
     }
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" | "snapshot" => Ok(engine.snapshot()),
+        "settings_snapshot" => Ok(engine.settings_snapshot()),
         "enqueue" => {
             let inputs: Vec<String> = serde_json::from_value(args["paths"].clone())
                 .map_err(|_| "请选择有效日志路径。")?;
@@ -375,8 +376,10 @@ async fn open_auxiliary(
     if let Some(window) = app.get_webview_window(&label) {
         if latest_logs {
             let _ = window.emit("runtime-logs-latest", ());
-        } else if let Some(section) = &section {
-            let _ = window.emit("settings-section", section);
+        } else if label == "settings"
+            && (section.is_some() || !window.is_visible().unwrap_or(false))
+        {
+            let _ = window.emit("settings-section", section.as_deref().unwrap_or("general"));
         }
         window_appearance::show_themed(&window, false).map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {

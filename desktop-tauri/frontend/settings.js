@@ -100,11 +100,22 @@ settingsWindow.onCloseRequested(async event => {
   event.preventDefault();
   if (closing) return;
   closing = true;
-  if (shortcutTimer) saveShortcut();
-  ticketGap.flush();
-  cloudHistory.flush();
-  await Promise.allSettled([configWrites, shortcutWrite, startupWrite]);
-  await settingsWindow.destroy();
+  try {
+    if (shortcutTimer) saveShortcut();
+    ticketGap.flush();
+    cloudHistory.flush();
+    await Promise.allSettled([configWrites, shortcutWrite, startupWrite]);
+    for (const dialog of document.querySelectorAll('dialog[open]')) {
+      const cancel = new Event('cancel', { cancelable: true });
+      if (dialog.dispatchEvent(cancel)) dialog.close();
+    }
+    // 保存后只隐藏，保留已加载的 WebView 供下次打开。
+    await settingsWindow.hide();
+  } catch (error) {
+    notice(error);
+  } finally {
+    closing = false;
+  }
 });
 $('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catch(notice);
 function showTab(name) {
@@ -284,7 +295,7 @@ function saveShortcut(cause = 'chord') {
       config.hotkey_action = action;
     } catch (error) {
       try {
-        const { config: applied } = await request('snapshot');
+        const { config: applied } = await request('settings_snapshot');
         config.hotkey = applied.hotkey;
         config.hotkey_action = applied.hotkey_action;
       } catch { /* 保留原操作的错误信息。 */ }
@@ -574,7 +585,7 @@ betaSwitch.onchange = async () => {
 renderBetaPreference();
 $('#check-update').onclick = () => invoke('check_update').catch(error => { sourceError.textContent = String(error); });
 async function refresh() {
-  const snapshot = await request('snapshot');
+  const snapshot = await request('settings_snapshot');
   config = snapshot.config; monitor = snapshot.monitor; cleanupSchedule = snapshot.cleanup_schedule;
   ready = true;
   render(); resetShortcut();

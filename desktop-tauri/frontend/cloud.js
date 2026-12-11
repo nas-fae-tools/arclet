@@ -338,7 +338,13 @@ async function run(action, args) {
   }
 }
 function syncHistoryPopup(restoreFocus = false) {
-  if (!historyReady) return;
+  if (!historyReady) {
+    if (!recent.hidden) request('history_prepare').catch(error => {
+      closeSuggestions();
+      message(error);
+    });
+    return;
+  }
   const revision = ++historyRevision;
   historyLayout = historyLayout.then(async () => {
     if (revision !== historyRevision) return;
