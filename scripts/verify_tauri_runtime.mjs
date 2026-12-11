@@ -1820,6 +1820,60 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await main.screenshot('35-expanded-history.png');
   results.push('展开的同设备历史在鼠标悬停其他包时仍有两行组标记，图标覆盖两行文字高度');
 
+  const copiedPaths = await main.evaluate(`(async () => {
+    const id = ${JSON.stringify(archivedTask.id)};
+    const row = list.querySelector('[data-id="' + id + '"]');
+    if (!row?.dataset.group || row.querySelector('.history-toggle')) throw new Error('目标应是展开的聚合子行');
+    const label = (panel, value) => [...panel.querySelectorAll('.task-menu-label')]
+      .find(item => item.textContent === value)?.closest('button');
+    const clipboard = navigator.clipboard;
+    const original = Object.getOwnPropertyDescriptor(clipboard, 'write');
+    let complete;
+    Object.defineProperty(clipboard, 'write', { configurable: true, value: async ([item]) => {
+      complete(await (await item.getType('text/plain')).text());
+    }});
+    try {
+      const paths = [];
+      for (const action of ['复制源路径', '复制日志目录路径']) {
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2, clientX: 350, clientY: 140 }));
+        const targets = list.querySelectorAll('.task-menu-target');
+        if (targets.length !== 1 || targets[0] !== row || getComputedStyle(row).outlineStyle !== 'solid') {
+          throw new Error('菜单应只标出当前聚合子行');
+        }
+        label(taskMenu.firstElementChild, '日志操作').click();
+        const option = label(taskMenu.querySelector('.task-submenu:not([hidden])'), action);
+        for (let i = 0; i < 120 && option.disabled; i++) await new Promise(resolve => setTimeout(resolve, 50));
+        if (option.disabled) throw new Error(action + '未启用');
+        const copied = new Promise(resolve => { complete = resolve; });
+        option.click();
+        paths.push(await Promise.race([copied, new Promise((_, reject) => setTimeout(() => reject(new Error(action + '未写入剪贴板')), 6000))]));
+      }
+      return paths;
+    } finally {
+      if (original) Object.defineProperty(clipboard, 'write', original);
+      else delete clipboard.write;
+    }
+  })()`);
+  assert.deepEqual(copiedPaths, [regeneratedTask.source, regeneratedTask.output]);
+  results.push('展开的聚合子行分别复制本行源包与实际日志目录，校验写入剪贴板的文本');
+  assert.equal(await main.evaluate(`(() => {
+    const id = ${JSON.stringify(archivedTask.id)};
+    const row = renderedRows.get(id).row;
+    const entry = tasks.get(id);
+    row.querySelector('[data-action=more]').click();
+    if (taskMenu.hidden || !row.classList.contains('task-menu-target')) return false;
+    try {
+      tasks.set(id, { ...entry, error: '模拟任务刷新' });
+      render();
+      return !row.isConnected && renderedRows.get(id).row.isConnected
+        && taskMenu.hidden && !list.querySelector('.task-menu-target');
+    } finally {
+      tasks.set(id, entry);
+      render();
+    }
+  })()`), true);
+  results.push('聚合子行重建后自动关闭旧菜单并取消目标边框');
+
   const cleanRoot = join(output, 'cleanup');
   await mkdir(cleanRoot);
   const cleanSource = join(cleanRoot, 'diag_cleanup.tgz');

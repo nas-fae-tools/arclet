@@ -304,6 +304,7 @@ function updateTaskHighlight() {
   const group = row?.dataset.group;
   for (const entry of list.children) {
     entry.classList.toggle('task-group-active', Boolean(group && entry.dataset.group === group));
+    entry.classList.toggle('task-menu-target', entry === row && Boolean(menuTask));
     const showActions = !selecting && entry === row;
     entry.classList.toggle('task-actions-visible', showActions);
     if (showActions) {
@@ -493,8 +494,8 @@ function showTaskMenu(task, row, event, anchor) {
     if (!task.cloudId) {
       locate = menuButton(task.directory ? '打开源目录' : '定位日志包',
         () => invoke('open_task_source', { id: task.id }), true, operations, 'locate');
-      menuButton('复制源路径', () => copyLocation(task, 'source'), false, operations, 'copy');
-      if (complete) directory = menuButton('复制日志目录路径', () => copyLocation(task, 'directory'), true, operations, 'copy');
+      menuButton('复制源路径', () => copyLocation(task.id, 'source'), false, operations, 'copy');
+      if (complete) directory = menuButton('复制日志目录路径', () => copyLocation(task.id, 'directory'), true, operations, 'copy');
     }
     if (copyError) menuButton('复制失败原因', () => navigator.clipboard.writeText(taskReason(task)), false, operations, 'copy');
     if (archivable(task)) menuButton('归档原包…', () => startArchive({ task_ids: [task.id] }), false, operations, 'archive');
@@ -925,7 +926,8 @@ function render(rebuild = true) {
       : focused.matches('.task-check') ? '.task-check' : focused.matches('.state') ? '.state[tabindex]' : null;
     (selector && row?.querySelector(selector) || row || $('#selection')).focus({ preventScroll: true });
   }
-  if (menuTask && !available.has(menuTask)) closeTaskMenu(false);
+  // 列表刷新可能重建同一 ID 的行；旧菜单的选项和位置不再对应当前行。
+  if (menuTask && !restoreMenuFocus?.isConnected) closeTaskMenu(false);
   const anchorRow = renderedRows.get(anchorId)?.row;
   if (anchorRow) list.scrollTop += anchorRow.getBoundingClientRect().top - anchorTop;
   else if (list.scrollTop !== scroll) list.scrollTop = scroll;
@@ -1178,10 +1180,14 @@ $('#delete-selected').onclick = async event => {
     }
   }
 };
-async function copyLocation(task, field) {
-  const location = await request('source_details', { id: task.id });
-  if (!location[field]) throw new Error('日志位置已不存在或暂不可访问。');
-  await navigator.clipboard.writeText(location[field]);
+async function copyLocation(id, field) {
+  // 在菜单点击时启动剪贴板写入；目录重新核验可能较慢，不能等 IPC 返回才使用点击授权。
+  const text = request(field === 'directory' ? 'source_details' : 'source_location', { id }).then(location => {
+    if (!location[field]) throw new Error('日志位置已不存在或暂不可访问。');
+    return new Blob([location[field]], { type: 'text/plain' });
+  });
+  await Promise.all([text, navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })])]);
+  feedback(field === 'directory' ? '已复制日志目录路径。' : '已复制源路径。');
 }
 $('#feedback-log').onclick = () => {
   toast.hide();

@@ -166,6 +166,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .main-page .task[data-group].task-history-child .task-name { color: var(--muted); }
 .main-page .task:is(:hover, .task-group-active), [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
+.main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
 .main-page .task.selected { background: var(--selection); color: var(--selection-text); }
 .main-page[data-palette="warm-paper"] .task.selected { box-shadow: inset 2px 0 var(--accent); }
 .main-page .task-name { margin-bottom: 1px; font-size: 14px; line-height: 18px; color: var(--ink); font-weight: 550; }
