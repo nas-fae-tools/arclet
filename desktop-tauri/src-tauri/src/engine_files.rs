@@ -20,12 +20,30 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Identity {
+pub(super) struct Identity {
     volume: u32,
     number: u64,
     modified: u64,
     size: u64,
     directory: bool,
+}
+
+impl Identity {
+    pub(super) fn report_info(&self) -> Result<paths::ReportInfo, String> {
+        if self.directory {
+            return Err("目标不是普通文件。".into());
+        }
+        Ok(paths::ReportInfo {
+            size: self.size,
+            write_time: self.modified,
+            identity: format!(
+                "{:08X}:{:08X}:{:08X}",
+                self.volume,
+                self.number >> 32,
+                self.number as u32
+            ),
+        })
+    }
 }
 
 fn filetime_ms(filetime: u64) -> u64 {
@@ -46,7 +64,7 @@ pub(super) fn overlaps(a: &Path, b: &Path) -> bool {
     contains(a, b) || contains(b, a)
 }
 
-fn identity(file: &File) -> Result<Identity, String> {
+pub(super) fn identity(file: &File) -> Result<Identity, String> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(format!(
@@ -71,7 +89,7 @@ fn identity(file: &File) -> Result<Identity, String> {
     })
 }
 
-fn open(path: &Path, remove: bool, shared: u32) -> Result<File, String> {
+pub(super) fn open(path: &Path, remove: bool, shared: u32) -> Result<File, String> {
     OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | if remove { DELETE } else { 0 })
         .share_mode(shared)
@@ -149,7 +167,7 @@ impl DragFile {
     }
 }
 
-fn mark_deleted(file: &File) -> Result<(), String> {
+pub(super) fn mark_deleted(file: &File) -> Result<(), String> {
     let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     if unsafe {
         SetFileInformationByHandle(
@@ -312,7 +330,7 @@ impl Deletion {
     }
 }
 
-fn remove_empty_cleanup_child(path: &Path, expected: &Identity) -> Result<(), String> {
+pub(super) fn remove_empty_cleanup_child(path: &Path, expected: &Identity) -> Result<(), String> {
     let _parents = pin_parents(path)?;
     let file = open(path, true, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     let actual = identity(&file)?;
@@ -425,9 +443,11 @@ struct ArchiveItem {
 }
 
 enum Plan {
+    Documents(Vec<super::documents::DocumentDeletion>),
     Delete {
         root: Option<String>,
         targets: Vec<Deletion>,
+        documents: Vec<super::documents::DocumentDeletion>,
     },
     Archive {
         directory: String,
@@ -442,6 +462,24 @@ pub(super) struct Operations {
 }
 
 impl Operations {
+    pub(super) fn insert_documents(
+        &mut self,
+        id: u64,
+        documents: Vec<super::documents::DocumentDeletion>,
+    ) {
+        self.insert(id, Plan::Documents(documents));
+    }
+
+    pub(super) fn take_documents(
+        &mut self,
+        id: u64,
+    ) -> Result<Vec<super::documents::DocumentDeletion>, String> {
+        match self.plans.remove(&id) {
+            Some(Plan::Documents(documents)) => Ok(documents),
+            _ => Err("文档删除清单已失效，请重新确认。".into()),
+        }
+    }
+
     fn insert(&mut self, id: u64, plan: Plan) {
         if self.plans.len() >= 12 {
             self.plans.pop_first();
@@ -457,7 +495,7 @@ pub(super) fn pending_archive(state: &State, path: &Path) -> bool {
     })
 }
 
-fn protected(state: &State, data: &Path, path: &Path, manual_directory: bool) -> bool {
+pub(super) fn protected(state: &State, data: &Path, path: &Path, manual_directory: bool) -> bool {
     protected_except(state, data, path, manual_directory, None)
 }
 
@@ -473,6 +511,11 @@ fn protected_except(
         |source: &Path| overlaps(path, source) && !(self_input && key(path) == key(source));
     path.parent().is_none()
         || overlaps(path, data)
+        // 文档独立清理，任何日志原包/结果操作都不能连带删除文档或发布备份。
+        || state.documents.iter().any(|document| contains(path, &document.path))
+        || state.document_publication.as_ref().is_some_and(|publication| {
+            super::documents::publication_overlaps(publication, path)
+        })
         || state
             .config
             .watch_dirs
@@ -834,10 +877,15 @@ impl Engine {
         check()?;
         let mut operations = self.file_operations.lock().unwrap();
         check()?;
+        let documents = if let Some(root) = root {
+            self.cleanup_documents(root, None)?
+        } else {
+            Vec::new()
+        };
         let id = self.sequence.fetch_add(1, Ordering::SeqCst);
         let response = if request.is_some() {
             let results = targets.iter().filter(|target| target.directory).count();
-            json!({"id":id, "counts":{"sources": targets.len() - results, "results": results}})
+            json!({"id":id, "counts":{"sources": targets.len() - results, "results": results, "documents":documents.len()}})
         } else {
             let items: Vec<_> = targets
                 .iter()
@@ -850,6 +898,7 @@ impl Engine {
             Plan::Delete {
                 root: root.map(str::to_owned),
                 targets,
+                documents,
             },
         );
         Ok(response)
@@ -1217,16 +1266,82 @@ impl Engine {
     }
 
     pub fn delete_confirm(&self, id: u64, sources: bool, results: bool) -> Result<Value, String> {
+        self.delete_confirm_with_documents(id, sources, results, false)
+    }
+
+    pub fn delete_confirm_with_documents(
+        &self,
+        id: u64,
+        sources: bool,
+        results: bool,
+        include_documents: bool,
+    ) -> Result<Value, String> {
         let _job = self.read_job()?;
         let mut operations = self.file_operations.lock().unwrap();
-        let Some(Plan::Delete { root, targets }) = operations.plans.remove(&id) else {
+        let Some(Plan::Delete {
+            root,
+            targets,
+            documents,
+        }) = operations.plans.remove(&id)
+        else {
             return Err("删除清单已失效，请重新确认。".into());
         };
         let targets = targets
             .into_iter()
             .filter(|target| if target.directory { results } else { sources })
-            .collect();
-        self.execute_delete(id, root, targets, true, None)
+            .collect::<Vec<_>>();
+        // 混合目录清理在任何删除前先核对日志快照，不能先删文档再发现日志清单过期。
+        if include_documents {
+            let mut pins = ParentPins::default();
+            for target in &targets {
+                let current = snapshot_tree(&target.path, &mut pins, || {
+                    if self.stopping.load(Ordering::SeqCst) {
+                        return Err("程序正在退出。".into());
+                    }
+                    Ok(())
+                })?;
+                if current != target.tree {
+                    return Err("日志清理清单已变化，本批未执行，请重新确认。".into());
+                }
+            }
+        }
+        let document_result = if include_documents {
+            // 文档整批先复核；日志删除不能隐式包含文档。
+            Some(self.execute_document_deletions(documents, root.as_deref(), None)?)
+        } else {
+            None
+        };
+        match self.execute_delete(id, root, targets, true, None) {
+            Ok(mut result) => {
+                if let Some(documents) = document_result {
+                    result["completed"] = json!(
+                        result["completed"].as_u64().unwrap_or(0)
+                            + documents["completed"].as_u64().unwrap_or(0)
+                    );
+                    if let Some(failures) = result["failures"].as_array_mut() {
+                        failures.extend(
+                            documents["failures"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .cloned(),
+                        );
+                    }
+                }
+                Ok(result)
+            }
+            Err(error) => {
+                if let Some(mut documents) = document_result {
+                    documents["failures"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(format!("日志清理未完成：{error}")));
+                    Ok(documents)
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     fn execute_delete(
@@ -1525,6 +1640,14 @@ impl Engine {
                     }
                 }
                 Err(error) => self.log(&format!("自动清理未完成：{error}")),
+            }
+            if config.cleanup_kinds.contains(&CleanupKind::FlashingLink) {
+                let outcome = self
+                    .cleanup_documents(root, Some(&config))
+                    .and_then(|documents| {
+                        self.execute_document_deletions(documents, Some(root), Some(&config))
+                    });
+                self.log_deletion("自动清理刷机包链接文档", &outcome);
             }
         }
         Ok(())

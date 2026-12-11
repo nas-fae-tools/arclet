@@ -119,7 +119,15 @@ async fn winui_recovery(
 }
 
 #[tauri::command]
-async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Result<Value, String> {
+async fn core_request(
+    app: tauri::AppHandle,
+    caller: tauri::WebviewWindow,
+    method: String,
+    args: Value,
+) -> Result<Value, String> {
+    if method.starts_with("document_") && caller.label() != "main" {
+        return Err("请从主窗口管理刷机包链接文档。".into());
+    }
     let engine = app.state::<Desktop>().engine.clone();
     if method == "archive_cancel" {
         engine.cancel_archive();
@@ -127,6 +135,22 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
     }
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" | "snapshot" => Ok(engine.snapshot()),
+        "document_hide" => engine
+            .hide_document(args["id"].as_str().ok_or("请选择文档。")?)
+            .map(|_| json!(true)),
+        "document_details" => {
+            let file = engine.document_file(args["id"].as_str().ok_or("请选择文档。")?)?;
+            Ok(json!({"path":file.path}))
+        }
+        "document_snapshot" => Ok(json!(engine.document_snapshot())),
+        "document_delete_preview" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["document_ids"].clone()).map_err(|_| "请选择文档。")?;
+            engine.document_delete_preview(&ids)
+        }
+        "document_delete_confirm" => {
+            engine.document_delete_confirm(args["id"].as_u64().ok_or("请重新确认删除文档。")?)
+        }
         "enqueue" => {
             let inputs: Vec<String> = serde_json::from_value(args["paths"].clone())
                 .map_err(|_| "请选择有效日志路径。")?;
@@ -195,8 +219,12 @@ async fn core_request(app: tauri::AppHandle, method: String, args: Value) -> Res
                 }
                 _ if args["kind"] == "archive" => engine.archive_confirm(id),
                 _ => {
-                    let outcome =
-                        engine.delete_confirm(id, args["sources"] == true, args["results"] == true);
+                    let outcome = engine.delete_confirm_with_documents(
+                        id,
+                        args["sources"] == true,
+                        args["results"] == true,
+                        args["documents"] == true,
+                    );
                     engine.log_deletion("手动清理", &outcome);
                     outcome
                 }
@@ -314,6 +342,31 @@ async fn open_task_source(app: tauri::AppHandle, id: String) -> Result<(), Strin
     })
     .await
     .map_err(|err| format!("无法定位日志：{err}"))?
+}
+
+#[tauri::command]
+async fn open_document(
+    app: tauri::AppHandle,
+    caller: tauri::WebviewWindow,
+    id: String,
+    reveal: bool,
+) -> Result<(), String> {
+    if caller.label() != "main" {
+        return Err("请从主窗口打开文档。".into());
+    }
+    let engine = app.state::<Desktop>().engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = engine.document_file(&id)?;
+        let result = if reveal {
+            app.opener().reveal_item_in_dir(&file.path)
+        } else {
+            app.opener()
+                .open_path(file.path.to_string_lossy(), None::<&str>)
+        };
+        result.map_err(|_| "无法打开文档或定位，请检查系统默认文本应用和资源管理器。".into())
+    })
+    .await
+    .map_err(|_| "打开文档任务未完成。".to_owned())?
 }
 
 #[tauri::command]
@@ -457,6 +510,7 @@ fn shutdown(app: &tauri::AppHandle) {
     }
     let engine = state.engine.clone();
     let app = app.clone();
+    app.state::<cloud::Cloud>().stop();
     let _ = app.run_on_main_thread(|| {
         ball_drop_target::unregister("main");
         ball::unwatch_foreground();
@@ -685,6 +739,7 @@ fn main() {
                 mobile::decode_account,
                 cloud::open_cloud,
                 core_request,
+                open_document,
                 select_inputs,
                 open_result,
                 open_task_source,

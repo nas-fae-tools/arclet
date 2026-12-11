@@ -31,6 +31,7 @@ python -m pip install -r scripts/requirements-publish.txt
 python -m unittest discover -s scripts -p 'test_*.py'
 node scripts/verify_tauri_runtime.mjs desktop-tauri/src-tauri/target/release/nasdiag-tauri.exe
 node scripts/verify_tauri_report.mjs "C:/隔离样例/report.html"
+node scripts/test_cloud_flashing_ui.mjs
 ```
 
 更新交接实测可使用同一临时签名密钥制作两个连续 Beta 构建，分别保留各自的 `nasdiag-tauri.exe` 和 `ugreen-diag-core.exe`。在 Windows 交互桌面运行 `python scripts/verify_tauri_installer.py --beta-handoff <旧构建目录> <新构建目录> <临时私钥文件>`，检查被修改的签名材料、等待退出、覆盖安装和重启。测试使用独立 AppId 和数据目录。
