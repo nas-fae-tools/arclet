@@ -686,44 +686,28 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         }
     }
     if config.ticket_mode == "smart" && view.available {
-        let display = shift
-            .as_ref()
-            .filter(|shift| shift.covers(now, now))
-            .and_then(|_| {
-                stats.and_then(|_| {
-                    state
-                        .smart
-                        .display(config, state.stats.as_ref()?.updated_at, own?.online)
-                })
-            });
+        let display = shift.as_ref().and_then(|_| {
+            stats.and_then(|_| {
+                state
+                    .smart
+                    .display(config, state.stats.as_ref()?.updated_at)
+            })
+        });
         let value = display.map_or_else(|| "—".into(), smart::Display::signed);
         view.badge.push_str(&format!(" · 差 {value}"));
         view.badge_detail = display.map_or_else(String::new, smart::Display::detail);
-        let highlighted = shift
-            .as_ref()
-            .filter(|shift| shift.covers(now, now))
-            .and_then(|_| {
-                stats.and_then(|_| {
-                    state
-                        .smart
-                        .highlighted(config, state.stats.as_ref()?.updated_at)
-                })
-            });
-        if let Some(display) = highlighted.or(display) {
+        if let Some(display) = display {
             if view.reason.is_empty() {
-                view.fact = display.summary();
-                if display.highlight {
+                if display.highlight && shift.as_ref().is_some_and(|shift| shift.covers(now, now)) {
+                    view.fact = display.summary();
                     view.reason = "smart_gap";
+                } else {
+                    view.fact = display.detail();
                 }
             }
         } else if shift.as_ref().is_some_and(|shift| shift.covers(now, now)) && view.fact.is_empty()
         {
-            view.fact = if own.is_some_and(|row| !row.online) || state.smart.compared(config) {
-                "智能比较：可比数据不足"
-            } else {
-                "智能比较：积累数据中"
-            }
-            .into();
+            view.fact = "智能比较：可比数据不足".into();
         }
     }
     view

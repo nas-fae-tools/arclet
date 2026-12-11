@@ -1,38 +1,21 @@
 use super::*;
 use nasdiag_tauri::engine::Config;
-use std::collections::VecDeque;
 
-const SHORT: i64 = 600;
-const LONG: i64 = 3600;
-const WARM: i64 = 180;
-const CAPACITY: usize = 65;
+const MIN_DUTY_SECONDS: u64 = 180;
+const MAX_SAMPLE_GAP: i64 = 180;
 
-#[derive(Clone, Copy)]
-struct Sample {
-    count: u32,
-    online: bool,
-}
-
-struct Frame {
-    at: OffsetDateTime,
-    samples: Vec<Option<Sample>>,
-}
-
-#[derive(Clone)]
 pub(super) struct Display {
-    start: OffsetDateTime,
-    end: OffsetDateTime,
+    at: OffsetDateTime,
     own: u32,
-    mean: f64,
-    peers: usize,
-    offline: bool,
+    own_seconds: u64,
+    peer_count: usize,
+    peer_units: u64,
+    peer_seconds: u64,
     pub(super) highlight: bool,
 }
 
 fn number(value: f64) -> String {
-    if value == 0.0 {
-        "0".into()
-    } else if value.abs() < 0.05 {
+    if value > 0.0 && value < 0.05 {
         "<0.1".into()
     } else {
         format!("{value:.1}").trim_end_matches(".0").to_owned()
@@ -40,191 +23,80 @@ fn number(value: f64) -> String {
 }
 
 impl Display {
-    pub(super) fn signed(&self) -> String {
-        let diff = self.own as f64 - self.mean;
-        let sign = if diff > 0. {
-            "+"
-        } else if diff < 0. {
-            "−"
-        } else {
-            ""
-        };
-        format!("{sign}{}", number(diff.abs()))
+    fn difference_numerator(&self) -> i128 {
+        i128::from(self.own) * i128::from(self.peer_seconds)
+            - i128::from(self.peer_units) * i128::from(self.own_seconds)
     }
 
-    pub(super) fn summary(&self) -> String {
-        let span = (self.end - self.start).whole_minutes();
-        if self.peers == 1 {
-            let diff = f64::from(self.own) - self.mean;
-            let detail = if diff > 0. {
-                format!("比同期同事多 {} 单", number(diff))
-            } else if diff < 0. {
-                format!("比同期同事少 {} 单", number(-diff))
-            } else {
-                "与同期同事持平".into()
-            };
-            format!("近 {span} 分钟{detail}")
-        } else {
-            format!(
-                "近 {span} 分钟接待 {} 单 · {} 人均值 {} 单",
-                self.own,
-                self.peers,
-                number(self.mean)
-            )
-        }
+    pub(super) fn signed(&self) -> String {
+        let diff = self.difference_numerator();
+        let sign = match diff.cmp(&0) {
+            std::cmp::Ordering::Greater => "+",
+            std::cmp::Ordering::Less => "−",
+            std::cmp::Ordering::Equal => "",
+        };
+        format!(
+            "{sign}{}",
+            number(diff.abs() as f64 / self.peer_seconds as f64)
+        )
     }
 
     pub(super) fn detail(&self) -> String {
-        let clock = format_description!("[hour]:[minute]");
-        let start = self.start.to_offset(offset!(+8)).format(clock).unwrap();
-        let end = self.end.to_offset(offset!(+8)).format(clock).unwrap();
-        let peers = if self.peers == 1 {
-            "同期同事".into()
+        let expected = self.peer_units as f64 * self.own_seconds as f64 / self.peer_seconds as f64;
+        let minutes = self.own_seconds / 60;
+        let worked = if minutes < 60 {
+            format!("{minutes} 分钟")
+        } else if minutes.is_multiple_of(60) {
+            format!("{} 小时", minutes / 60)
         } else {
-            format!("{} 位同期同事均值", self.peers)
-        };
-        let offline = if self.offline {
-            "（沿用离线前参照）"
-        } else {
-            ""
+            format!("{} 小时 {} 分钟", minutes / 60, minutes % 60)
         };
         format!(
-            "{start}–{end}{offline}：本人 {} 单，{peers} {} 单",
+            "已上班 {worked}，本人接待 {} 单；{} 位同事按相同时长折算为 {} 单",
             self.own,
-            number(self.mean)
+            self.peer_count,
+            number(expected)
         )
     }
-}
 
-struct Comparison {
-    display: Display,
-    slots: Vec<usize>,
-    above: bool,
-}
-
-/// 比较基线独立于滚动历史。只记参照和最后一份计数，离线期间无需保留旧帧。
-struct Anchor {
-    start: OffsetDateTime,
-    counts: Vec<(usize, u32, u32)>,
-}
-
-impl Anchor {
-    fn new(frames: &VecDeque<Frame>, comparison: &Comparison, own: usize) -> Self {
-        let first = frames
-            .iter()
-            .find(|frame| frame.at == comparison.display.start)
-            .unwrap();
-        let last = frames.back().unwrap();
-        let counts = std::iter::once(&own)
-            .chain(&comparison.slots)
-            .map(|&slot| {
-                (
-                    slot,
-                    first.samples[slot].unwrap().count,
-                    last.samples[slot].unwrap().count,
-                )
-            })
-            .collect();
-        Self {
-            start: first.at,
-            counts,
-        }
-    }
-
-    fn follow(
-        &mut self,
-        frame: &Frame,
-        shifts: &[Option<Shift<'_>>],
-        previous: OffsetDateTime,
-    ) -> Option<Display> {
-        let mut amounts = Vec::with_capacity(self.counts.len());
-        for (index, (slot, base, last)) in self.counts.iter_mut().enumerate() {
-            let sample = frame.samples[*slot]?;
-            if (index != 0 && !sample.online)
-                || sample.count < *last
-                || !shifts[*slot]
-                    .as_ref()
-                    .is_some_and(|shift| shift.covers(previous, frame.at))
-            {
-                return None;
-            }
-            *last = sample.count;
-            amounts.push(sample.count - *base);
-        }
-        let peers = amounts.len() - 1;
-        let mean = amounts[1..]
-            .iter()
-            .map(|&amount| f64::from(amount))
-            .sum::<f64>()
-            / peers as f64;
-        Some(Display {
-            start: self.start,
-            end: frame.at,
-            own: amounts[0],
-            mean,
-            peers,
-            offline: true,
-            highlight: false,
-        })
-    }
-}
-
-#[derive(Default)]
-struct Streak {
-    high: u8,
-    low: u8,
-    fired: bool,
-    pair: Option<usize>,
-}
-
-impl Streak {
-    fn observe(&mut self, comparison: Option<&Comparison>) -> bool {
-        let Some(comparison) = comparison else {
-            self.high = 0;
-            self.low = 0;
-            return false;
-        };
-        let pair = (comparison.slots.len() == 1).then(|| comparison.slots[0]);
-        if pair != self.pair {
-            self.high = 0;
-            self.low = 0;
-            self.pair = pair;
-        }
-        if comparison.above {
-            self.low = 0;
-            self.high = self.high.saturating_add(1);
-            if self.high >= 2 && !self.fired {
-                self.fired = true;
-                return true;
-            }
+    pub(super) fn summary(&self) -> String {
+        if self.highlight {
+            format!(
+                "{}。接待量领先 {} 单，可暂时挂起。",
+                self.detail(),
+                self.signed().trim_start_matches('+')
+            )
         } else {
-            self.high = 0;
-            self.low = self.low.saturating_add(1);
-            if self.low >= 2 {
-                self.fired = false;
-            }
+            self.detail()
         }
-        false
     }
 }
 
-/// 每个有效来源时间戳只处理一次。展示状态与通知状态分离，避免 UI 刷新推动确认次数。
+/// 今日接待量与北京时间今日的排班时长对齐，扣除排定休息。
+/// 短暂离线不追回已分配的接待量，也不会缩短应承担的排班时长。
+fn duty_seconds(shift: &Shift<'_>, at: OffsetDateTime) -> Option<u64> {
+    let midnight = beijing_date(at).midnight().assume_offset(offset!(+8));
+    let start = shift.start.max(midnight);
+    let rest = shift.rest().map_or(time::Duration::ZERO, |(from, until)| {
+        (at.min(until) - start.max(from)).max(time::Duration::ZERO)
+    });
+    let seconds = ((at - start) - rest).whole_seconds();
+    let seconds = u64::try_from(seconds).ok()?;
+    (seconds >= MIN_DUTY_SECONDS).then_some(seconds)
+}
+
+/// 每个新的统计快照只确认一次。同一轮领先只提示一次；连续两次低于门槛才重新启用。
 #[derive(Default)]
 pub(super) struct Tracker {
-    ids: Vec<String>,
-    frames: VecDeque<Frame>,
-    exclusions: Vec<String>,
     gap: Option<u32>,
+    exclusions: Vec<String>,
     shift: Option<OffsetDateTime>,
-    short: Streak,
-    long: Streak,
-    followup: Streak,
-    first_notice: Option<(OffsetDateTime, OffsetDateTime)>,
-    notified: VecDeque<OffsetDateTime>,
-    last_short: Option<Display>,
-    last_long: Option<Display>,
-    offline_display: Option<Display>,
-    anchor: Option<Anchor>,
+    at: Option<OffsetDateTime>,
+    peers: Vec<(String, OffsetDateTime)>,
+    above: u8,
+    below: u8,
+    notified: bool,
+    display: Option<Display>,
 }
 
 impl Tracker {
@@ -233,200 +105,37 @@ impl Tracker {
             && self.exclusions == config.ticket_smart_excluded_shifts
     }
 
-    pub(super) fn compared(&self, config: &Config) -> bool {
-        self.matches(config)
-            && self
-                .frames
-                .front()
-                .zip(self.frames.back())
-                .is_some_and(|(first, last)| seconds(first.at, last.at) >= WARM)
+    fn clear_confirmation(&mut self) {
+        self.above = 0;
+        self.below = 0;
     }
 
-    pub(super) fn display(
-        &self,
-        config: &Config,
-        at: OffsetDateTime,
-        online: bool,
-    ) -> Option<&Display> {
-        if !self.matches(config) {
-            return None;
-        }
-        let result = if online {
-            &self.last_short
-        } else {
-            &self.offline_display
-        };
-        result.as_ref().filter(|result| result.end == at)
+    pub(super) fn display(&self, config: &Config, at: OffsetDateTime) -> Option<&Display> {
+        self.display
+            .as_ref()
+            .filter(|display| self.matches(config) && display.at == at)
     }
-
-    pub(super) fn highlighted(&self, config: &Config, at: OffsetDateTime) -> Option<&Display> {
-        if !self.matches(config) {
-            return None;
-        }
-        [&self.last_short, &self.last_long]
-            .into_iter()
-            .flatten()
-            .find(|result| result.highlight && result.end == at)
-    }
-}
-
-fn seconds(start: OffsetDateTime, end: OffsetDateTime) -> i64 {
-    (end - start).whole_seconds()
-}
-
-struct Window<'a, 'b> {
-    frames: &'a VecDeque<Frame>,
-    shifts: &'a [Option<Shift<'b>>],
-    own: usize,
-    gap: u32,
-    exclusions: &'a [String],
-}
-
-impl Window<'_, '_> {
-    fn compare(&self, start: usize, allow_pair: bool) -> Option<Comparison> {
-        let first = &self.frames[start];
-        let last = self.frames.back()?;
-        let count = |slot: usize| {
-            let shift = self.shifts[slot].as_ref()?;
-            if !shift.covers(first.at, last.at) {
-                return None;
-            }
-            let mut previous = first.samples[slot]?.count;
-            for frame in self.frames.iter().skip(start) {
-                let sample = frame.samples[slot]?;
-                if !sample.online || sample.count < previous {
-                    return None;
-                }
-                previous = sample.count;
-            }
-            Some(previous - first.samples[slot]?.count)
-        };
-        let own = count(self.own)?;
-        let mut current = 0;
-        let mut unknown = false;
-        let mut slots = Vec::new();
-        let mut values = Vec::new();
-        for (slot, shift) in self.shifts.iter().enumerate() {
-            if slot == self.own
-                || !shift
-                    .as_ref()
-                    .is_some_and(|shift| shift.covers(last.at, last.at))
-            {
-                continue;
-            }
-            let shift = shift.as_ref().unwrap();
-            match last.samples[slot] {
-                Some(Sample { online: true, .. }) => current += 1,
-                None => unknown = true,
-                _ => {}
-            }
-            if !self.exclusions.contains(&shift.schedule.shift_code)
-                && let Some(value) = count(slot)
-            {
-                slots.push(slot);
-                values.push(f64::from(value));
-            }
-        }
-        let peers = slots.len();
-        if peers < 2 && !(allow_pair && peers == 1 && current == 1 && !unknown) {
-            return None;
-        }
-        let mean = values.iter().sum::<f64>() / peers as f64;
-        let deviation = (values
-            .iter()
-            .map(|value| (value - mean).powi(2))
-            .sum::<f64>()
-            / peers as f64)
-            .sqrt();
-        let above = self.gap > 0 && f64::from(own) - mean >= f64::from(self.gap).max(deviation);
-        Some(Comparison {
-            display: Display {
-                start: first.at,
-                end: last.at,
-                own,
-                mean,
-                peers,
-                offline: false,
-                highlight: false,
-            },
-            slots,
-            above,
-        })
-    }
-
-    fn baseline(&self, span: i64) -> Option<usize> {
-        let end = self.frames.back()?.at;
-        self.frames
-            .iter()
-            .rposition(|frame| (span..=span + 90).contains(&seconds(frame.at, end)))
-    }
-
-    fn short(&self) -> Option<Comparison> {
-        let end = self.frames.back()?.at;
-        let start = self.baseline(SHORT).unwrap_or_else(|| {
-            self.frames
-                .iter()
-                .position(|frame| seconds(frame.at, end) < SHORT)
-                .unwrap()
-        });
-        let own_shift = self.shifts[self.own].as_ref()?;
-        let first = self
-            .frames
-            .iter()
-            .take(end_index(self.frames))
-            .rposition(|frame| {
-                !own_shift.covers(frame.at, end)
-                    || !frame.samples[self.own].is_some_and(|sample| sample.online)
-            })
-            .map_or(start, |bad| start.max(bad + 1));
-        if seconds(self.frames[first].at, end) < WARM {
-            return None;
-        }
-        if let Some(result) = self.compare(first, true) {
-            return Some(result);
-        }
-        // 仅已观察到的离线→在线才可缩短共同区间，不能用缺失数据触发补算。
-        for index in first + 1..self.frames.len() {
-            if seconds(self.frames[index].at, end) < WARM {
-                break;
-            }
-            let before = &self.frames[index - 1];
-            let now = &self.frames[index];
-            if let Some(result) = self.compare(index, false)
-                && result.slots.iter().any(|&slot| {
-                    before.samples[slot].is_some_and(|sample| !sample.online)
-                        && now.samples[slot].is_some_and(|sample| sample.online)
-                })
-            {
-                return Some(result);
-            }
-        }
-        None
-    }
-}
-
-fn end_index(frames: &VecDeque<Frame>) -> usize {
-    frames.len() - 1
 }
 
 pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) -> Option<String> {
     let tracker = &mut state.smart;
-    if config.ticket_mode != "smart" {
-        if tracker.gap.is_some() {
-            *tracker = Tracker::default();
-        }
-        return None;
-    }
-    let Some((session, (users, schedules, definitions))) =
-        state.session.as_ref().zip(state.roster.as_ref())
+    let Some((session, (users, schedules, definitions))) = state
+        .session
+        .as_ref()
+        .zip(state.roster.as_ref())
+        .filter(|_| config.ticket_mode == "smart")
     else {
         *tracker = Tracker::default();
         return None;
     };
     let shift = active_shift(&session.user.id, now, schedules, definitions);
     let shift_start = shift.as_ref().map(|shift| shift.start);
-    if !tracker.matches(config) || tracker.shift != shift_start {
-        // 排班/排除规则变化后，旧基线和通知不能用于新口径。
+    if !tracker.matches(config)
+        || tracker.shift != shift_start
+        || tracker
+            .at
+            .is_some_and(|at| beijing_date(at) != beijing_date(now))
+    {
         *tracker = Tracker {
             gap: Some(config.ticket_gap),
             exclusions: config.ticket_smart_excluded_shifts.clone(),
@@ -434,219 +143,103 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
             ..Tracker::default()
         };
     }
-    let shift = shift.filter(|shift| shift.covers(now, now)).or_else(|| {
-        tracker.anchor = None;
-        tracker.short.observe(None);
-        tracker.long.observe(None);
-        tracker.followup.observe(None);
-        None
-    })?;
+
     let Some(rows) = statistic_rows(state.stats.as_ref(), now) else {
-        tracker.short.observe(None);
-        tracker.long.observe(None);
-        tracker.followup.observe(None);
-        tracker.anchor = None;
-        tracker.offline_display = None;
+        tracker.clear_confirmation();
+        tracker.display = None;
         return None;
     };
     let at = state.stats.as_ref()?.updated_at;
-    if at > now || !shift.covers(at, now) || tracker.frames.back().is_some_and(|last| last.at >= at)
+    if at > now
+        || beijing_date(at) != beijing_date(now)
+        || tracker.at.is_some_and(|last| at <= last)
     {
         return None;
     }
-    let normalized = normalized_names(rows, users);
-    let mut users: Vec<_> = users
+    if tracker
+        .at
+        .is_some_and(|last| (at - last).whole_seconds() > MAX_SAMPLE_GAP)
+    {
+        tracker.clear_confirmation();
+    }
+    tracker.at = Some(at);
+    tracker.display = None;
+
+    let rows = normalized_names(rows, users);
+    // 仅使用能和排班唯一对应的统计，避免把缺失或重名的同事当成零单。
+    let mut eligible = users
         .iter()
         .filter(|user| user.role != "assistant_engineer" && unique_user(user, users))
-        .collect();
-    // 只为可能覆盖历史或当前区间的排班人员分配样本列。
-    users.retain(|user| {
-        active_shift(&user.id, now, schedules, definitions).is_some()
-            || user.id == session.user.id
-            || tracker.ids.iter().any(|id| id == &user.id)
-    });
-    users.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    let ids_changed = !tracker
-        .ids
-        .iter()
-        .map(String::as_str)
-        .eq(users.iter().map(|user| user.id.as_str()));
-    let discontinuity = tracker.frames.back().is_some_and(|last| {
-        seconds(last.at, at) > WARM || beijing_date(last.at) != beijing_date(at)
-    });
-    if ids_changed || discontinuity {
-        let old_at = tracker.frames.back().map(|frame| frame.at);
-        if discontinuity
-            || tracker
-                .ids
-                .iter()
-                .any(|id| !users.iter().any(|user| &user.id == id))
-        {
-            tracker.frames.clear();
-            tracker.anchor = None;
-            if old_at.is_some_and(|previous| beijing_date(previous) != beijing_date(at)) {
-                tracker.short = Streak::default();
-                tracker.long = Streak::default();
-                tracker.followup = Streak::default();
-                tracker.first_notice = None;
-                tracker.notified.clear();
-            } else {
-                tracker.short.observe(None);
-                tracker.long.observe(None);
-                tracker.followup.observe(None);
-            }
-            for streak in [&mut tracker.short, &mut tracker.followup] {
-                streak.pair = None;
-            }
-        } else if old_at.is_some() {
-            // 新班次加入时给旧帧补空位，保留其他人的连续观察。
-            let mapping: Vec<_> = users
-                .iter()
-                .map(|user| tracker.ids.binary_search(&user.id).ok())
-                .collect();
-            for frame in &mut tracker.frames {
-                frame.samples = mapping
-                    .iter()
-                    .map(|entry| entry.and_then(|slot| frame.samples[slot]))
-                    .collect();
-            }
-            if let Some(anchor) = &mut tracker.anchor {
-                for (slot, _, _) in &mut anchor.counts {
-                    *slot = users
-                        .binary_search_by(|user| user.id.cmp(&tracker.ids[*slot]))
-                        .unwrap();
-                }
-            }
-            for streak in [&mut tracker.short, &mut tracker.followup] {
-                if let Some(slot) = &mut streak.pair {
-                    *slot = users
-                        .binary_search_by(|user| user.id.cmp(&tracker.ids[*slot]))
-                        .unwrap();
-                }
-            }
-        }
-        tracker.ids = users.iter().map(|user| user.id.clone()).collect();
-    }
-    let own = tracker.ids.binary_search(&session.user.id).ok()?;
-    let samples: Vec<_> = users
-        .iter()
-        .map(|user| {
-            normalized
-                .iter()
-                .find(|row| row.name == user.username)
-                .map(|row| Sample {
-                    count: row.recep,
-                    online: row.online,
-                })
+        .filter_map(|user| {
+            let row = rows.iter().find(|row| row.name == user.username)?;
+            let shift = active_shift(&user.id, at, schedules, definitions)?;
+            let elapsed = duty_seconds(&shift, at)?;
+            Some((user, row, shift, elapsed))
         })
-        .collect();
-    let current = samples[own];
-    let previous = tracker.frames.back().map(|frame| frame.at);
-    let shifts: Vec<_> = users
+        .collect::<Vec<_>>();
+    let Some((_, own, shift, own_seconds)) = eligible
         .iter()
-        .map(|user| active_shift(&user.id, now, schedules, definitions))
-        .collect();
-    tracker.frames.push_back(Frame { at, samples });
-    while tracker.frames.len() > CAPACITY
-        || tracker
-            .frames
-            .front()
-            .is_some_and(|frame| seconds(frame.at, at) > 3900)
-    {
-        tracker.frames.pop_front();
-    }
-    tracker
-        .notified
-        .retain(|time| seconds(*time, at) <= LONG + 90);
-    let window = Window {
-        frames: &tracker.frames,
-        shifts: &shifts,
-        own,
-        gap: config.ticket_gap,
-        exclusions: &tracker.exclusions,
+        .position(|(user, ..)| user.id == session.user.id)
+        .map(|index| eligible.swap_remove(index))
+        .filter(|(_, _, shift, _)| Some(shift.start) == shift_start)
+    else {
+        tracker.clear_confirmation();
+        return None;
     };
-    if !current.is_some_and(|sample| sample.online) {
-        tracker.offline_display = previous.and_then(|previous| {
-            tracker
-                .anchor
-                .as_mut()?
-                .follow(window.frames.back()?, &shifts, previous)
-        });
-        if tracker.offline_display.is_none() {
-            tracker.anchor = None;
-        }
-        tracker.last_short = None;
-        tracker.last_long = None;
-        tracker.short.observe(None);
-        tracker.long.observe(None);
-        tracker.followup.observe(None);
+
+    eligible.retain(|(_, _, shift, _)| !tracker.exclusions.contains(&shift.schedule.shift_code));
+    if eligible.is_empty() {
+        tracker.clear_confirmation();
         return None;
     }
-    tracker.offline_display = None;
-    let short = window.short();
-    let long = window
-        .baseline(LONG)
-        .and_then(|start| window.compare(start, false));
-    let fire_short = tracker.short.observe(short.as_ref());
-    let fire_long = tracker.long.observe(long.as_ref());
-    if !tracker.short.fired {
-        tracker.first_notice = None;
-        tracker.followup = Streak::default();
+    let mut peers: Vec<_> = eligible
+        .iter()
+        .map(|(user, _, shift, _)| (user.id.clone(), shift.start))
+        .collect();
+    peers.sort_unstable();
+    if tracker.peers != peers {
+        tracker.clear_confirmation();
+        tracker.peers = peers;
     }
+    // 以同事总接待量除以总排班时长，避免刚上班几分钟的人主导平均速度。
+    let mut display = Display {
+        at,
+        own: own.recep,
+        own_seconds,
+        peer_count: eligible.len(),
+        peer_units: eligible
+            .iter()
+            .map(|(_, row, _, _)| u64::from(row.recep))
+            .sum(),
+        peer_seconds: eligible.iter().map(|(_, _, _, seconds)| *seconds).sum(),
+        highlight: false,
+    };
+    let ahead = config.ticket_gap > 0
+        && display.difference_numerator()
+            >= i128::from(config.ticket_gap) * i128::from(display.peer_seconds);
     let mut notice = None;
-    tracker.anchor = short
-        .as_ref()
-        .map(|short| Anchor::new(window.frames, short, own));
-    tracker.last_short = short.as_ref().map(|result| Display {
-        highlight: result.above && tracker.short.fired,
-        ..result.display.clone()
-    });
-    tracker.last_long = long.as_ref().map(|result| Display {
-        highlight: result.above && tracker.long.fired,
-        ..result.display.clone()
-    });
-    if fire_short {
-        tracker.first_notice = Some((at, now));
-        tracker.notified.push_back(at);
-        notice = Some(short.as_ref()?.display.summary());
-    } else if let Some((first, sent_at)) = tracker.first_notice
-        && !tracker.followup.fired
-    {
-        let extra = short
-            .as_ref()
-            .filter(|short| short.above)
-            .and_then(|short| {
-                let start = window
-                    .frames
-                    .iter()
-                    .position(|frame| frame.at == first.max(short.display.start))?;
-                (window.frames[start].at < at)
-                    .then(|| window.compare(start, true))
-                    .flatten()
-            });
-        // 冷却期间可以积累确认，真正发送前仍须当前数据达标。
-        tracker.followup.observe(extra.as_ref());
-        if let Some(extra) = extra
-            && tracker.followup.high >= 2
-            && seconds(sent_at, now) >= 300
-        {
-            tracker.followup.fired = true;
-            tracker.notified.push_back(at);
-            notice = Some(format!("上次提醒后：{}", extra.display.summary()));
+    if !ahead {
+        tracker.above = 0;
+        tracker.below = tracker.below.saturating_add(1);
+        if tracker.below >= 2 {
+            tracker.notified = false;
+        }
+    } else {
+        tracker.below = 0;
+        // 只有本人在线时仍显示差值，但不建议挂起，避免无人接待。
+        let other_online = rows.iter().any(|row| row.online && row.name != own.name);
+        if own.online && other_online && shift.covers(at, now) {
+            tracker.above = tracker.above.saturating_add(1);
+            display.highlight = tracker.above >= 2;
+            if display.highlight && !tracker.notified {
+                tracker.notified = true;
+                notice = Some(display.summary());
+            }
         } else {
-            tracker.followup.fired = false;
+            tracker.above = 0;
         }
     }
-    if fire_long
-        && notice.is_none()
-        && let Some(long) = long
-        && !tracker
-            .notified
-            .iter()
-            .any(|time| *time >= long.display.start)
-    {
-        notice = Some(long.display.summary());
-    }
+    tracker.display = Some(display);
     notice
 }
 
@@ -655,10 +248,10 @@ mod tests {
     use super::*;
     use time::macros::datetime;
 
-    const START: OffsetDateTime = datetime!(2026-12-10 12:00 +8);
+    const NOON: OffsetDateTime = datetime!(2026-12-10 12:00 +8);
 
-    fn scenario() -> (State, Config) {
-        let (users, schedules) = (0..4)
+    fn scenario(own_start: &str, peer_start: &str) -> (State, Config) {
+        let (users, schedules) = (0..3)
             .map(|i| {
                 let id = i.to_string();
                 (
@@ -670,16 +263,16 @@ mod tests {
                     },
                     Schedule {
                         engineer_id: id,
-                        schedule_date: START,
-                        shift_code: if i == 0 { "B1" } else { "B" }.into(),
+                        schedule_date: NOON,
+                        shift_code: if i == 0 { "B1" } else { "A" }.into(),
                     },
                 )
             })
             .unzip();
-        let definitions = ["B1", "B"]
-            .map(|code| Definition {
+        let definitions = [("B1", own_start), ("A", peer_start)]
+            .map(|(code, start)| Definition {
                 shift_code: code.into(),
-                start_time: "10:00".into(),
+                start_time: start.into(),
                 end_time: "22:00".into(),
                 break_start: None,
                 break_end: None,
@@ -696,26 +289,24 @@ mod tests {
             roster: Some((users, schedules, definitions)),
             ..State::default()
         };
-        (
-            state,
-            Config {
-                ticket_mode: "smart".into(),
-                ..Config::default()
-            },
-        )
+        let config = Config {
+            ticket_mode: "smart".into(),
+            ..Config::default()
+        };
+        (state, config)
     }
 
     fn feed(
         state: &mut State,
         config: &Config,
         minute: i64,
-        counts: [u32; 4],
-        online: [bool; 4],
+        counts: [u32; 3],
+        online: [bool; 3],
     ) -> Option<String> {
-        let now = START + time::Duration::minutes(minute);
+        let at = NOON + time::Duration::minutes(minute);
         state.stats = Some(Realtime {
             success: true,
-            updated_at: now,
+            updated_at: at,
             engineers: EngineerRows {
                 rows: counts
                     .into_iter()
@@ -730,199 +321,98 @@ mod tests {
                     .collect(),
             },
         });
-        update(state, config, now)
+        update(state, config, at)
     }
 
     #[test]
-    fn smart_ticket_warmup_followup_and_offline_display() {
-        let (mut state, config) = scenario();
-        let online = [true, true, true, false];
-        for minute in 0..=3 {
-            assert!(
-                feed(
-                    &mut state,
-                    &config,
-                    minute,
-                    [24 + 3 * u32::from(minute >= 2), 62, 71, 0],
-                    online
-                )
-                .is_none()
-            );
-        }
-        assert!(update(&mut state, &config, START + time::Duration::minutes(3)).is_none());
-        assert!(
-            feed(&mut state, &config, 4, [27, 62, 71, 0], online)
-                .unwrap()
-                .contains("近 4 分钟")
-        );
-        for minute in 5..=8 {
-            assert!(
-                feed(
-                    &mut state,
-                    &config,
-                    minute,
-                    [27 + 3 * u32::from(minute >= 8), 62, 71, 0],
-                    online
-                )
-                .is_none()
-            );
-        }
-        assert!(
-            feed(&mut state, &config, 9, [30, 62, 71, 0], online)
-                .unwrap()
-                .contains("上次提醒后")
-        );
-        assert!(feed(&mut state, &config, 10, [34, 62, 71, 0], online).is_none());
-        for minute in 11..=90 {
-            assert!(
-                feed(
-                    &mut state,
-                    &config,
-                    minute,
-                    [34, 65, 74, 0],
-                    [false, true, true, false]
-                )
-                .is_none()
-            );
-        }
-        assert_eq!(state.smart.frames.len(), CAPACITY);
-        let at = START + time::Duration::minutes(90);
-        assert_eq!(
-            state.smart.display(&config, at, false).unwrap().signed(),
-            "+7"
-        );
-        assert!(
-            feed(
-                &mut state,
-                &config,
-                91,
-                [34, 65, 74, 0],
-                [false, false, true, false]
-            )
-            .is_none()
-        );
-        assert!(state.smart.offline_display.is_none());
+    fn smart_ticket_compares_equal_work_time_not_raw_totals() {
+        let (mut state, config) = scenario("11:00", "08:00");
+        let online = [true, true, true];
+        assert!(feed(&mut state, &config, -1, [6, 14, 14], online).is_none());
+        assert!(update(&mut state, &config, NOON).is_none()); // 同一份快照不能确认两次。
+        let notice = feed(&mut state, &config, 0, [6, 14, 14], online).unwrap();
+        assert!(notice.contains("已上班 1 小时，本人接待 6 单"));
+        assert!(notice.contains("折算为 3.5 单"));
+        assert!(notice.contains("领先 2.5 单"));
+        assert!(feed(&mut state, &config, 1, [7, 14, 14], online).is_none());
+
+        let (mut state, config) = scenario("11:00", "09:00");
+        assert!(feed(&mut state, &config, -1, [6, 14, 14], online).is_none());
+        assert!(feed(&mut state, &config, 0, [6, 14, 14], online).is_none());
+        assert_eq!(state.smart.display(&config, NOON).unwrap().signed(), "+1.3");
+
+        let (mut state, config) = scenario("11:00", "11:00");
+        assert!(feed(&mut state, &config, -1, [6, 14, 10], online).is_none());
+        assert!(feed(&mut state, &config, 0, [6, 14, 10], online).is_none());
+        assert_eq!(state.smart.display(&config, NOON).unwrap().signed(), "−6");
     }
 
     #[test]
-    fn smart_ticket_meal_pair_and_shift_handover() {
-        let (mut state, config) = scenario();
-        for minute in 0..=16 {
-            let counts = match minute {
-                0..=7 => [0, 0, 0, 0],
-                8..=12 => [4, 3, 0, 0],
-                _ => [10, 6, 0, 0],
-            };
-            let notice = feed(
-                &mut state,
-                &config,
-                minute,
-                counts,
-                [true, true, minute >= 12, false],
-            );
-            if minute == 16 {
-                assert!(
-                    notice
-                        .unwrap()
-                        .contains("近 4 分钟接待 6 单 · 2 人均值 1.5 单")
-                );
-            } else {
-                assert_eq!(notice, None);
-            }
+    fn smart_ticket_offline_counts_are_compared_and_reminders_rearm_after_catch_up() {
+        let (mut state, config) = scenario("11:00", "11:00");
+        for minute in -1..=0 {
+            assert!(feed(&mut state, &config, minute, [6, 4, 4], [false, true, false]).is_none());
         }
-        let (mut state, config) = scenario();
-        for minute in 0..=12 {
-            let notice = feed(
-                &mut state,
-                &config,
-                minute,
-                if minute >= 11 { [6, 3, 0, 0] } else { [0; 4] },
-                [true, true, false, false],
-            );
-            if minute == 12 {
-                assert_eq!(notice.as_deref(), Some("近 10 分钟比同期同事多 3 单"));
-            } else {
-                assert_eq!(notice, None);
-            }
-        }
+        let display = state.smart.display(&config, NOON).unwrap();
+        assert_eq!(display.peer_count, 2);
+        assert_eq!(display.signed(), "+2");
+        assert!(!display.highlight);
+        let online = [true, true, false];
+        assert!(feed(&mut state, &config, 1, [6, 4, 4], online).is_none());
+        assert!(feed(&mut state, &config, 2, [6, 4, 4], online).is_some());
+        assert!(feed(&mut state, &config, 3, [6, 6, 6], online).is_none());
+        assert!(feed(&mut state, &config, 4, [6, 6, 6], online).is_none());
+        assert!(feed(&mut state, &config, 5, [8, 6, 6], online).is_none());
+        assert!(feed(&mut state, &config, 6, [8, 6, 6], online).is_some());
     }
 
     #[test]
-    fn smart_ticket_long_window_and_burst_notify_independently() {
-        let (mut state, config) = scenario();
-        let mut totals = [0; 4];
-        let mut notices = Vec::new();
-        for minute in 0..=67 {
-            if minute > 0 && minute % 4 == 0 {
-                for count in &mut totals[..3] {
-                    *count += 1;
-                }
-            }
-            if [6, 18, 30, 42, 54].contains(&minute) {
-                totals[0] += 2;
-                totals[1] += 1;
-                totals[2] += 1;
-            }
-            if minute == 65 {
-                totals[0] += 3;
-            }
-            if let Some(notice) = feed(
-                &mut state,
-                &config,
-                minute,
-                totals,
-                [true, true, true, false],
-            ) {
-                notices.push((minute, notice));
-            }
-        }
-        assert_eq!(
-            notices,
-            vec![
-                (61, "近 60 分钟接待 25 单 · 2 人均值 20 单".into()),
-                (66, "近 10 分钟接待 5 单 · 2 人均值 2 单".into())
-            ]
-        );
-    }
+    fn smart_ticket_deducts_scheduled_breaks_and_aligns_overnight_counts_to_today() {
+        let (mut state, config) = scenario("09:00", "11:00");
+        let (_, _, definitions) = state.roster.as_mut().unwrap();
+        definitions[0].break_start = Some("10:00".into());
+        definitions[0].break_end = Some("12:00".into());
+        let online = [true; 3];
+        assert!(feed(&mut state, &config, -2, [6, 3, 3], online).is_none());
+        assert!(feed(&mut state, &config, -1, [6, 3, 3], online).is_none());
+        assert!(feed(&mut state, &config, 0, [6, 3, 3], online).is_none());
+        let display = state.smart.display(&config, NOON).unwrap();
+        assert_eq!(display.own_seconds, 3600);
+        assert_eq!(display.signed(), "+3");
+        assert!(feed(&mut state, &config, 1, [6, 3, 3], online).is_some());
 
-    #[test]
-    fn smart_ticket_fixed_lunch_and_same_burst_cross_window() {
-        let (mut state, config) = scenario();
+        let (mut state, _) = scenario("20:00", "11:00");
         let (_, schedules, definitions) = state.roster.as_mut().unwrap();
-        schedules[0].shift_code = "C".into();
-        let mut c = definitions[0].clone();
-        c.shift_code = "C".into();
-        c.break_start = Some("12:00".into());
-        c.break_end = Some("13:30".into());
-        definitions.push(c);
-        for minute in [0, 89, 90, 91, 92, 93, 94] {
-            let counts = [4 * u32::from(minute >= 91), 0, 0, 0];
-            let notice = feed(
-                &mut state,
-                &config,
-                minute,
-                counts,
-                [true, true, true, false],
-            );
-            assert_eq!(notice.is_some(), minute == 94);
-        }
+        definitions[0].end_time = "04:00".into();
+        let shift = interval(&schedules[0], definitions).unwrap();
+        let next_day = datetime!(2026-12-11 01:00 +8);
+        assert_eq!(duty_seconds(&shift, next_day), Some(3600));
+    }
 
-        let (mut state, config) = scenario();
-        let mut alerts = Vec::new();
-        for minute in 0..=63 {
-            let counts = [4 * u32::from(minute >= 54), 0, 0, 0];
-            if feed(
-                &mut state,
-                &config,
-                minute,
-                counts,
-                [true, true, true, false],
-            )
-            .is_some()
-            {
-                alerts.push(minute);
-            }
+    #[test]
+    fn smart_ticket_excluded_shifts_and_zero_threshold_still_work() {
+        let (mut state, mut config) = scenario("11:00", "11:00");
+        config.ticket_gap = 0;
+        let online = [true; 3];
+        assert!(feed(&mut state, &config, -1, [6, 0, 0], online).is_none());
+        assert!(feed(&mut state, &config, 0, [6, 0, 0], online).is_none());
+        assert_eq!(state.smart.display(&config, NOON).unwrap().signed(), "+6");
+        config.ticket_smart_excluded_shifts.push("A".into());
+        assert!(feed(&mut state, &config, 1, [6, 0, 0], online).is_none());
+        assert!(
+            state
+                .smart
+                .display(&config, NOON + time::Duration::MINUTE)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn smart_ticket_does_not_suggest_hanging_up_when_only_self_is_online() {
+        let (mut state, config) = scenario("11:00", "11:00");
+        for minute in -1..=0 {
+            assert!(feed(&mut state, &config, minute, [6, 3, 3], [true, false, false]).is_none());
         }
-        assert_eq!(alerts, [55]);
+        assert_eq!(state.smart.display(&config, NOON).unwrap().signed(), "+3");
     }
 }

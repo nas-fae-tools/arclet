@@ -216,10 +216,10 @@ async function verifyTicketPanels() {
   const roster = await connect('ticket-roster');
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
-  const view = { badge:'在线 1 · 接待 6 · 差 +3', badge_detail:'17:40–17:50：本人 6 单，2 位同期同事均值 3 单', people:[person], upcoming:[upcoming] };
+  const view = { badge:'在线 1 · 接待 6 · 差 +3', badge_detail:'已上班 1 小时，本人接待 6 单；2 位同事按相同时长折算为 3 单', people:[person], upcoming:[upcoming] };
   await badge.evaluate(`refresh({view:${JSON.stringify(view)}})`);
   assert.equal(await badge.evaluate("document.querySelector('#badge span').textContent"), view.badge);
-  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /2 位同期同事均值/);
+  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /2 位同事按相同时长折算为 3 单/);
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);

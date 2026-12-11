@@ -863,7 +863,7 @@ function renderTicketSettings(config) {
   $('#ticket-mode').value = config.ticket_mode || 'same_shift';
   $('#ticket-excluded-row').hidden = !['exclude_shifts', 'smart'].includes(config.ticket_mode);
   document.querySelector('label[for="ticket-gap"]').dataset.hint = config.ticket_mode === 'smart'
-    ? '比较最近 10 和 60 分钟的同期接待量；此值是最低门槛，0 关闭差值提醒'
+    ? '按已上班时长折算接待量；领先达到此门槛时提醒，0 关闭差值提醒'
     : '0 关闭接待差值提醒，1–100 设置提醒阈值';
   const exclusionKey = mode => mode === 'smart' ? 'ticket_smart_excluded_shifts' : 'ticket_excluded_shifts';
   const excluded = config[exclusionKey(config.ticket_mode)] || [];
