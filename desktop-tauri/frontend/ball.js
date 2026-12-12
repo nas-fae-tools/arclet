@@ -54,7 +54,7 @@ function syncHover() {
 function dutyLines() {
   if (!duty.available) return [];
   const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
-  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean);
+  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.badge_detail, duty.fact].filter(Boolean);
 }
 ball.onpointerenter = event => { if (event.pointerType === 'mouse') setHover(true); };
 ball.onpointerleave = () => setHover(false);
@@ -205,6 +205,7 @@ function reportStatus() {
   else if (busy) state = 'work';
   else if (authorization) state = 'authorization';
   else if (completionTimer) state = 'complete';
+  else if (duty.available && ['smart_gap', 'resume'].includes(duty.reason)) state = 'information';
   else if (paused) state = 'paused';
   else if (availableUpdate) state = 'update';
   else if (duty.available && duty.self_online === false) state = 'offline';
@@ -218,7 +219,7 @@ function reportStatus() {
   }
   const lines = [];
   let filename = null;
-  if (!initialized) lines.push('服务初始化中');
+  if (!initialized) lines.push('正在初始化服务');
   else if (preparingUpdate) lines.push('准备更新 · 暂停接收');
   const warnings = [unavailable && '监控文件夹不可用', failed && '日志包处理异常'].filter(Boolean);
   if (warnings.length) lines.push(warnings.join(' · '));
@@ -229,7 +230,8 @@ function reportStatus() {
   if (transfer) {
     filename = downloading?.log.name;
     const progress = percent === null ? '' : percent + '%';
-    const step = downloading?.stage || (stage === 'verify' ? '正在核验安装包' : '正在下载安装包');
+    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
+      : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
     if (filename) lines.push('云端：' + filename);
     lines.push([step, progress, ...queuedTransfers].filter(Boolean).join(' · '));
   } else if (queuedTransfers.length) {
@@ -239,25 +241,26 @@ function reportStatus() {
     const workingName = working.source.split(/[\\/]/).pop();
     const seconds = Math.floor(((working.elapsed_ms || 0) + performance.now() - working.measured) / 1000);
     filename ||= workingName;
-    const progress = [working.stage || '正在分析', '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued : ''].filter(Boolean).join(' · ');
-    if (lines.length > 2) lines.push(progress + ' · ' + workingName);
+    const step = working.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : working.stage || '正在分析';
+    const progress = [step, '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued + ' 份' : ''].filter(Boolean).join(' · ');
+    if (lines.length > 2) lines.push(progress);
     else lines.push('分析：' + workingName, progress);
   } else if (queued) {
     const waiting = [
-      deferred && '等待文件写入完成 · ' + deferred,
+      deferred && '等待文件写入完成 · ' + deferred + ' 份',
       retrying && (retrying.stage || '等待自动重试'),
-      queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred),
+      queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred) + ' 份',
     ].filter(Boolean);
     lines.push(waiting.join(' · ') || '排队中');
   }
-  if (authorization) lines.push('日志解密' + authorization.stage + ' · 在任务列表登录');
+  if (authorization) lines.push(authorization.stage === '未登录' ? '解密未登录 · 请在任务列表登录' : '解密登录已过期 · 请重新登录');
   if (!lines.length && state === 'complete') lines.push('任务已完成');
   if (!lines.length && state === 'update') lines.push('发现新版本 ' + availableUpdate, '右键查看更新');
   if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
     lines.push(...dutyLines());
   }
   if (paused && !preparingUpdate && lines.length < 4) {
-    lines.push(lines.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
+    lines.push(lines.length ? '自动监控已暂停' : '自动监控已暂停 · 可手动分析');
   }
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
@@ -265,7 +268,8 @@ function reportStatus() {
   const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
   const displayed = lines.slice(0, 4);
   const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
-  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename } : null);
+  const reminder = duty.available && duty.fact && displayed.includes(duty.fact) ? duty.reason : '';
+  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }

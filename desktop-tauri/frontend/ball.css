@@ -52,6 +52,8 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
 }
 .ball-status main > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ball-status main.warning > div:first-child { color: var(--warning); }
+.ball-status main:is([data-reminder="smart_gap"], [data-reminder="gap"]) > div:last-child { color: var(--danger); }
+.ball-status main[data-reminder="resume"] > div:last-child { color: var(--success); }
 @media (forced-colors: active) {
   .ball-status main { outline: 1px solid CanvasText; }
 }

@@ -471,8 +471,18 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   border: 0;
   min-height: 40px;
   gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 .settings-page .watch-folder-state { margin-top: 1px; }
+.settings-page .watch-folder > button[hidden] { display: none; }
+.settings-page .folder-actions {
+  display: flex; flex: 0 0 100%; align-items: center; flex-wrap: wrap;
+  gap: 6px 10px; padding: 0 0 6px 24px;
+}
+.settings-page .folder-actions[hidden] { display: none; }
+.settings-page .folder-actions .setting-toggle-group { justify-content: flex-start; }
+.settings-page .folder-actions .action-link { margin-left: auto; padding-inline: 0; }
 .settings-page .watch-folder-name:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 1px;
@@ -881,24 +891,6 @@ html[data-theme-image] .settings-page:not(.cloud-page, .roster-page) > .titlebar
 .directory-dialog .directory-dialog-body p { margin: 0 0 5px; color: var(--muted); }
 .directory-dialog .directory-dialog-body p:empty { display: none; }
 .directory-dialog .directory-dialog-body .settings-notice { margin: 5px 0 0; color: var(--danger); }
-.directory-dialog .file-categories { display: grid; gap: 0; }
-.directory-dialog .file-categories label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  padding: 4px;
-  border-radius: 5px;
-  cursor: pointer;
-}
-.directory-dialog .file-categories label:hover { background: var(--wash); }
-.directory-dialog .file-categories input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--focus);
-}
-.file-category-count { margin-inline-start: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .directory-dialog .scan-footer {
   flex: none;
   gap: 6px;
@@ -906,16 +898,6 @@ html[data-theme-image] .settings-page:not(.cloud-page, .roster-page) > .titlebar
   padding: 9px 16px 12px;
 }
 .directory-dialog .scan-footer button { min-height: 30px; padding: 3px 11px; }
-.desktop-ui .danger-action:not(:disabled) {
-  color: var(--surface);
-  background: var(--danger);
-  border-color: var(--danger);
-}
-.desktop-ui .danger-action:not(:disabled):hover {
-  color: var(--surface);
-  background: color-mix(in srgb, var(--danger) 87%, var(--ink));
-  border-color: var(--danger);
-}
 @media (forced-colors: active) {
   .main-page .task[data-group] { border-inline-start: 2px solid Highlight; padding-inline-start: 7px; }
 }

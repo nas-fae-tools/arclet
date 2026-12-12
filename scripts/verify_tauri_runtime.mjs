@@ -1,7 +1,7 @@
 // 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序。部分原生鼠标用例需显式启用。
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes, stat, unlink } from 'node:fs/promises';
 import { basename, resolve, join } from 'node:path';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
@@ -243,10 +243,11 @@ async function verifyTicketPanels() {
   const roster = await connect('ticket-roster');
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
-  const view = { badge:'在线 1 · 接待 6 · 差 +3', badge_detail:'已上班 1 小时，本人接待 6 单；2 位同事按相同时长折算为 3 单', people:[person], upcoming:[upcoming] };
+  const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:'接待 7 单 · 折算均值 4.1 单', reason:'smart_gap', fact:'领先 2.9 单', people:[person], upcoming:[upcoming] };
   await badge.evaluate(`refresh({view:${JSON.stringify(view)}})`);
   assert.equal(await badge.evaluate("document.querySelector('#badge span').textContent"), view.badge);
-  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /2 位同事按相同时长折算为 3 单/);
+  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /折算均值 4.1 单\n领先 2.9 单/);
+  assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
@@ -394,37 +395,37 @@ async function verifyMonitoring(main, settings) {
   await settings.evaluate("document.querySelector('[data-tab=folders]').click()");
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   await waitSnapshot(main, s => s.tasks.length === count);
-  const scanReady = "document.querySelector('#candidate-list .file-category-count')?.textContent";
+  const scanReady = "document.querySelector('#watch-folders .folder-submit')?.textContent";
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#candidate-list label')]
-    .map(row => [row.querySelector('.file-category-name').textContent, row.querySelector('.file-category-count').textContent])`), [['TGZ 日志', '4 项'], ['ZIP 日志', '1 项']]);
-  assert.equal(await settings.evaluate("document.querySelectorAll('#candidate-list input:checked').length"), 0);
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
+  assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')]
+    .map(button => [button.textContent,button.getAttribute('aria-pressed')])`), [['TGZ 4', 'true'], ['ZIP 1', 'true']]);
+  assert.equal(await settings.evaluate(scanReady), '分析 5 份');
+  assert.equal(await settings.evaluate("!!document.querySelector('dialog[open]')"), false);
   await settings.screenshot('10-scan-candidates.png');
-  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  await settings.evaluate("document.querySelector('.folder-cancel').click()");
   assert.equal(await settings.evaluate("document.activeElement.getAttribute('aria-label').startsWith('扫描')"), true);
   assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  await settings.evaluate("document.querySelector('#candidate-list input').click()");
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').textContent"), '分析 4 个');
-  await settings.evaluate("document.getElementById('scan-submit').click()");
+  await settings.evaluate("document.querySelector('[data-category=ZIP]').click(); renderWatchFolders()");
+  assert.equal(await settings.evaluate(scanReady), '分析 4 份');
+  await settings.evaluate("document.querySelector('.folder-submit').click()");
   const batch = await waitTasks(main, count += 4);
   assert.ok(batch.tasks.slice(-4).every(t => t.suppress_auto_open && t.state === 'succeeded'));
   assert.ok(batch.tasks.some(t => t.source === tarGz) && batch.tasks.some(t => t.source === tgzTemp));
   assert.ok(batch.tasks.every(t => t.source !== zip));
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#candidate-list input')].map(input => input.value)"), ['ZIP']);
-  await settings.evaluate("document.querySelector('#candidate-list input').click(); document.getElementById('scan-submit').click()");
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#watch-folders [data-category]')].map(button => button.dataset.category)"), ['ZIP']);
+  await settings.evaluate("document.querySelector('.folder-submit').click()");
   const zipBatch = await waitTasks(main, ++count);
   assert.ok(zipBatch.tasks.some(t => t.source === zip && t.state === 'succeeded'));
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
-  const emptyScan = "document.querySelector('#scan-description').textContent === '没有可分析的日志包。'";
+  const emptyScan = "document.querySelector('#watch-folders .watch-folder-state').textContent === '没有可分析的日志包。'";
   for (let i = 0; i < 100 && !await settings.evaluate(emptyScan); i++) await delay(50);
   assert.equal(await settings.evaluate(emptyScan), true);
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
-  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  assert.equal(await settings.evaluate("!!document.querySelector('.folder-submit')"), false);
+  await settings.evaluate("document.querySelector('.folder-cancel').click()");
   const directoryLayout = `(() => {
     const content = document.querySelector('.settings-content');
     const edges = [...document.querySelectorAll('#folders :is(.folder-heading > button, .watch-folder > button:last-child, .setting-row > input)')]
@@ -1606,11 +1607,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
-  await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
+  await waitBubble(true, /正在下载.*50%.*正在解压.*排队 1/);
   await ball.evaluate("desktopAlert = true; reportStatus()");
-  await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
+  await waitBubble(true, /日志包处理异常.*正在下载.*正在解压/);
   await ball.evaluate("desktopAlert = false; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
-  await waitBubble(true, /下载中.*50%/);
+  await waitBubble(true, /正在下载.*50%/);
   await ball.evaluate('downloads = []; reportStatus()');
   await waitBubble(false);
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
@@ -1619,6 +1620,15 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await delay(350);
   await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await waitBubble(true, /就绪|监控已暂停/);
+  await ball.evaluate(`window.restoreDuty = duty; duty = {available:true, self_online:false, shift:'A · 08:30–16:30',
+    countdown:'距下班 4 小时 8 分钟', badge_detail:'接待 7 单 · 折算均值 4.1 单', fact:'领先 2.9 单', reason:'smart_gap'}; reportStatus()`);
+  await waitBubble(true, /离线.*折算均值 4.1 单.*领先 2.9 单/);
+  assert.equal(await bubble.evaluate("[...document.querySelectorAll('main > div')].every(row => row.scrollWidth <= row.clientWidth)"), true);
+  await ball.evaluate("duty = {...duty, reason:'resume', badge_detail:'接待 7 单 · 折算均值 7 单', fact:'接待量已持平，建议上线'}; reportStatus()");
+  await waitBubble(true, /已持平，建议上线/);
+  assert.equal(await bubble.evaluate("document.querySelector('main').dataset.reminder"), 'resume');
+  await ball.evaluate('duty = window.restoreDuty; reportStatus()');
+  results.push('离线差值和建议上线按四行展示，接待量、折算均值与提醒未截断');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(false);
   results.push('主窗最小化时排队、分析和下载气泡常驻，移开后耗时继续更新；任务结束后按悬停状态收起或切回空闲');
@@ -1949,6 +1959,19 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
 
   const cleanRoot = join(output, 'cleanup');
   await mkdir(cleanRoot);
+  const customerFolder = join(cleanRoot, '合成客户');
+  const unrelatedFolder = join(cleanRoot, '无关的空目录');
+  await mkdir(customerFolder);
+  await mkdir(unrelatedFolder);
+  const downloadHistory = join(output, 'data', 'tauri-proadmin-downloads.json');
+  const previousHistory = await readFile(downloadHistory).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  await writeFile(downloadHistory, JSON.stringify({
+    ...JSON.parse(previousHistory?.toString() || '{}'),
+    'empty-customer': {log:{kind:'firmware'}, root:customerFolder, customer:'合成客户', source:join(customerFolder, 'diag_previous.tgz')},
+  }));
   const cleanSource = join(cleanRoot, 'diag_cleanup.tgz');
   const unprocessed = join(cleanRoot, 'diag_unprocessed.tgz');
   await copyFile(good, cleanSource);
@@ -1963,16 +1986,22 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   const trailing = '\\\\?\\' + join(samba, 'log.');
   await writeFile(trailing, 'exact Windows name');
   await writeFile(join(samba, 'log'), 'ordinary Windows name');
-  const cleanButton = "document.querySelector('[aria-label^=清理]')";
-  const cleanClosed = "!document.querySelector('.directory-dialog[open]') && document.activeElement === " + cleanButton;
+  const cleanButton = "document.querySelector('#watch-folders button[aria-label^=清理]')";
+  const cleanClosed = "!document.querySelector('dialog[open], .folder-cancel') && document.activeElement === " + cleanButton;
+  const waitFolder = async condition => {
+    for (let i = 0; i < 100; i++) { if (await reopened.evaluate(condition)) return; await delay(50); }
+    assert.fail(condition + ': ' + await reopened.evaluate("document.querySelector('#watch-folders').textContent"));
+  };
+  const cleanReady = "!!document.querySelector('.folder-submit')";
+  const cleanDone = "document.querySelector('#watch-folders .watch-folder-state').textContent.startsWith('已清理')";
   await reopened.evaluate("document.querySelector('[data-tab=folders]').click()");
-  assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.file-cancel').click(); " + cleanClosed), true);
+  assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.folder-cancel').click(); " + cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
-  assert.equal(await reopened.evaluate("document.querySelector('[name=sources]').checked && document.querySelector('[name=results]').checked && document.querySelector('.file-details').hidden && document.querySelector('.file-details ul').childElementCount === 0 && document.activeElement.classList.contains('file-cancel')"), true);
+  await waitFolder(cleanReady);
+  assert.deepEqual(await reopened.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')].map(b => [b.dataset.category, b.getAttribute('aria-pressed')])`), [['sources','false'],['results','true'],['empty','true']]);
   await reopened.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:5 });
-  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.file-categories label')).backgroundColor"), 'rgba(0, 0, 0, 0)');
-  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.directory-dialog[open]'), '::backdrop').backdropFilter"), 'none');
+  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.folder-submit')).backgroundColor"), 'rgba(0, 0, 0, 0)');
+  assert.equal(await reopened.evaluate("!document.querySelector('dialog[open]') && document.querySelector('.folder-submit').textContent === '清理 2 项'"), true);
   await reopened.screenshot('39-directory-cleanup.png');
   const clickControl = async selector => {
     const point = await reopened.evaluate(`(() => {
@@ -1982,11 +2011,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     await reopened.send('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...point});
     await reopened.send('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...point});
   };
-  await clickControl('.file-cancel');
+  await clickControl('.folder-cancel');
   assert.equal(await reopened.evaluate(cleanClosed), true);
   const scanControl = '#watch-folders button[aria-label^=扫描]';
   await clickControl(scanControl);
-  await clickControl('#scan-cancel');
+  await clickControl('.folder-cancel');
   await reopened.send('Input.dispatchMouseEvent', {type:'mouseMoved', x:5, y:5});
   await delay(180);
   const idleFolderActions = await reopened.evaluate(`[...document.querySelectorAll('.directory-action')].map(button => {
@@ -2003,7 +2032,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     ['""', 'rgb(29, 95, 193)']);
   await reopened.screenshot('45-directory-actions-keyboard.png');
   await reopened.evaluate('document.activeElement.click()');
-  assert.ok(await reopened.evaluate("document.querySelector('#scan-dialog').open"));
+  assert.ok(await reopened.evaluate("!!document.querySelector('.folder-cancel') && !document.querySelector('dialog[open]')"));
   await reopened.send('Input.dispatchKeyEvent', {type:'keyDown', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
   await reopened.send('Input.dispatchKeyEvent', {type:'keyUp', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
   const focusAfterEscape = await reopened.evaluate(`(() => {
@@ -2082,29 +2111,34 @@ exit 1`;
   assert.deepEqual(settingsControls.lingering, []);
   results.push('遍查七个设置分类的 ' + settingsControls.count + ' 个可用按钮、开关和下拉控件，操作返回后没有额外描边或底色');
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  await waitFolder(cleanReady);
   await writeFile(join(samba, 'arrived-after-preview'), 'new');
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  const cleanError = "document.querySelector('.file-status').textContent.includes('请重新确认')";
+  await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  const cleanError = "document.querySelector('#watch-folders .watch-folder-state').textContent.includes('请重新确认')";
   for (let i = 0; i < 30 && !await reopened.evaluate(cleanError); i++) await delay(100);
   assert.equal(await reopened.evaluate(cleanError), true);
   assert.equal(await readFile(trailing, 'utf8'), 'exact Windows name');
-  await reopened.evaluate("document.querySelector('.file-cancel').click()");
+  assert.ok((await stat(customerFolder)).isDirectory());
+  await reopened.evaluate("document.querySelector('.folder-cancel').click()");
   assert.equal(await reopened.evaluate(cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
-  await reopened.evaluate("document.querySelector('[name=sources]').click()");
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await waitFolder(cleanReady);
+  await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanedTask.report), { code: 'ENOENT' });
   await assert.rejects(readFile(trailing), { code: 'ENOENT' });
+  await assert.rejects(stat(customerFolder), { code: 'ENOENT' });
+  assert.ok((await stat(unrelatedFolder)).isDirectory());
+  if (previousHistory) await writeFile(downloadHistory, previousHistory);
+  else await unlink(downloadHistory);
+  results.push('手动清理默认选中已登记的空客户目录，清单变化则整批停止，保留无关空目录');
   assert.ok(await readFile(cleanSource));
   assert.ok(await readFile(unprocessed));
-  await reopened.evaluate("document.querySelector('[aria-label^=清理]').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("!document.querySelector('[name=sources]')"); i++) await delay(100);
-  assert.equal(await reopened.evaluate("!document.querySelector('.file-confirm').disabled && !document.querySelector('[name=results]')"), true);
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await reopened.evaluate(cleanButton + '.click()');
+  await waitFolder(cleanReady);
+  assert.equal(await reopened.evaluate("document.querySelector('.folder-submit').disabled && !document.querySelector('[data-category=results]')"), true);
+  await reopened.evaluate("document.querySelector('[data-category=sources]').click(); document.querySelector('.folder-submit').click()");
+  await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanSource), { code: 'ENOENT' });
   await assert.rejects(readFile(unprocessed), { code: 'ENOENT' });
   results.push('真实目录清理尾点与同名文件，变化后拒绝执行，取消关闭并恢复焦点，按类别清理');

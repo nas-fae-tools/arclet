@@ -315,16 +315,15 @@ pub fn files(root: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
     Ok(result)
 }
 pub fn archive_inputs(inputs: &[String], cancel: &AtomicBool) -> Result<Vec<String>, String> {
-    discover_archives(inputs, cancel, None)
+    discover_archives(inputs, &|| check_cancel(cancel))
 }
 pub(crate) fn discover_archives(
     inputs: &[String],
-    cancel: &AtomicBool,
-    deadline: Option<Instant>,
+    check: &impl Fn() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
     for input in inputs {
-        check_cancel(cancel)?;
+        check()?;
         let path = paths::local_path(input)?;
         if path.is_file() {
             if !is_archive(&path) {
@@ -332,7 +331,7 @@ pub(crate) fn discover_archives(
             }
             result.push(path.to_string_lossy().into_owned());
         } else {
-            discover(&path, &path, cancel, deadline, &mut result)?;
+            discover(&path, &path, check, &mut result)?;
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -379,7 +378,7 @@ pub(crate) fn log_archive(path: &Path) -> bool {
         .contains("diag_")
 }
 
-pub(crate) fn output_for_scan(path: &Path) -> bool {
+fn output_marker(path: &Path) -> bool {
     // 暂存尚未发布，里面的包也不能被本进程监控重新发现。
     if path
         .file_name()
@@ -396,10 +395,13 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
     {
         return true;
     }
-    if ["report.html", "report-rust.html"]
+    ["report.html", "report-rust.html"]
         .iter()
         .any(|name| path.join("report").join(name).is_file())
-    {
+}
+
+pub(crate) fn output_for_scan(path: &Path) -> bool {
+    if output_marker(path) {
         return true;
     }
     if let Some(parent) = path.parent()
@@ -420,20 +422,15 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
 fn discover(
     root: &Path,
     directory: &Path,
-    cancel: &AtomicBool,
-    deadline: Option<Instant>,
+    check: &impl Fn() -> Result<(), String>,
     found: &mut Vec<String>,
 ) -> Result<(), String> {
-    check_cancel(cancel)?;
-    if deadline.is_some_and(|d| Instant::now() >= d) {
-        return Err("扫描超过 25 秒，已取消；请缩小扫描目录后重试。".into());
-    }
     paths::without_links(directory)?;
+    // 一遍枚举即可识别同级改名包的解压目录，不为每个子目录重读整个父目录。
+    let mut children = Vec::new();
+    let mut outputs = std::collections::HashSet::new();
     for item in fs::read_dir(directory).map_err(error)? {
-        check_cancel(cancel)?;
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return Err("扫描超过 25 秒，已取消；请缩小扫描目录后重试。".into());
-        }
+        check()?;
         let item = item.map_err(error)?;
         if item.metadata().map_err(error)?.file_attributes()
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
@@ -452,11 +449,16 @@ fn discover(
             {
                 continue;
             }
-            if !output_for_scan(&path) {
-                discover(root, &path, cancel, deadline, found)?;
-            }
+            children.push(path);
         } else if kind.is_file() && log_archive(&path) {
+            outputs.insert(archive_output(&path));
             found.push(path.to_string_lossy().into_owned());
+        }
+    }
+    for child in children {
+        check()?;
+        if !outputs.contains(&child) && !output_marker(&child) {
+            discover(root, &child, check, found)?;
         }
     }
     Ok(())

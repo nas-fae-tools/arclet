@@ -2,7 +2,7 @@
 const { invoke } = window.__TAURI__.core;
 const $ = selector => document.querySelector(selector);
 const request = (method, args = {}) => invoke('core_request', { method, args });
-let config = { watch_dirs: [] }, monitor = { folders: [] }, scanRoot = '', scanSequence = 0, ready = false;
+let config = { watch_dirs: [] }, monitor = { folders: [] }, scanSequence = 0, ready = false;
 let cleanupSchedule = {};
 const watchFolderRows = new Map();
 const localCheckTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
@@ -12,7 +12,6 @@ function notice(text, kind = 'error') {
   status.dataset.kind = kind;
   status.textContent = String(text);
 }
-const fileOperations = mountFileOperations(request, notice);
 const hint = $('#settings-hint');
 const feedbackPopup = $('#settings-feedback-popup');
 const toast = bindToast(feedbackPopup);
@@ -78,17 +77,12 @@ const settingsFeedback = new MutationObserver(records => {
     toast.show(value, message.dataset.kind || 'error');
   }
 });
-for (const root of [$('.settings-content'), $('#scan-dialog')]) {
-  settingsFeedback.observe(root, { subtree: true, childList: true, characterData: true });
-}
-$('#scan-dialog').addEventListener('close', () => {
-  if (feedbackPopup.dataset.source === 'scan-error') toast.hide();
-});
+settingsFeedback.observe($('.settings-content'), { subtree: true, childList: true, characterData: true });
 
 const defaultTicketShifts = ['A1', 'A', 'C', 'B1', 'B'];
 let pickingCloudDirectory = false;
 
-let cleanupRoot = '', startupAllowed = false;
+let startupAllowed = false;
 
 const settingsWindow = window.__TAURI__.window.getCurrentWindow();
 const ticketGap = bindStepper('ticket-gap', 'ticket_gap', 2, 100, '0 关闭接待差值提醒');
@@ -384,12 +378,7 @@ function render() {
   $('#archive-path').textContent = shown.archive_dir;
   $('#archive-path').dataset.hint = shown.archive_dir || '';
   $('#open-archive').disabled = $('#clear-archive').disabled = !ready || !shown.archive_dir;
-  if (cleanupRoot && !config.watch_dirs.includes(cleanupRoot)) {
-    cleanupRoot = '';
-    fileOperations.invalidate('cleanup');
-  }
   renderWatchFolders(shown.watch_dirs);
-  if (scanRoot && !config.watch_dirs.includes(scanRoot)) { cancelScan(); notice('该监控目录已移除，候选清单已关闭。', 'info'); }
 }
 function createWatchFolder(path) {
   const row = document.createElement('div'); row.className = 'watch-folder'; row.setAttribute('role', 'listitem');
@@ -397,17 +386,22 @@ function createWatchFolder(path) {
   const text = document.createElement('div'); text.className = 'watch-folder-text';
   const name = document.createElement('div'); name.className = 'watch-folder-name'; name.textContent = path; name.dataset.hint = path; name.tabIndex = 0;
   name.setAttribute('aria-label', path);
-  const state = document.createElement('div'); state.className = 'watch-folder-state';
+  const state = document.createElement('div'); state.className = 'watch-folder-state'; state.setAttribute('role', 'status');
   text.append(name, state); row.append(text);
-  const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包…'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; scan.onclick = () => scanCandidates(path, scan); row.append(scan);
+  const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; row.append(scan);
   const cleanup = document.createElement('button');
-  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '清理日志包、解压结果和已登记链接文档…';
+  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '扫描可清理的日志包、解压结果和链接文档';
   cleanup.setAttribute('aria-label', '清理 ' + path);
   cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
-  cleanup.onclick = () => { cleanupRoot = path; fileOperations.open('cleanup', { root: path }, cleanup); };
   row.append(cleanup);
   const remove = document.createElement('button'); remove.className = 'icon-button'; remove.dataset.hint = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove);
-  return { row, state, scan, cleanup };
+  const entry = { path, row, state, scan, cleanup, remove };
+  scan.onclick = () => scanDirectory(entry, false);
+  cleanup.onclick = () => scanDirectory(entry, true);
+  row.onkeydown = event => {
+    if (event.key === 'Escape' && entry.job && !entry.job.busy) cancelDirectory(entry);
+  };
+  return entry;
 }
 function renderWatchFolders(paths = pendingConfig().watch_dirs) {
   const list = $('#watch-folders');
@@ -415,19 +409,21 @@ function renderWatchFolders(paths = pendingConfig().watch_dirs) {
   const wanted = new Set(paths);
   for (const [path, entry] of watchFolderRows) {
     if (wanted.has(path)) continue;
+    releaseDirectory(entry);
     entry.row.remove();
     watchFolderRows.delete(path);
   }
   const statuses = new Map(monitor.folders.map(folder => [folder.path.toLowerCase(), folder]));
   [...wanted].forEach((path, index) => {
     if (!watchFolderRows.has(path)) watchFolderRows.set(path, createWatchFolder(path));
-    const { row, state, scan, cleanup } = watchFolderRows.get(path);
+    const { row, state, scan, cleanup, remove, job } = watchFolderRows.get(path);
     const status = statuses.get(path.toLowerCase());
     const text = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready'
       ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
-    if (state.textContent !== text) state.dataset.hint = state.textContent = text;
-    const disabled = !config.watch_dirs.includes(path);
-    if (scan.disabled !== disabled) scan.disabled = cleanup.disabled = disabled;
+    const message = job?.message || text;
+    if (state.textContent !== message) state.dataset.hint = state.textContent = message;
+    scan.disabled = cleanup.disabled = !config.watch_dirs.includes(path) || Boolean(job?.busy || job?.scanning);
+    remove.hidden = Boolean(job);
     const current = list.children[index];
     if (current !== row) list.insertBefore(row, current || null);
   });
@@ -435,87 +431,151 @@ function renderWatchFolders(paths = pendingConfig().watch_dirs) {
     (list.contains(focused) && !focused.disabled ? focused : $('#add-folder')).focus({ preventScroll: true });
   }
 }
-const scanTypes = ['TGZ', 'ZIP'];
-const scanGroups = new Map();
-let scanSubmitting = false;
-let scanReturnLabel = '';
-function scanSelection() {
-  return [...$('#candidate-list').querySelectorAll('input:checked')].flatMap(input => scanGroups.get(input.value));
+// 每个目录独立拥有请求和清单。旧请求迟到时只能释放自己的清单。
+function releaseDirectory(entry) {
+  const job = entry.job;
+  if (!job) return;
+  if (hintOwner === job.cancel || job.actions.contains(hintOwner)) closeSettingsHint();
+  entry.job = null;
+  clearTimeout(job.timer);
+  if (job.scanning) request('cancel_folder_scan', { root: entry.path, request: job.request }).catch(notice);
+  if (job.id != null && !job.busy) request('file_cancel', { id: job.id }).catch(notice);
+  job.cancel.remove();
+  job.actions.remove();
 }
-function updateScanSelection() {
-  const count = scanSelection().length;
-  $('#scan-submit').textContent = scanSubmitting ? '正在加入…' : count ? `分析 ${count} 个` : '分析所选';
-  $('#scan-submit').disabled = scanSubmitting || !count;
-  $('#scan-cancel').disabled = scanSubmitting;
-  $('#candidate-list').querySelectorAll('input').forEach(input => { input.disabled = scanSubmitting; });
+function cancelDirectory(entry) {
+  if (!entry.job || entry.job.busy) return;
+  const opener = entry.job.cleanup ? entry.cleanup : entry.scan;
+  releaseDirectory(entry);
+  renderWatchFolders();
+  opener.focus({ preventScroll: true });
 }
-function cancelScan() {
-  ++scanSequence;
-  scanRoot = '';
-  scanGroups.clear();
-  $('#scan-dialog').close();
-  const opener = [...$('#watch-folders').querySelectorAll('button')].find(button => button.getAttribute('aria-label') === scanReturnLabel);
-  (opener || $('#add-folder')).focus({ preventScroll: true });
+function directoryMessage(entry, message) {
+  entry.job.message = entry.state.dataset.hint = entry.state.textContent = message;
 }
-$('#scan-cancel').onclick = cancelScan;
-$('#scan-dialog').addEventListener('cancel', event => {
-  event.preventDefault();
-  if (!scanSubmitting) cancelScan();
-});
-async function scanCandidates(root, opener) {
-  const sequence = ++scanSequence;
-  scanRoot = root;
-  scanReturnLabel = opener.getAttribute('aria-label');
-  scanGroups.clear();
-  const list = $('#candidate-list');
-  const status = $('#scan-description');
-  list.replaceChildren();
-  list.hidden = true;
-  status.textContent = '正在扫描…';
-  $('#scan-error').textContent = '';
-  updateScanSelection();
-  $('#scan-dialog').showModal();
+function finishDirectory(entry, message, error = false) {
+  const job = entry.job;
+  if (job.busy) job.id = null; // 确认时核心已经取走清单。
+  job.scanning = job.busy = false;
+  job.actions.remove();
+  job.cancel.disabled = false;
+  job.cancel.dataset.hint = '收起结果';
+  job.cancel.setAttribute('aria-label', `收起 ${entry.path} 的结果`);
+  directoryMessage(entry, message);
+  renderWatchFolders();
+  if (!error) job.timer = setTimeout(() => {
+    if (entry.job === job) { releaseDirectory(entry); renderWatchFolders(); }
+  }, 4500);
+}
+async function scanDirectory(entry, cleanup) {
+  if (entry.job?.busy || entry.job?.scanning) return;
+  releaseDirectory(entry);
+  const root = entry.path;
+  const cancel = document.createElement('button');
+  cancel.className = 'icon-button folder-cancel';
+  cancel.innerHTML = entry.remove.innerHTML;
+  cancel.setAttribute('aria-label', `取消扫描 ${root}`);
+  cancel.onclick = () => cancelDirectory(entry);
+  entry.remove.before(cancel);
+  const actions = document.createElement('div'); actions.className = 'folder-actions';
+  scanSequence = Math.max(scanSequence + 1, Date.now() * 1000);
+  const job = entry.job = { request: scanSequence, cleanup, scanning: true, cancel, actions,
+    message: cleanup ? '正在扫描可清理项…' : '正在扫描日志包…' };
+  renderWatchFolders();
+  cancel.focus({ preventScroll: true });
+  cancel.dataset.hint = '取消扫描';
   try {
-    const result = await request('scan_candidates', { root });
-    if (sequence !== scanSequence || !config.watch_dirs.includes(root)) return;
-    for (const file of result.candidates) {
-      // 候选已由 Rust 识别。固件的三种文件后缀在这里共用一组。
-      const type = file.path.toLowerCase().endsWith('.zip') ? 'ZIP' : 'TGZ';
-      if (!scanGroups.has(type)) scanGroups.set(type, []);
-      scanGroups.get(type).push(file.path);
+    const params = { root, request: job.request };
+    const result = cleanup ? await request('file_preview', { ...params, kind: 'cleanup', task_ids: [] })
+      : await request('scan_candidates', params);
+    if (entry.job !== job) {
+      if (cleanup) await request('file_cancel', { id: result.id });
+      return;
     }
-    for (const type of scanTypes) {
-      const paths = scanGroups.get(type);
-      if (!paths) continue;
-      list.append(fileCategory(type, type + ' 日志', paths.length, false));
+    job.scanning = false;
+    if (hintOwner === cancel || document.activeElement === cancel) closeSettingsHint();
+    job.id = result.id;
+    const groups = { TGZ: [], ZIP: [] };
+    for (const file of result.candidates || []) groups[/\.zip$/i.test(file.path) ? 'ZIP' : 'TGZ'].push(file.path);
+    const counts = cleanup ? result.counts : { TGZ: groups.TGZ.length, ZIP: groups.ZIP.length };
+    const total = Object.values(counts).reduce((a,b) => a + b, 0);
+    if (!total) {
+      finishDirectory(entry, cleanup ? '没有可清理的文件。' : '没有可分析的日志包。');
+      return;
     }
-    list.hidden = !scanGroups.size;
-    status.textContent = scanGroups.size ? '' : '没有可分析的日志包。';
+    cancel.dataset.hint = '收起结果';
+    cancel.setAttribute('aria-label', `收起 ${root} 的结果`);
+    directoryMessage(entry, cleanup ? `清理扫描完成 · 可清理 ${total} 项` : `扫描完成 · 可分析 ${total} 份`);
+    const choices = document.createElement('div'); choices.className = 'setting-toggle-group';
+    choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', cleanup ? '清理类型' : '分析类型');
+    const action = document.createElement('button'); action.className = 'action-link folder-submit';
+    const selected = new Set();
+    const update = () => {
+      const count = [...selected].reduce((sum, key) => sum + counts[key], 0);
+      action.textContent = cleanup ? `清理 ${count} 项` : `分析 ${count} 份`;
+      action.disabled = !count;
+      action.dataset.hint = cleanup ? '立即删除所选类别的文件' : '立即加入分析队列';
+    };
+    const labels = cleanup ? { sources: '日志包', results: '解压结果', documents: '链接文档', empty: '空客户目录' } : { TGZ: 'TGZ', ZIP: 'ZIP' };
+    for (const [key, label] of Object.entries(labels)) {
+      if (!counts[key]) continue;
+      const button = document.createElement('button');
+      button.dataset.category = key;
+      button.textContent = `${label} ${counts[key]}`;
+      if (!cleanup || key === 'results' || key === 'empty') selected.add(key);
+      button.setAttribute('aria-pressed', String(selected.has(key)));
+      button.onclick = () => {
+        if (!selected.delete(key)) selected.add(key);
+        button.setAttribute('aria-pressed', String(selected.has(key)));
+        update();
+      };
+      choices.append(button);
+    }
+    update();
+    action.onclick = async () => {
+      if (!selected.size || job.busy || entry.job !== job) return;
+      job.busy = cancel.disabled = true;
+      actions.hidden = true;
+      directoryMessage(entry, cleanup ? '正在核对所选文件…' : '正在加入分析队列…');
+      renderWatchFolders();
+      try {
+        if (cleanup) {
+          const outcome = await request('file_confirm', { kind: 'cleanup', id: job.id,
+            sources: selected.has('sources'), results: selected.has('results'), documents: selected.has('documents'), empty: selected.has('empty') });
+          if (entry.job !== job) return;
+          const failure = outcome.failures.length ? ' · 部分失败，请查看运行日志' : '';
+          finishDirectory(entry, `已清理 ${outcome.completed} 项${failure}`, Boolean(failure));
+        } else {
+          const paths = [...selected].flatMap(key => groups[key]);
+          const result = await request('scan_folder', { root, mode: 'selected', paths });
+          if (entry.job === job) finishDirectory(entry, `已入队 ${result.queued} 份 · 已跳过 ${result.skipped} 份`);
+        }
+      } catch (error) {
+        if (entry.job === job) finishDirectory(entry, String(error), true);
+      }
+    };
+    actions.append(choices, action);
+    entry.row.append(actions);
+    renderWatchFolders();
   } catch (error) {
-    if (sequence === scanSequence) {
-      status.textContent = '';
-      $('#scan-error').textContent = String(error);
+    if (entry.job === job) finishDirectory(entry, String(error), true);
+  }
+}
+function directoryProgress({ event, data }) {
+  for (const entry of watchFolderRows.values()) {
+    const job = entry.job;
+    if (event === 'folder_progress' && job?.scanning && job.request === data.request) {
+      const phase = { discover: job.cleanup ? '清理扫描' : '扫描日志包', verify: '核对候选', snapshot: '核对文件' }[data.phase];
+      directoryMessage(entry, `${phase} · 已检查 ${data.count.toLocaleString('zh-CN')} 项`);
+    } else if (event === 'cleanup_progress' && job?.busy && job.cleanup && job.id === data.id) {
+      if (data.stage === 'verify') directoryMessage(entry, '正在核对所选文件…');
+      else if (data.total) {
+        const label = data.stage === 'documents' ? '清理链接文档' : '正在清理';
+        directoryMessage(entry, `${label} · 已删除 ${data.completed}/${data.total} 项 · ${Math.floor(data.finished * 100 / data.total)}%`);
+      }
     }
   }
 }
-$('#candidate-list').onchange = updateScanSelection;
-$('#scan-submit').onclick = async () => {
-  const paths = scanSelection();
-  if (!paths.length || scanSubmitting) return;
-  scanSubmitting = true;
-  $('#scan-error').textContent = '';
-  updateScanSelection();
-  try {
-    const result = await request('scan_folder', { root: scanRoot, mode: 'selected', paths });
-    cancelScan();
-    notice(`已入队 ${result.queued} 个 · 已跳过 ${result.skipped} 个`, result.queued ? 'success' : 'info');
-  } catch (error) {
-    $('#scan-error').textContent = String(error);
-  } finally {
-    scanSubmitting = false;
-    if ($('#scan-dialog').open) updateScanSelection();
-  }
-};
 let updateBusy = false, savingSource = false, savingBeta = false;
 const betaSwitch = $('#receive-beta-updates');
 const channelLabel = $('#update-channel');
@@ -602,7 +662,7 @@ renderShortcut();
   await window.__TAURI__.event.listen('tauri-update', ({ payload }) => updateState(payload));
   await window.__TAURI__.event.listen('settings-section', ({ payload }) => showTab(payload));
   await window.__TAURI__.event.listen('core-event', ({ payload }) => {
-    fileOperations.event(payload);
+    if (payload.event === 'folder_progress' || payload.event === 'cleanup_progress') directoryProgress(payload);
     if (payload.event === 'config') {
       const shortcutChanged = config.hotkey !== payload.data.hotkey || config.hotkey_action !== payload.data.hotkey_action;
       const retentionOnly = Object.keys(payload.data).every(key => key === 'retention_days'
@@ -863,9 +923,11 @@ function renderTicketSettings(config) {
   $('#ticket-mode').value = config.ticket_mode || 'same_shift';
   $('#ticket-excluded-row').hidden = !['exclude_shifts', 'smart'].includes(config.ticket_mode);
   document.querySelector('label[for="ticket-gap"]').dataset.hint = config.ticket_mode === 'smart'
-    ? '按已上班时长折算接待量；领先达到此门槛时提醒，0 关闭差值提醒'
+    ? '领先达到阈值立即提醒，离线时也提示差值。设为 0 关闭差值提醒。'
     : '0 关闭接待差值提醒，1–100 设置提醒阈值';
   const exclusionKey = mode => mode === 'smart' ? 'ticket_smart_excluded_shifts' : 'ticket_excluded_shifts';
+  document.querySelector('label[for="ticket-resume"]').dataset.hint = config.ticket_mode === 'smart'
+    ? '离线时，接待量持平或低于折算均值就提醒上线。' : '离线时，接待量不高于比较范围内最低值就提醒上线。';
   const excluded = config[exclusionKey(config.ticket_mode)] || [];
   const container = $('#ticket-excluded');
   const shifts = defaultTicketShifts;

@@ -207,8 +207,11 @@ async fn core_request(
                 _ => Err("未知文件操作。".into()),
             }
         }
-        "cleanup_cancel_preview" => {
-            engine.cancel_cleanup_preview(args["request"].as_u64().ok_or("清理请求无效。")?);
+        "cancel_folder_scan" => {
+            engine.cancel_folder_scan(
+                args["root"].as_str().ok_or("请选择监控目录。")?,
+                args["request"].as_u64().ok_or("扫描请求无效。")?,
+            );
             Ok(json!(true))
         }
         "file_confirm" | "file_cancel" => {
@@ -220,11 +223,12 @@ async fn core_request(
                 }
                 _ if args["kind"] == "archive" => engine.archive_confirm(id),
                 _ => {
-                    let outcome = engine.delete_confirm_with_documents(
+                    let outcome = engine.confirm_cleanup(
                         id,
                         args["sources"] == true,
                         args["results"] == true,
                         args["documents"] == true,
+                        args["empty"] == true,
                     );
                     engine.log_deletion("手动清理", &outcome);
                     outcome
@@ -248,9 +252,10 @@ async fn core_request(
             engine.scan_now();
             Ok(json!(true))
         }
-        "scan_candidates" => {
-            engine.scan_candidates(args["root"].as_str().ok_or("请选择监控文件夹。")?)
-        }
+        "scan_candidates" => engine.scan_candidates_for(
+            args["root"].as_str().ok_or("请选择监控文件夹。")?,
+            args["request"].as_u64().ok_or("扫描请求无效。")?,
+        ),
         "scan_folder" => {
             if args["mode"] != "selected" {
                 return Err("请通过候选清单选择需要分析的包。".into());

@@ -282,6 +282,49 @@ impl Drop for ReadJob<'_> {
     }
 }
 
+// 每个监控目录只接受最近一次手动扫描。偶数表示运行，奇数表示该请求已取消，
+// 即使取消先于后台线程执行，也不会误启动旧请求或中断另一目录的工作。
+struct FolderScan<'a> {
+    engine: &'a Engine,
+    request: u64,
+    generation: Arc<AtomicU64>,
+    last: std::cell::Cell<Option<Instant>>,
+    count: std::cell::Cell<usize>,
+}
+
+impl FolderScan<'_> {
+    fn check(&self) -> Result<(), String> {
+        if self.engine.stopping.load(Ordering::Relaxed)
+            || self.generation.load(Ordering::Relaxed) != self.request * 2
+        {
+            return Err("扫描已取消。".into());
+        }
+        Ok(())
+    }
+
+    fn tick(&self, phase: &str) -> Result<(), String> {
+        self.check()?;
+        let count = self.count.get() + 1;
+        self.count.set(count);
+        if self
+            .last
+            .get()
+            .is_none_or(|last| last.elapsed().as_millis() >= 120)
+        {
+            self.last.set(Some(Instant::now()));
+            (self.engine.event)(json!({"event":"folder_progress", "data":{
+                "request": self.request, "phase": phase, "count": count
+            }}));
+        }
+        Ok(())
+    }
+
+    fn phase(&self) {
+        self.count.set(0);
+        self.last.set(None);
+    }
+}
+
 // 一个 worker 持有所有分析工作；退出置取消位后 join，返回前不再有文件写入。
 pub struct Engine {
     state: Mutex<State>,
@@ -289,7 +332,7 @@ pub struct Engine {
     cleanup_ready: Condvar,
     file_operations: Mutex<file_operations::Operations>,
     archive_cancel: AtomicBool,
-    cleanup_preview_cancelled: AtomicU64,
+    folder_scans: Mutex<HashMap<String, Arc<AtomicU64>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
     wake: Arc<watch::Wake>,
@@ -488,7 +531,7 @@ impl Engine {
             cleanup_ready: Condvar::new(),
             file_operations: Mutex::new(file_operations::Operations::default()),
             archive_cancel: AtomicBool::new(false),
-            cleanup_preview_cancelled: AtomicU64::new(0),
+            folder_scans: Mutex::default(),
             worker: Mutex::new(None),
             monitor: Mutex::new(None),
             wake: Arc::new(watch::Wake::default()),
@@ -792,6 +835,19 @@ impl Engine {
         if let Err(error) = self.persist(&state) {
             state.config = previous;
             return Err(error);
+        }
+        if previous.watch_dirs != state.config.watch_dirs {
+            self.folder_scans.lock().unwrap().retain(|root, token| {
+                let keep = state
+                    .config
+                    .watch_dirs
+                    .iter()
+                    .any(|path| path.eq_ignore_ascii_case(root));
+                if !keep {
+                    token.store(u64::MAX, Ordering::Release);
+                }
+                keep
+            });
         }
         let config = json!(state.config);
         (self.event)(json!({"event":"config","data":config}));
@@ -1330,11 +1386,7 @@ impl Engine {
     }
     pub fn archive_inputs(&self, inputs: &[String]) -> Result<Vec<String>, String> {
         let _job = self.read_job()?;
-        analyzer::discover_archives(
-            inputs,
-            &self.stopping,
-            Some(Instant::now() + std::time::Duration::from_secs(25)),
-        )
+        analyzer::archive_inputs(inputs, &self.stopping)
     }
     pub fn enqueue(&self, inputs: &[String]) -> Result<Vec<String>, String> {
         self.enqueue_manual(inputs, inputs.len() > 1)
@@ -1920,34 +1972,85 @@ impl Engine {
         }
         true
     }
+    fn folder_scan(
+        &self,
+        root: &str,
+        request: u64,
+        cancel: bool,
+    ) -> Result<FolderScan<'_>, String> {
+        if request == 0 || request > (u64::MAX - 1) / 2 {
+            return Err("扫描请求无效。".into());
+        }
+        let state = self.state.lock().unwrap();
+        let root = state
+            .config
+            .watch_dirs
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(root))
+            .ok_or("监控目录已移除。")?;
+        let generation = self
+            .folder_scans
+            .lock()
+            .unwrap()
+            .entry(root.clone())
+            .or_default()
+            .clone();
+        generation.fetch_max(request * 2 + u64::from(cancel), Ordering::AcqRel);
+        Ok(FolderScan {
+            engine: self,
+            request,
+            generation,
+            last: Default::default(),
+            count: Default::default(),
+        })
+    }
+
+    pub fn cancel_folder_scan(&self, root: &str, request: u64) {
+        // 核对候选可能持有状态锁；正在运行的任务必须能直接取消。
+        if let Some(token) = self.folder_scans.lock().unwrap().get(root) {
+            token.fetch_max(
+                request.saturating_mul(2).saturating_add(1),
+                Ordering::Release,
+            );
+            return;
+        }
+        let _ = self.folder_scan(root, request, true);
+    }
+
     pub fn scan_candidates(&self, root: &str) -> Result<Value, String> {
+        self.scan_candidates_for(root, self.sequence.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    pub fn scan_candidates_for(&self, root: &str, request: u64) -> Result<Value, String> {
         let _job = self.read_job()?;
+        let scan = self.folder_scan(root, request, false)?;
         let root = self.scan_root(root)?;
-        let deadline = Instant::now() + std::time::Duration::from_secs(25);
-        let paths = analyzer::discover_archives(
-            &[root.to_string_lossy().into_owned()],
-            &self.stopping,
-            Some(deadline),
-        )?;
+        let paths = analyzer::discover_archives(&[root.to_string_lossy().into_owned()], &|| {
+            scan.tick("discover")
+        })?;
+        scan.phase();
         let mut files = Vec::new();
         for path in paths {
-            if self.stopping.load(Ordering::SeqCst) || Instant::now() >= deadline {
-                return Err("扫描已取消或超过 25 秒，请缩小目录后重试。".into());
-            }
+            scan.tick("verify")?;
             let path = paths::local_path(&path)?;
             let sig = Signature::read(&path).map_err(|e| format!("文件已变化，请重新扫描：{e}"))?;
             files.push((path.to_string_lossy().into_owned(), sig));
         }
         let found = files.len();
         let state = self.state.lock().unwrap();
+        let active: std::collections::HashSet<_> = state
+            .tasks
+            .iter()
+            .filter(|t| t.active())
+            .map(|t| t.source.to_ascii_lowercase())
+            .collect();
         files.retain(|(path, sig)| {
-            !Self::successful(&state, path, *sig)
-                && !state
-                    .tasks
-                    .iter()
-                    .any(|t| t.source.eq_ignore_ascii_case(path) && t.active())
+            !Self::successful(&state, path, *sig) && !active.contains(&path.to_ascii_lowercase())
         });
+        drop(state);
+        scan.check()?;
         files.sort_by(|a, b| b.1.mtime_ns.cmp(&a.1.mtime_ns).then_with(|| a.0.cmp(&b.0)));
+        scan.check()?;
         Ok(
             json!({"found":found,"skipped":found-files.len(),"candidates":files.into_iter().map(|(path,sig)| json!({"path":path,"size":sig.size,"mtime_ns":sig.mtime_ns})).collect::<Vec<_>>()}),
         )
@@ -1979,6 +2082,7 @@ impl Engine {
         if inputs.is_empty() {
             return Err("请先选择需要分析的日志包。".into());
         }
+        let mut seen = std::collections::HashSet::new();
         let mut paths = Vec::new();
         for input in inputs {
             if self.stopping.load(Ordering::SeqCst) {
@@ -1988,7 +2092,7 @@ impl Engine {
             if !path.is_file() || !watch::allowed(&root, &path) || !analyzer::log_archive(&path) {
                 return Err("所选日志包不在可扫描范围内，请重新扫描。".into());
             }
-            if !paths.contains(&path) {
+            if seen.insert(path.clone()) {
                 paths.push(path);
             }
         }

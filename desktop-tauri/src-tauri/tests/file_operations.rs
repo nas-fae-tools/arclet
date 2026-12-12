@@ -404,6 +404,73 @@ fn cleanup_discovers_client_logs_and_automatic_scope_preserves_other_files() {
 }
 
 #[test]
+fn manual_cleanup_only_removes_registered_empty_customer_folders_after_rechecking() {
+    use nasdiag_tauri::engine::CLOUD_DOWNLOADS_FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = dir.path().join("watch");
+    let customer = root.join("客户甲");
+    let unrelated = root.join("保留空目录");
+    let local = root.join("本地用户");
+    for folder in [&customer, &unrelated, &local] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let engine = Engine::start(&data, |_| {}).unwrap();
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![string(&root)]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let downloads = serde_json::json!({
+        "cloud": {"log":{"kind":"firmware"}, "source":customer.join("diag_old.tgz"), "root":customer, "customer":"客户甲"},
+        "local": {"log":{"kind":"client"}, "source":local.join("old.zip"), "root":local, "customer":"本地用户", "local":true}
+    });
+    fs::write(
+        data.join(CLOUD_DOWNLOADS_FILE),
+        serde_json::to_vec(&downloads).unwrap(),
+    )
+    .unwrap();
+    let preview = |id| engine.cleanup_preview(&string(&root), id).unwrap();
+    let plan = preview(1);
+    assert_eq!(plan["counts"]["empty"], 1);
+    assert_eq!(
+        engine
+            .confirm_cleanup(confirm_id(&plan), false, true, false, false)
+            .unwrap()["completed"],
+        0
+    );
+    assert!(customer.exists());
+    let plan = preview(2);
+    let late = customer.join("keep.txt");
+    fs::write(&late, "synthetic").unwrap();
+    assert!(
+        engine
+            .confirm_cleanup(confirm_id(&plan), false, false, false, true)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&late).unwrap(), "synthetic");
+    fs::remove_file(&late).unwrap();
+    let plan = preview(3);
+    fs::rename(&customer, dir.path().join("previous")).unwrap();
+    fs::create_dir(&customer).unwrap();
+    assert!(
+        engine
+            .confirm_cleanup(confirm_id(&plan), false, false, false, true)
+            .is_err()
+    );
+    assert!(customer.is_dir());
+    let result = engine
+        .confirm_cleanup(confirm_id(&preview(4)), false, false, false, true)
+        .unwrap();
+    assert_eq!(result["completed"], 1, "{result}");
+    assert!(!customer.exists());
+    assert!(unrelated.is_dir() && local.is_dir() && root.is_dir());
+    engine.shutdown();
+}
+
+#[test]
 fn folder_cleanup_removes_empty_second_level_directories_in_both_modes() {
     use nasdiag_tauri::engine::CleanupKind;
     use std::time::SystemTime;

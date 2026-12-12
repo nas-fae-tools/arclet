@@ -776,6 +776,8 @@ pub struct Status {
     text_width: f64,
     warning: bool,
     filename: Option<String>,
+    #[serde(default)]
+    reminder: String,
 }
 
 #[tauri::command]
@@ -822,7 +824,7 @@ pub async fn ball_status(
         .filter(|window| window.is_visible().unwrap_or(false))
         .filter_map(|window| window_bounds(&window))
         .collect();
-    let width = ((status.text_width + 38.).clamp(160., 288.) * scale).ceil() as i32;
+    let width = ((status.text_width + 42.).clamp(160., 320.) * scale).ceil() as i32;
     let Some((bounds, on_left)) = status_layout(
         Bounds {
             x: pos.x,

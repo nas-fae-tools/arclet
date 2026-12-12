@@ -25,11 +25,11 @@ function render(state) {
       name.textContent = person.name;
       const detail = document.createElement('span');
       detail.className = 'duty-shift';
-      detail.textContent = ' · ' + person.shift + (person.online === false ? ' · 离线' : '');
+      detail.textContent = ' · ' + person.shift + (upcoming || person.online ? '' : person.online === false ? ' · 离线' : ' · 状态未知');
       left.title = person.name + detail.textContent;
       left.append(name, detail);
       const count = document.createElement('span');
-      count.textContent = upcoming ? person.starts : (person.count ?? '—');
+      count.textContent = upcoming ? person.starts : person.count == null ? '—' : `${person.count} 单`;
       if (upcoming) row.classList.add('upcoming-person');
       row.append(left, count);
       return row;

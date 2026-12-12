@@ -2,13 +2,11 @@ use super::*;
 use nasdiag_tauri::engine::Config;
 
 const MIN_DUTY_SECONDS: u64 = 180;
-const MAX_SAMPLE_GAP: i64 = 180;
 
 pub(super) struct Display {
     at: OffsetDateTime,
     own: u32,
     own_seconds: u64,
-    peer_count: usize,
     peer_units: u64,
     peer_seconds: u64,
     pub(super) highlight: bool,
@@ -43,31 +41,28 @@ impl Display {
 
     pub(super) fn detail(&self) -> String {
         let expected = self.peer_units as f64 * self.own_seconds as f64 / self.peer_seconds as f64;
-        let minutes = self.own_seconds / 60;
-        let worked = if minutes < 60 {
-            format!("{minutes} 分钟")
-        } else if minutes.is_multiple_of(60) {
-            format!("{} 小时", minutes / 60)
-        } else {
-            format!("{} 小时 {} 分钟", minutes / 60, minutes % 60)
-        };
-        format!(
-            "已上班 {worked}，本人接待 {} 单；{} 位同事按相同时长折算为 {} 单",
-            self.own,
-            self.peer_count,
-            number(expected)
-        )
+        format!("接待 {} 单 · 折算均值 {} 单", self.own, number(expected))
     }
 
-    pub(super) fn summary(&self) -> String {
-        if self.highlight {
-            format!(
-                "{}。接待量领先 {} 单，可暂时挂起。",
-                self.detail(),
-                self.signed().trim_start_matches('+')
-            )
+    pub(super) fn caught_up(&self) -> bool {
+        self.difference_numerator() <= 0
+    }
+
+    pub(super) fn summary(&self, online: bool, resume: bool) -> String {
+        let delta = self.difference_numerator();
+        let amount = number(delta.abs() as f64 / self.peer_seconds as f64);
+        if self.highlight && online {
+            format!("领先 {amount} 单，建议挂起")
+        } else if self.highlight {
+            format!("领先 {amount} 单")
+        } else if resume && delta == 0 {
+            "接待量已持平，建议上线".into()
+        } else if resume {
+            format!("落后 {amount} 单，建议上线")
+        } else if delta == 0 {
+            "接待量已持平".into()
         } else {
-            self.detail()
+            format!("差值 {}", self.signed())
         }
     }
 }
@@ -85,16 +80,13 @@ fn duty_seconds(shift: &Shift<'_>, at: OffsetDateTime) -> Option<u64> {
     (seconds >= MIN_DUTY_SECONDS).then_some(seconds)
 }
 
-/// 每个新的统计快照只确认一次。同一轮领先只提示一次；连续两次低于门槛才重新启用。
+/// 每份有效统计只处理一次；首次达标即提醒，真实差值回落后再允许下一轮。
 #[derive(Default)]
 pub(super) struct Tracker {
     gap: Option<u32>,
     exclusions: Vec<String>,
     shift: Option<OffsetDateTime>,
     at: Option<OffsetDateTime>,
-    peers: Vec<(String, OffsetDateTime)>,
-    above: u8,
-    below: u8,
     notified: bool,
     display: Option<Display>,
 }
@@ -103,11 +95,6 @@ impl Tracker {
     fn matches(&self, config: &Config) -> bool {
         self.gap == Some(config.ticket_gap)
             && self.exclusions == config.ticket_smart_excluded_shifts
-    }
-
-    fn clear_confirmation(&mut self) {
-        self.above = 0;
-        self.below = 0;
     }
 
     pub(super) fn display(&self, config: &Config, at: OffsetDateTime) -> Option<&Display> {
@@ -145,7 +132,6 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
     }
 
     let Some(rows) = statistic_rows(state.stats.as_ref(), now) else {
-        tracker.clear_confirmation();
         tracker.display = None;
         return None;
     };
@@ -155,12 +141,6 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
         || tracker.at.is_some_and(|last| at <= last)
     {
         return None;
-    }
-    if tracker
-        .at
-        .is_some_and(|last| (at - last).whole_seconds() > MAX_SAMPLE_GAP)
-    {
-        tracker.clear_confirmation();
     }
     tracker.at = Some(at);
     tracker.display = None;
@@ -177,36 +157,21 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
             Some((user, row, shift, elapsed))
         })
         .collect::<Vec<_>>();
-    let Some((_, own, shift, own_seconds)) = eligible
+    let (_, own, shift, own_seconds) = eligible
         .iter()
         .position(|(user, ..)| user.id == session.user.id)
         .map(|index| eligible.swap_remove(index))
-        .filter(|(_, _, shift, _)| Some(shift.start) == shift_start)
-    else {
-        tracker.clear_confirmation();
-        return None;
-    };
+        .filter(|(_, _, shift, _)| Some(shift.start) == shift_start)?;
 
     eligible.retain(|(_, _, shift, _)| !tracker.exclusions.contains(&shift.schedule.shift_code));
     if eligible.is_empty() {
-        tracker.clear_confirmation();
         return None;
-    }
-    let mut peers: Vec<_> = eligible
-        .iter()
-        .map(|(user, _, shift, _)| (user.id.clone(), shift.start))
-        .collect();
-    peers.sort_unstable();
-    if tracker.peers != peers {
-        tracker.clear_confirmation();
-        tracker.peers = peers;
     }
     // 以同事总接待量除以总排班时长，避免刚上班几分钟的人主导平均速度。
     let mut display = Display {
         at,
         own: own.recep,
         own_seconds,
-        peer_count: eligible.len(),
         peer_units: eligible
             .iter()
             .map(|(_, row, _, _)| u64::from(row.recep))
@@ -217,28 +182,17 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
     let ahead = config.ticket_gap > 0
         && display.difference_numerator()
             >= i128::from(config.ticket_gap) * i128::from(display.peer_seconds);
-    let mut notice = None;
-    if !ahead {
-        tracker.above = 0;
-        tracker.below = tracker.below.saturating_add(1);
-        if tracker.below >= 2 {
-            tracker.notified = false;
-        }
-    } else {
-        tracker.below = 0;
-        // 只有本人在线时仍显示差值，但不建议挂起，避免无人接待。
-        let other_online = rows.iter().any(|row| row.online && row.name != own.name);
-        if own.online && other_online && shift.covers(at, now) {
-            tracker.above = tracker.above.saturating_add(1);
-            display.highlight = tracker.above >= 2;
-            if display.highlight && !tracker.notified {
-                tracker.notified = true;
-                notice = Some(display.summary());
-            }
-        } else {
-            tracker.above = 0;
-        }
-    }
+    // 离线也提示领先；本人独自在线时优先保留「仅你在线」提示。
+    let alone = own.online && !rows.iter().any(|row| row.online && row.name != own.name);
+    display.highlight = ahead && !alone && shift.covers(at, now);
+    let notice = (display.highlight && !tracker.notified).then(|| {
+        format!(
+            "{}。{}。",
+            display.detail(),
+            display.summary(own.online, false)
+        )
+    });
+    tracker.notified = ahead && (tracker.notified || notice.is_some());
     tracker.display = Some(display);
     notice
 }
@@ -328,12 +282,12 @@ mod tests {
     fn smart_ticket_compares_equal_work_time_not_raw_totals() {
         let (mut state, config) = scenario("11:00", "08:00");
         let online = [true, true, true];
-        assert!(feed(&mut state, &config, -1, [6, 14, 14], online).is_none());
-        assert!(update(&mut state, &config, NOON).is_none()); // 同一份快照不能确认两次。
         let notice = feed(&mut state, &config, 0, [6, 14, 14], online).unwrap();
-        assert!(notice.contains("已上班 1 小时，本人接待 6 单"));
-        assert!(notice.contains("折算为 3.5 单"));
-        assert!(notice.contains("领先 2.5 单"));
+        assert_eq!(
+            notice,
+            "接待 6 单 · 折算均值 3.5 单。领先 2.5 单，建议挂起。"
+        );
+        assert!(update(&mut state, &config, NOON).is_none());
         assert!(feed(&mut state, &config, 1, [7, 14, 14], online).is_none());
 
         let (mut state, config) = scenario("11:00", "09:00");
@@ -350,20 +304,61 @@ mod tests {
     #[test]
     fn smart_ticket_offline_counts_are_compared_and_reminders_rearm_after_catch_up() {
         let (mut state, config) = scenario("11:00", "11:00");
-        for minute in -1..=0 {
-            assert!(feed(&mut state, &config, minute, [6, 4, 4], [false, true, false]).is_none());
-        }
+        let offline = [false, true, false];
+        let notice = feed(&mut state, &config, -1, [6, 4, 4], offline).unwrap();
+        assert!(notice.contains("领先 2 单") && !notice.contains("挂起"));
+        assert!(feed(&mut state, &config, 0, [6, 4, 4], offline).is_none());
         let display = state.smart.display(&config, NOON).unwrap();
-        assert_eq!(display.peer_count, 2);
         assert_eq!(display.signed(), "+2");
-        assert!(!display.highlight);
+        assert!(display.highlight);
         let online = [true, true, false];
         assert!(feed(&mut state, &config, 1, [6, 4, 4], online).is_none());
-        assert!(feed(&mut state, &config, 2, [6, 4, 4], online).is_some());
-        assert!(feed(&mut state, &config, 3, [6, 6, 6], online).is_none());
-        assert!(feed(&mut state, &config, 4, [6, 6, 6], online).is_none());
-        assert!(feed(&mut state, &config, 5, [8, 6, 6], online).is_none());
-        assert!(feed(&mut state, &config, 6, [8, 6, 6], online).is_some());
+        assert!(feed(&mut state, &config, 2, [6, 5, 5], online).is_none());
+        assert!(
+            feed(&mut state, &config, 3, [8, 5, 5], online)
+                .unwrap()
+                .contains("建议挂起")
+        );
+        assert!(feed(&mut state, &config, 4, [8, 5, 5], online).is_none());
+    }
+
+    #[test]
+    fn offline_warning_and_resume_share_the_weighted_difference() {
+        let (mut state, mut config) = scenario("11:00", "10:00");
+        config.ticket_resume = true;
+        let offline = [false, true, true];
+        let at = NOON + time::Duration::minutes(3);
+        assert!(
+            feed(&mut state, &config, 3, [7, 8, 8], offline)
+                .unwrap()
+                .contains("领先 2.9 单")
+        );
+        let view = calculate(&state, &config, at);
+        assert_eq!(view.reason, "smart_gap");
+        assert_eq!(view.badge_detail, "接待 7 单 · 折算均值 4.1 单");
+        assert_eq!(view.fact, "领先 2.9 单");
+        feed(&mut state, &config, 4, [7, 12, 12], offline);
+        assert_ne!(
+            calculate(&state, &config, at + time::Duration::MINUTE).reason,
+            "resume"
+        );
+        feed(&mut state, &config, 5, [7, 14, 14], offline);
+        let now = NOON + time::Duration::minutes(5);
+        let view = calculate(&state, &config, now);
+        assert_eq!(view.reason, "resume");
+        assert!(view.fact.contains("建议上线"));
+        assert!(state.reminders.observe(&view, now).is_some());
+        assert!(state.reminders.observe(&view, now).is_none());
+        config.ticket_resume = false;
+        assert_ne!(calculate(&state, &config, now).reason, "resume");
+        let (mut state, mut config) = scenario("11:00", "11:00");
+        config.ticket_resume = true;
+        config.ticket_gap = 0;
+        feed(&mut state, &config, 0, [7, 6, 8], offline);
+        assert_eq!(
+            calculate(&state, &config, NOON).fact,
+            "接待量已持平，建议上线"
+        );
     }
 
     #[test]
@@ -375,11 +370,11 @@ mod tests {
         let online = [true; 3];
         assert!(feed(&mut state, &config, -2, [6, 3, 3], online).is_none());
         assert!(feed(&mut state, &config, -1, [6, 3, 3], online).is_none());
-        assert!(feed(&mut state, &config, 0, [6, 3, 3], online).is_none());
+        assert!(feed(&mut state, &config, 0, [6, 3, 3], online).is_some());
         let display = state.smart.display(&config, NOON).unwrap();
         assert_eq!(display.own_seconds, 3600);
         assert_eq!(display.signed(), "+3");
-        assert!(feed(&mut state, &config, 1, [6, 3, 3], online).is_some());
+        assert!(feed(&mut state, &config, 1, [6, 3, 3], online).is_none());
 
         let (mut state, _) = scenario("20:00", "11:00");
         let (_, schedules, definitions) = state.roster.as_mut().unwrap();

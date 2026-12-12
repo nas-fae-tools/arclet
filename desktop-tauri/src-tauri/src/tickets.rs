@@ -21,7 +21,7 @@ use time::{
 mod smart;
 
 const ORIGIN: &str = "https://go.axname.top:3001/";
-const EXPIRED: &str = "工单登录已失效，请重新登录。";
+const EXPIRED: &str = "工单登录已过期，请重新登录。";
 const HANDOVER: time::Duration = time::Duration::minutes(30);
 
 #[derive(Serialize, Deserialize)]
@@ -121,7 +121,11 @@ impl Reminders {
                 ""
             };
             if reason == "resume" && !self.resume_notified {
-                output = Some(view.fact.clone());
+                output = Some(if view.badge_detail.is_empty() {
+                    view.fact.clone()
+                } else {
+                    format!("{}。{}。", view.badge_detail, view.fact)
+                });
                 self.resume_notified = true;
             } else if matches!(reason, "alone" | "gap") && self.previous != reason {
                 output = Some(view.fact.clone());
@@ -547,19 +551,20 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             shift.start.format(clock).unwrap(),
             shift.end.format(clock).unwrap()
         );
-        let during_break = !shift.covers(now, now);
         let left = (shift.end - now).whole_minutes();
-        let countdown = if left < 1 {
+        view.countdown = if let Some((from, until)) = shift.rest()
+            && from <= now
+            && now < until
+        {
+            format!("休息中 · {} 恢复", until.format(clock).unwrap())
+        } else if left < 1 {
             "距下班不足 1 分钟".into()
+        } else if left % 60 == 0 {
+            format!("距下班 {} 小时", left / 60)
         } else if left >= 60 {
             format!("距下班 {} 小时 {} 分钟", left / 60, left % 60)
         } else {
             format!("距下班 {left} 分钟")
-        };
-        view.countdown = if during_break {
-            format!("休息中 · {countdown}")
-        } else {
-            countdown
         };
         view.shift_end = Some(shift.end);
     } else {
@@ -575,7 +580,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                 "假" => "今日请假".into(),
                 _ => interval(row, definitions).map_or_else(String::new, |shift| {
                     if now >= shift.end {
-                        format!("今日班次已结束 · {} 结束", shift.definition.end_time)
+                        format!("今日班次已结束 · {}", shift.definition.end_time)
                     } else {
                         format!(
                             "今日 {} · {} 开始",
@@ -588,13 +593,19 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         if let Some(panel) = panel_shift(&session.user.id, now, schedules, definitions) {
             let clock = format_description!("[hour]:[minute]");
             view.shift = if panel.start > now {
+                let left = (panel.start - now).whole_minutes();
+                view.countdown = if left == 0 {
+                    "距上班不足 1 分钟".into()
+                } else {
+                    format!("距上班 {left} 分钟")
+                };
                 format!(
                     "{} · {} 开始",
                     panel.schedule.shift_code,
                     panel.start.format(clock).unwrap()
                 )
             } else {
-                format!("班次已结束 · {} 结束", panel.end.format(clock).unwrap())
+                format!("今日班次已结束 · {}", panel.end.format(clock).unwrap())
             };
         }
     }
@@ -671,8 +682,9 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             && own.recep.saturating_sub(minimum) >= config.ticket_gap
         {
             view.reason = "gap";
-            view.fact = format!("比比较范围内最低多 {} 个", own.recep - minimum);
-        } else if !own.online
+            view.fact = format!("比最低接待量多 {} 单，建议挂起", own.recep - minimum);
+        } else if config.ticket_mode != "smart"
+            && !own.online
             && config.ticket_resume
             && minimum.is_some()
             && comparison
@@ -682,7 +694,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                 .is_some_and(|minimum| own.recep <= minimum)
         {
             view.reason = "resume";
-            view.fact = "接待量已达到上线条件".into();
+            view.fact = "已达到上线条件，建议上线".into();
         }
     }
     if config.ticket_mode == "smart" && view.available {
@@ -697,17 +709,22 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         view.badge.push_str(&format!(" · 差 {value}"));
         view.badge_detail = display.map_or_else(String::new, smart::Display::detail);
         if let Some(display) = display {
-            if view.reason.is_empty() {
-                if display.highlight && shift.as_ref().is_some_and(|shift| shift.covers(now, now)) {
-                    view.fact = display.summary();
+            if view.reason.is_empty()
+                && let Some(own) = own
+                && shift.as_ref().is_some_and(|shift| shift.covers(now, now))
+            {
+                // 挂起和上线均使用未舍入的折算差值；上线开关独立于差值通知阈值。
+                let resume = !own.online && config.ticket_resume && display.caught_up();
+                view.fact = display.summary(own.online, resume);
+                if display.highlight {
                     view.reason = "smart_gap";
-                } else {
-                    view.fact = display.detail();
+                } else if resume {
+                    view.reason = "resume";
                 }
             }
         } else if shift.as_ref().is_some_and(|shift| shift.covers(now, now)) && view.fact.is_empty()
         {
-            view.fact = "智能比较：可比数据不足".into();
+            view.fact = "暂无可比较数据".into();
         }
     }
     view

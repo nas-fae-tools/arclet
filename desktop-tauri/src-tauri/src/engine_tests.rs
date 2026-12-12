@@ -824,6 +824,68 @@ fn timeout_and_shutdown_wait_until_cooperative_work_has_finished() {
 }
 
 #[test]
+fn task_menu_removes_only_its_empty_customer_folder_after_last_file() {
+    let fixture = tempfile::tempdir().unwrap();
+    let watch = fixture.path().join("downloads");
+    let customer = watch.join("客户甲");
+    fs::create_dir_all(&customer).unwrap();
+    let owner = Running(engine(&fixture.path().join("state")));
+    monitor(&owner.0, &watch, false);
+    let source = customer.join("diag_synthetic.tgz");
+    sample(&source, "synthetic");
+    let ids = owner
+        .0
+        .enqueue_download(&text(&source), false, "客户甲")
+        .unwrap();
+    finish(&owner.0, 1);
+    owner.0.delete_tasks(&ids, false, true).unwrap();
+    assert!(source.is_file());
+    let result = owner.0.delete_tasks(&ids, true, false).unwrap();
+    assert!(!customer.exists(), "{result}");
+    assert!(watch.is_dir());
+}
+
+#[test]
+fn folder_scan_cancellation_is_per_root_and_old_requests_cannot_publish() {
+    let fixture = tempfile::tempdir().unwrap();
+    let a = fixture.path().join("a");
+    let b = fixture.path().join("b");
+    for root in [&a, &b] {
+        fs::create_dir(root).unwrap();
+        sample(&root.join("diag_original.tgz"), "synthetic");
+    }
+    let owner = Running(engine(&fixture.path().join("state")));
+    let engine = &owner.0;
+    let (a, b) = (text(&a), text(&b));
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![a.clone(), b.clone()]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let old = engine.folder_scan(&a, 10, false).unwrap();
+    let other = engine.folder_scan(&b, 11, false).unwrap();
+    engine.cancel_folder_scan(&a, 10);
+    assert!(old.check().is_err());
+    assert!(engine.cleanup_preview(&a, 10).is_err());
+    assert_eq!(engine.scan_candidates_for(&a, 12).unwrap()["found"], 1);
+    engine.cancel_folder_scan(&a, 10);
+    other.check().unwrap();
+    let preview = engine.cleanup_preview(&b, 11).unwrap();
+    assert_eq!(preview["counts"]["sources"], 1);
+    engine.cancel_plan(preview["id"].as_u64().unwrap());
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![a]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(other.check().is_err());
+    assert!(Path::new(&b).join("diag_original.tgz").is_file());
+}
+
+#[test]
 fn candidate_scan_is_read_only_and_submission_rechecks_scope_and_history() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("watch");

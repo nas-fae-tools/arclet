@@ -20,10 +20,12 @@
   transform: translateY(1px) rotate(225deg);
 }
 #badge:hover { background: var(--control-hover); }
+#badge:is([data-reminder="smart_gap"], [data-reminder="gap"]) { color: var(--danger); border-color: currentColor; }
+#badge[data-reminder="resume"] { color: var(--success); border-color: currentColor; }
 #badge:focus { outline: none; }
 [data-keyboard-navigation] #badge:focus-visible { outline: 1px solid var(--focus); outline-offset: -3px; }
 .roster-content { height: 100vh; overflow: auto; padding: 5px 7px; scrollbar-width: thin; }
-.duty-person { display: grid; grid-template-columns: minmax(0, 1fr) 26px; align-items: center; gap: 4px; min-height: 26px; }
+.duty-person { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 4px; min-height: 26px; }
 .duty-identity { display: flex; min-width: 0; align-items: baseline; white-space: nowrap; }
 .duty-identity > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .duty-shift, #status { color: var(--muted); }
