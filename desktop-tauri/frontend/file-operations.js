@@ -2,7 +2,7 @@
 
 function mountFileOperations(request, feedback) {
   const dialog = document.createElement('dialog');
-  dialog.className = 'scan-dialog';
+  dialog.className = 'scan-dialog directory-dialog file-dialog';
   dialog.innerHTML = '<div class="dialog-header directory-dialog-header"><h2 id="file-operation-title"></h2></div><div class="directory-dialog-body"><p class="file-status" role="status"></p><details class="file-details"><summary>查看路径明细</summary><ul></ul></details><progress hidden></progress></div><div class="scan-footer"><button type="button" class="file-cancel">取消</button><button type="button" class="primary file-confirm">确认</button></div>';
   dialog.setAttribute("aria-labelledby", "file-operation-title");
   document.body.append(dialog);
@@ -74,6 +74,8 @@ function mountFileOperations(request, feedback) {
     const documents = kind === 'documents';
     title.textContent = documents ? '删除刷机包链接文档' : '归档原包';
     confirm.textContent = documents ? '删除' : '归档';
+    confirm.classList.toggle('primary', !documents);
+    confirm.classList.toggle('destructive', documents);
     confirm.disabled = true; cancel.disabled = false; cancel.textContent = '取消'; progress.hidden = true;
     list.replaceChildren(); details.open = false; details.hidden = true;
     status.textContent = '正在核对可操作的文件…';

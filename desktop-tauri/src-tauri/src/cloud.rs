@@ -556,6 +556,7 @@ impl Cloud {
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
                 "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
                 "source_incomplete":row.source_incomplete,
+                "drag_ready":row.identity.is_some() && !row.source_incomplete && !matches!(row.stage.as_str(), "等待下载" | "下载中"),
                 "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
                     app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
             })).collect::<Vec<_>>(),

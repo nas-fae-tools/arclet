@@ -50,8 +50,6 @@
     for (const [key, variable] of Object.entries(slots)) {
       if (colors[key]) element.style.setProperty('--' + variable, colors[key]);
     }
-    if (colors.surface) element.style.setProperty('--theme-surface', colors.surface);
-    else element.style.removeProperty('--theme-surface');
   }
 
   function apply() {
@@ -147,16 +145,34 @@
     });
   }
 
-  function confirmAction(message, callback) {
+  function confirmRemoval(id, name, button) {
     const dialog = document.querySelector('#theme-confirm');
-    document.querySelector('#theme-confirm-text').textContent = message;
-    dialog.onclose = () => { if (dialog.returnValue === 'confirm') queue(callback); };
+    const current = id === state.preferences.theme;
+    document.querySelector('#theme-confirm-text').textContent = `从助手中移除「${name}」？原始主题包会保留。` +
+      (current ? '移除后将切回默认主题。' : '');
+    dialog.onclose = () => {
+      if (dialog.returnValue !== 'confirm') {
+        button.focus({ preventScroll: true });
+        return;
+      }
+      queue(async () => {
+        const grid = document.querySelector('#theme-options');
+        const index = [...grid.children].indexOf(button.parentElement);
+        setState(await execute('delete', {value:id}));
+        const next = current ? grid.querySelector('[data-theme="system"]') :
+          (grid.children[index] || grid.lastElementChild)?.querySelector('[data-theme]');
+        next?.focus({ preventScroll: true });
+        next?.scrollIntoView({block:'nearest'});
+        notify('已移除主题，原始主题包已保留。', 'success');
+      });
+    };
     dialog.returnValue = 'cancel';
     dialog.showModal();
   }
 
   function renderSettings(grid, status) {
-    const focused = document.activeElement?.dataset.theme;
+    const focus = document.activeElement;
+    const focused = focus.closest('.theme-card')?.querySelector('[data-theme]')?.dataset.theme;
     const list = [...Object.entries(builtin), ...Object.entries(status.catalog)];
     grid.replaceChildren();
     for (const [id, theme] of list) {
@@ -190,14 +206,15 @@
       if (!builtin[id]) {
         const remove = document.createElement('button');
         remove.type = 'button';
-        remove.className = 'theme-remove';
-        remove.textContent = '×';
-        remove.setAttribute('aria-label', '删除主题 ' + theme.name);
-        remove.onclick = () => confirmAction('删除主题“' + theme.name + '”？', async () => { setState(await execute('delete', {value:id})); });
+        remove.className = 'icon-button theme-remove';
+        remove.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
+        remove.dataset.hint = '移除主题（保留原始主题包）';
+        remove.setAttribute('aria-label', '移除主题 ' + theme.name);
+        remove.onclick = () => confirmRemoval(id, theme.name, remove);
         card.append(remove);
       }
       grid.append(card);
-      if (id === focused) choose.focus({ preventScroll: true });
+      if (id === focused) (focus.matches('.theme-remove') ? card.lastElementChild : choose).focus({ preventScroll: true });
     }
     const opacity = document.querySelector('#theme-opacity');
     if (document.activeElement !== opacity) opacity.value = status.preferences.opacity;

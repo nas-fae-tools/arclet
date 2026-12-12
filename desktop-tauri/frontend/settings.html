@@ -224,5 +224,9 @@
   </div>
   <div class="scan-footer"><button id="review-copy" class="action-link">复制检查结果</button><button id="review-cancel" autofocus>取消</button><button id="review-import" class="primary">确认导入</button></div>
 </dialog>
-<dialog id="theme-confirm"><form method="dialog"><p id="theme-confirm-text"></p><div class="theme-commands"><button value="cancel" autofocus>取消</button><button value="confirm">确认</button></div></form></dialog>
-<script src="theme.js"></script><script src="toast.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>
+<dialog id="theme-confirm" class="directory-dialog" aria-labelledby="theme-confirm-title" aria-describedby="theme-confirm-text">
+  <h2 class="directory-dialog-header" id="theme-confirm-title">移除主题</h2>
+  <div class="directory-dialog-body"><p id="theme-confirm-text"></p></div>
+  <form method="dialog" class="scan-footer"><button value="cancel" autofocus>取消</button><button value="confirm" class="destructive">移除主题</button></form>
+</dialog>
+<script src="theme.js"></script><script src="hints.js"></script><script src="toast.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>

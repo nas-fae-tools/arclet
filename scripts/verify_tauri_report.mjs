@@ -103,6 +103,9 @@ try {
   assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden)"));
   assert.equal(await evaluate(`(async () => {
     const input = document.querySelector('#q');
+    input.focus();
+    const field = getComputedStyle(input.closest('.search-field'));
+    if (field.boxShadow !== 'none' || !input.matches(':focus')) return false;
     const folds = [...document.querySelectorAll('details')].map(node => [node, node.open]);
     input.dispatchEvent(new CompositionEvent('compositionstart'));
     input.value = 'SYNTHETIC-DISK-SN';

@@ -12,55 +12,9 @@ function notice(text, kind = 'error') {
   status.dataset.kind = kind;
   status.textContent = String(text);
 }
-const hint = $('#settings-hint');
+const hints = bindHints($('#settings-hint'));
 const feedbackPopup = $('#settings-feedback-popup');
 const toast = bindToast(feedbackPopup);
-let hintTimer, hintOwner;
-function closeSettingsHint() {
-  clearTimeout(hintTimer);
-  if (hintOwner?.getAttribute('aria-describedby') === hint.id) hintOwner.removeAttribute('aria-describedby');
-  hintOwner = null;
-  hint.hidePopover();
-}
-function showSettingsHint(owner, message, delay = 0) {
-  closeSettingsHint();
-  if (!message) return;
-  hintTimer = setTimeout(() => {
-    if (!owner.getClientRects().length || $('dialog[open]')) return;
-    hintOwner = owner;
-    hint.textContent = message;
-    if (!owner.hasAttribute('aria-describedby')) owner.setAttribute('aria-describedby', hint.id);
-    hint.showPopover();
-    const bounds = owner.getBoundingClientRect();
-    const left = Math.max(8, Math.min(bounds.left, innerWidth - hint.offsetWidth - 8));
-    const top = bounds.bottom + hint.offsetHeight + 4 <= innerHeight - 5
-      ? bounds.bottom + 4 : bounds.top - hint.offsetHeight - 4;
-    hint.style.left = left + 'px';
-    hint.style.top = Math.max(5, top) + 'px';
-  }, delay);
-}
-document.addEventListener('pointerover', event => {
-  const owner = event.target.closest('[data-hint]');
-  if (owner && !owner.contains(event.relatedTarget)) showSettingsHint(owner, owner.dataset.hint, 250);
-});
-document.addEventListener('pointerout', event => {
-  const owner = event.target.closest('[data-hint]');
-  if (owner && !owner.contains(event.relatedTarget)) closeSettingsHint();
-});
-document.addEventListener('focusin', ({ target }) => {
-  if (!(target instanceof HTMLElement)) return;
-  const label = target.id ? document.querySelector('label[for="' + CSS.escape(target.id) + '"][data-hint]') : null;
-  showSettingsHint(target, target.dataset.hint || label?.dataset.hint);
-});
-document.addEventListener('focusout', closeSettingsHint);
-document.addEventListener('pointerdown', closeSettingsHint);
-document.addEventListener('scroll', closeSettingsHint, true);
-window.addEventListener('resize', closeSettingsHint);
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
-  closeSettingsHint();
-  toast.hide();
-});
 
 // 现有错误与状态节点继续负责无障碍播报，浮层只负责呈现。
 const settingsFeedback = new MutationObserver(records => {
@@ -117,7 +71,7 @@ function showTab(name) {
   const content = $('.settings-content');
   if (name !== 'cloud' && $('#cloud-directory-menu').matches(':popover-open')) directoryMenu.close();
   if ($('#' + name).hidden) {
-    closeSettingsHint();
+    hints.close();
     toast.hide();
     content.scrollTop = 0;
   }
@@ -133,6 +87,15 @@ function showTab(name) {
 document.querySelectorAll('[data-tab]').forEach(button => {
   button.onclick = () => showTab(button.dataset.tab);
   button.onfocus = () => button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  button.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...document.querySelectorAll('[data-tab]')];
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+      (tabs.indexOf(button) + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[index].focus();
+    showTab(tabs[index].dataset.tab);
+  };
 });
 showTab(new URL(location.href).searchParams.get('tab') || 'general');
 let configWrites = Promise.resolve();
@@ -401,7 +364,10 @@ function createWatchFolder(path) {
   scan.onclick = () => scanDirectory(entry, false);
   cleanup.onclick = () => scanDirectory(entry, true);
   row.onkeydown = event => {
-    if (event.key === 'Escape' && entry.job && !entry.job.busy) cancelDirectory(entry);
+    if (event.key === 'Escape' && entry.job && !entry.job.busy) {
+      event.preventDefault();
+      cancelDirectory(entry);
+    }
   };
   return entry;
 }
@@ -437,7 +403,7 @@ function renderWatchFolders(paths = pendingConfig().watch_dirs) {
 function releaseDirectory(entry) {
   const job = entry.job;
   if (!job) return;
-  if (hintOwner === job.cancel || job.actions.contains(hintOwner)) closeSettingsHint();
+  if (hints.owner === job.cancel || job.actions.contains(hints.owner)) hints.close();
   entry.job = null;
   clearTimeout(job.timer);
   if (job.scanning) request('cancel_folder_scan', { root: entry.path, request: job.request }).catch(notice);
@@ -495,7 +461,7 @@ async function scanDirectory(entry, cleanup) {
       return;
     }
     job.scanning = false;
-    if (hintOwner === cancel || document.activeElement === cancel) closeSettingsHint();
+    if (hints.owner === cancel || document.activeElement === cancel) hints.close();
     job.id = result.id;
     const groups = { TGZ: [], ZIP: [] };
     for (const file of result.candidates || []) groups[/\.zip$/i.test(file.path) ? 'ZIP' : 'TGZ'].push(file.path);

@@ -3,7 +3,6 @@
 .cloud-fields { display: grid; grid-template-columns: minmax(0, 1fr) 132px; gap: 8px; }
 .serial-field { position: relative; min-width: 0; }
 .cloud-fields input { width: 100%; min-width: 0; height: 32px; padding-inline: 9px; }
-.cloud-page .cloud-fields input:focus { border-color: var(--focus); outline: none; }
 #query-progress { position: absolute; left: 0; width: 100%; height: 3px; top: 29px; }
 #filters { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(108px, auto); gap: 8px; align-items: center; }
 #filters :is(input,select) { min-height: 30px; min-width: 0; }
@@ -13,11 +12,12 @@
 #recent-toggle[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
 .serial-field:has(#recent-toggle:not([hidden])) input { padding-inline-end: 34px; }
 #cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 336px; }
-.cloud-log { min-height: 56px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
+.cloud-log { min-height: 56px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; border-radius: 5px; }
 .cloud-log-choice { align-self: stretch; display: grid; grid-template-columns: 16px minmax(0,1fr); gap: 8px; align-items: center; padding: 2px 8px 2px 0; cursor: pointer; }
 .cloud-log-choice input { cursor: pointer; }
 .cloud-log > .cloud-existing { margin-right: 4px; }
 .cloud-log:hover { background: var(--wash); }
+.cloud-log:has(input:checked) { background: var(--selection); color: var(--selection-text); }
 .cloud-log input, #all { margin: 0; }
 .cloud-log-text { min-width: 0; }
 .cloud-log-name, #download-path { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -27,8 +27,6 @@
 .cloud-page #folder { display: flex; max-width: 100%; min-height: 24px; gap: 6px; padding: 0; font-size: 12px; }
 .cloud-directory-chevron { width: 6px; height: 6px; flex: none; margin-inline-end: 2px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-2px) rotate(45deg); }
 #folder[aria-expanded="true"] .cloud-directory-chevron { transform: translateY(1px) rotate(225deg); }
-#full-path { display: none; position: absolute; inset: calc(100% + 3px) 0 auto; z-index: 2; padding: 6px 8px; overflow-wrap: anywhere; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 5px; }
-#folder[aria-expanded="false"]:focus-visible + #full-path:not([hidden]) { display: block; }
 .cloud-log-meta, .cloud-log-downloaded, #selection-summary { color: var(--muted); font-size: 12px; line-height: 20px; }
 #cloud-selection, #cloud-selection-controls, #cloud-selection label, .cloud-actions { display: flex; align-items: center; gap: 8px; }
 #cloud-login-row { margin: 0; padding-inline: 2px; color: var(--muted); font-size: 12px; line-height: 26px; }
@@ -37,9 +35,8 @@
 .cloud-actions button { min-height: 30px; border-radius: 5px; padding-inline: 9px; white-space: nowrap; }
 #cloud-selection-controls { min-width: 0; flex: 1; flex-wrap: wrap; gap: 4px 8px; }
 #selection-summary { white-space: normal; overflow-wrap: anywhere; }
-#flashing-confirm { max-width: calc(100% - 24px); max-height: calc(100vh - 24px); overflow: auto; padding: 14px; }
+#flashing-confirm { width: min(400px,calc(100vw - 24px)); max-height: calc(100vh - 24px); }
 #flashing-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.cloud-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 500px) { #cloud-selection-controls { gap: 0 6px; } #selection-summary { font-size: 11px; } }
 #cloud-message { margin: 0; }
 #cloud-selection { flex: none; padding-top: 6px; border-top: 1px solid var(--line); }
@@ -54,9 +51,9 @@ html:has(.cloud-page) { background: var(--builtin-page, light-dark(#fff, #1f232b
 .cloud-history-page { margin: 0; padding: 0; overflow: hidden; background: var(--page); }
 #history-items { max-height: 100vh; overflow: auto; border: 1px solid var(--line); }
 #history-items > :is(button, div) {
-  display: block; width: 100%; height: 28px; min-height: 28px; padding: 0 9px;
+  display: block; width: 100%; height: var(--menu-row); min-height: var(--menu-row); padding: 0 9px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
-  line-height: 26px; border: 0; border-radius: 0; background: var(--page); color: var(--ink);
+  line-height: 26px; font-weight: 400; border: 0; border-radius: 0; background: var(--surface); color: var(--ink);
 }
 #history-items > button:is(:hover, .active) { background: var(--wash); }
 @media (forced-colors: active) {

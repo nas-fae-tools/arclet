@@ -11,7 +11,6 @@
     <h1>云端日志</h1>
     <div class="cloud-title-path">
       <button id="folder" class="action-link" type="button" aria-haspopup="menu" aria-controls="cloud-directory-menu" aria-expanded="false" popovertarget="cloud-directory-menu" disabled><span id="download-path"></span><span class="cloud-directory-chevron" aria-hidden="true"></span></button>
-      <span id="full-path" role="tooltip" hidden></span>
     </div>
     <div class="title-actions"><div class="caption-buttons"><button id="close" aria-label="关闭"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
   </header>
@@ -22,7 +21,7 @@
         <div class="serial-field">
           <input id="serial" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="recent" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
           <progress id="query-progress" aria-label="正在查询" hidden></progress>
-          <button id="recent-toggle" type="button" aria-label="最近查询" title="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
+          <button id="recent-toggle" type="button" aria-label="最近查询" data-hint="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
         </div>
         <input id="customer" aria-label="企微名称（选填）" placeholder="企微名称（选填）" maxlength="48">
       </div>
@@ -41,8 +40,13 @@
       <div id="cloud-selection-controls" hidden><label><input type="checkbox" id="all">全选</label><span id="selection-summary"></span></div>
       <div class="cloud-actions"><button id="generate-flashing" type="button" disabled>生成刷机包链接</button><button id="download" class="primary" disabled>下载所选</button></div>
     </footer>
-    <dialog id="flashing-confirm"><p id="flashing-confirm-text"></p><div class="cloud-confirm-actions"><button type="button" id="flashing-cancel">取消</button><button type="button" id="flashing-confirm-ok" class="primary">确认</button></div></dialog>
+    <dialog id="flashing-confirm" class="directory-dialog" aria-labelledby="flashing-title" aria-describedby="flashing-confirm-text">
+      <h2 id="flashing-title" class="directory-dialog-header">刷机包链接</h2>
+      <div class="directory-dialog-body"><p id="flashing-confirm-text"></p></div>
+      <div class="scan-footer"><button type="button" id="flashing-cancel" autofocus>取消</button><button type="button" id="flashing-confirm-ok" class="primary">确认</button></div>
+    </dialog>
   </main>
-  <script src="theme.js"></script><script src="directory-menu.js"></script><script src="cloud.js"></script>
+  <div id="cloud-hint" class="settings-floating-tip" popover="manual" role="tooltip"></div>
+  <script src="theme.js"></script><script src="hints.js"></script><script src="directory-menu.js"></script><script src="cloud.js"></script>
 </body>
 </html>

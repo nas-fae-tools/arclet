@@ -4,6 +4,7 @@ const { emitTo, listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
 const current = getCurrentWindow();
 const $ = selector => document.querySelector(selector);
+bindHints($('#cloud-hint'));
 function request(action, args = {}) {
   return invoke('cloud_request', { action, args });
 }
@@ -113,8 +114,8 @@ const directoryMenu = mountDirectoryMenu(directoryButton, $('#cloud-directory-me
 function existingLink(id, path) {
   const link = document.createElement('button');
   link.type = 'button';
-  link.className = 'cloud-existing';
-  link.title = path;
+  link.className = 'action-link cloud-existing';
+  link.dataset.hint = path;
   link.textContent = path;
   link.onclick = () => request('open_existing', { id }).catch(message);
   return link;
@@ -197,11 +198,9 @@ function updatePath() {
   fullPath = available ? path : '';
   const label = $('#download-path');
   label.textContent = fullPath || (root ? '下载目录不可用' : '未设置下载目录');
-  directoryButton.title = path || label.textContent;
+  directoryButton.dataset.hint = path || label.textContent;
   directoryButton.disabled = flashingBusy || flashingLogin || !platform;
   directoryButton.setAttribute('aria-label', '更改下载目录 · ' + (path || label.textContent));
-  $('#full-path').textContent = path || '';
-  $('#full-path').hidden = !path;
   fitPath();
 }
 function syncDirectory(config) {
@@ -284,7 +283,7 @@ function renderRows() {
     text.className = 'cloud-log-text';
     const name = document.createElement('span');
     name.className = 'cloud-log-name';
-    name.textContent = name.title = log.name;
+    name.textContent = name.dataset.hint = log.name;
     const meta = document.createElement('span');
     meta.className = 'cloud-log-meta';
     meta.textContent = [log.label, downloaded ? '已下载' : '', log.created].filter(Boolean).join(' · ');
@@ -297,7 +296,7 @@ function renderRows() {
     if (downloaded) {
       const link = existingLink(log.id, downloaded);
       link.textContent = '打开原保存目录';
-      link.title = '打开原保存目录 · ' + downloaded;
+      link.dataset.hint = '打开原保存目录 · ' + downloaded;
       link.setAttribute('aria-label', '打开原保存目录 ' + downloaded);
       row.append(link);
     }

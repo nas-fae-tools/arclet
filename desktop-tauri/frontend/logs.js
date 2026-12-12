@@ -2,6 +2,7 @@
 const { invoke } = window.__TAURI__.core;
 const $ = selector => document.querySelector(selector);
 const lines = [];
+const toast = bindToast($('#notice'));
 let frame = 0, painted = 0, dropped = 0;
 function schedule() {
   if (!frame) frame = requestAnimationFrame(render);
@@ -25,8 +26,8 @@ $('#close').onclick = () => window.__TAURI__.window.getCurrentWindow().close();
 $('#follow').onchange = schedule;
 document.addEventListener('selectionchange', schedule);
 $('#copy').onclick = async () => {
-  try { await navigator.clipboard.writeText(lines.join('\n')); $('#notice').textContent = '已复制全部运行日志。'; }
-  catch { $('#notice').textContent = '复制失败，请选中文字后按 Ctrl+C。'; }
+  try { await navigator.clipboard.writeText(lines.join('\n')); toast.show('已复制全部运行日志。', 'success'); }
+  catch { toast.show('复制失败，请选中文字后按 Ctrl+C。', 'error'); }
 };
 (async () => {
   // 日志快照与事件之间按单线程前端合并；初始化时暂存新事件，避免遗漏。
@@ -60,4 +61,4 @@ $('#copy').onclick = async () => {
   sequence = snapshot.sequence;
   for (const id of pending.keys()) if (id <= sequence) pending.delete(id);
   drain();
-})().catch(error => { $('#notice').textContent = error; });
+})().catch(error => toast.show(String(error), 'error'));

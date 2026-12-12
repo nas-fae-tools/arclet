@@ -18,7 +18,7 @@ function mountDirectoryMenu(button, menu, options) {
     mark.textContent = checked === null ? '+' : checked ? '✓' : '';
     const path = document.createElement('span');
     path.className = 'cloud-directory-path';
-    path.textContent = entry.dataset.hint = entry.title = label;
+    path.textContent = entry.dataset.hint = label;
     entry.append(mark, path);
     entry.onclick = () => { close(true); action(); };
     return entry;

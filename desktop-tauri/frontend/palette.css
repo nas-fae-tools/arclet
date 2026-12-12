@@ -23,6 +23,8 @@
   --focus: var(--muted);
   --selection: color-mix(in srgb, var(--ink) 11%, var(--page));
   --selection-text: var(--ink);
+  --input-focus: color-mix(in srgb, var(--ink) 58%, var(--page));
+  --input-selection: color-mix(in srgb, var(--ink) 20%, var(--page));
   --accent-hover: color-mix(in srgb, var(--accent) 85%, var(--ink));
   --soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --wash: color-mix(in srgb, var(--ink) 6%, transparent);
@@ -80,6 +82,26 @@
   }
 }
 
+/* 任务、设置、日志和小窗共用固定滚动槽，拖动时只改变滑块的可见宽度。 */
+@media (forced-colors: none) {
+  :is(.desktop-ui, .badge-page) ::-webkit-scrollbar { width: 12px; }
+  :is(.desktop-ui, .badge-page) ::-webkit-scrollbar-button { display: none; }
+  :is(.desktop-ui, .badge-page) ::-webkit-scrollbar-track { margin-block: 6px 8px; }
+  :is(.desktop-ui, .badge-page) ::-webkit-scrollbar-thumb {
+    min-height: 32px;
+    background: color-mix(in srgb, var(--ink) 40%, transparent);
+    background-clip: padding-box;
+    border: solid transparent;
+    border-width: 0 5px;
+    border-radius: 8px;
+  }
+  /* WebView2 对以 :is() 开头的滑块状态选择器不触发重绘，显式列出窗口类。 */
+  .desktop-ui ::-webkit-scrollbar-thumb:hover,
+  .desktop-ui ::-webkit-scrollbar-thumb:active,
+  .badge-page ::-webkit-scrollbar-thumb:hover,
+  .badge-page ::-webkit-scrollbar-thumb:active { border-width: 0 2px; }
+}
+
 @media (forced-colors: active) {
   :is(.desktop-ui, .ball-status, .badge-page, .theme-preview) {
     --control-fill: Canvas;
@@ -91,6 +113,8 @@
     --accent: Highlight;
     --selection: Highlight;
     --selection-text: HighlightText;
+    --input-focus: Highlight;
+    --input-selection: Highlight;
     --on-accent: HighlightText;
     --danger: LinkText;
     --layer-shadow: none;
