@@ -152,9 +152,12 @@ function acknowledgeCompletion() {
   }, 700);
 }
 
+const transferIndex = new Map();
 function updateTransfers(transfers) {
+  transferIndex.clear();
+  for (const item of transfers) transferIndex.set(item.log.id, item);
   const completed = downloads.some(previous =>
-    transfers.some(item => item.log.id === previous.log.id && item.stage === '已解密')
+    transferIndex.get(previous.log.id)?.stage === '已解密'
     && (transferStages[previous.stage] || previous.stage === '等待解密'));
   downloads = transfers;
   if (completed) acknowledgeCompletion();
@@ -164,7 +167,9 @@ function updateTransfers(transfers) {
 function updateTask(task) {
   const previousTask = tasks.get(task.id);
   const elapsedChanged = previousTask?.elapsed_ms !== task.elapsed_ms || previousTask?.state !== task.state;
-  tasks.set(task.id, { ...task, measured: elapsedChanged ? performance.now() : previousTask.measured });
+  if (['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry) {
+    tasks.set(task.id, { ...task, measured: elapsedChanged ? performance.now() : previousTask.measured });
+  } else tasks.delete(task.id);
   if (task.completion_feedback && task.state === 'succeeded' && !task.error && previousTask?.state === 'running') {
     acknowledgeCompletion();
   }
@@ -318,21 +323,41 @@ listen('ball-file-drop', async ({ payload }) => {
     }
   });
   update = await invoke('update_status');
+  const touched = new Set();
+  let receivedCloud = false, receivedDuty = false;
   await listen('core-event', ({ payload: event }) => {
-    if (event.event === 'task') updateTask(event.data);
-    if (event.event === 'removed') tasks.delete(event.data);
-    if (event.event === 'config') config = event.data;
-    if (event.event === 'monitor_status') monitor = event.data;
+    if (event.event === 'task') {
+      if (!initialized) touched.add(event.data.id);
+      updateTask(event.data);
+    } else if (event.event === 'removed') {
+      if (!initialized) touched.add(event.data);
+      if (!tasks.delete(event.data)) return;
+    } else if (event.event === 'config') config = event.data;
+    else if (event.event === 'monitor_status') monitor = event.data;
+    else return;
     reportStatus();
   });
-  await listen('cloud-state', ({ payload }) => updateTransfers(payload.transfers));
-  await listen('ticket-state', ({ payload }) => { duty = payload.view; reportStatus(); });
+  await listen('cloud-state', ({ payload }) => { receivedCloud = true; updateTransfers(payload.transfers); });
+  await listen('cloud-progress', ({payload}) => {
+    const item = transferIndex.get(payload.id);
+    if (!item || item.stage !== payload.stage) return;
+    item.received = payload.received;
+    item.total = payload.total;
+    reportStatus();
+  });
+  await listen('ticket-state', ({ payload }) => { receivedDuty = true; duty = payload.view; reportStatus(); });
   await listen('desktop-alert', ({ payload }) => { desktopAlert = payload; reportStatus(); });
-  duty = (await invoke('ticket_request', { action: 'state', args: {} })).view;
-  downloads = (await invoke('cloud_request', { action: 'state', args: {} })).transfers;
-  const snapshot = await invoke('core_request', { method: 'snapshot', args: {} });
-  for (const task of snapshot.tasks) if (!tasks.has(task.id)) updateTask(task);
-  config = snapshot.config; monitor = snapshot.monitor;
+  const [tickets, cloud, snapshot] = await Promise.all([
+    invoke('ticket_request', { action: 'state', args: {} }),
+    invoke('cloud_request', { action: 'state', args: {} }),
+    invoke('core_request', { method: 'ball_snapshot', args: {} }),
+  ]);
+  if (!receivedDuty) duty = tickets.view;
+  if (!receivedCloud) updateTransfers(cloud.transfers);
+  for (const task of snapshot.tasks) if (!touched.has(task.id)) updateTask(task);
+  touched.clear();
+  if (!Object.keys(config).length) config = snapshot.config;
+  if (!Object.keys(monitor).length) monitor = snapshot.monitor;
   initialized = true;
   reportStatus();
   await action('sync-status');

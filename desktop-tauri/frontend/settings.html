@@ -36,8 +36,8 @@
     </section>
     <section id="appearance" hidden aria-labelledby="appearance-title">
       <h2 id="appearance-title" class="sr-only">外观</h2>
+      <div class="theme-commands"><button id="theme-import" class="action-link">导入主题…</button><button id="theme-ai" class="action-link">AI 制作主题…</button><button id="theme-default" class="action-link">恢复默认主题</button></div>
       <div id="theme-options" class="theme-options"></div>
-      <div class="theme-commands"><button id="theme-import" class="action-link">导入主题…</button><button id="theme-template" class="action-link">保存离线模板…</button></div>
       <div class="setting-row"><span>背景图片</span><div class="theme-commands"><button id="theme-pick" class="action-link">选择图片…</button><button id="theme-restore" class="action-link" disabled>恢复主题背景</button></div></div>
       <div class="setting-row"><label for="theme-opacity">背景图片不透明度</label><div class="theme-commands"><input type="range" id="theme-opacity" min="0" max="100" value="100"><output id="theme-opacity-value" for="theme-opacity">100%</output></div></div>
       <p id="theme-error" class="sr-only settings-feedback" role="status"></p>
@@ -54,6 +54,7 @@
           <button id="add-folder" class="icon-button" data-hint="添加监控文件夹…" aria-label="添加监控文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V5h7l3 3h9v5M2 7v13h9m5-3h6m-3-3v6"/></svg></button>
         </div>
         <div id="watch-folders" class="watch-folders" role="list" aria-label="监控目录"></div>
+        <img id="watch-art" class="watch-empty-art" alt="" hidden>
       </section>
       <section class="directory-group settings-group-start" aria-labelledby="archive-heading">
         <div class="folder-heading">
@@ -199,6 +200,29 @@
     <button id="winui-recovery-cancel" type="button" autofocus>取消</button>
     <button id="winui-recovery-confirm" class="primary" type="button">确认恢复</button>
   </footer>
+</dialog>
+<dialog id="theme-kit" class="directory-dialog theme-dialog" aria-labelledby="kit-title">
+  <h2 id="kit-title" class="directory-dialog-header">用自己的 AI 制作主题</h2>
+  <div class="directory-dialog-body">
+    <p>把制作包交给支持文件输出的 AI，再描述你喜欢的风格。包内含提示词、界面参考图、素材规范和完整示例。</p>
+    <div class="theme-commands"><button id="kit-save" class="primary">保存 AI 主题制作包…</button><button id="kit-copy" class="action-link">复制提示词</button></div>
+    <details id="kit-guide"><summary>查看制作教程</summary>
+      <ol><li>保存制作包，将 ZIP 上传给自己的 AI。若不支持 ZIP，解压后发送提示词和规范。</li><li>补充需求，例如“深蓝色海底，水母悬浮球，文字区留白”。没有图片生成能力时可只做配色。</li><li>让 AI 返回 .ugtheme 或 .zip。关闭本页，点击“导入主题”预览检查。若有问题，复制检查结果交给 AI 修复。</li><li>确认导入后点击主题卡片应用。自定义背景优先，想查看包内图片可点击“恢复主题背景”。</li></ol>
+    </details>
+    <div class="theme-commands"><button id="kit-example" class="action-link">保存示例主题「潮汐微光」…</button><button id="theme-template" class="action-link">保存基础模板…</button></div>
+    <p>助手在本机生成制作包，不包含你的日志和账号。</p>
+    <p id="kit-message" role="status"></p>
+  </div>
+  <div class="scan-footer"><button id="kit-close" autofocus>关闭</button></div>
+</dialog>
+<dialog id="theme-review" class="directory-dialog theme-dialog" aria-labelledby="review-title">
+  <h2 id="review-title" class="directory-dialog-header">检查主题</h2>
+  <div class="directory-dialog-body">
+    <div id="review-samples"></div>
+    <p id="review-result" role="status"></p>
+    <p id="review-message" role="status"></p>
+  </div>
+  <div class="scan-footer"><button id="review-copy" class="action-link">复制检查结果</button><button id="review-cancel" autofocus>取消</button><button id="review-import" class="primary">确认导入</button></div>
 </dialog>
 <dialog id="theme-confirm"><form method="dialog"><p id="theme-confirm-text"></p><div class="theme-commands"><button value="cancel" autofocus>取消</button><button value="confirm">确认</button></div></form></dialog>
 <script src="theme.js"></script><script src="toast.js"></script><script src="directory-menu.js"></script><script src="settings.js"></script></body></html>

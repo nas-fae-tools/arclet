@@ -128,8 +128,7 @@ pub struct Logs<'a> {
     // 解包暂存路径不能改变依赖目录片段的规则匹配语义。
     pub(crate) match_root: &'a Path,
     pub paths: Vec<PathBuf>,
-    path_set: HashSet<String>,
-    unpacked_sources: BTreeMap<PathBuf, PathBuf>,
+    primary: Vec<usize>,
     pub(crate) warnings: Vec<String>,
     pub cancel: &'a AtomicBool,
 }
@@ -145,7 +144,6 @@ impl<'a> Logs<'a> {
     ) -> Result<Self, String> {
         let mut paths = Vec::new();
         let mut warnings = Vec::new();
-        let mut unpacked_sources = BTreeMap::new();
         // 外层包损坏仍使任务失败；内层轮转日志沿用现版的整文件跳过语义。
         // 在任何规则读取前流式校验一次，避免 CRC 尾部失败后留下部分命中，
         // 也避免设备、开关机等多次采集各自贡献不同的损坏前缀。源文件不改写。
@@ -235,7 +233,6 @@ impl<'a> Logs<'a> {
                         .persist_noclobber(&target)
                         .map_err(|e| write_error(e.error))?;
                     // 本次生成且已校验的明文直接供各规则读取，原件只保留在结果目录。
-                    unpacked_sources.insert(target.clone(), path);
                     paths.push(target);
                     continue;
                 }
@@ -243,16 +240,25 @@ impl<'a> Logs<'a> {
             paths.push(path);
         }
         paths.sort();
-        let path_set = paths
-            .iter()
-            .map(|p| p.to_string_lossy().to_lowercase())
-            .collect();
+        // 多个采集器复用相同的轮转选择。只有直接分析目录时清单里才会保留 gzip。
+        let primary = if extract_gzip {
+            (0..paths.len()).collect()
+        } else {
+            let path_set: HashSet<_> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .collect();
+            (0..paths.len())
+                .filter(|&i| {
+                    !path_set.contains(&format!("{}.gz", paths[i].to_string_lossy().to_lowercase()))
+                })
+                .collect()
+        };
         Ok(Self {
             root,
             match_root: root,
             paths,
-            path_set,
-            unpacked_sources,
+            primary,
             warnings,
             cancel,
         })
@@ -264,26 +270,48 @@ impl<'a> Logs<'a> {
             .replace('\\', "/")
     }
     pub(crate) fn evidence_path(&self, path: &Path) -> String {
-        // 重新分析复用旧结果目录时，仅替换报告；临时解出的明文不属于旧目录。
-        self.relative(
-            self.unpacked_sources
-                .get(path)
-                .map_or(path, PathBuf::as_path),
-        )
+        self.relative(path)
     }
 
-    pub(crate) fn publish_unpacked_sources(&mut self) {
-        self.unpacked_sources.clear();
-    }
-
-    pub(crate) fn has_unpublished_plaintext(&self, output: &Path) -> bool {
-        self.unpacked_sources.keys().any(|path| {
-            let relative = path
-                .strip_prefix(self.root)
-                .expect("解压文件位于暂存目录内");
-            let target = output.join(relative);
-            crate::paths::without_links(&target).is_err() || !target.is_file()
-        })
+    // 已核验报告不能证明其它文件未被改写。复用前逐块核对每份扫描输入，
+    // 包括包内自带的同名明文；无法核验时保留旧目录，改为发布完整新结果。
+    pub(crate) fn matches_output(&self, output: &Path) -> Result<bool, String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        let mut a = vec![0; 128 * 1024];
+        let mut b = vec![0; a.len()];
+        for source in &self.paths {
+            analyzer::check_cancel(self.cancel)?;
+            let target = output.join(source.strip_prefix(self.root).map_err(analyzer::error)?);
+            if crate::paths::without_links(&target).is_err() {
+                return Ok(false);
+            }
+            let Ok(mut old) = File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&target)
+            else {
+                return Ok(false);
+            };
+            let mut new = File::open(source).map_err(analyzer::error)?;
+            let mut left = new.metadata().map_err(analyzer::error)?.len();
+            if !old.metadata().is_ok_and(|m| m.is_file() && m.len() == left) {
+                return Ok(false);
+            }
+            while left > 0 {
+                analyzer::check_cancel(self.cancel)?;
+                let count = left.min(a.len() as u64) as usize;
+                new.read_exact(&mut a[..count]).map_err(analyzer::error)?;
+                if old.read_exact(&mut b[..count]).is_err() || a[..count] != b[..count] {
+                    return Ok(false);
+                }
+                left -= count as u64;
+            }
+        }
+        Ok(true)
     }
     pub fn lines(&self, path: &Path, mut action: impl FnMut(usize, &str)) -> Result<(), String> {
         let file =
@@ -296,7 +324,7 @@ impl<'a> Logs<'a> {
         } else {
             Box::new(file)
         };
-        let mut reader = BufReader::new(reader);
+        let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let mut bytes = Vec::new();
         let mut n = 0;
         loop {
@@ -336,12 +364,7 @@ impl<'a> Logs<'a> {
         }
     }
     pub fn primary_paths(&self) -> impl Iterator<Item = &PathBuf> {
-        // 若同一清单里仍有压缩原件和同名明文，说明明文不是本次生成的，不能替代原件。
-        self.paths.iter().filter(|p| {
-            !self
-                .path_set
-                .contains(&format!("{}.gz", p.to_string_lossy().to_lowercase()))
-        })
+        self.primary.iter().map(|&index| &self.paths[index])
     }
 }
 

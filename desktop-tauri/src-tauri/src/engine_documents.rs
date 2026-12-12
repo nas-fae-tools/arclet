@@ -184,9 +184,7 @@ impl Engine {
         protections
             .documents
             .retain(|document| watch::key(&document.path) != watch::key(path));
-        if files::protected(&protections, &self.data, path, false)
-            || files::pending_archive(state, path)
-        {
+        if files::protected(&protections, &self.data, path) || files::pending_archive(state, path) {
             return Err("文档位置与活动任务或受保护目录冲突，请更换位置。".into());
         }
         Ok(())
@@ -705,7 +703,7 @@ impl Engine {
             progress(index + 1, completed);
         }
         for (parent, identity) in empty_children {
-            if !files::protected(&state, &self.data, &parent, false)
+            if !files::protected(&state, &self.data, &parent)
                 && let Err(error) = files::remove_empty_cleanup_child(&parent, &identity)
             {
                 // 有保留文件时 Windows 拒绝删除目录；只报告真实失败，不递归清空。

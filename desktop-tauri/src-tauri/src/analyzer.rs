@@ -46,6 +46,7 @@ pub struct Scan {
     pub ignored: usize,
 }
 pub struct Analysis {
+    pub(crate) capture: Option<PathBuf>,
     pub output: PathBuf,
     pub serial: String,
     pub report: PathBuf,
@@ -378,7 +379,7 @@ pub(crate) fn log_archive(path: &Path) -> bool {
         .contains("diag_")
 }
 
-fn output_marker(path: &Path) -> bool {
+pub(crate) fn output_marker(path: &Path) -> bool {
     // 暂存尚未发布，里面的包也不能被本进程监控重新发现。
     if path
         .file_name()
@@ -409,7 +410,7 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
     {
         for item in siblings.flatten() {
             if item.file_type().is_ok_and(|t| t.is_file())
-                && archive_output(&item.path()) == path
+                && crate::watch::key(&archive_output(&item.path())) == crate::watch::key(path)
                 && log_archive(&item.path())
             {
                 return true;
@@ -451,13 +452,13 @@ fn discover(
             }
             children.push(path);
         } else if kind.is_file() && log_archive(&path) {
-            outputs.insert(archive_output(&path));
+            outputs.insert(crate::watch::key(&archive_output(&path)));
             found.push(path.to_string_lossy().into_owned());
         }
     }
     for child in children {
         check()?;
-        if !outputs.contains(&child) && !output_marker(&child) {
+        if !outputs.contains(&crate::watch::key(&child)) && !output_marker(&child) {
             discover(root, &child, check, found)?;
         }
     }
@@ -515,12 +516,25 @@ pub(crate) fn analyze_output(
     let root = extracted.as_ref().map_or(input, |e| e.staging.path());
     // 整包分析的内层 gzip 与外层解包同属解压阶段，扫描收到的清单只有已解出的文件。
     let mut logs = crate::structured::Logs::load(root, cancel, extracted.is_some())?;
-    // 旧版本的结果目录可能只有 gzip。此时整体发布新结果，避免只更新报告而看不到解压文件。
-    let reuse = reuse.filter(|output| !logs.has_unpublished_plaintext(output));
+    let reuse = match reuse {
+        Some(output) if extracted.is_some() && !logs.matches_output(output)? => None,
+        other => other,
+    };
     let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
-    if reuse.is_none() {
-        logs.publish_unpacked_sources();
-    }
+    // 菜单只使用本次文件清单给出的唯一采集根提示，实际复制时重新枚举核对。
+    let capture = {
+        let mut roots = logs
+            .primary_paths()
+            .filter_map(|p| crate::rules::storage::root_for(p, root));
+        roots
+            .next()
+            .filter(|first| roots.all(|other| other == *first))
+            .and_then(|p| {
+                p.strip_prefix(root)
+                    .ok()
+                    .map(|relative| output.join(relative))
+            })
+    };
     stage("正在扫描日志");
     logs.match_root = output;
     for warning in &logs.warnings {
@@ -604,6 +618,7 @@ pub(crate) fn analyze_output(
         })?;
     }
     Ok(Analysis {
+        capture,
         output: output.to_path_buf(),
         serial: structured.device.sn.trim().to_owned(),
         report,

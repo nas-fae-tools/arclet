@@ -325,13 +325,26 @@ fn reanalysis_publishes_plaintext_missing_from_legacy_result() {
     let first = finish(&owner.0, 1);
     let old_output = PathBuf::from(first["tasks"][0]["output"].as_str().unwrap());
     let relative = "capture/log/syslog.2";
-    fs::remove_file(old_output.join(relative)).unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let reused = finish(&owner.0, 1);
+    assert_eq!(reused["tasks"][0]["output"], text(&old_output));
+    fs::write(old_output.join(relative), b"different log\n").unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let refreshed = finish(&owner.0, 1);
+    let changed = PathBuf::from(refreshed["tasks"][0]["output"].as_str().unwrap());
+    assert_ne!(changed, old_output);
+    assert_eq!(
+        fs::read(old_output.join(relative)).unwrap(),
+        b"different log\n"
+    );
+    fs::remove_file(changed.join(relative)).unwrap();
     assert!(owner.0.reanalyze(&id).unwrap());
     let updated = finish(&owner.0, 1);
     let task = &updated["tasks"][0];
     assert_eq!(task["id"], id);
     assert_eq!(task["state"], "succeeded");
     let new_output = Path::new(task["output"].as_str().unwrap());
+    assert_ne!(new_output, changed);
     assert_ne!(new_output, old_output);
     assert_eq!(
         fs::read(new_output.join(relative)).unwrap(),
@@ -439,6 +452,25 @@ fn reanalysis_restores_report_when_new_task_state_cannot_be_saved() {
     assert_eq!(fs::read(&report).unwrap(), content);
     assert_eq!(owner.0.result_path(&id, true).unwrap(), report);
     locked_session.lock().unwrap().take();
+    // 独立新分析没有旧报告可回滚。模拟会话被占用，恢复写权限后退出应接回结果。
+    let other = fixture.path().join("diag_new.tgz");
+    sample(&other, "another synthetic log");
+    lock_on_report.store(true, Ordering::SeqCst);
+    let other_id = owner.0.enqueue(&[text(&other)]).unwrap().pop().unwrap();
+    let completed = finish(&owner.0, 2);
+    assert_eq!(completed["tasks"][1]["save_pending"], true);
+    assert!(
+        completed["tasks"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("结果记录未保存")
+    );
+    let retained = owner.0.result_path(&other_id, true).unwrap();
+    locked_session.lock().unwrap().take();
+    drop(owner);
+    let reopened = Running(engine(&data));
+    assert_eq!(reopened.0.result_path(&other_id, true).unwrap(), retained);
+    assert_eq!(reopened.0.snapshot()["tasks"][1]["error"], "");
 }
 
 #[test]
@@ -1564,6 +1596,19 @@ fn delete_stops_running_and_queued_tasks_before_removing_verified_sources() {
     );
     let ids = owner.0.enqueue(&[text(&first), text(&queued)]).unwrap();
     wait(&owner.0, |state| state["tasks"][0]["stage"] == "正在写入");
+    for id in &ids {
+        let outcome = owner
+            .0
+            .batch_files([(id.clone(), [true, false])].into(), true)
+            .unwrap();
+        assert_eq!(outcome["completed"], 0);
+        assert_eq!(outcome["failures"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            owner.0.remove_batch(std::slice::from_ref(id), &[]).unwrap()["completed"],
+            0
+        );
+    }
+    assert!(first.exists() && queued.exists() && !first.with_extension("stopped").exists());
     for id in [&ids[1], &ids[0]] {
         assert_eq!(
             owner

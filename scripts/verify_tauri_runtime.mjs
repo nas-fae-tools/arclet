@@ -173,6 +173,108 @@ async function verifySettingsAppearance(settings) {
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
   results.push('四套主题对照预览、默认主题在深色模拟下保持白底、高对比度系统色和设置下拉宽度');
 }
+async function verifyThemeKit(settings, main) {
+  const wait = async (page, expression) => {
+    for (let i = 0; i < 160; i++) {
+      if (await page.evaluate(expression)) return;
+      await delay(75);
+    }
+    assert.fail(expression + ': ' + await page.evaluate('document.body.innerText.slice(-400)'));
+  };
+  await settings.evaluate("$('[data-tab=appearance]').click(); $('#theme-ai').click()");
+  assert.equal(await settings.evaluate("$('#theme-kit').open && $('#kit-save').offsetWidth > 0 && $('#kit-close').offsetHeight > 0"), true);
+  await settings.screenshot('60-theme-kit.png');
+  const prompt = await settings.evaluate("invoke('appearance_change',{action:'prompt'})");
+  assert.ok(prompt.includes('35 张') && prompt.includes('settings_background') && prompt.includes('theme.json'));
+  const sample = join(output, '潮汐微光.ugtheme');
+  const native = process.env.NASDIAG_NATIVE_THEME_TEST === '1';
+  // 只向本验收进程的文件对话框发送路径，不使用全局键鼠或系统剪贴板。
+  async function choose(button, path, title) {
+    await settings.evaluate(`document.getElementById(${JSON.stringify(button)}).click()`);
+    await promisify(execFile)('python', ['-c', `
+import sys,time,ctypes as c
+from ctypes import wintypes as w
+u=c.WinDLL('user32')
+pid=int(sys.argv[1])
+u.SendMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+cb=c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+found=[]
+@cb
+def find(hwnd,_):
+    owner=w.DWORD()
+    u.GetWindowThreadProcessId(hwnd,c.byref(owner))
+    if owner.value!=pid or not u.IsWindowVisible(hwnd):return True
+    caption=c.create_unicode_buffer(256)
+    u.GetClassNameW(hwnd,caption,256)
+    if caption.value!='#32770':return True
+    u.GetWindowTextW(hwnd,caption,256)
+    if caption.value==sys.argv[3]:found.append(hwnd)
+    return True
+until=time.monotonic()+8
+while time.monotonic()<until and not found:
+    u.EnumWindows(find,0)
+    time.sleep(.1)
+assert len(found)==1, 'isolated file dialog not found'
+edits=[]
+@cb
+def edit(hwnd,_):
+    name=c.create_unicode_buffer(100)
+    u.GetClassNameW(hwnd,name,100)
+    if name.value=='Edit' and u.IsWindowVisible(hwnd):edits.append(hwnd)
+    return True
+u.EnumChildWindows(found[0],edit,0)
+assert len(edits)==1, ('expected one filename field',edits)
+value=c.create_unicode_buffer(sys.argv[2])
+assert u.SendMessageW(edits[0],12,0,c.addressof(value))
+time.sleep(.12)
+u.PostMessageW(found[0],273,1,0)
+`, String(child.pid), path, title], {timeout:12000});
+  }
+  if (native) {
+    const kit = join(output,'NAS诊断助手-AI主题制作包.zip');
+    await choose('kit-save',kit,'保存 AI 主题制作包');
+    await wait(settings,"$('#kit-message').textContent.includes('已保存')");
+    execFileSync('python',['-c', `import zipfile,sys,pathlib
+with zipfile.ZipFile(sys.argv[1]) as z:
+ assert z.testzip() is None and '完整主题示例/theme.json' in z.namelist()
+ pathlib.Path(sys.argv[2]).write_bytes(z.read('潮汐微光.ugtheme'))`,kit,sample]);
+  } else await copyFile(resolve('desktop-tauri/src-tauri/assets/theme-kit/tide.ugtheme'), sample);
+  await settings.evaluate("$('#kit-close').click()");
+  const change = (action,value,replace=false) => settings.evaluate(`invoke('appearance_change',${JSON.stringify({action,value,replace})})`);
+  const checked = await change('preview',sample);
+  assert.equal(checked.manifest.name,'潮汐微光');
+  assert.ok(checked.images['ball-offline-04'] && checked.images['icon-search'] && checked.images['settings-background']);
+  await change('discard',checked.token);
+  await assert.rejects(change('import',checked.token));
+  if (native) {
+    await choose('theme-import',sample,'导入主题');
+    await wait(settings,"$('#theme-review').open && !$('#review-import').hidden && $('#review-samples img')?.naturalWidth > 0");
+    await settings.screenshot('61-theme-review.png');
+    await settings.evaluate("$('#review-import').click()");
+  } else await change('import',(await change('preview',sample)).token);
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 5");
+  assert.equal(await settings.evaluate('document.body.dataset.palette'),'system');
+  const button = "document.querySelector('.theme-card:last-child button[data-theme]')";
+  await settings.evaluate(`${button}.click()`);
+  await wait(main, "document.querySelector('.task-search .theme-icon')?.naturalWidth > 0 && document.querySelector('#cloud .theme-icon')?.naturalWidth > 0");
+  await wait(settings, "getComputedStyle(document.body).getPropertyValue('--theme-image').includes('settings-background')");
+  assert.equal(await main.evaluate("getComputedStyle(document.body).backgroundColor"),'rgb(10, 29, 50)');
+  await main.screenshot('62-theme-tide.png');
+  const ball = await connect('ball');
+  await wait(ball,"['idle','offline-04','reception-04','information-04','update-ready'].every(key => images[key].src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
+  ball.ws.close();
+  const duplicate = await change('preview',sample);
+  assert.equal(duplicate.duplicate,'潮汐微光');
+  await change('import',duplicate.token,true);
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"),5);
+  await settings.evaluate("$('#theme-default').click()");
+  await wait(main,"document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
+  await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 4");
+  assert.ok((await stat(sample)).size > 0);
+  results.push('AI 主题制作入口、取消预览、导入、跨窗口应用、35 帧角色、同 ID 替换及恢复默认');
+  if (native) results.push('原生保存制作包、提取成品、原生打开并确认主题预览');
+}
 async function verifyTicketLogin(settings) {
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.deepEqual(await settings.evaluate(`[
@@ -716,6 +818,14 @@ async function verifyBallTransferArtwork(ball) {
       images.push([label, image.image]);
     }
     assert.equal(new Set(images.map(([,image]) => image)).size, images.length, '每个阶段的机器人画面应有区别');
+    assert.equal(await ball.evaluate(`(async () => {
+      updateTransfers([{stage:'下载中',received:0,total:100,log:{id:'test-progress',name:'test.zip'}}]);
+      const tick = (stage,received) => __TAURI__.event.emit('cloud-progress', {id:'test-progress', stage, received, total:100});
+      await tick('下载中', 77);
+      await tick('上传中', 12);
+      await new Promise(requestAnimationFrame);
+      return transfer?.fraction;
+    })()`), .77, '增量更新只接受同 ID 同阶段的字节进度');
     const chart = await ball.evaluate(`(async () => {
       const entries = ${JSON.stringify(images)};
       const comparison = document.createElement('canvas');
@@ -1821,6 +1931,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
 
   await verifySettingsAppearance(reopened);
+  await verifyThemeKit(reopened, main);
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
   await verifyTicketLogin(reopened);
   await verifyTicketExclusions(reopened);
@@ -1882,6 +1993,24 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok((await readFile(regeneratedTask.report, 'utf8')).includes(archivedTask.id));
   assert.ok(await readFile(archivedTask.report));
   results.push('从任务菜单重新分析已归档日志，沿用原 ID、行数和结果目录，并切换到新版报告');
+  assert.deepEqual(await main.evaluate(`(async () => {
+    const oldOpen = openResult, oldMode = config.open_mode, calls = [];
+    const task = {id:'synthetic-auto-open',source:'fixture.tgz',output:'fixture',report:'fixture/report.html',time:1000,runs:1};
+    try {
+      config.open_mode = 'both';
+      openResult = async (row, report) => calls.push(report);
+      for (let round=0;round<2;round++) {
+        await event({event:'task',data:{...task,state:'running'}});
+        await event({event:'task',data:{...task,state:'succeeded'}});
+        await event({event:'task',data:{...task,state:'succeeded'}});
+      }
+      return calls;
+    } finally {
+      openResult = oldOpen; config.open_mode = oldMode;
+      await event({event:'removed',data:task.id});
+      render();
+    }
+  })()`), [true,false,true,false], '同一任务同路径重新完成时按轮次打开，重复事件不重复打开');
   const duplicate = join(output, 'diag_同设备历史.tgz');
   await copyFile(good, duplicate);
   const [duplicateId] = await main.evaluate(command('enqueue', { paths: [duplicate] }));
@@ -2666,6 +2795,11 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       toggle('.cloud-log-choice');
       toggle('.cloud-log:last-child .cloud-log-name');
       const allSelected = $('#all').checked && !$('#all').indeterminate && $('#selection-summary').textContent === '2 份 · 已选 2';
+      const firstRow = $('#cloud-rows').firstElementChild;
+      $('#all').click();
+      if (picks.size || firstRow.querySelector('input').checked) throw new Error('取消全选未同步到行');
+      $('#all').click();
+      if (firstRow !== $('#cloud-rows').firstElementChild || !firstRow.querySelector('input').checked) throw new Error('全选重建了云端行或未同步勾选');
       await run('start', {ids:[...picks],epoch:42});
       return {exclusive, pathPreview, selectionStates, allSelected, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
         mixed:[picks.size, customer.value, $('#cloud-message').textContent], calls};
@@ -2755,7 +2889,82 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     assert.deepEqual(expanded, { visible: ['document-synthetic-runtime', 'a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
   }
   await expired.screenshot('43-customer-expanded-in-list.png');
+  const searchProbe = await expired.evaluate(`(async () => {
+    const query = value => { searchBox.value = value; searchBox.dispatchEvent(new InputEvent('input')); searchBox.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'})); };
+    document.dispatchEvent(new KeyboardEvent('keydown', {key:'f',ctrlKey:true,bubbles:true}));
+    const focused = document.activeElement === searchBox;
+    searchBox.dispatchEvent(new CompositionEvent('compositionstart'));
+    searchBox.value = '客户'; searchBox.dispatchEvent(new InputEvent('input',{isComposing:true}));
+    await new Promise(resolve => setTimeout(resolve,150));
+    const held = !searchScope;
+    searchBox.value = '客户a  PC'; searchBox.dispatchEvent(new CompositionEvent('compositionend'));
+    await new Promise(resolve => setTimeout(resolve,180));
+    const older = visibleTasks.map(t => t.id);
+    query('SYNTHETIC-NAS-1');
+    const serial = visibleTasks.map(t => t.id).sort();
+    query('链接文档');
+    const doc = visibleTasks.map(t => t.id);
+    searchBox.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
+    const restored = list.querySelectorAll('[data-group]').length;
+    changeFilter('SYNTHETIC-NAS-1'); query('客户B');
+    const intersection = visibleTasks.map(t => t.id);
+    query('无此文件');
+    const empty = !$('#search-empty').hidden && $('#empty').hidden && $('#device-empty').hidden;
+    $('#task-search-clear').click(); changeFilter();
+    return {focused,held,older,serial,doc,restored,intersection,empty};
+  })()`);
+  assert.deepEqual(searchProbe,{focused:true,held:true,older:['a2'],serial:['a1','b1','n1'],doc:['document-synthetic-runtime'],restored:2,intersection:['b1'],empty:true});
+  results.push('主窗搜索：中文组合输入、空格多词、设备交集、文档、旧记录、无结果和分组恢复');
   await expired.evaluate("window.restoreCustomerFixture()");
+  const batchProbe = await expired.evaluate(`(async () => {
+    const previous = tasks, transfers = cloudTransfers, savedDocuments = documents;
+    try {
+      documents = [];
+      tasks = new Map();
+      for (let i = 0; i < 5000; i++) {
+        const id = 'fixture-' + i;
+        tasks.set(id, {id, state:'succeeded', historical:true, source:id+'.tgz', time:10000-i});
+      }
+      const busy = {id:'busy-fixture',source:'active.tgz',state:'running',stage:'正在解压',time:20000,runs:1};
+      rememberTask(busy);
+      cloudTransfers = [{log:{id:'pending',name:'download.tgz'},stage:'下载中',received:1,total:10}];
+      const start = performance.now();
+      $('#selection').click();
+      const rendered = performance.now();
+      $('#select-all').click();
+      const selectedMs = performance.now() - rendered;
+      const expected = visibleTasks.filter(item => !item.cloudId && item.state === 'succeeded');
+      const valid = expected.length === 50 && selected.size === expected.length && expected.every(t => selected.has(t.id));
+      const row = renderedRows.get(busy.id).row;
+      const focus = renderedRows.get(expected[0].id).row.querySelector('input');
+      focus.focus({preventScroll:true});
+      const lastScroll = list.scrollTop;
+      const tick = performance.now();
+      for (let i=1; i<=100; i++) await event({event:'task',data:{...busy, stage:'进度 '+i,elapsed_ms:i}});
+      const eventMs = performance.now()-tick;
+      await new Promise(requestAnimationFrame);
+      const stable = row === renderedRows.get(busy.id).row && row.textContent.includes('进度 100')
+        && focus === document.activeElement && lastScroll === list.scrollTop;
+      await event({event:'task',data:{...expected[0],state:'waiting'}});
+      const invalidated = !selected.has(expected[0].id);
+      list.scrollTop = 215;
+      const scroll = list.scrollTop;
+      const began = performance.now();
+      searchBox.value = 'FIXTURE-4999'; applySearch();
+      const searchMs = performance.now() - began;
+      const found = visibleTasks.length === 1 && visibleTasks[0].id === 'fixture-4999' && !selected.size;
+      $('#select-all').click();
+      const scoped = selected.size === 1 && selected.has('fixture-4999');
+      clearSearch();
+      return {valid, stable, invalidated, found, scoped, restored:scroll > 0 && list.scrollTop === scroll && !selected.size, searchMs, renderMs:rendered-start, selectedMs, eventMs};
+    } finally {
+      tasks = previous; cloudTransfers = transfers; documents = savedDocuments;
+      selected.clear(); selecting = false; render();
+    }
+  })()`);
+  await writeFile(join(output,'batch-probe.json'), JSON.stringify(batchProbe));
+  assert.ok(batchProbe.valid && batchProbe.invalidated && batchProbe.stable && batchProbe.found && batchProbe.scoped && batchProbe.restored, JSON.stringify(batchProbe));
+  results.push('合成 5000 条历史、100 次进度及勾选失效：全选跳过活动和云端行，进度更新保留焦点与滚动');
   const heldSource = recent + '.held';
   await rename(recent, heldSource);
   await expired.evaluate(`(() => {
@@ -2822,6 +3031,26 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     assert.deepEqual(await readFile(copy), encoded);
     results.push('真实 iOS 原包隔离副本及合成 XLOG 分流到解密等候授权，原包完整，重复提交无新增');
   }
+  // 密集同级目录只能作为只读扫描样本，不用实际客户目录验收清理。
+  const denseRoot = join(output, 'dense-root');
+  await mkdir(denseRoot);
+  for (let i = 0; i < 256; i++) {
+    const path = join(denseRoot, 'synthetic-' + i);
+    await mkdir(path);
+    await copyFile(good, join(path, 'diag_sample.tgz'));
+  }
+  await expired.evaluate(command('config', {config:{watch_dirs:[denseRoot], cleanup_enabled:false, monitor_enabled:true}}));
+  const denseStart = performance.now();
+  const baseline = await waitSnapshot(expired, s => s.monitor.folders.some(f => f.path === denseRoot && f.state === 'ready'));
+  const baselineMs = performance.now() - denseStart;
+  const scanStart = performance.now();
+  const dense = await expired.evaluate(command('scan_candidates',{root:denseRoot, request:987654}));
+  const scanMs = performance.now() - scanStart;
+  assert.equal(dense.found, 256);
+  assert.equal(dense.candidates.length, 256);
+  assert.equal(baseline.tasks.some(t => t.source.startsWith(denseRoot)),false);
+  await writeFile(join(output,'dense-probe.json'),JSON.stringify({baselineMs,scanMs,found:dense.found}));
+  results.push('256 个同级合成目录：启动登记不入队、手动扫描无漏项');
   await close(expired);
   results.push('模拟资源管理器分析参数成功，真实进程启动时只清理合成过期结果，保留源包和未过期报告');
   assert.equal(failures.length, 0, JSON.stringify(failures));

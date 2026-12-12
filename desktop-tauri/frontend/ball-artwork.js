@@ -46,8 +46,7 @@ window.addEventListener('theme-artwork', ({detail}) => {
       const image = new Image();
       image.onload = () => resolve([key, image]);
       image.onerror = reject;
-      image.src = ['offline', 'reception', 'information', 'update-ready'].some(state => key.startsWith(state))
-        ? 'assets/floating-ball/' + key + '.png' : resolvePath(key);
+      image.src = resolvePath(key);
     })));
   }
   load(detail.sources).catch(() => load(key => 'assets/floating-ball/' + key + '.png')).then(entries => {

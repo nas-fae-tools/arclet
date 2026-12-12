@@ -389,10 +389,12 @@ function createWatchFolder(path) {
   const state = document.createElement('div'); state.className = 'watch-folder-state'; state.setAttribute('role', 'status');
   text.append(name, state); row.append(text);
   const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; row.append(scan);
+  scan.firstElementChild.dataset.themeIcon = 'scan-folder';
   const cleanup = document.createElement('button');
   cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '扫描可清理的日志包、解压结果和链接文档';
   cleanup.setAttribute('aria-label', '清理 ' + path);
   cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
+  cleanup.firstElementChild.dataset.themeIcon = 'delete';
   row.append(cleanup);
   const remove = document.createElement('button'); remove.className = 'icon-button'; remove.dataset.hint = '移除监控目录（保留文件）'; remove.setAttribute('aria-label', `移除监控目录 ${path}，保留文件`); remove.innerHTML = '<svg><use href="assets/symbols.svg#icon-close"/></svg>'; remove.onclick = () => save({ watch_dirs: pendingConfig().watch_dirs.filter(p => p !== path) }); row.append(remove);
   const entry = { path, row, state, scan, cleanup, remove };

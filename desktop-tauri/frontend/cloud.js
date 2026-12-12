@@ -35,6 +35,7 @@ function flashingControls() {
   customer.readOnly = locked;
   directoryButton.disabled = locked || !platform;
   for (const control of [from, to, type, $('#all')]) control.disabled = locked;
+  if ($('#cloud-rows').inert !== locked) $('#cloud-rows').inert = locked;
   $('#close').disabled = flashingBusy;
   $('#generate-flashing').textContent = flashingBusy ? '正在生成…' : flashingIntent?.pendingSave ? '重试保存' : '生成刷机包链接';
   $('#generate-flashing').disabled = locked || handingOff || busy || !/^[A-Z0-9]{16}$/.test(input.value.trim().toUpperCase());
@@ -603,7 +604,8 @@ for (const control of [from, to, type]) control.onchange = () => {
 $('#all').onchange = () => {
   picks.clear();
   if ($('#all').checked) for (const row of rows) picks.add(row.log.id);
-  renderRows();
+  for (const check of $('#cloud-rows').querySelectorAll('input[type=checkbox]')) check.checked = $('#all').checked;
+  selection();
 };
 $('#download').onclick = () => {
   if (!busy && queryResult?.key === queryKey(currentFilters())) run('start', { ids: [...picks], epoch: queryResult.epoch });
@@ -621,6 +623,10 @@ listen('cloud-history-choice', ({ payload }) => {
 }).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
+listen('cloud-progress', ({payload}) => {
+  const row = platform?.transfers?.find(row => row.log.id === payload.id);
+  if (row?.stage === payload.stage) Object.assign(row, {received: payload.received, total: payload.total});
+}).catch(message);
 listen('cloud-flashing-blocked', event => message(event.payload)).catch(message);
 listen('cloud-flashing-discarded', () => { flashingIntent = null; flashingLogin = false; selection(); }).catch(message);
 listen('core-event', ({ payload }) => {

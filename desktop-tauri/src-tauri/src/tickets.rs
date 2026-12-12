@@ -148,6 +148,7 @@ pub struct Tickets {
     client: Client,
     path: PathBuf,
     state: Mutex<State>,
+    published: Mutex<Option<Value>>,
     isolated: bool,
     authorization: tokio::sync::Mutex<()>,
 }
@@ -172,6 +173,7 @@ impl Tickets {
             client: cloud::http_client(15)?,
             path,
             state: Mutex::new(state),
+            published: Mutex::new(None),
             isolated,
             authorization: tokio::sync::Mutex::new(()),
         })
@@ -229,9 +231,13 @@ impl Tickets {
     }
 
     fn snapshot(&self, app: &AppHandle) -> Value {
-        let state = self.state.lock().unwrap();
         let config = app.state::<Desktop>().engine.configuration();
+        let state = self.state.lock().unwrap();
         let view = calculate(&state, &config, OffsetDateTime::now_utc());
+        Self::payload(&state, &view)
+    }
+
+    fn payload(state: &State, view: &View) -> Value {
         json!({
             "username": state.session.as_ref().map(|session| &session.user.username),
             "remember": state.remember, "expired": state.expired, "error": if state.auth_error.is_empty() { &state.data_error } else { &state.auth_error },
@@ -241,7 +247,19 @@ impl Tickets {
     }
 
     fn publish(&self, app: &AppHandle) {
-        let _ = app.emit("ticket-state", self.snapshot(app));
+        self.publish_changed(app, self.snapshot(app));
+    }
+
+    fn publish_changed(&self, app: &AppHandle, payload: Value) {
+        let mut published = self.published.lock().unwrap();
+        if published.as_ref() == Some(&payload) {
+            return;
+        }
+        if app.emit("ticket-state", &payload).is_err() {
+            return;
+        }
+        *published = Some(payload);
+        drop(published);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || crate::ball::sync(&handle));
     }
@@ -730,12 +748,25 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
     view
 }
 
+// 排班、休息、交接和倒计时的边界均在整分钟；统计的有效期和未来时间
+// 则按秒判断。新统计、登录和配置变化必须绕过这一轮内的复用。
+fn view_clock(now: OffsetDateTime, stamp: Option<OffsetDateTime>) -> (i64, bool, bool) {
+    let valid = stamp.is_some_and(|at| (-60..=180).contains(&(now - at).whole_seconds()));
+    (
+        now.unix_timestamp().div_euclid(60),
+        valid,
+        stamp.is_some_and(|at| at <= now),
+    )
+}
+
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut next_stats = tokio::time::Instant::now();
         let mut epoch = 0;
+        let mut last_view = None;
         loop {
             timer.tick().await;
             let desktop = app.state::<Desktop>();
@@ -755,7 +786,10 @@ pub fn start(app: &AppHandle) {
                 )
             };
             let Some(session) = session else { continue };
-            if current_epoch != epoch || tokio::time::Instant::now() >= next_stats {
+            let refresh = current_epoch != epoch
+                || update_roster
+                || tokio::time::Instant::now() >= next_stats;
+            if refresh {
                 let stats = tickets.get::<Realtime>("api/statistics/engineer-realtime", &session);
                 let roster = async {
                     if update_roster {
@@ -807,16 +841,26 @@ pub fn start(app: &AppHandle) {
             // 网络等待可能跨过班次边界；使用处理统计时的实际时间判断。
             let now = OffsetDateTime::now_utc();
             let config = desktop.engine.configuration();
-            let notice = {
+            let (notice, payload) = {
                 let mut state = tickets.state.lock().unwrap();
+                let clock = view_clock(now, state.stats.as_ref().map(|s| s.updated_at));
+                if !refresh
+                    && last_view.as_ref().is_some_and(|(previous, settings)| {
+                        *previous == clock && settings == &config
+                    })
+                {
+                    continue;
+                }
                 let smart_notice = smart::update(&mut state, &config, now);
                 let view = calculate(&state, &config, now);
-                state.reminders.observe(&view, now).or(smart_notice)
+                let notice = state.reminders.observe(&view, now).or(smart_notice);
+                last_view = Some((clock, config));
+                (notice, Tickets::payload(&state, &view))
             };
             if let Some(notice) = notice {
                 crate::notifications::info(&app, "工单值班提醒", &notice);
             }
-            tickets.publish(&app);
+            tickets.publish_changed(&app, payload);
         }
     });
 }
@@ -1071,6 +1115,16 @@ pub async fn ticket_request(
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn idle_view_changes_at_shift_and_statistics_boundaries() {
+        let stamp = datetime!(2026-12-01 09:00:10 +8);
+        let key = |seconds| view_clock(stamp + time::Duration::seconds(seconds), Some(stamp));
+        assert_ne!(key(-1), key(0));
+        assert_eq!(key(0), key(49));
+        assert_ne!(key(49), key(50));
+        assert_ne!(key(180), key(181));
+    }
 
     #[test]
     fn ticket_panel_handover_crosses_midnight_without_extending_duty() {

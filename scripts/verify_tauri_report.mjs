@@ -63,6 +63,7 @@ try {
       for (const button of times) {
         const timestamp = button.textContent;
         filterAll(timestamp.slice(0, 10));
+        for (let frame = 0; frame < 60 && !button.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
         if (!button.querySelector('mark.search-hit')) return false;
         copied = undefined;
         button.click();
@@ -100,6 +101,25 @@ try {
   assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
   assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
   assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden)"));
+  assert.equal(await evaluate(`(async () => {
+    const input = document.querySelector('#q');
+    const folds = [...document.querySelectorAll('details')].map(node => [node, node.open]);
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = 'SYNTHETIC-DISK-SN';
+    input.dispatchEvent(new InputEvent('input', {isComposing:true}));
+    await new Promise(resolve => setTimeout(resolve, 220));
+    if (document.querySelector('mark.search-hit')) return false;
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+    for (let frame = 0; frame < 60 && !document.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
+    if (!document.querySelector('mark.search-hit')) return false;
+    input.value = '日志';
+    input.dispatchEvent(new InputEvent('input'));
+    input.value = '';
+    input.dispatchEvent(new InputEvent('input'));
+    if (!folds.every(([node, open]) => node.open === open)) return false;
+    await new Promise(resolve => setTimeout(resolve, 220));
+    return !document.querySelector('mark.search-hit') && folds.every(([node, open]) => node.open === open);
+  })()`), true, '输入法组合期间不应搜索，清空立即还原展开状态并取消尚未完成的搜索');
   results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
   assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
   results.push('查看详情可展开真实分析对象和目录');

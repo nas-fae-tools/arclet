@@ -1,8 +1,10 @@
 # 离线主题包
 
-设置 → 外观 → 导入主题，接受 ZIP 容器的 `.ugtheme`、`.zip`。导入只添加卡片，点击才应用；切换主题保留自定义图片，恢复主题背景后显示包内背景。示例与模板位于 `desktop-tauri/src-tauri/assets/theme-kit/`。
+从「设置 → 外观 → AI 制作主题」保存 **NAS诊断助手-AI主题制作包.zip**，把它和风格描述交给自己使用的 AI。制作包用于创作，不能直接导入。想先试用时可单独保存「潮汐微光」示例，或解压制作包取出其中的 `.ugtheme`。无需配置 AI 账号，助手只导出随程序提供的说明、示例素材和合成参考图。
 
-导入主题卡片右上角提供删除按钮，点击后确认，默认选择取消；内置主题不可删除。删除当前主题时先保存“默认 · 跟随系统”，保留自定义背景和透明度；保存失败不删除。删除只处理程序保存的主题副本，原始主题包保留，可再次导入。目录移动失败保留卡片；如果已经切回默认，反馈会明确说明。卡片移除后文件清理失败会提示“文件未完全清理”，运行日志记录原因和残留位置。
+「导入主题」接受 ZIP 容器的 `.ugtheme`、`.zip`。先检查配置、图片、路径和帧数，显示主窗、设置页、图标、插画和悬浮球缩略图。对比度按纯色估算，低于 4.5:1 时提示。可复制检查结果交给 AI 修改。取消预览会丢弃已检查的内容。确认导入后新主题只添加卡片，点击才应用；同 ID 替换当前主题时立即刷新。切换主题保留自定义图片，恢复主题背景后显示包内背景。不透明度 0% 隐藏图片，100% 最清晰；保留文字遮罩。
+
+点击「恢复默认主题」可切回默认配色，保留自定义背景和不透明度。要移除自定义图片，点击「恢复主题背景」。导入主题卡片右上角可删除，默认取消；内置主题不可删除。删除当前主题时先切回默认主题，保存失败不删除。删除只处理程序保存的副本，原始主题包保留，可再次导入。
 
 ## 清单与目录
 
@@ -10,7 +12,7 @@
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "my-mint-theme",
   "name": "雨后薄荷",
   "mode": "light",
@@ -25,7 +27,7 @@
 }
 ```
 
-`schema_version` 为整数1；作者 `id`、`name` 为非空字符串，各最多128字符；`mode` 为 `light` 或 `dark`；颜色为 `#RRGGBB`。同一主题更新沿用作者ID，ID按大小写精确比较；作者ID不参与目录拼接。程序生成独立GUID作为配置和目录ID。
+新包请用 `schema_version: 2`；旧包版本 1 继续可用。`id`、`name` 为非空字符串，各最多128字符；`mode` 为 `light` 或 `dark`；颜色为 `#RRGGBB`。同一主题更新沿用作者 ID，ID 区分大小写；程序另行生成安装目录名。两套背景分别用 `background`、`settings_background`，未设置后者时沿用前者。完整色槽见[配色说明](../desktop-tauri/src-tauri/assets/theme-kit/colors.md)。
 
 可选字段只填写实际存在的文件；清单中的路径使用正斜杠，大小写与ZIP文件名一致。省略插画或图标时使用内置资源；省略悬浮球时使用内置整组，省略背景时显示所选底色。
 
@@ -37,7 +39,7 @@ assets/
   empty-monitor.png
   icons/settings.png
   floating-ball/idle.png
-  ...其余21张悬浮球PNG
+  ...其余34张悬浮球PNG
 ```
 
 ## 素材
@@ -45,12 +47,12 @@ assets/
 | 类别 | 格式与建议规格 |
 | --- | --- |
 | 背景 | PNG/JPG/JPEG，建议1920×1080，中心和顶部留白 |
-| empty-analysis | 透明PNG，建议512×512，显示最大96逻辑像素 |
-| empty-monitor | 透明PNG，建议256×256，显示64逻辑像素 |
+| empty-analysis | 透明PNG，建议512×512，显示88逻辑像素 |
+| empty-monitor | 透明PNG，建议256×256，显示56逻辑像素 |
 | 操作图标 | 透明PNG，建议128×128，16px可辨认；window-logo建议256×256 |
-| 悬浮球 | 严格256×256透明PNG，22张整套提供或整套省略 |
+| 悬浮球 | 严格256×256透明PNG，版本 2 为 35 张，版本 1 为 22 张，整套提供或整套省略 |
 
-图标键：`window-logo`、`settings`、`analyze`、`select`、`archive`、`archived`、`open-report`、`retry`、`delete`、`remove`、`folder`、`open-folder`、`add-folder`、`change-folder`、`scan-folder`、`info`、`close`。位图只替换图标本身，原生按钮命中、快捷键、工具提示、选中/禁用/按下反馈继续保留。进度、诊断状态和告警符号不可覆盖。
+图标键包括 `search`、`cloud`、`more` 和原有的 17 个键，详见[制作规范](../desktop-tauri/src-tauri/assets/theme-kit/spec.md)。位图只替换图标本身，原生按钮命中、快捷键、工具提示、选中/禁用/按下反馈继续保留。系统窗口按钮、进度、诊断状态和告警符号不可覆盖。
 
 悬浮球文件名：`idle.png`、`blink.png`、`wink.png`，`working-01.png`～`working-07.png`、`sleeping-01.png`～`sleeping-04.png`、`warning-01.png`～`warning-05.png`、`receiving-01.png`～`receiving-03.png`。四角透明、中心alpha至少250/255；统一画布、机位、角色大小和重心，保留实色中心用于点击和Explorer拖放。每组从共用idle开始展开，工作560ms、休眠320ms、警戒400ms、接收240ms，沿用原有反向播放、打断、随机表情及减少动画行为。程序叠加箭头、暂停和告警标记，素材不要包含这些符号。
 
@@ -64,9 +66,9 @@ Rust 的 `appearance.rs` 负责 ZIP、清单、图片及资源路径检查，Tau
 
 总提示词见 [`prompt.txt`](../desktop-tauri/src-tauri/assets/theme-kit/prompt.txt)，各类素材提示词见 [`asset-prompts.txt`](../desktop-tauri/src-tauri/assets/theme-kit/asset-prompts.txt)。填写名称、风格、明暗模式 → 生成背景与配色 → 生成清单 → 打包 → 导入。AI能输出ZIP时要求清单在根目录；不能输出ZIP时在Windows同时选择 `theme.json` 与 `assets` 压缩，勿压父目录。没有图片生成能力时先省略背景，生成有效配色包。
 
-进阶插画、图标分别生成；悬浮球先确定idle参考图和每组终态，再以同一参考逐帧生成，检查透明通道、实色中心、重心、64px正向与反向播放。不能用拼图/GIF替代22张PNG。
+进阶插画、图标分别生成；悬浮球先确定 idle 参考图和每组终态，再以同一参考逐帧生成。版本 2 另含 `offline-01…04`、`reception-01…04`、`information-01…04` 和 `update-ready` 共 13 张 PNG。检查透明通道、实色中心、重心和 64px 正反向播放。不能用拼图或 GIF 替代独立帧。
 
-随程序提供 `template.zip`（背景与配色）和 `full-example.ugtheme`（背景、两张插画、17个图标及22张悬浮球）。它们使用程序现有背景、AI插画与悬浮球素材；示例操作图标从现有系统字形栅格化，示例用于验证格式。清单源文件 `minimal-theme.json`、`full-example.json` 便于查看。程序的AI入口不请求网络或内置生成服务。
+`desktop-tauri/src-tauri/assets/theme-kit/` 中的 `template.zip` 为基础模板，`tide.ugtheme` 是新版「潮汐微光」示例（两张背景、两张插画、20 个图标、35 张悬浮球 PNG）。`full-example.ugtheme` 为旧版兼容测试样本。导出时 `theme_kit.rs` 将基础模板和新版示例分别展开到制作包中，并提供可直接导入的成品。
 
 ## 验证入口
 

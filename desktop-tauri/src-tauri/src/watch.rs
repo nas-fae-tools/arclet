@@ -259,6 +259,9 @@ struct Watcher {
     wake: Arc<Wake>,
     roots: BTreeMap<String, Root>,
     observed: HashMap<String, Observation>,
+    // 稳定等待只遍历未处理项，已登记的历史包不参与每次唤醒的截止时间计算。
+    pending: HashSet<String>,
+    outputs: ScanOutputs,
     generation: u64,
     enabled: bool,
 }
@@ -269,6 +272,8 @@ pub(crate) fn start(engine: Arc<Engine>, wake: Arc<Wake>) -> JoinHandle<()> {
             wake,
             roots: BTreeMap::new(),
             observed: HashMap::new(),
+            pending: HashSet::new(),
+            outputs: ScanOutputs::default(),
             generation: 0,
             enabled: true,
         }
@@ -278,6 +283,48 @@ pub(crate) fn start(engine: Arc<Engine>, wake: Arc<Wake>) -> JoinHandle<()> {
 
 // 仅供发现/扫描资格使用，不授予删除权限。监控根自己即使含 diag_ 也不是输出目录。
 pub(crate) fn allowed(root: &Path, path: &Path) -> bool {
+    allowed_with(root, path, analyzer::output_for_scan)
+}
+
+// 仅用于同一批发现通知或扫描选择，不在不同轮次间缓存，也不替代删除时的复核。
+#[derive(Default)]
+pub(crate) struct ScanOutputs {
+    parents: HashSet<PathBuf>,
+    packages: HashMap<String, Vec<PathBuf>>,
+}
+
+impl ScanOutputs {
+    pub(crate) fn allowed(&mut self, root: &Path, path: &Path) -> bool {
+        allowed_with(root, path, |dir| self.is_output(dir))
+    }
+
+    pub(crate) fn is_output(&mut self, dir: &Path) -> bool {
+        if analyzer::output_marker(dir) {
+            return true;
+        }
+        let Some(parent) = dir.parent() else {
+            return true;
+        };
+        if self.parents.insert(parent.to_owned()) {
+            for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+                let source = entry.path();
+                if entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && analyzer::is_archive(&source)
+                {
+                    self.packages
+                        .entry(key(&analyzer::archive_output(&source)))
+                        .or_default()
+                        .push(source);
+                }
+            }
+        }
+        self.packages
+            .get(&key(dir))
+            .is_some_and(|files| files.iter().any(|p| analyzer::log_archive(p)))
+    }
+}
+
+fn allowed_with(root: &Path, path: &Path, mut output: impl FnMut(&Path) -> bool) -> bool {
     if !within(root, path) || key(root) == key(path) {
         return false;
     }
@@ -290,7 +337,7 @@ pub(crate) fn allowed(root: &Path, path: &Path) -> bool {
         {
             return false;
         }
-        if current != path && analyzer::output_for_scan(&current) {
+        if current != path && output(&current) {
             return false;
         }
         if fs::symlink_metadata(&current)
@@ -316,6 +363,7 @@ impl Watcher {
                 break;
             }
             self.refresh();
+            self.outputs = ScanOutputs::default();
             for ((key, generation), error) in inbox.failures {
                 if let Some(root) = self.roots.get_mut(&key)
                     && root.generation == generation
@@ -390,7 +438,7 @@ impl Watcher {
                 include(at);
             }
             if self.enabled {
-                for item in self.observed.values() {
+                for item in self.pending.iter().filter_map(|key| self.observed.get(key)) {
                     if item.present && !item.handled && !self.blocked(&item.path) {
                         include(item.at);
                     }
@@ -415,6 +463,7 @@ impl Watcher {
             .iter()
             .map(|p| key(Path::new(p)))
             .collect();
+        let old_count = self.roots.len();
         self.roots.retain(|name, root| {
             if keep.contains(name) {
                 true
@@ -424,8 +473,11 @@ impl Watcher {
                 false
             }
         });
-        self.observed
-            .retain(|_, item| self.roots.values().any(|r| within(&r.path, &item.path)));
+        if old_count != self.roots.len() {
+            self.observed
+                .retain(|_, item| self.roots.values().any(|r| within(&r.path, &item.path)));
+            self.pending.retain(|name| self.observed.contains_key(name));
+        }
         for path in config.watch_dirs {
             let name = key(Path::new(&path));
             if self.roots.contains_key(&name) {
@@ -553,13 +605,16 @@ impl Watcher {
     }
     fn observe(&mut self, path: PathBuf, signature: Signature, force: bool) {
         let name = key(&path);
-        let item = self.observed.entry(name).or_insert_with(|| Observation {
-            signature,
-            at: Instant::now() + self.engine.timings.stability(&path),
-            handled: false,
-            present: true,
-            path: path.clone(),
-        });
+        let item = self
+            .observed
+            .entry(name.clone())
+            .or_insert_with(|| Observation {
+                signature,
+                at: Instant::now() + self.engine.timings.stability(&path),
+                handled: false,
+                present: true,
+                path: path.clone(),
+            });
         if item.signature != signature || !item.present || force && item.handled {
             item.signature = signature;
             item.at = Instant::now() + self.engine.timings.stability(&path);
@@ -568,6 +623,11 @@ impl Watcher {
         item.present = true;
         if self.engine.refresh_deferred(&path, signature) {
             item.handled = true;
+        }
+        if item.handled {
+            self.pending.remove(&name);
+        } else {
+            self.pending.insert(name);
         }
     }
     fn apply_scan(&mut self, scan: Scan) {
@@ -623,14 +683,16 @@ impl Watcher {
                     self.observe(path, sig, scan.force);
                 }
             }
-            for (name, item) in &mut self.observed {
+            self.observed.retain(|name, item| {
                 if within(&scan.scope, &item.path)
                     && !seen.contains(name)
                     && !under_blocked(&root.blocked, &item.path)
                 {
-                    item.present = false;
+                    self.pending.remove(name);
+                    return false;
                 }
-            }
+                true
+            });
             root.initialized.store(true, Ordering::SeqCst);
             if key(&scan.scope) == key(&root.path) && !root.dirty {
                 root.resume_pending = false;
@@ -659,7 +721,9 @@ impl Watcher {
         if notice.action == 3 && !analyzer::is_archive(&notice.path) {
             return;
         }
-        if !allowed(&root.path, &notice.path) || under_blocked(&root.blocked, &notice.path) {
+        if !self.outputs.allowed(&root.path, &notice.path)
+            || under_blocked(&root.blocked, &notice.path)
+        {
             return;
         }
         if !root.initialized.load(Ordering::SeqCst) && !initial {
@@ -680,9 +744,10 @@ impl Watcher {
         }
         if [2, 4].contains(&notice.action) {
             root.scopes.retain(|_, p| !within(&notice.path, p));
-            for item in self.observed.values_mut() {
+            for (name, item) in &mut self.observed {
                 if within(&notice.path, &item.path) {
                     item.present = false;
+                    self.pending.remove(name);
                 }
             }
             return;
@@ -694,7 +759,7 @@ impl Watcher {
             return;
         }
         if metadata.is_dir() {
-            if [1, 5].contains(&notice.action) && !analyzer::output_for_scan(&notice.path) {
+            if [1, 5].contains(&notice.action) && !self.outputs.is_output(&notice.path) {
                 if root.scopes.values().any(|p| within(p, &notice.path)) {
                     return;
                 }
@@ -722,8 +787,9 @@ impl Watcher {
             return;
         }
         let due: Vec<_> = self
-            .observed
+            .pending
             .iter()
+            .filter_map(|key| self.observed.get(key).map(|item| (key, item)))
             .filter(|(_, item)| {
                 item.present
                     && !item.handled
@@ -757,6 +823,9 @@ impl Watcher {
                     }
                 }
             }
+            if !item.present || item.handled {
+                self.pending.remove(&name);
+            }
         }
     }
 }
@@ -787,6 +856,8 @@ fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
                 continue;
             }
         };
+        let mut children = Vec::new();
+        let mut outputs = HashSet::new();
         for entry in entries {
             if cancel.load(Ordering::SeqCst) {
                 return;
@@ -799,7 +870,7 @@ fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
                 }
             };
             let path = entry.path();
-            let metadata = match fs::symlink_metadata(&path) {
+            let metadata = match entry.metadata() {
                 Ok(m) => m,
                 Err(error) => {
                     if error.kind() != std::io::ErrorKind::NotFound {
@@ -815,14 +886,21 @@ fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
                 if key(&directory) == key(root) && entry.file_name().eq_ignore_ascii_case("Temp") {
                     continue;
                 }
-                if !analyzer::output_for_scan(&path) {
-                    queue.push(path);
+                children.push(path);
+            } else if metadata.is_file() && analyzer::log_archive(&path) {
+                outputs.insert(key(&analyzer::archive_output(&path)));
+                if let Ok(sig) = Signature::from_metadata(&metadata) {
+                    scan.files.push((path, sig));
                 }
-            } else if metadata.is_file()
-                && analyzer::log_archive(&path)
-                && let Ok(sig) = Signature::from_metadata(&metadata)
-            {
-                scan.files.push((path, sig));
+            }
+        }
+        // 同级包和候选子目录来自同一轮枚举；保留局部通知的独立核验。
+        for child in children {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if !outputs.contains(&key(&child)) && !analyzer::output_marker(&child) {
+                queue.push(child);
             }
         }
     }
@@ -867,6 +945,8 @@ mod tests {
             wake: Arc::new(Wake::default()),
             roots: BTreeMap::new(),
             observed: HashMap::new(),
+            pending: HashSet::new(),
+            outputs: ScanOutputs::default(),
             generation: 1,
             enabled: true,
         }
@@ -883,6 +963,40 @@ mod tests {
             error: None,
         }
     }
+    #[test]
+    fn notice_batch_recognizes_renamed_outputs_and_discards_stale_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path();
+        let child = parent.join("nested");
+        fs::create_dir(&child).unwrap();
+        let file = child.join("diag_child.tgz");
+        fs::write(&file, b"sample").unwrap();
+        let writer = flate2::write::GzEncoder::new(
+            fs::File::create(parent.join("NESTED.tgz")).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut archive = tar::Builder::new(writer);
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(0);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, "diag_test/log/syslog", std::io::empty())
+            .unwrap();
+        archive.into_inner().unwrap().finish().unwrap();
+        assert!(!ScanOutputs::default().allowed(parent, &file));
+        let owner = Owner(Engine::start(&parent.join("data"), |_| {}).unwrap());
+        let mut watcher = watcher(&owner);
+        watcher.roots.insert(key(parent), root(parent));
+        watcher.apply_scan(scan(parent, &file, false));
+        assert!(watcher.pending.contains(&key(&file)));
+        let mut next = scan(parent, &file, false);
+        next.files.clear();
+        fs::remove_file(&file).unwrap();
+        watcher.apply_scan(next);
+        assert!(watcher.observed.is_empty() && watcher.pending.is_empty());
+    }
+
     #[test]
     fn notification_captured_during_initial_scan_is_not_swallowed_by_baseline() {
         let fixture = tempfile::tempdir().unwrap();

@@ -272,6 +272,7 @@ fn snapshot_tree(
 }
 
 struct DeleteCandidate {
+    owner: Option<String>,
     path: PathBuf,
     directory: bool,
     expected_source: Option<watch::Signature>,
@@ -286,6 +287,23 @@ struct Deletion {
     directory: bool,
     parent_identity: Option<Identity>,
     empty_customer: bool,
+}
+
+// 混合批次按每一行实际授权的类别更新记录，不能用整批是否包含原包来决定。
+enum RowPolicy<'a> {
+    Remove,
+    Keep,
+    Batch(&'a BTreeMap<String, [bool; 2]>),
+}
+
+impl RowPolicy<'_> {
+    fn for_task(results_only: bool) -> Self {
+        if results_only {
+            Self::Keep
+        } else {
+            Self::Remove
+        }
+    }
 }
 
 impl Deletion {
@@ -468,6 +486,15 @@ enum Plan {
 #[derive(Default)]
 pub(super) struct Operations {
     plans: BTreeMap<u64, Plan>,
+    cleanup: BTreeMap<String, CleanupCursor>,
+}
+
+// 跨轮只保留待枚举路径和上次检查位置，绝不复用文件身份、快照或删除授权。
+#[derive(Default)]
+struct CleanupCursor {
+    pending: Vec<PathBuf>,
+    after_file: Option<OsString>,
+    after_task: Option<String>,
 }
 
 impl Operations {
@@ -504,20 +531,12 @@ pub(super) fn pending_archive(state: &State, path: &Path) -> bool {
     })
 }
 
-pub(super) fn protected(state: &State, data: &Path, path: &Path, manual_directory: bool) -> bool {
-    protected_except(state, data, path, manual_directory, None)
+pub(super) fn protected(state: &State, data: &Path, path: &Path) -> bool {
+    protected_except(state, data, path, None)
 }
 
-fn protected_except(
-    state: &State,
-    data: &Path,
-    path: &Path,
-    manual_directory: bool,
-    stopping_task: Option<&str>,
-) -> bool {
-    let self_input = manual_directory && output_name(path);
-    let input_overlaps =
-        |source: &Path| overlaps(path, source) && !(self_input && key(path) == key(source));
+fn protected_except(state: &State, data: &Path, path: &Path, stopping_task: Option<&str>) -> bool {
+    let input_overlaps = |source: &Path| overlaps(path, source);
     path.parent().is_none()
         || overlaps(path, data)
         // 文档独立清理，任何日志原包/结果操作都不能连带删除文档或发布备份。
@@ -548,38 +567,28 @@ fn protected_except(
         })
 }
 
-fn output_name(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("diag_")
-    }) || path
-        .parent()
-        .and_then(|parent| fs::read_dir(parent).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let source = entry.path();
-            entry.file_type().is_ok_and(|kind| kind.is_file())
-                && addable_file(&source)
-                && key(&analyzer::archive_output(&source)) == key(path)
-                && analyzer::log_archive(&source)
-        })
-}
+// 只在本轮状态快照内复用索引。不缓存文件资格，预览和执行分别读取实际身份。
+struct ResultIndex<'a>(BTreeMap<String, Vec<&'a Task>>);
 
-// 已登记产物的身份优先于目录命名。替换对象不能通过旧版目录发现绕过验证。
-fn replaced_result(state: &State, directory: &Path) -> bool {
-    let mut entries = state.tasks.iter().filter(|task| {
-        task.state == "succeeded"
-            && !task.directory
-            && !task.output.is_empty()
-            && key(Path::new(&task.output)) == key(directory)
-    });
-    entries
-        .next()
-        .is_some_and(|task| registered_result(task).is_none())
-        && !entries.any(|task| registered_result(task).is_some())
+impl<'a> ResultIndex<'a> {
+    fn new(state: &'a State) -> Self {
+        let mut index = BTreeMap::<String, Vec<&Task>>::new();
+        for task in &state.tasks {
+            if task.state == "succeeded" && !task.directory && !task.output.is_empty() {
+                index
+                    .entry(key(Path::new(&task.output)))
+                    .or_default()
+                    .push(task);
+            }
+        }
+        Self(index)
+    }
+
+    fn replaced(&self, directory: &Path) -> bool {
+        self.0
+            .get(&key(directory))
+            .is_some_and(|entries| entries.iter().all(|task| registered_result(task).is_none()))
+    }
 }
 
 // 云端播放器等包可能没有通用目录结构。只采用既有下载记录中的本地文件身份。
@@ -662,30 +671,92 @@ fn client_downloads(data: &Path, customers: &mut HashSet<String>) -> ClientFiles
     files
 }
 
+// 监控的文件名快路径不能直接作为清理证据。只在限量解包中识别诊断目录
+// 或设备元数据，并将读取时的文件身份绑定到随后生成的快照。
+fn firmware_cleanup_info(path: &Path) -> Option<paths::ReportInfo> {
+    let file = open(path, false, FILE_SHARE_READ).ok()?;
+    let info = identity(&file).ok()?.report_info().ok()?;
+    let mut archive = tar::Archive::new(analyzer::gzip_reader(file).take(2 * 1024 * 1024));
+    for item in archive.entries().ok()?.take(64) {
+        let item = item.ok()?;
+        let name = item.path().ok()?.to_string_lossy().replace('\\', "/");
+        let name = name.trim_start_matches("./");
+        if name
+            .split_once('/')
+            .is_some_and(|(root, _)| root.to_ascii_lowercase().starts_with("diag_"))
+        {
+            return Some(info);
+        }
+        if item.header().entry_type().is_file()
+            && item.size() <= 1024 * 1024
+            && name
+                .rsplit('/')
+                .next()?
+                .eq_ignore_ascii_case("sysinfo.json")
+            && serde_json::from_reader::<_, Value>(item).ok()?["sn"]
+                .as_str()
+                .is_some_and(|sn| !sn.trim().is_empty())
+        {
+            return Some(info);
+        }
+    }
+    None
+}
+
 // 手动和自动清理按父目录一次枚举。子目录分类使用同一批已经识别的原包，
 // 因此无需为每个子目录再次枚举它的兄弟文件。
 fn cleanup_candidates(
     root: &Path,
     client_files: &ClientFiles,
     scope: Option<&[CleanupKind]>,
+    cursor: &mut CleanupCursor,
     check: &impl Fn() -> Result<(), String>,
     empty_child: &mut impl FnMut(&Path, &File) -> Result<(), String>,
-) -> Result<(Vec<DeleteCandidate>, Vec<PathBuf>), String> {
+) -> Result<Vec<DeleteCandidate>, String> {
     let selected = |kind| scope.is_none_or(|scope| scope.contains(&kind));
     let scan_clients = [CleanupKind::Mobile, CleanupKind::Pc, CleanupKind::Player]
         .into_iter()
         .any(selected);
-    let mut pending = vec![root.to_path_buf()];
+    if !scan_clients && !selected(CleanupKind::Firmware) {
+        return Ok(Vec::new());
+    }
+    if cursor.pending.is_empty() {
+        cursor.pending.push(root.to_path_buf());
+    }
     let mut pins = ParentPins::default();
     let mut sources = Vec::new();
-    let mut outputs = Vec::new();
-    while let Some(directory) = pending.pop() {
+    let mut visited = 0;
+    let mut outputs = watch::ScanOutputs::default();
+    while let Some(directory) = cursor.pending.last().cloned() {
         check()?;
+        if scope.is_some() && (visited >= 256 || sources.len() >= 128) {
+            break;
+        }
+        visited += 1;
+        if scope.is_some()
+            && directory != root
+            && (!directory.is_dir()
+                || !outputs.allowed(root, &directory)
+                || outputs.is_output(&directory))
+        {
+            cursor.pending.pop();
+            cursor.after_file = None;
+            continue;
+        }
         pins.through(&directory)?;
         let mut children = Vec::new();
         let mut adjacent = HashSet::new();
         let mut empty = true;
-        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+        let mut entries = fs::read_dir(&directory).map_err(|error| error.to_string())?;
+        let mut ordered = Vec::new();
+        if scope.is_some() {
+            for item in entries.by_ref() {
+                check()?;
+                ordered.push(item.map_err(|error| error.to_string())?);
+            }
+            ordered.sort_by_cached_key(|entry| entry.file_name());
+        }
+        for entry in entries.chain(ordered.into_iter().map(Ok)) {
             // 隐藏项、重解析点和未选中的文件也算内容，不能根据候选数量判断空目录。
             empty = false;
             check()?;
@@ -706,7 +777,19 @@ fn cleanup_candidates(
             }
             if kind.is_dir() {
                 children.push(path);
-            } else if let Some((kind, expected)) = client_files.get(&key(&path)) {
+                continue;
+            }
+            if scope.is_some() {
+                let name = entry.file_name();
+                if cursor.after_file.as_ref().is_some_and(|last| name <= *last) {
+                    continue;
+                }
+                if sources.len() >= 128 {
+                    return Ok(sources);
+                }
+                cursor.after_file = Some(name);
+            }
+            if let Some((kind, expected)) = client_files.get(&key(&path)) {
                 if kind
                     .or_else(|| {
                         scan_clients
@@ -727,14 +810,10 @@ fn cleanup_candidates(
                 }
             } else if analyzer::log_archive(&path) {
                 adjacent.insert(key(&analyzer::archive_output(&path)));
-                if selected(CleanupKind::Firmware) {
-                    sources.push(DeleteCandidate {
-                        path,
-                        directory: false,
-                        expected_source: None,
-                        expected_report: None,
-                        expected_directory: None,
-                    });
+                if selected(CleanupKind::Firmware)
+                    && let Some(info) = firmware_cleanup_info(&path)
+                {
+                    sources.push(DeleteCandidate::client_file(path, info));
                 }
             }
         }
@@ -745,6 +824,8 @@ fn cleanup_candidates(
         {
             empty_child(&directory, handle)?;
         }
+        cursor.pending.pop();
+        cursor.after_file = None;
         for child in children {
             check()?;
             let name = child
@@ -755,24 +836,25 @@ fn cleanup_candidates(
             if name == "temp" && directory == root || name.starts_with(".nasdiag-rust-") {
                 continue;
             }
+            // 命名、邻包和普通网页只能提示停止向下扫描，不能证明目录归属。
+            // 结果候选单独从处理记录取得，连同报告或客户端目录身份交给快照核验。
             if name.contains("diag_")
                 || adjacent.contains(&key(&child))
                 || child.join("report/report.html").is_file()
             {
-                if selected(CleanupKind::Results) {
-                    outputs.push(child);
-                }
+                continue;
             } else if name != "report" && !child.join("report/report-rust.html").is_file() {
-                pending.push(child);
+                cursor.pending.push(child);
             }
         }
     }
-    Ok((sources, outputs))
+    Ok(sources)
 }
 
 impl DeleteCandidate {
     fn client_file(path: PathBuf, identity: paths::ReportInfo) -> Self {
         Self {
+            owner: None,
             expected_report: Some((path.clone(), identity)),
             path,
             directory: false,
@@ -902,13 +984,14 @@ impl Engine {
         // 扫描目录在状态锁外完成，随后在同一份核心记录上核对候选。
         let mut customers = HashSet::new();
         let mut empty_customers = Vec::new();
-        let (sources, directories) = if let Some(root) = root {
+        let sources = if let Some(root) = root {
             let path = paths::local_path(root)?;
             let files = self.cleanup_client_files(&mut customers);
             cleanup_candidates(
                 &path,
                 &files,
                 None,
+                &mut CleanupCursor::default(),
                 &|| {
                     if let Some(scan) = &scan {
                         scan.tick("discover")
@@ -931,7 +1014,7 @@ impl Engine {
                 },
             )?
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
         if let Some(scan) = &scan {
             scan.phase();
@@ -943,14 +1026,8 @@ impl Engine {
                 check()
             }
         };
-        let candidates = self.delete_candidates(
-            ids,
-            root,
-            (sources, directories),
-            [true, true],
-            false,
-            &verify,
-        )?;
+        let candidates =
+            self.delete_candidates(ids, root, sources, [true, true], false, &verify)?;
         if let Some(scan) = &scan {
             scan.phase();
         }
@@ -958,11 +1035,12 @@ impl Engine {
             self.snapshot_deletions(candidates, &check, root.is_some(), scan.as_ref())?;
         if !empty_customers.is_empty() {
             let existing: HashSet<_> = targets.iter().map(|target| key(&target.path)).collect();
-            let state = self.state.lock().unwrap();
+            let state = self.state.lock().unwrap().clone();
+            let results = ResultIndex::new(&state);
             empty_customers.retain(|entry| {
-                !protected(&state, &self.data, &entry.path, false)
+                !protected(&state, &self.data, &entry.path)
                     && !pending_archive(&state, &entry.path)
-                    && !replaced_result(&state, &entry.path)
+                    && !results.replaced(&entry.path)
                     && !existing.contains(&key(&entry.path))
             });
         }
@@ -1004,14 +1082,10 @@ impl Engine {
 
     pub fn task_delete_options(&self, ids: &[String]) -> Result<Value, String> {
         let _job = self.read_job()?;
-        let candidates = self.delete_candidates(
-            ids,
-            None,
-            (Vec::new(), Vec::new()),
-            [true, true],
-            true,
-            &|| Ok(()),
-        )?;
+        let candidates =
+            self.delete_candidates(ids, None, Vec::new(), [true, true], ids.len() == 1, &|| {
+                Ok(())
+            })?;
         Ok(json!({
             "sources": candidates.iter().any(|candidate| !candidate.directory),
             "results": candidates.iter().any(|candidate| candidate.directory)
@@ -1039,6 +1113,69 @@ impl Engine {
         }
     }
 
+    // 批量入口即使只剩一行也不授予停止权限。按任务绑定各自的范围，
+    // 不能让一行的原包选择扩大另一行的结果删除范围。
+    pub fn batch_files(
+        &self,
+        scopes: BTreeMap<String, [bool; 2]>,
+        execute: bool,
+    ) -> Result<Value, String> {
+        let _job = self.read_job()?;
+        let ids: Vec<_> = scopes.keys().cloned().collect();
+        let candidates =
+            self.delete_candidates(&ids, None, Vec::new(), [true, true], false, &|| Ok(()))?;
+        let mut options: BTreeMap<_, _> = ids.iter().map(|id| (id.clone(), [false; 2])).collect();
+        let mut requested = Vec::new();
+        for candidate in candidates {
+            let Some(owner) = &candidate.owner else {
+                continue;
+            };
+            let slot = usize::from(candidate.directory);
+            if let Some(allowed) = options.get_mut(owner) {
+                allowed[slot] = true;
+                if scopes[owner][slot] {
+                    requested.push(candidate);
+                }
+            }
+        }
+        if !execute {
+            return Ok(json!(options));
+        }
+        let _operations = self.file_operations.lock().unwrap();
+        let mut failures = Vec::new();
+        for (id, scope) in &scopes {
+            if (0..2).any(|i| scope[i] && !options[id][i]) {
+                failures.push(format!(
+                    "所选文件已移除、改变或正在使用，请重新选择删除范围。任务：{id}"
+                ));
+            }
+        }
+        let mut targets = Vec::new();
+        let mut seen = HashSet::new();
+        for candidate in requested {
+            if !seen.insert(key(&candidate.path)) {
+                continue;
+            }
+            let path = candidate.path.clone();
+            let check = || analyzer::check_cancel(&self.stopping);
+            check()?;
+            match self.snapshot_deletions(vec![candidate], &check, false, None) {
+                Ok(valid) if !valid.is_empty() => {
+                    targets.extend(valid);
+                }
+                Ok(_) => failures.push(format!("{}：文件身份已变化。", path.display())),
+                Err(error) => failures.push(format!("{}：{error}", path.display())),
+            }
+        }
+        let mut result =
+            self.execute_delete(0, None, targets, false, None, RowPolicy::Batch(&scopes))?;
+        result["failures"]
+            .as_array_mut()
+            .unwrap()
+            .extend(failures.into_iter().map(Value::String));
+        Ok(result)
+    }
+
     pub fn delete_tasks(
         &self,
         ids: &[String],
@@ -1054,12 +1191,12 @@ impl Engine {
         let candidates = self.delete_candidates(
             ids,
             None,
-            (Vec::new(), Vec::new()),
+            Vec::new(),
             [sources, results],
-            true,
+            ids.len() == 1,
             &|| Ok(()),
         )?;
-        for id in ids {
+        if let [id] = ids {
             self.stop_task(id)?;
         }
         let check = || {
@@ -1075,7 +1212,14 @@ impl Engine {
             return Err("所选文件已移除、改变或正在使用，请重新选择删除范围。".into());
         }
         let _operations = self.file_operations.lock().unwrap();
-        self.execute_delete(0, None, targets, false, None, results && !sources)
+        self.execute_delete(
+            0,
+            None,
+            targets,
+            false,
+            None,
+            RowPolicy::for_task(results && !sources),
+        )
     }
 
     pub fn delete_transfer_files(
@@ -1087,6 +1231,7 @@ impl Engine {
         let mut candidates: Vec<_> = files
             .into_iter()
             .map(|(path, info)| DeleteCandidate {
+                owner: None,
                 path: path.clone(),
                 directory: false,
                 expected_source: None,
@@ -1096,6 +1241,7 @@ impl Engine {
             .collect();
         if let Some((path, identity)) = output {
             candidates.push(DeleteCandidate {
+                owner: None,
                 path,
                 directory: true,
                 expected_source: None,
@@ -1118,20 +1264,21 @@ impl Engine {
         if targets.is_empty() {
             return Err("所选文件已移除或被替换。".into());
         }
-        self.execute_delete(0, None, targets, false, None, false)
+        self.execute_delete(0, None, targets, false, None, RowPolicy::Remove)
     }
 
     fn delete_candidates(
         &self,
         ids: &[String],
         root: Option<&str>,
-        (sources, directories): (Vec<DeleteCandidate>, Vec<PathBuf>),
+        sources: Vec<DeleteCandidate>,
         [include_sources, include_results]: [bool; 2],
         stop_selected: bool,
         check: &impl Fn() -> Result<(), String>,
     ) -> Result<Vec<DeleteCandidate>, String> {
         // WinUI 已完成的结果可能与升级后同路径的失败行分开保存。仅核对本次选择的来源，
         // 且只有旧报告身份仍匹配时才加入手动删除范围。
+        let selected: HashSet<_> = ids.iter().collect();
         let mut legacy_results = BTreeMap::new();
         if let Some(legacy) = self
             .legacy_data
@@ -1144,7 +1291,9 @@ impl Engine {
                 .unwrap()
                 .tasks
                 .iter()
-                .filter(|task| ids.contains(&task.id) && task.historical && inactive_archive(task))
+                .filter(|task| {
+                    selected.contains(&task.id) && task.historical && inactive_archive(task)
+                })
                 .map(|task| key(Path::new(&task.source)))
                 .collect();
             if !sources.is_empty() {
@@ -1167,7 +1316,8 @@ impl Engine {
                 }
             }
         }
-        let state = self.state.lock().unwrap();
+        // 旧记录与磁盘身份的核验不占用任务锁，执行前用实时状态再次核对保护范围。
+        let state = self.state.lock().unwrap().clone();
         if let Some(root) = root
             && !state
                 .config
@@ -1178,58 +1328,63 @@ impl Engine {
             return Err("监控目录已移除，请重新打开目录管理。".into());
         }
         let mut targets = Vec::new();
-        let mut seen = BTreeMap::new();
+        let mut seen = HashSet::new();
+        let results = ResultIndex::new(&state);
+        let mut scan_outputs = watch::ScanOutputs::default();
         let mut add = |path: PathBuf,
                        directory: bool,
                        expected_source: Option<watch::Signature>,
                        expected_report: Option<(PathBuf, paths::ReportInfo)>,
-                       stopping_task: Option<&str>| {
-            if protected_except(
-                &state,
-                &self.data,
-                &path,
-                root.is_some() && directory,
-                stopping_task,
-            ) || pending_archive(&state, &path)
-                || directory && replaced_result(&state, &path)
-                || root.is_some_and(|root| !watch::allowed(Path::new(root), &path))
-                || seen.insert(key(&path), ()).is_some()
+                       expected_directory: Option<String>,
+                       owner: Option<&str>| {
+            if protected_except(&state, &self.data, &path, owner.filter(|_| stop_selected))
+                || pending_archive(&state, &path)
+                || directory && results.replaced(&path)
+                || root.is_some_and(|root| !scan_outputs.allowed(Path::new(root), &path))
+                || !seen.insert((
+                    key(&path),
+                    owner.filter(|_| root.is_none()).map(str::to_owned),
+                ))
             {
                 return;
             }
             targets.push(DeleteCandidate {
+                owner: owner.map(str::to_owned),
                 path,
                 directory,
                 expected_source,
                 expected_report,
-                expected_directory: None,
+                expected_directory,
             });
         };
         for source in sources {
             check()?;
-            add(source.path, false, None, source.expected_report, None);
-        }
-        for directory in directories {
-            check()?;
-            add(directory, true, None, None, None);
+            add(source.path, false, None, source.expected_report, None, None);
         }
         for task in &state.tasks {
             check()?;
-            if root.is_none() && !ids.contains(&task.id) {
+            if (root.is_none() || !ids.is_empty()) && !selected.contains(&task.id)
+                || !stop_selected && task.active()
+            {
                 continue;
             }
-            let stopping_task = stop_selected.then_some(task.id.as_str());
+            let stopping_task = Some(task.id.as_str());
             let result_task = if stop_selected {
                 state.reanalysis.get(&task.id).unwrap_or(task)
             } else {
                 task
             };
             if include_results && let Some(output) = registered_result(result_task) {
+                let evidence = verified_result_report(result_task);
+                if result_task.client_output_id.is_none() && evidence.is_none() {
+                    continue;
+                }
                 add(
                     output,
                     true,
                     None,
-                    verified_result_report(result_task),
+                    evidence,
+                    result_task.client_output_id.clone(),
                     stopping_task,
                 );
             } else if include_results && root.is_none() && inactive_archive(task) {
@@ -1245,7 +1400,7 @@ impl Engine {
                 {
                     let output = PathBuf::from(&result.output);
                     if !overlaps(&output, Path::new(&task.source)) {
-                        add(output, true, None, Some(evidence), stopping_task);
+                        add(output, true, None, Some(evidence), None, stopping_task);
                     }
                 }
             }
@@ -1259,6 +1414,7 @@ impl Engine {
                     false,
                     None,
                     Some((archive.clone(), identity.clone())),
+                    None,
                     stopping_task,
                 );
             }
@@ -1282,6 +1438,25 @@ impl Engine {
                         None
                     }
                 });
+                // Beta.9 旧记录可能仍存着原路径的文件 ID。归档映射优先，
+                // 不能在副本被替换后回退到大小、时间或原件身份。
+                if let Some(record) = state
+                    .archives
+                    .values()
+                    .find(|r| r.matches_destination(&source))
+                {
+                    if record.complete && record.checked_destination().is_ok() {
+                        add(
+                            source.clone(),
+                            false,
+                            None,
+                            Some((source, record.copy_id.report_info()?)),
+                            None,
+                            stopping_task,
+                        );
+                    }
+                    continue;
+                }
                 let info = paths::report_info(&source).ok();
                 let trusted = info.filter(|info| {
                     task.source_info
@@ -1298,6 +1473,7 @@ impl Engine {
                         false,
                         expected,
                         Some((source, info)),
+                        None,
                         stopping_task,
                     );
                 }
@@ -1321,6 +1497,7 @@ impl Engine {
             .into_iter()
             .map(
                 |DeleteCandidate {
+                     owner: _,
                      path,
                      directory,
                      expected_source,
@@ -1459,8 +1636,8 @@ impl Engine {
         } else {
             None
         };
-        let keep_tasks = root.is_none() && results && !sources;
-        match self.execute_delete(id, root, targets, true, None, keep_tasks) {
+        let policy = RowPolicy::for_task(root.is_none() && results && !sources);
+        match self.execute_delete(id, root, targets, true, None, policy) {
             Ok(mut result) => {
                 if let Some(documents) = document_result {
                     result["completed"] = json!(
@@ -1500,7 +1677,7 @@ impl Engine {
         targets: Vec<Deletion>,
         verify_preview: bool,
         cleanup_config: Option<&Config>,
-        keep_tasks: bool,
+        policy: RowPolicy<'_>,
     ) -> Result<Value, String> {
         let automatic = cleanup_config.is_some();
         let mut targets = targets;
@@ -1542,7 +1719,11 @@ impl Engine {
         if root.is_none() {
             client_downloads(&self.data, &mut customers);
         }
-        let mut state = self.state.lock().unwrap();
+        let mut live = self.state.lock().unwrap();
+        live.deleting = true;
+        let state = live.clone();
+        drop(live);
+        let _admission = DeletionGuard(self);
         if root.is_none() {
             for task in &state.tasks {
                 if !task.directory
@@ -1561,17 +1742,14 @@ impl Engine {
         }) {
             return Err("监控目录已移除，未执行清理。".into());
         }
+        let results = ResultIndex::new(&state);
         let blocked = |target: &Deletion| {
-            protected(
-                &state,
-                &self.data,
-                &target.path,
-                !automatic && root.is_some() && target.directory && !target.empty_customer,
-            ) || root
-                .as_ref()
-                .is_some_and(|root| !watch::allowed(Path::new(root), &target.path))
+            protected(&state, &self.data, &target.path)
+                || root
+                    .as_ref()
+                    .is_some_and(|root| !watch::allowed(Path::new(root), &target.path))
                 || pending_archive(&state, &target.path)
-                || target.directory && replaced_result(&state, &target.path)
+                || target.directory && results.replaced(&target.path)
         };
         if let Some(config) = cleanup_config {
             if !state.config.cleanup_enabled
@@ -1614,11 +1792,17 @@ impl Engine {
                 return Err(changed.into());
             }
         }
-        let mut removed = Vec::new();
+        let mut deleted_files = HashSet::new();
+        let mut deleted_outputs = HashSet::new();
         let mut failures = Vec::new();
         let verify_ms = verify_started.elapsed().as_secs_f64() * 1000.;
         let delete_started = Instant::now();
         let progress = |finished, completed| {
+            if root.is_none() && total > 1 {
+                (self.event)(
+                    json!({"event":"batch_progress","data":{"finished":finished,"total":total}}),
+                );
+            }
             if root.is_some() && !automatic {
                 (self.event)(
                     json!({"event":"cleanup_progress","data":{"id":id,"stage":"delete","total":total,"finished":finished,"completed":completed}}),
@@ -1658,44 +1842,10 @@ impl Engine {
                             .entry(parent.to_owned())
                             .or_insert((exact.to_owned(), identity));
                     }
-                    if target.empty_customer {
-                        // 空目录不是分析结果，不联动移除任何任务。
-                    } else if target.directory && keep_tasks {
-                        // 仅删除结果时保留原任务和原包身份，供用户在同一行重新分析。
-                        for task in &mut state.tasks {
-                            if !task.output.is_empty()
-                                && contains(&target.path, Path::new(&task.output))
-                            {
-                                task.output.clear();
-                                task.report.clear();
-                                task.report_info = None;
-                                task.legacy_report_info = None;
-                                task.report_unavailable = "解压结果已删除，请重新分析。".into();
-                                self.emit_task(task);
-                            }
-                        }
-                    } else if target.directory {
-                        state.tasks.retain(|task| {
-                            if !task.output.is_empty()
-                                && contains(&target.path, Path::new(&task.output))
-                            {
-                                removed.push(task.id.clone());
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    } else {
-                        state.tasks.retain(|task| {
-                            if task.output.is_empty()
-                                && key(Path::new(&task.source)) == key(&target.path)
-                            {
-                                removed.push(task.id.clone());
-                                false
-                            } else {
-                                true
-                            }
-                        });
+                    if !target.directory {
+                        deleted_files.insert(key(&target.path));
+                    } else if !target.empty_customer {
+                        deleted_outputs.insert(key(&target.path));
                     }
                 }
                 Err(error) => failures.push(format!("{}：{error}", target.path.display())),
@@ -1710,7 +1860,7 @@ impl Engine {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            if protected(&state, &self.data, &path, false) || pending_archive(&state, &path) {
+            if protected(&state, &self.data, &path) || pending_archive(&state, &path) {
                 continue;
             }
             // 按预览时固定的父目录身份收尾。只请求删除空目录，Windows 会拒绝
@@ -1720,7 +1870,42 @@ impl Engine {
             }
         }
         let delete_ms = delete_started.elapsed().as_secs_f64() * 1000.;
-        let save = if automatic && removed.is_empty() {
+        // 只把已成功删除的目标合入最新状态，不能覆盖并发完成的其它分析。
+        let mut state = self.state.lock().unwrap();
+        let mut removed = Vec::new();
+        let mut changed_rows = false;
+        state.tasks.retain_mut(|task| {
+            let result_deleted = !deleted_outputs.is_empty()
+                && !task.output.is_empty()
+                && Path::new(&task.output)
+                    .ancestors()
+                    .any(|p| deleted_outputs.contains(&key(p)));
+            let keep = match policy {
+                RowPolicy::Remove => false,
+                RowPolicy::Keep => true,
+                RowPolicy::Batch(scopes) => {
+                    scopes.get(&task.id) != Some(&[true, true])
+                        || !deleted_files.contains(&key(Path::new(&task.source)))
+                }
+            };
+            if result_deleted && keep {
+                task.output.clear();
+                task.capture = None;
+                task.report.clear();
+                task.report_info = None;
+                task.legacy_report_info = None;
+                task.report_unavailable = "解压结果已删除，请重新分析。".into();
+                changed_rows = true;
+                self.emit_task(task);
+            } else if result_deleted
+                || task.output.is_empty() && deleted_files.contains(&key(Path::new(&task.source)))
+            {
+                removed.push(task.id.clone());
+                return false;
+            }
+            true
+        });
+        let save = if !changed_rows && removed.is_empty() {
             Ok(())
         } else {
             self.persist(&state)
@@ -1761,15 +1946,20 @@ impl Engine {
 
     pub fn cleanup_expired(&self) -> Result<(), String> {
         let _job = self.read_job()?;
-        let Ok(_operations) = self.file_operations.try_lock() else {
+        let Ok(mut operations) = self.file_operations.try_lock() else {
             return Ok(());
         };
         let config = self.configuration();
+        operations
+            .cleanup
+            .retain(|root, _| config.watch_dirs.contains(root));
         if !config.cleanup_enabled || config.cleanup_kinds.is_empty() {
+            operations.cleanup.clear();
             return Ok(());
         }
         let client_files = self.cleanup_client_files(&mut HashSet::new());
         for root in &config.watch_dirs {
+            let cursor = operations.cleanup.entry(root.clone()).or_default();
             let deadline = Instant::now() + Duration::from_secs(25);
             let check = || {
                 if self.stopping.load(Ordering::Relaxed) || Instant::now() >= deadline {
@@ -1778,18 +1968,43 @@ impl Engine {
                 Ok(())
             };
             let result = (|| {
-                let (sources, directories) = cleanup_candidates(
+                // 结果直接从可核验的登记分页，默认范围不再为找到结果遍历整个磁盘。
+                let mut ids = Vec::new();
+                if config.cleanup_kinds.contains(&CleanupKind::Results) {
+                    let state = self.state.lock().unwrap();
+                    ids = state
+                        .tasks
+                        .iter()
+                        .filter(|task| {
+                            !task.directory
+                                && !task.output.is_empty()
+                                && task.state == "succeeded"
+                                && contains(Path::new(root), Path::new(&task.output))
+                                && cursor
+                                    .after_task
+                                    .as_ref()
+                                    .is_none_or(|last| task.id > *last)
+                        })
+                        .map(|task| task.id.clone())
+                        .collect();
+                    ids.sort_unstable();
+                    let more = ids.len() > 64;
+                    ids.truncate(64);
+                    cursor.after_task = if more { ids.last().cloned() } else { None };
+                }
+                let sources = cleanup_candidates(
                     Path::new(root),
                     &client_files,
                     Some(&config.cleanup_kinds),
+                    cursor,
                     &check,
                     &mut |_, _| Ok(()),
                 )?;
                 let candidates = self.delete_candidates(
-                    &[],
+                    &ids,
                     Some(root),
-                    (sources, directories),
-                    [false, config.cleanup_kinds.contains(&CleanupKind::Results)],
+                    sources,
+                    [false, !ids.is_empty()],
                     false,
                     &check,
                 )?;
@@ -1809,7 +2024,9 @@ impl Engine {
                     .collect();
                 let mut targets = Vec::new();
                 for candidate in candidates {
-                    check()?;
+                    if check().is_err() {
+                        break;
+                    }
                     if !(candidate.directory && expired_outputs.contains(&key(&candidate.path))
                         || fs::symlink_metadata(&candidate.path)
                             .is_ok_and(|metadata| filetime_ms(metadata.last_write_time()) < before))
@@ -1822,7 +2039,14 @@ impl Engine {
                         Err(error) => self.log(&format!("无法核对自动清理目标：{error}")),
                     }
                 }
-                self.execute_delete(0, Some(root.clone()), targets, false, Some(&config), false)
+                self.execute_delete(
+                    0,
+                    Some(root.clone()),
+                    targets,
+                    false,
+                    Some(&config),
+                    RowPolicy::Remove,
+                )
             })();
             match result {
                 Ok(result) => {
@@ -1863,7 +2087,7 @@ impl Engine {
     pub fn archive_preview(&self, ids: &[String], path: Option<&str>) -> Result<Value, String> {
         let _job = self.read_job()?;
         let mut operations = self.file_operations.lock().unwrap();
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap().clone();
         let directory = paths::local_path(&state.config.archive_dir)
             .map_err(|_| "请先在目录管理中设置可访问的归档文件夹。")?;
         if !directory.is_dir() {
@@ -1875,7 +2099,9 @@ impl Engine {
             if input.is_dir() {
                 let mut sources = BTreeMap::new();
                 for task in &state.tasks {
-                    if registered_result(task).as_deref() == Some(&input) {
+                    if Path::new(&task.output) == input
+                        && registered_result(task).as_deref() == Some(&input)
+                    {
                         sources.insert(key(Path::new(&task.source)), task.source.clone());
                     }
                 }
@@ -1922,6 +2148,19 @@ impl Engine {
                 }
                 check_archive(&state, &self.data, &source, &directory)?;
                 let original_id = inspect(&source)?;
+                let original_info = original_id.report_info()?;
+                if state.tasks.iter().any(|task| {
+                    key(Path::new(&task.source)) == key(&source)
+                        && (task
+                            .source_info
+                            .as_ref()
+                            .is_some_and(|info| info != &original_info)
+                            || task.signature.is_some_and(|sig| {
+                                !sig.matches_filetime(original_info.size, original_info.write_time)
+                            }))
+                }) {
+                    return Err("原包与登记身份不符，请重新选择日志。".into());
+                }
                 let serial = archive_serial(&source, &self.stopping)?;
                 let folder = format!("{serial}_{timestamp}");
                 let mut dest = directory.join(&folder);
@@ -1993,11 +2232,10 @@ impl Engine {
                 failures.push("已取消归档。".into());
                 break;
             }
-            let mut state = self.state.lock().unwrap();
-            if state.config.archive_dir != directory {
+            if self.state.lock().unwrap().config.archive_dir != directory {
                 return Err("归档设置已变化，请重新确认。".into());
             }
-            match self.archive_one(&mut state, &item, Path::new(&directory)) {
+            match self.archive_one(&item, Path::new(&directory)) {
                 Ok(()) => completed += 1,
                 Err(error) => failures.push(format!("{}：{error}", item.source.display())),
             }
@@ -2005,12 +2243,7 @@ impl Engine {
         Ok(json!({"completed":completed,"failures":failures}))
     }
 
-    fn archive_one(
-        &self,
-        state: &mut State,
-        item: &ArchiveItem,
-        directory: &Path,
-    ) -> Result<(), String> {
+    fn archive_one(&self, item: &ArchiveItem, directory: &Path) -> Result<(), String> {
         let source = &item.source;
         let dest = &item.target;
         let record_key = key(source);
@@ -2026,17 +2259,18 @@ impl Engine {
                 Some(file)
             };
         if let Some(prior) = &item.resume {
+            let state = self.state.lock().unwrap();
             if !state
                 .archives
                 .get(&record_key)
                 .is_some_and(|r| !r.complete && r.copy_id == prior.copy_id)
                 || inspect(dest)? != prior.copy_id
-                || protected(state, &self.data, source, false)
+                || protected(&state, &self.data, source)
             {
                 return Err("无法核对待完成归档，已保留文件。".into());
             }
         } else {
-            check_archive(state, &self.data, source, directory)?;
+            check_archive(&self.state.lock().unwrap(), &self.data, source, directory)?;
             let target_parent = dest.parent().ok_or("无效的归档位置。")?;
             let _directory = pin_parents(target_parent)?;
             fs::create_dir(target_parent)
@@ -2088,6 +2322,17 @@ impl Engine {
                     return Err(error);
                 }
             };
+            // 复制及磁盘刷新仅持文件操作互斥和父链/文件句柄，发布映射前复核并发变化。
+            let mut state = self.state.lock().unwrap();
+            if state.config.archive_dir != directory.to_string_lossy()
+                || check_archive(&state, &self.data, source, directory).is_err()
+                || self.archive_cancel.load(Ordering::SeqCst)
+                || self.stopping.load(Ordering::SeqCst)
+            {
+                let _ = mark_deleted(&copy);
+                return Err("已取消或归档条件已变化，原包已保留。".into());
+            }
+            let copy_info = copy_id.report_info()?;
             let old_tasks = state.tasks.clone();
             state.archives.insert(
                 record_key.clone(),
@@ -2102,11 +2347,12 @@ impl Engine {
             for task in &mut state.tasks {
                 if key(Path::new(&task.source)) == record_key {
                     task.source = dest.to_string_lossy().into_owned();
+                    task.source_info = Some(copy_info.clone());
                     task.signature = watch::Signature::read(dest).ok();
                     task.suppress_auto_open = true;
                 }
             }
-            if let Err(error) = self.persist(state) {
+            if let Err(error) = self.persist(&state) {
                 state.tasks = old_tasks;
                 state.archives.remove(&record_key);
                 let _ = mark_deleted(&copy);
@@ -2123,7 +2369,16 @@ impl Engine {
         // 先持有已登记副本读句柄，再按原包句柄删除，避免按可被替换的路径操作。
         let _target = pin_parents(dest)?;
         let copy = open(dest, false, FILE_SHARE_READ)?;
-        if identity(&copy)? != state.archives[&record_key].copy_id {
+        let mut state = self.state.lock().unwrap();
+        if state.config.archive_dir != directory.to_string_lossy()
+            || protected(&state, &self.data, source)
+            || identity(&copy)?
+                != state
+                    .archives
+                    .get(&record_key)
+                    .ok_or("归档记录已变化。")?
+                    .copy_id
+        {
             return Err("已登记的副本发生变化，原包已保留。".into());
         }
         if self.archive_cancel.load(Ordering::SeqCst) || self.stopping.load(Ordering::SeqCst) {
@@ -2134,11 +2389,20 @@ impl Engine {
             drop(file);
         }
         state.archives.get_mut(&record_key).unwrap().complete = true;
-        if let Err(error) = self.persist(state) {
+        if let Err(error) = self.persist(&state) {
             state.archives.get_mut(&record_key).unwrap().complete = false;
             return Err(error);
         }
         Ok(())
+    }
+}
+
+// 只在 file_operations 互斥内使用。所有提前返回也必须恢复队列准入。
+struct DeletionGuard<'a>(&'a Engine);
+impl Drop for DeletionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().deleting = false;
+        self.0.ready.notify_all();
     }
 }
 
@@ -2152,7 +2416,11 @@ fn check_archive(
     if key(&local) != key(source)
         || !addable_file(&local)
         || contains(destination, source)
-        || protected(state, data, source, false)
+        || state
+            .archives
+            .values()
+            .any(|record| record.matches_destination(source))
+        || protected(state, data, source)
         || pending_archive(state, source)
         || state.tasks.iter().any(|task| {
             key(Path::new(&task.source)) == key(source) && (task.state == "failed" || task.active())

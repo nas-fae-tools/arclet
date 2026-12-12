@@ -1022,11 +1022,20 @@ pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
 
 pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total: Option<u64>) {
     let cloud = app.state::<Cloud>();
-    if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
+    let stage = {
+        let mut state = cloud.state.lock().unwrap();
+        let Some(row) = state.transfers.get_mut(id) else {
+            return;
+        };
         row.received = received;
         row.total = total;
-    }
-    cloud.publish(app);
+        row.stage.clone()
+    };
+    // 高频字节更新不再重新核验整个下载历史。阶段切换仍由完整快照重置。
+    let _ = app.emit(
+        "cloud-progress",
+        json!({"id":id,"stage":stage,"received":received,"total":total}),
+    );
 }
 
 pub(crate) fn mark_incomplete_source(app: &AppHandle, id: &str) -> Result<bool, String> {

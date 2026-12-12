@@ -21,7 +21,23 @@ let taskFilter = null, visibleTasks = [], listOrder, pageTails = [], moreUnits =
 const batchSize = 50;
 const deviceKey = task => task.serial?.trim() && ['固件', 'Windows', 'macOS', 'Linux', 'PC', '安卓', '鸿蒙', 'iOS', '播放器', 'Web', 'Apple TV'].includes(task.log_type) ? task.serial.trim().toLowerCase() + '\0' + task.log_type : '';
 const customerKey = name => name?.trim().toLowerCase() || '';
-const matchesFilter = task => !taskFilter || task.serial?.trim().toLowerCase() === taskFilter.value;
+const searchBox = $('#task-search');
+const searchIndex = new WeakMap();
+let searchTerms = [], searchScope, composingSearch = false, searchTimer;
+const normalizeSearch = value => value.normalize('NFKC').toLowerCase().replaceAll('/', '\\');
+function matchesFilter(task) {
+  if (taskFilter && task.serial?.trim().toLowerCase() !== taskFilter.value) return false;
+  if (!searchTerms.length) return true;
+  // 仅索引本地列表字段。任务事件替换对象，旧索引随对象释放，不访问日志或链接正文。
+  let text = searchIndex.get(task);
+  if (text === undefined) {
+    const pc = ['Windows', 'Linux', 'macOS', 'PC'].includes(task.log_type) ? 'PC' : '';
+    text = normalizeSearch([task.source, task.serial, task.customer, task.log_type, pc,
+      task.output, task.report, task.client_archive?.[0]].join('\n'));
+    searchIndex.set(task, text);
+  }
+  return searchTerms.every(term => text.includes(term));
+}
 const resultTime = task => task.extracted_at || task.time;
 const newest = (a, b) => resultTime(b) - resultTime(a) || b.id.localeCompare(a.id);
 const list = $('#task-list');
@@ -62,14 +78,9 @@ const cloudActive = row => !['失败', '已取消', '已下载', '已解密', '�
 const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, args });
 const openCloud = (serial = null) => invoke('open_cloud', { serial });
 const sourceKey = path => path.replaceAll('/', '\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '').replace(/\\+$/, '').toLowerCase();
+const identities = new Map(), transferById = new Map();
 function listTasks() {
   const retrying = new Set(cloudTransfers.filter(row => row.task_id && row.stage !== '已解密').map(row => row.task_id));
-  const identities = new Map();
-  for (const record of cloudIdentities) {
-    const key = sourceKey(record.source);
-    if (!identities.has(key)) identities.set(key, []);
-    identities.get(key).push(record);
-  }
   const core = [...tasks.values()].filter(task => !retrying.has(task.id)).map(task => {
     const records = identities.get(sourceKey(task.source)) || [];
     if (!records.length) return task;
@@ -87,27 +98,42 @@ function listTasks() {
     if (row.core || row.covered || row.source && (!row.local || row.stage === '已解密') && coreSources.has(sourceKey(row.source))) continue;
     const complete = ['已下载', '已解密'].includes(row.stage);
     const busy = cloudActive(row);
-    const progress = row.received ? ' · ' + (row.total
-      ? Math.min(100, Math.floor(row.received / row.total * 100)) + '%'
-      : (row.received / 1048576).toFixed(1) + ' MiB') : '';
     core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
-      state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: row.stage + progress,
+      state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: transferText(row),
       error: row.error, sourceIncomplete: row.source_incomplete, cloudFailed: row.stage === '失败',
       decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
   }
   return [...core, ...documents.map(document => ({ ...document, source: document.path, time: document.generated_at,
     state: 'succeeded', historical: true, log_type: '刷机包链接文档', error: document.unavailable || '' }))];
 }
+function transferText(row) {
+  return row.stage + (!row.received ? '' : ' · ' + (row.total
+    ? Math.min(100, Math.floor(row.received / row.total * 100)) + '%'
+    : (row.received / 1048576).toFixed(1) + ' MiB'));
+}
 function updateCloud(state) {
   cloudTransfers = state.transfers;
   cloudIdentities = state.identities;
+  transferById.clear();
+  identities.clear();
+  for (const row of cloudTransfers) {
+    transferById.set(row.log.id, row);
+    if (row.task_id && row.stage !== '已解密') selected.delete(row.task_id);
+  }
+  for (const record of cloudIdentities) {
+    const key = sourceKey(record.source);
+    if (!identities.has(key)) identities.set(key, []);
+    identities.get(key).push(record);
+  }
   scheduleRender();
 }
 
+const newScope = () => ({ loaded: new Set(), folds: new Map(), scroll: 0 });
 function historyScope() {
+  if (searchScope) return searchScope;
   const key = taskFilter?.value || '';
-  if (!scopes.has(key)) scopes.set(key, { loaded: new Set(), folds: new Map(), scroll: 0 });
+  if (!scopes.has(key)) scopes.set(key, newScope());
   return scopes.get(key);
 }
 const finalFailure = task => task.state === 'failed' && (!task.cloudId || task.cloudFailed) && !task.waiting_retry;
@@ -122,13 +148,15 @@ function taskPinned(task) {
 }
 function shownTasks(entries) {
   const order = config.task_order === 'oldest' ? -1 : 1;
-  if (listOrder !== order) { scopes.clear(); list.scrollTop = 0; listOrder = order; }
+  if (listOrder !== order) { scopes.clear(); if (searchScope) searchScope = newScope(); list.scrollTop = 0; listOrder = order; }
   const scope = historyScope();
   const pinned = [], units = [], families = new Map();
-  for (const task of entries.sort(newest)) {
-    if (!matchesFilter(task)) continue;
+  const matching = entries.filter(matchesFilter);
+  $('#task-search-count').textContent = searchScope ? matching.length + ' 项' : '';
+  for (const task of matching.sort(newest)) {
     if (taskPinned(task)) { pinned.push({task}); continue; }
-    const key = taskGroup(task);
+    // 搜索按记录分页，不让同客户、同设备的最新一行遮住旧命中。
+    const key = searchScope ? task.id : taskGroup(task);
     if (!families.has(key)) {
       const unit = {task, key, children: []};
       families.set(key, unit);
@@ -180,11 +208,71 @@ function changeFilter(label = '') {
   if ((taskFilter?.value || '') === value) return;
   historyScope().scroll = list.scrollTop;
   taskFilter = value ? {value, label} : null;
+  if (searchScope) searchScope = newScope();
   selected.clear();
   render();
   list.scrollTop = historyScope().scroll;
 }
 $('#clear-device-filter').onclick = () => changeFilter();
+function applySearch() {
+  clearTimeout(searchTimer);
+  const query = normalizeSearch(searchBox.value).trim().split(/\s+/).filter(Boolean);
+  $('#task-search-clear').hidden = !searchBox.value;
+  if (query.join(' ') === searchTerms.join(' ')) return;
+  if (!searchScope) historyScope().scroll = list.scrollTop;
+  searchTerms = query;
+  searchScope = query.length ? newScope() : null;
+  closeTaskMenu(false);
+  selected.clear();
+  render();
+  list.scrollTop = historyScope().scroll;
+}
+function scheduleSearch() {
+  clearTimeout(searchTimer);
+  $('#task-search-clear').hidden = !searchBox.value;
+  if (!searchBox.value.trim()) return applySearch();
+  // 输入等待期间不能让旧勾选或已展开的批量菜单误操作上一组记录。
+  if (selecting && selected.size) {
+    closeTaskMenu(false);
+    for (const id of selected) {
+      const row = renderedRows.get(id)?.row;
+      if (!row) continue;
+      row.classList.remove('selected');
+      row.querySelector('.task-check').checked = false;
+    }
+    selected.clear();
+    updateSelection();
+  }
+  searchTimer = setTimeout(applySearch, 100);
+}
+function clearSearch() {
+  searchBox.value = '';
+  applySearch();
+  searchBox.focus({preventScroll: true});
+}
+searchBox.addEventListener('compositionstart', () => { composingSearch = true; clearTimeout(searchTimer); });
+searchBox.addEventListener('compositionend', () => { composingSearch = false; scheduleSearch(); });
+searchBox.oninput = event => { if (!event.isComposing && !composingSearch) scheduleSearch(); };
+searchBox.onkeydown = event => {
+  if (event.isComposing || composingSearch) return;
+  if (event.key === 'Enter') applySearch();
+  if (event.key === 'Escape') { event.preventDefault(); clearSearch(); }
+};
+$('#task-search-clear').onclick = clearSearch;
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !composingSearch && searchBox.value
+      && taskMenu.hidden && monitorMenu.hidden && !document.querySelector('dialog[open], :popover-open')) {
+    event.preventDefault();
+    clearSearch();
+    return;
+  }
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f' || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  closeTaskMenu(false);
+  closeMonitor();
+  searchBox.focus();
+  searchBox.select();
+});
 function renderFilter(entries) {
   const count = taskFilter ? entries.filter(matchesFilter).length : 0;
   const caption = $('#device-filter-caption');
@@ -205,6 +293,10 @@ const fileOperations = mountFileOperations(request, feedback);
 const auxiliary = (label, section = null) => attempt(() => invoke('open_auxiliary', { label, section }));
 async function openResult(task, report) { await attempt(() => invoke('open_result', { id: task.id, report })); }
 const active = task => task && (task.waiting_retry || ['running', 'waiting', 'deferred'].includes(task.state));
+const selectable = task => Boolean(task && !task.cloudId && !active(task) &&
+  (isDocument(task) || tasks.has(task.id) && !active(tasks.get(task.id))));
+const batchSelection = () => visibleTasks.filter(task => selected.has(task.id) && selectable(task));
+let batchBusy = false;
 const archivable = task => task && !isDocument(task) && !task.cloudId && !task.directory && !task.client_output_id && !/\.zip$/i.test(task.source) && !active(task) && task.state !== 'failed';
 async function startArchive(params) {
   if (!config.archive_dir) {
@@ -268,7 +360,15 @@ function removeTask(task) {
   return task.cloudId ? cloudRequest('remove_task', { id: task.cloudId })
     : request('remove', { task_ids: [task.id] });
 }
-async function taskDeleteOptions(entries) {
+async function taskDeleteOptions(entries, batch = false) {
+  if (batch) {
+    const scopes = Object.fromEntries(entries.filter(task => !isDocument(task)).map(task => [task.id, [true, true]]));
+    const available = Object.keys(scopes).length ? await request('batch_options', { scopes }) : {};
+    return entries.filter(task => selected.has(task.id) && selectable(task)).map(task => {
+      const [sources, results] = available[task.id] || [false, false];
+      return {task, batch, sources, results, documents: isDocument(task) && !task.error};
+    });
+  }
   return Promise.all(entries.map(async task => ({
     task,
     ...(isDocument(task) ? { documents: !task.error, sources: false, results: false }
@@ -276,7 +376,34 @@ async function taskDeleteOptions(entries) {
       : await request('task_delete_options', { task_ids: [task.id] })),
   })));
 }
+async function batchAction(label, action) {
+  if (batchBusy) return;
+  batchBusy = true;
+  updateSelection();
+  $('#selection-count').textContent = label + '中…';
+  try {
+    const result = await action();
+    if (result.failures.length) feedbackError((result.completed ? '部分任务已处理。\n' : '') + result.failures.join('\n'));
+    else if (result.completed) feedback('已' + label + '。', 'success');
+    else feedback('选择已失效，请重新选择。');
+  } finally {
+    batchBusy = false;
+    updateSelection();
+  }
+}
+function removeSelected(entries) {
+  return batchAction('移除', () => request('batch_remove', {
+    task_ids: entries.filter(task => !isDocument(task)).map(task => task.id),
+    document_ids: entries.filter(isDocument).map(task => task.id),
+  }));
+}
 async function runFileDeletion(entries, sources, results) {
+  if (entries[0]?.batch) {
+    const scopes = Object.fromEntries(entries.filter(({task}) => !isDocument(task) && selected.has(task.id) && selectable(task))
+      .map(entry => [entry.task.id, [sources && entry.sources, results && entry.results]])
+      .filter(([, scope]) => scope.some(Boolean)));
+    return batchAction('删除', () => request('batch_delete', { scopes }));
+  }
   const failures = [];
   let completed = false;
   for (const {task, sources: hasSource, results: hasResult} of entries) {
@@ -303,7 +430,7 @@ async function runFileDeletion(entries, sources, results) {
 }
 function addDeleteOptions(panel, entries) {
   const documentEntries = entries.filter(entry => entry.documents);
-  if (documentEntries.length) menuButton('删除刷机包链接文档（' + documentEntries.length + ' 份）…', () => deleteDocuments(documentEntries.map(entry => entry.task)), false, panel);
+  if (documentEntries.length) menuButton('删除刷机包链接文档（' + documentEntries.length + ' 份）…', () => deleteDocuments(documentEntries.filter(entry => !entry.batch || selected.has(entry.task.id)).map(entry => entry.task)), false, panel);
   const options = [
     ['仅源日志包', true, false],
     ['仅解压结果（含报告）', false, true],
@@ -315,13 +442,21 @@ function addDeleteOptions(panel, entries) {
   }
 }
 
+const renderedGroups = new Map();
+let highlighted = null, highlightedGroup = [];
 function updateTaskHighlight() {
   const focus = document.activeElement;
   const focusedRow = focus.closest('.task')?.dataset.id;
   const id = menuTask || (focus.matches(':focus-visible') ? focusedRow : '') || pointerRow || focusedRow;
-  const row = id && document.getElementById('task-' + id);
+  const row = id ? document.getElementById('task-' + id) : null;
   const group = row?.dataset.group;
-  for (const entry of list.children) {
+  const members = renderedGroups.get(group) || [];
+  if (row === highlighted && members === highlightedGroup && Boolean(menuTask) === row?.classList.contains('task-menu-target')) return;
+  const affected = new Set([...highlightedGroup, ...members, highlighted, row]);
+  highlighted = row;
+  highlightedGroup = members;
+  for (const entry of affected) {
+    if (!entry) continue;
     entry.classList.toggle('task-group-active', Boolean(group && entry.dataset.group === group));
     entry.classList.toggle('task-menu-target', entry === row && Boolean(menuTask));
     const showActions = !selecting && entry === row;
@@ -347,6 +482,7 @@ function menuButton(label, action, disabled = false, parent = taskMenu.firstElem
   if (graphic) {
     const glyph = document.createElement('span');
     glyph.className = 'task-menu-icon';
+    glyph.dataset.themeIcon = graphic;
     glyph.textContent = taskMenuGlyphs[graphic];
     glyph.setAttribute('aria-hidden', 'true');
     button.append(glyph);
@@ -577,7 +713,7 @@ function showTaskMenu(task, row, event, anchor) {
   }).catch(error => {
     if (!taskMenu.hidden && taskMenu.firstElementChild === panel) feedbackError(error);
   });
-  if (locate) request('source_details', { id: task.id, check_legacy_zip: checkLegacyZip }).then(location => {
+  if (locate) request('source_details', { id: task.id, check_legacy_zip: checkLegacyZip, hint: true }).then(location => {
     if (!taskMenu.contains(locate)) return;
     locate.lastElementChild.textContent = location.label;
     locate.disabled = !location.location;
@@ -630,6 +766,7 @@ let durationTimer = 0;
 function rememberTask(task) {
   taskTiming.set(task, performance.now());
   tasks.set(task.id, task);
+  if (active(task)) selected.delete(task.id);
 }
 function formatDuration(milliseconds, running) {
   const seconds = Math.max(0, milliseconds) / 1000;
@@ -682,8 +819,24 @@ const renderedRows = new Map();
 let groupedRows = [], previousTasks = new Map(), renderFrame = 0, historyReady = false;
 let receivedConfig = false, receivedMonitor = false;
 const removedBeforeHistory = new Set();
-function scheduleRender() {
-  if (!renderFrame) renderFrame = requestAnimationFrame(() => render(false));
+const progressRows = new Map();
+let fullRefresh = false;
+function scheduleRender(progress) {
+  if (!progress) fullRefresh = true;
+  else progressRows.set(progress.id, progress);
+  if (!renderFrame) renderFrame = requestAnimationFrame(() => {
+    if (fullRefresh) return render(false);
+    renderFrame = 0;
+    // 阶段和字节变化不会改变排序、折叠或选择，只触碰对应行。
+    for (const [id, task] of progressRows) {
+      const record = renderedRows.get(id);
+      if (!record || record.task.cloudId !== task.cloudId) continue;
+      record.task = task;
+      record.state.textContent = taskStateText(task);
+      if (record.duration) paintDuration(record.duration, task);
+    }
+    progressRows.clear();
+  });
 }
 function orderChanged(task, previous) {
   return !previous || resultTime(task) !== resultTime(previous)
@@ -700,7 +853,7 @@ function taskStateText(task) {
   if (isDocument(task)) return task.error ? '文档不可用' : '已保存';
   if (task.cloudId || task.client_archive) return task.stage;
   if (task.state === 'succeeded') {
-    if (task.error) return '重新分析未完成';
+    if (task.error) return task.save_pending ? '结果记录未保存' : '重新分析未完成';
     if (task.client_output_id) return '已解压';
     return task.summary === '原报告不可用' ? '已完成 · 报告不可用' : '已完成';
   }
@@ -729,9 +882,15 @@ function createTaskRow(task, key, children, fold) {
     check.type = 'checkbox';
     check.className = 'task-check';
     check.checked = selected.has(task.id);
-    check.disabled = Boolean(task.cloudId) || active(task);
+    check.disabled = !selectable(task);
     check.setAttribute('aria-label', '选择 ' + task.source);
-    check.onchange = () => { check.checked ? selected.add(task.id) : selected.delete(task.id); render(); };
+    check.onchange = () => {
+      if (!batchBusy && check.checked && selectable(task)) selected.add(task.id);
+      else if (!batchBusy) selected.delete(task.id);
+      check.checked = selected.has(task.id);
+      row.classList.toggle('selected', check.checked);
+      updateSelection();
+    };
     row.append(check);
   }
   const image = document.createElement('img');
@@ -906,6 +1065,8 @@ function createTaskRow(task, key, children, fold) {
 function render(rebuild = true) {
   cancelAnimationFrame(renderFrame);
   renderFrame = 0;
+  fullRefresh = false;
+  progressRows.clear();
   const entries = listTasks();
   const current = new Map(entries.map(task => [task.id, task]));
   const reorder = rebuild || current.size !== previousTasks.size
@@ -917,9 +1078,11 @@ function render(rebuild = true) {
   previousTasks = current;
   visibleTasks = groupedRows.map(({task}) => current.get(task.id));
   const available = new Set(visibleTasks.map(task => task.id));
-  for (const id of selected) if (!available.has(id)) selected.delete(id);
-  $('#empty').hidden = !historyReady || groupedRows.length > 0 || Boolean(taskFilter);
-  $('#device-empty').hidden = !historyReady || groupedRows.length > 0 || !taskFilter;
+  for (const id of selected) if (!available.has(id) || !selectable(current.get(id))) selected.delete(id);
+  const empty = historyReady && !groupedRows.length;
+  $('#empty').hidden = !empty || Boolean(taskFilter || searchScope);
+  $('#device-empty').hidden = !empty || !taskFilter || Boolean(searchScope);
+  $('#search-empty').hidden = !empty || !searchScope;
   list.hidden = !groupedRows.length;
   const focused = document.activeElement;
   const focusedTask = focused.closest('.task')?.dataset.id;
@@ -935,6 +1098,7 @@ function render(rebuild = true) {
   }
   let next = list.firstElementChild;
   const folds = historyScope().folds;
+  renderedGroups.clear();
   for (const {task: entry, key, children = []} of groupedRows) {
     const task = current.get(entry.id);
     const fold = folds.get(key);
@@ -957,6 +1121,10 @@ function render(rebuild = true) {
       if (record.duration && task.state !== 'running') paintDuration(record.duration, task);
     }
     const {row} = record;
+    if (row.dataset.group) {
+      if (!renderedGroups.has(row.dataset.group)) renderedGroups.set(row.dataset.group, []);
+      renderedGroups.get(row.dataset.group).push(row);
+    }
     row.classList.toggle('selected', selected.has(task.id));
     const check = row.querySelector('.task-check');
     if (check) check.checked = selected.has(task.id);
@@ -977,11 +1145,15 @@ function render(rebuild = true) {
   else if (list.scrollTop !== scroll) list.scrollTop = scroll;
   updateTaskHighlight();
   syncDurationTimer();
-  $('#archive-selected').disabled = ![...selected].some(id => archivable(tasks.get(id)));
-  $('#delete-selected').disabled = !selected.size;
+  updateSelection();
+}
+function updateSelection() {
+  $('#archive-selected').disabled = batchBusy || ![...selected].some(id => archivable(tasks.get(id)));
+  $('#delete-selected').disabled = batchBusy || !selected.size;
   $('#batch').hidden = !selecting || !groupedRows.length;
-  $('#selection-count').textContent = '已选择 ' + selected.size + ' 项';
-  $('#remove-selected').disabled = selected.size === 0;
+  if (!batchBusy) $('#selection-count').textContent = '已选择 ' + selected.size + ' 项';
+  $('#remove-selected').disabled = batchBusy || !selected.size;
+  $('#select-all').disabled = $('#selection').disabled = batchBusy;
   $('#selection').setAttribute('aria-pressed', String(selecting));
 }
 async function enqueue(paths, scan) {
@@ -1035,10 +1207,16 @@ async function refresh() {
 }
 async function event(message) {
   fileOperations.event(message);
+  if (message.event === 'batch_progress' && batchBusy) {
+    $('#selection-count').textContent = `删除 ${message.data.finished}/${message.data.total}`;
+    return;
+  }
   if (message.event === 'documents') { receivedDocuments = true; documents = message.data; scheduleRender(); return; }
   if (message.event === 'task') {
     const task = message.data;
-    const finished = task.state === 'succeeded' && !task.historical && tasks.get(task.id)?.state !== 'succeeded';
+    const previous = tasks.get(task.id);
+    const finished = task.state === 'succeeded' && !task.historical && previous?.state !== 'succeeded';
+    if (active(task)) autoOpened.delete(task.id);
     rememberTask(task);
     if (finished) {
       const key = taskGroup(task);
@@ -1046,9 +1224,11 @@ async function event(message) {
         if (!filter || task.serial?.trim().toLowerCase() === filter) scope.loaded.add(key);
       }
     }
-    scheduleRender();
-    if (task.state === 'succeeded' && task.output && !task.historical && !task.error && !task.suppress_auto_open && autoOpened.get(task.id) !== task.report) {
-      autoOpened.set(task.id, task.report);
+    scheduleRender(previous && active(task) && !rowChanged(task, previous) ? task : null);
+    if (finished && task.error) feedbackError(task.error);
+    const completion = `${task.time}:${task.runs}:${task.report}`;
+    if (finished && task.output && !task.error && !task.suppress_auto_open && autoOpened.get(task.id) !== completion) {
+      autoOpened.set(task.id, completion);
       if (task.report && ['report', 'both'].includes(config.open_mode)) await openResult(task, true);
       if (['folder', 'both'].includes(config.open_mode) || !task.report && config.open_mode === 'report') await openResult(task, false);
     }
@@ -1071,8 +1251,20 @@ async function event(message) {
 $('#analyze').onclick = () => choose('mixed', true);
 $('#settings').onclick = () => auxiliary('settings');
 $('#cloud').onclick = () => attempt(() => openCloud());
-listen('cloud-state', ({ payload }) => updateCloud(payload)).catch(feedbackError);
-cloudRequest('state').then(updateCloud).catch(feedbackError);
+(async () => {
+  let received = false;
+  await listen('cloud-state', ({ payload }) => { received = true; updateCloud(payload); });
+  await listen('cloud-progress', ({ payload }) => {
+    const row = transferById.get(payload.id);
+    if (!row || row.stage !== payload.stage) return;
+    row.received = payload.received;
+    row.total = payload.total;
+    const task = previousTasks.get(row.task_id || 'cloud-' + payload.id);
+    if (task?.cloudId === payload.id) scheduleRender({...task, stage: transferText(row)});
+  });
+  const state = await cloudRequest('state');
+  if (!received) updateCloud(state);
+})().catch(feedbackError);
 const monitorButton = $('#monitor');
 const monitorMenu = $('#monitor-menu');
 const completionButton = $('#completion');
@@ -1188,16 +1380,24 @@ completionMenu.querySelectorAll('[data-mode]').forEach(item => {
   };
 });
 $('#selection').onclick = () => { selecting = !selecting; selected.clear(); render(); };
-$('#select-all').onclick = () => { for (const task of visibleTasks) selected.add(task.id); render(); };
-$('#remove-selected').onclick = () => attempt(async () => {
-  for (const task of visibleTasks.filter(task => selected.has(task.id))) await removeTask(task);
-});
-$('#archive-selected').onclick = () => startArchive({ task_ids: visibleTasks.filter(task => selected.has(task.id) && archivable(task)).map(task => task.id) });
+$('#select-all').onclick = () => {
+  if (!composingSearch) applySearch();
+  for (const task of visibleTasks) {
+    if (!selectable(task)) continue;
+    selected.add(task.id);
+    const row = renderedRows.get(task.id).row;
+    row.classList.add('selected');
+    row.querySelector('.task-check').checked = true;
+  }
+  updateSelection();
+};
+$('#remove-selected').onclick = () => attempt(() => removeSelected(batchSelection()));
+$('#archive-selected').onclick = () => startArchive({ task_ids: batchSelection().filter(archivable).map(task => task.id) });
 $('#delete-selected').onclick = async event => {
   const anchor = event.currentTarget;
   if (!taskMenu.hidden && restoreMenuFocus === anchor) return closeTaskMenu();
   closeTaskMenu(false);
-  const entries = visibleTasks.filter(task => selected.has(task.id));
+  const entries = batchSelection();
   const panel = document.createElement('div');
   panel.className = 'popover task-menu-panel';
   panel.setAttribute('role', 'menu');
@@ -1208,12 +1408,12 @@ $('#delete-selected').onclick = async event => {
   taskMenu.hidden = false;
   const current = () => !taskMenu.hidden && taskMenu.firstElementChild === panel;
   try {
-    const available = await taskDeleteOptions(entries);
+    const available = await taskDeleteOptions(entries, true);
     if (!current()) return;
     addDeleteOptions(panel, available);
     const withoutFiles = available.filter(entry => !entry.sources && !entry.results && !isDocument(entry.task));
     if (withoutFiles.length) {
-      menuButton('从列表移除', () => runFileDeletion(withoutFiles, true, false), false, panel, 'remove');
+      menuButton('从列表移除', () => removeSelected(withoutFiles.map(entry => entry.task).filter(task => selected.has(task.id) && selectable(task))), false, panel, 'remove');
     }
     panel.hidden = false;
     const bounds = anchor.getBoundingClientRect();

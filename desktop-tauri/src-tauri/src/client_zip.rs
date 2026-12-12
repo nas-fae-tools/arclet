@@ -428,6 +428,7 @@ fn extract_zip(
         }
         fs::rename(staging.path(), &output).map_err(analyzer::error)?;
         return Ok(Analysis {
+            capture: None,
             replacement: None,
             output,
             serial: String::new(),

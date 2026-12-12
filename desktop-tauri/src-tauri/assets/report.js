@@ -140,12 +140,14 @@ function fallbackCopy(text){
     return nodes;
   }
   var items = Array.from(document.querySelectorAll('[data-report-search]')).map(function(root){
-    return {root:root, text:(textNodes(root).map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '')).toLowerCase()};
+    var nodes = textNodes(root);
+    return {root:root, nodes:nodes, text:(nodes.map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '')).toLowerCase()};
   });
   var sections = Array.from(document.querySelectorAll('.report-section'));
   var saved = null;
-  function highlight(root, query){
-    textNodes(root).forEach(function(node){
+  var timer, frame, composing = false, highlighted = [];
+  function highlight(node, root, query){
+      if (!node.isConnected) return;
       var text = node.nodeValue, lower = text.toLowerCase(), start = 0, index = lower.indexOf(query);
       if (index < 0) return;
       var fragment = document.createDocumentFragment();
@@ -159,32 +161,35 @@ function fallbackCopy(text){
         index = lower.indexOf(query, start);
       }
       fragment.append(document.createTextNode(text.slice(start)));
-      node.replaceWith(fragment);
-    });
-    root.querySelectorAll('mark.search-hit').forEach(function(mark){
-      for (var parent = mark.parentElement; parent && parent !== root.parentElement; parent = parent.parentElement) {
+      // 保存原文本节点，清空时直接放回，避免反复 normalize 整份报告。
+      var wrapper = document.createElement('span');
+      wrapper.append(fragment);
+      node.replaceWith(wrapper);
+      highlighted.push([wrapper, node]);
+      for (var parent = wrapper.parentElement; parent && parent !== root.parentElement; parent = parent.parentElement) {
         if (parent.tagName === 'DETAILS') parent.open = true;
       }
-    });
   }
+  function cancelSearch(){ clearTimeout(timer); cancelAnimationFrame(frame); }
   window.filterAll = function(value){
+    cancelSearch();
     var query = value.trim().toLowerCase(), count = 0;
     if (query && !saved) {
       saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search]')).map(function(node){return {node:node, open:node.open};});
     }
-    document.querySelectorAll('mark.search-hit').forEach(function(mark){mark.replaceWith(document.createTextNode(mark.textContent));});
+    highlighted.forEach(function(pair){pair[0].replaceWith(pair[1]);});
+    highlighted = [];
+    var matches = [];
     // 先恢复章节，后查找原文；上一轮过滤产生的 hidden 不参与本轮索引。
     sections.forEach(function(section){section.hidden = false;});
     items.forEach(function(item){
-      item.root.hidden = false;
-      item.root.normalize();
       var match = !query || item.text.indexOf(query) >= 0;
       item.root.hidden = !match;
       if (!match) return;
       count++;
       if (query) {
         if (item.root.tagName === 'DETAILS') item.root.open = true;
-        highlight(item.root, query);
+        matches.push(item);
       }
     });
     sections.forEach(function(section){
@@ -198,9 +203,31 @@ function fallbackCopy(text){
     input.closest('.report-search').classList.toggle('has-query', !!query);
     status.textContent = query ? (count ? '找到 ' + count + ' 项匹配内容（表格 / 诊断条目）' : '未找到匹配内容，请更换关键词或清空搜索。') : '搜索范围：磁盘、诊断条目与日志原文';
     document.dispatchEvent(new Event('report-search-change'));
+    // 单个条目也可能有数万条原文，以文本节点为单位分帧，下一次输入立即中止。
+    var i = 0, j = 0;
+    function paint(){
+      var until = performance.now() + 7;
+      while (i < matches.length) {
+        var item = matches[i];
+        while (j < item.nodes.length) {
+          highlight(item.nodes[j++], item.root, query);
+          if (performance.now() >= until) { frame = requestAnimationFrame(paint); return; }
+        }
+        i++; j = 0;
+      }
+    }
+    if (query) paint();
   };
+  function schedule(){
+    cancelSearch();
+    if (!input.value.trim()) return filterAll('');
+    timer = setTimeout(function(){filterAll(input.value);}, 150);
+  }
+  input.addEventListener('compositionstart', function(){composing = true; cancelSearch();});
+  input.addEventListener('compositionend', function(){composing = false; schedule();});
+  input.addEventListener('input', function(event){if (!composing && !event.isComposing) schedule();});
   clear.addEventListener('click', function(){input.value = ''; filterAll(''); input.focus({preventScroll:true});});
-  input.addEventListener('keydown', function(event){if (event.key === 'Escape') {input.value = ''; filterAll('');}});
+  input.addEventListener('keydown', function(event){if (!composing && !event.isComposing && event.key === 'Escape') {input.value = ''; filterAll('');}});
 })();
 
 (function(){

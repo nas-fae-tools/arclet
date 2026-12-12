@@ -2,18 +2,28 @@
 const { invoke } = window.__TAURI__.core;
 const $ = selector => document.querySelector(selector);
 const lines = [];
+let frame = 0, painted = 0, dropped = 0;
+function schedule() {
+  if (!frame) frame = requestAnimationFrame(render);
+}
 function render() {
+  frame = 0;
   const text = $('#text');
   const selection = window.getSelection();
   if (selection && !selection.isCollapsed && selection.containsNode(text, true)) return;
   const position = text.scrollTop;
-  const content = lines.join('\n');
-  if (text.textContent !== content) text.textContent = content;
+  if (dropped) {
+    text.textContent = lines.join('\n');
+    dropped = 0;
+  } else if (painted < lines.length) {
+    text.append(document.createTextNode((painted ? '\n' : '') + lines.slice(painted).join('\n')));
+  }
+  painted = lines.length;
   text.scrollTop = $('#follow').checked ? text.scrollHeight : position;
 }
 $('#close').onclick = () => window.__TAURI__.window.getCurrentWindow().close();
-$('#follow').onchange = render;
-document.addEventListener('selectionchange', render);
+$('#follow').onchange = schedule;
+document.addEventListener('selectionchange', schedule);
 $('#copy').onclick = async () => {
   try { await navigator.clipboard.writeText(lines.join('\n')); $('#notice').textContent = '已复制全部运行日志。'; }
   catch { $('#notice').textContent = '复制失败，请选中文字后按 Ctrl+C。'; }
@@ -24,15 +34,30 @@ $('#copy').onclick = async () => {
     const text = $('#text');
     text.scrollTop = text.scrollHeight;
   });
-  const pending = []; let loading = true;
+  // 快照与事件以同一锁下分配的序号合并，允许相同文本重复出现和跨线程乱序到达。
+  const pending = new Map(); let sequence;
+  function drain() {
+    while (pending.has(sequence + 1)) {
+      lines.push(pending.get(++sequence));
+      pending.delete(sequence);
+    }
+    if (lines.length > 2000) dropped += lines.splice(0, lines.length - 2000).length;
+    schedule();
+  }
   await window.__TAURI__.event.listen('core-event', ({ payload }) => {
     if (payload.event !== 'log') return;
-    if (loading) pending.push(payload.data.text);
-    else { lines.push(payload.data.text); while (lines.length > 2000) lines.shift(); render(); }
+    if (!Number.isSafeInteger(payload.data.sequence)) {
+      lines.push(payload.data.text);
+      drain();
+      return;
+    }
+    if (payload.data.sequence <= sequence) return;
+    pending.set(payload.data.sequence, payload.data.text);
+    if (sequence !== undefined) drain();
   });
-  lines.push(...await invoke('runtime_logs'));
-  // 快照已包含读取前的事件；这里只补足尚未出现在尾部的记录。
-  for (const text of pending) if (lines.at(-1) !== text) lines.push(text);
-  lines.splice(0, Math.max(0, lines.length - 2000));
-  loading = false; render();
+  const snapshot = await invoke('log_snapshot');
+  lines.push(...snapshot.lines);
+  sequence = snapshot.sequence;
+  for (const id of pending.keys()) if (id <= sequence) pending.delete(id);
+  drain();
 })().catch(error => { $('#notice').textContent = error; });
