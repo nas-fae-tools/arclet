@@ -2652,14 +2652,22 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       updatePath();
       const pathPreview = $('#folder').title;
       await queryLogs(filters());
-      picks.add('0');
+      const selectionStates = [];
+      const toggle = selector => {
+        $('#cloud-rows ' + selector).click();
+        selectionStates.push([picks.size, $('#all').indeterminate, $('#download').disabled]);
+      };
+      toggle('.cloud-log-name');
+      toggle('.cloud-log-meta');
+      toggle('input');
       await run('start', {ids:[...picks],epoch:42});
       const exclusive = [picks.size, input.readOnly, customer.readOnly, customer.value, $('#cloud-message').textContent];
-      $('#cloud-rows .cloud-existing').click();
-      picks.add('0');
-      picks.add('1');
+      toggle('.cloud-existing');
+      toggle('.cloud-log-choice');
+      toggle('.cloud-log:last-child .cloud-log-name');
+      const allSelected = $('#all').checked && !$('#all').indeterminate && $('#selection-summary').textContent === '2 份 · 已选 2';
       await run('start', {ids:[...picks],epoch:42});
-      return {exclusive, pathPreview, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
+      return {exclusive, pathPreview, selectionStates, allSelected, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
         mixed:[picks.size, customer.value, $('#cloud-message').textContent], calls};
     } finally {
       request = original;
@@ -2672,6 +2680,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(duplicateDownload.pathPreview, join(customerRoot, '验收客户'));
   assert.deepEqual(duplicateDownload.mixed, [0, '', '新日志已开始下载，已下载的日志可打开原保存目录。']);
   assert.equal(duplicateDownload.allowedAgain, true);
+  assert.deepEqual(duplicateDownload.selectionStates, [[1,true,false],[0,false,true],[1,true,false],[0,false,true],[1,true,false],[2,false,false]]);
+  assert.ok(duplicateDownload.allSelected);
   assert.deepEqual(duplicateDownload.calls.map(([action])=>action), ['start','open_existing','start']);
   assert.equal(duplicateDownload.calls[0][1].customer, '验收客户');
   results.push('模拟云端混合批次与全部重复，核对原位置入口、标题路径、取消勾选和控件恢复');

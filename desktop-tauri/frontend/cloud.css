@@ -13,7 +13,10 @@
 #recent-toggle[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
 .serial-field:has(#recent-toggle:not([hidden])) input { padding-inline-end: 34px; }
 #cloud-rows { display: block; min-height: 0; overflow: auto; max-height: 336px; }
-.cloud-log { min-height: 56px; display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 2px 4px 2px 0; }
+.cloud-log { min-height: 56px; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
+.cloud-log-choice { align-self: stretch; display: grid; grid-template-columns: 16px minmax(0,1fr); gap: 8px; align-items: center; padding: 2px 8px 2px 0; cursor: pointer; }
+.cloud-log-choice input { cursor: pointer; }
+.cloud-log > .cloud-existing { margin-right: 4px; }
 .cloud-log:hover { background: var(--wash); }
 .cloud-log input, #all { margin: 0; }
 .cloud-log-text { min-width: 0; }

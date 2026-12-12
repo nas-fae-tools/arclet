@@ -288,7 +288,11 @@ function renderRows() {
     meta.className = 'cloud-log-meta';
     meta.textContent = [log.label, downloaded ? '已下载' : '', log.created].filter(Boolean).join(' · ');
     text.append(name, meta);
-    row.append(check, text);
+    // 用原生标签扩大勾选区域，目录按钮独立放在标签外。
+    const choice = document.createElement('label');
+    choice.className = 'cloud-log-choice';
+    choice.append(check, text);
+    row.append(choice);
     if (downloaded) {
       const link = existingLink(log.id, downloaded);
       link.textContent = '打开原保存目录';
