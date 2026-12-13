@@ -198,7 +198,66 @@ fn corrupt_inner_gzip_is_skipped_with_warning_and_other_sources_are_analyzed() {
     assert!(report.contains("cloud_serv.slog.4.gz"));
     assert!(report.contains("kern.log.1.gz"));
     assert!(result.output.join("capture/log/kern.log.1.gz").is_file());
+    assert!(!result.output.join("capture/log/kern.log.1").exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn new_extraction_analyzes_generated_gzip_plaintext_and_preserves_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("diag_rotations.tgz");
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(SAMPLE.as_bytes()).unwrap();
+    let compressed = gz.finish().unwrap();
+    write_archive(
+        &archive,
+        &[
+            ("capture/log/kern.log.2.gz", &compressed),
+            ("capture/log/kern.log.3.GZ", &compressed),
+            ("capture/log/kern.log.3", b"existing plaintext"),
+        ],
+    );
+    let ready_to_scan = std::cell::Cell::new(false);
+    let result = analyzer::analyze(&archive, &AtomicBool::new(false), |stage| {
+        if stage == "正在扫描日志" {
+            let staging = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".nasdiag-rust-")
+                })
+                .unwrap();
+            assert_eq!(
+                fs::read(staging.join("capture/log/kern.log.2")).unwrap(),
+                SAMPLE.as_bytes()
+            );
+            ready_to_scan.set(true);
+        }
+    })
+    .unwrap();
+    assert!(ready_to_scan.get());
+    let log = result.output.join("capture/log");
+    assert_eq!(fs::read(log.join("kern.log.2")).unwrap(), SAMPLE.as_bytes());
+    assert_eq!(fs::read(log.join("kern.log.2.gz")).unwrap(), compressed);
+    assert_eq!(
+        fs::read(log.join("kern.log.3")).unwrap(),
+        b"existing plaintext"
+    );
+    assert_eq!(result.files, 2);
+    let report = fs::read_to_string(&result.report).unwrap();
+    assert!(report.contains("capture/log/kern.log.2 : 第 1 行"));
+    assert!(!report.contains("capture/log/kern.log.2.gz"));
+    assert!(!report.contains("capture/log/kern.log.3.GZ"));
+    assert!(!report.contains("capture/log/kern.log.3 : 第 1 行"));
+    assert_eq!(
+        analyzer::scan(&result.output, &AtomicBool::new(false))
+            .unwrap()
+            .files,
+        2
+    );
 }
 
 #[test]

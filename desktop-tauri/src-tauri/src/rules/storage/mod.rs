@@ -69,7 +69,35 @@ pub(super) fn is_storage(line: &str) -> bool {
         || line.contains("BTRFS")
         || line.contains("/dev/mapper/")
 }
-fn root_for(path: &Path) -> Option<PathBuf> {
+// 根识别和日志归属共用标准采集子目录，避免 cmd/dmesg、log_serv 等把同一份日志拆开。
+fn capture_child(directory: &Path) -> bool {
+    directory.file_name().is_some_and(|name| {
+        ["log", "applog", "log_serv", "cmd"]
+            .iter()
+            .any(|child| name.eq_ignore_ascii_case(child))
+    })
+}
+
+fn capture_root(directory: &Path, scan_root: &Path) -> Option<PathBuf> {
+    let root = if directory != scan_root && capture_child(directory) {
+        directory.parent()?
+    } else {
+        directory
+    };
+    Some(root.to_path_buf())
+}
+
+pub(crate) fn root_for(path: &Path, scan_root: &Path) -> Option<PathBuf> {
+    let directory = path.parent()?;
+    // pstore 的 dmesg-ramoops 是上次会话的崩溃快照，不是独立的硬盘采集。
+    if directory
+        .strip_prefix(scan_root)
+        .ok()?
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case("pstore"))
+    {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let name = name.trim_end_matches(".gz");
     if !(name.starts_with("kern.log")
@@ -84,17 +112,7 @@ fn root_for(path: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let dir = path.parent()?;
-    Some(
-        if dir
-            .file_name()
-            .is_some_and(|n| ["log", "applog"].iter().any(|s| n.eq_ignore_ascii_case(s)))
-        {
-            dir.parent()?.to_path_buf()
-        } else {
-            dir.to_path_buf()
-        },
-    )
+    capture_root(directory, scan_root)
 }
 fn database_name(name: &str) -> bool {
     crate::parser_regex!(r"(?i)^storage[\s_.-]*db(\.\w+)?$").is_match(name)
@@ -106,13 +124,7 @@ fn source_paths(logs: &Logs<'_>, root: &Path) -> Vec<PathBuf> {
             let Some(parent) = p.parent() else {
                 return false;
             };
-            let within = parent == root
-                || parent.parent() == Some(root)
-                    && parent.file_name().is_some_and(|n| {
-                        ["log", "applog", "log_serv", "cmd"]
-                            .iter()
-                            .any(|s| n.eq_ignore_ascii_case(s))
-                    });
+            let within = parent == root || parent.parent() == Some(root) && capture_child(parent);
             let low = p
                 .file_name()
                 .unwrap_or_default()
@@ -158,7 +170,10 @@ pub(super) fn collect(
     scan: &mut Scan,
     warnings: &mut Vec<String>,
 ) -> Result<Storage, String> {
-    let roots: BTreeSet<_> = logs.primary_paths().filter_map(|p| root_for(p)).collect();
+    let roots: BTreeSet<_> = logs
+        .primary_paths()
+        .filter_map(|p| root_for(p, logs.root))
+        .collect();
     if roots.len() > 1 {
         return Ok(Storage {
             notice: "发现多个采集目录，已省略硬盘诊断；请分别选择采集目录单独分析。".into(),
@@ -171,12 +186,17 @@ pub(super) fn collect(
         .primary_paths()
         .filter(|p| {
             p.parent() == Some(root)
-                && p.file_name()
-                    .is_some_and(|n| database_name(&n.to_string_lossy()))
+                && p.file_name().is_some_and(|n| {
+                    let name = n.to_string_lossy().to_ascii_lowercase();
+                    database_name(name.strip_suffix(".gz").unwrap_or(&name))
+                })
         })
         .min_by_key(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let lower = name.to_ascii_lowercase();
             (
-                p.file_name().unwrap_or_default() != "storage_db",
+                lower.trim_end_matches(".gz") != "storage_db",
+                name != "storage_db",
                 (*p).clone(),
             )
         });

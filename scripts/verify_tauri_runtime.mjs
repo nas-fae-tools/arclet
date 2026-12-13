@@ -1,7 +1,7 @@
 // 通过隔离 Tauri/WebView2 的本机 CDP 验证真实程序。部分原生鼠标用例需显式启用。
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, copyFile, rename, rmdir, utimes, stat, unlink } from 'node:fs/promises';
 import { basename, resolve, join } from 'node:path';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
@@ -173,6 +173,148 @@ async function verifySettingsAppearance(settings) {
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
   results.push('四套主题对照预览、默认主题在深色模拟下保持白底、高对比度系统色和设置下拉宽度');
 }
+async function verifyThemeKit(settings, main) {
+  const wait = async (page, expression) => {
+    for (let i = 0; i < 160; i++) {
+      if (await page.evaluate(expression)) return;
+      await delay(75);
+    }
+    assert.fail(expression + ': ' + await page.evaluate('document.body.innerText.slice(-400)'));
+  };
+  await settings.evaluate("$('[data-tab=appearance]').click(); $('#theme-ai').click()");
+  assert.equal(await settings.evaluate("$('#theme-kit').open && $('#kit-save').offsetWidth > 0 && $('#kit-close').offsetHeight > 0"), true);
+  await settings.screenshot('60-theme-kit.png');
+  const prompt = await settings.evaluate("invoke('appearance_change',{action:'prompt'})");
+  assert.ok(prompt.includes('35 张') && prompt.includes('settings_background') && prompt.includes('theme.json'));
+  const sample = join(output, '潮汐微光.ugtheme');
+  const native = process.env.NASDIAG_NATIVE_THEME_TEST === '1';
+  // 只向本验收进程的文件对话框发送路径，不使用全局键鼠或系统剪贴板。
+  async function choose(button, path, title) {
+    await settings.evaluate(`document.getElementById(${JSON.stringify(button)}).click()`);
+    await promisify(execFile)('python', ['-c', `
+import sys,time,ctypes as c
+from ctypes import wintypes as w
+u=c.WinDLL('user32')
+pid=int(sys.argv[1])
+u.SendMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+cb=c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+found=[]
+@cb
+def find(hwnd,_):
+    owner=w.DWORD()
+    u.GetWindowThreadProcessId(hwnd,c.byref(owner))
+    if owner.value!=pid or not u.IsWindowVisible(hwnd):return True
+    caption=c.create_unicode_buffer(256)
+    u.GetClassNameW(hwnd,caption,256)
+    if caption.value!='#32770':return True
+    u.GetWindowTextW(hwnd,caption,256)
+    if caption.value==sys.argv[3]:found.append(hwnd)
+    return True
+until=time.monotonic()+8
+while time.monotonic()<until and not found:
+    u.EnumWindows(find,0)
+    time.sleep(.1)
+assert len(found)==1, 'isolated file dialog not found'
+edits=[]
+@cb
+def edit(hwnd,_):
+    name=c.create_unicode_buffer(100)
+    u.GetClassNameW(hwnd,name,100)
+    if name.value=='Edit' and u.IsWindowVisible(hwnd):edits.append(hwnd)
+    return True
+u.EnumChildWindows(found[0],edit,0)
+assert len(edits)==1, ('expected one filename field',edits)
+value=c.create_unicode_buffer(sys.argv[2])
+assert u.SendMessageW(edits[0],12,0,c.addressof(value))
+time.sleep(.12)
+u.PostMessageW(found[0],273,1,0)
+`, String(child.pid), path, title], {timeout:12000});
+  }
+  if (native) {
+    const kit = join(output,'NAS诊断助手-AI主题制作包.zip');
+    await choose('kit-save',kit,'保存 AI 主题制作包');
+    await wait(settings,"$('#kit-message').textContent.includes('已保存')");
+    execFileSync('python',['-c', `import zipfile,sys,pathlib
+with zipfile.ZipFile(sys.argv[1]) as z:
+ assert z.testzip() is None and '完整主题示例/theme.json' in z.namelist()
+ pathlib.Path(sys.argv[2]).write_bytes(z.read('潮汐微光.ugtheme'))`,kit,sample]);
+  } else await copyFile(resolve('desktop-tauri/src-tauri/assets/theme-kit/tide.ugtheme'), sample);
+  await settings.evaluate("$('#kit-close').click()");
+  const change = (action,value,replace=false) => settings.evaluate(`invoke('appearance_change',${JSON.stringify({action,value,replace})})`);
+  const checked = await change('preview',sample);
+  assert.equal(checked.manifest.name,'潮汐微光');
+  assert.ok(checked.images['ball-offline-04'] && checked.images['icon-search'] && checked.images['settings-background']);
+  await change('discard',checked.token);
+  await assert.rejects(change('import',checked.token));
+  if (native) {
+    await choose('theme-import',sample,'导入主题');
+    await wait(settings,"$('#theme-review').open && !$('#review-import').hidden && $('#review-samples img')?.naturalWidth > 0");
+    await settings.screenshot('61-theme-review.png');
+    await settings.evaluate("$('#review-import').click()");
+  } else await change('import',(await change('preview',sample)).token);
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 5");
+  assert.equal(await settings.evaluate('document.body.dataset.palette'),'system');
+  const button = "document.querySelector('.theme-card:last-child button[data-theme]')";
+  await settings.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:4,y:4});
+  const removePoint = await settings.evaluate(`(() => {
+    const remove = $('.theme-remove');
+    remove.scrollIntoView({block:'center'});
+    const {x,y,width,height} = remove.getBoundingClientRect();
+    const card = remove.closest('.theme-card');
+    if (matchMedia('(hover:hover) and (pointer:fine) and (forced-colors:none)').matches &&
+        !card.matches(':focus-within') && getComputedStyle(remove).opacity !== '0') throw Error('闲置卡片不应常驻移除按钮');
+    if (!remove.querySelector('svg') || y < card.querySelector('.theme-preview').getBoundingClientRect().bottom - 1
+        || width < 26 || height < 26 || !remove.dataset.hint.includes('保留')) throw Error('主题移除入口覆盖预览或缺少提示');
+    return {x:x+width/2,y:y+height/2};
+  })()`);
+  await settings.send('Input.dispatchMouseEvent',{type:'mouseMoved', ...removePoint});
+  await wait(settings, "getComputedStyle($('.theme-remove')).opacity === '1' && $('.theme-remove').matches(':hover')");
+  await settings.screenshot('63-theme-remove-hover.png');
+  await settings.send('Input.dispatchMouseEvent',{type:'mouseMoved', x:4, y:4});
+  await settings.evaluate(`${button}.focus()`);
+  await settings.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await settings.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  assert.equal(await settings.evaluate("document.activeElement === $('.theme-remove') && getComputedStyle(document.activeElement).opacity === '1'"), true);
+  await settings.evaluate("document.activeElement.click()");
+  assert.equal(await settings.evaluate("document.activeElement === $('#theme-confirm [value=cancel]') && $('#theme-confirm-text').textContent.includes('原始主题包') && !$('#settings-feedback-popup').matches(':popover-open')"), true);
+  await settings.screenshot('64-theme-remove-confirm.png');
+  await settings.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await settings.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await wait(settings, "!$('#theme-confirm').open && document.activeElement === $('.theme-remove')");
+  assert.equal(await settings.evaluate('document.body.dataset.palette'),'system');
+  await settings.evaluate(`${button}.click()`);
+  await wait(main, "document.querySelector('.task-search .theme-icon')?.naturalWidth > 0 && document.querySelector('#cloud .theme-icon')?.naturalWidth > 0");
+  await wait(settings, "getComputedStyle(document.body).getPropertyValue('--theme-image').includes('settings-background')");
+  assert.equal(await main.evaluate("getComputedStyle(document.body).backgroundColor"),'rgb(10, 29, 50)');
+  await main.screenshot('62-theme-tide.png');
+  await settings.evaluate("$('.theme-remove').click()");
+  assert.equal(await settings.evaluate("$('#theme-confirm-text').textContent.includes('切回默认主题')"), true);
+  await settings.evaluate("$('#theme-confirm [value=cancel]').click()");
+  await wait(settings, "document.activeElement === $('.theme-remove')");
+  const ball = await connect('ball');
+  await wait(ball,"['idle','offline-04','reception-04','information-04','update-ready'].every(key => images[key].src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
+  ball.ws.close();
+  const duplicate = await change('preview',sample);
+  assert.equal(duplicate.duplicate,'潮汐微光');
+  await change('import',duplicate.token,true);
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"),5);
+  await settings.evaluate("$('#theme-default').click()");
+  await wait(main,"document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
+  await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 4");
+  await wait(settings,"document.activeElement.matches('[data-theme]')");
+  await change('import',(await change('preview',sample)).token);
+  await wait(settings,"!!$('.theme-remove')");
+  await settings.evaluate(`${button}.click()`);
+  await wait(main,"!!document.querySelector('.task-search .theme-icon')");
+  await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
+  await wait(settings, "document.querySelectorAll('.theme-card').length === 4 && document.activeElement.dataset.theme === 'system'");
+  await wait(main, "document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
+  assert.ok((await stat(sample)).size > 0);
+  results.push('AI 主题制作入口、取消预览、导入、跨窗口应用、35 帧角色、同 ID 替换及恢复默认');
+  results.push('移除图标位于主题名称旁，确认默认取消，Esc 和移除后焦点正确，保留原始包');
+  if (native) results.push('原生保存制作包、提取成品、原生打开并确认主题预览');
+}
 async function verifyTicketLogin(settings) {
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.deepEqual(await settings.evaluate(`[
@@ -243,10 +385,11 @@ async function verifyTicketPanels() {
   const roster = await connect('ticket-roster');
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
-  const view = { badge:'在线 1 · 接待 6 · 差 +3', badge_detail:'17:40–17:50：本人 6 单，2 位同期同事均值 3 单', people:[person], upcoming:[upcoming] };
+  const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:'接待 7 单 · 折算均值 4.1 单', reason:'smart_gap', fact:'领先 2.9 单', people:[person], upcoming:[upcoming] };
   await badge.evaluate(`refresh({view:${JSON.stringify(view)}})`);
   assert.equal(await badge.evaluate("document.querySelector('#badge span').textContent"), view.badge);
-  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /2 位同期同事均值/);
+  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /折算均值 4.1 单\n领先 2.9 单/);
+  assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
@@ -274,10 +417,15 @@ async function verifyCloudDirectory(settings) {
   await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
   await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowDown', code:'ArrowDown', windowsVirtualKeyCode:40});
   assert.equal(await settings.evaluate("document.activeElement.dataset.hint"), second);
+  const directoryHint = "$('#settings-hint').matches(':popover-open') && $('#settings-hint').textContent === document.activeElement.dataset.hint";
+  for (let i = 0; i < 20 && !await settings.evaluate(directoryHint); i++) await delay(25);
+  assert.equal(await settings.evaluate(directoryHint), true, '键盘选择被截断的目录时可查看完整路径');
+  await settings.screenshot('66-directory-hint.png');
   await settings.send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
   await settings.send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13});
   await waitSnapshot(settings, snapshot => snapshot.config.cloud_download_dir === second);
   assert.equal(await settings.evaluate("document.activeElement.id"), 'cloud-directory');
+  assert.equal(await settings.evaluate("$('#settings-hint').matches(':popover-open')"),false);
   await settings.screenshot('20-cloud-directory.png');
   await settings.evaluate("document.querySelector('#cloud-directory').click()");
   await settings.screenshot('21-cloud-directory-menu.png');
@@ -381,9 +529,16 @@ async function verifyMonitoring(main, settings) {
   await mkdir(join(root, 'Temp'), { recursive: true }); await copyFile(good, join(root, 'Temp/diag_排除.tgz'));
   const movedFrom = join(output, 'incoming'); await mkdir(movedFrom, { recursive: true });
   execFileSync('python', ['-c', 'import tarfile,sys; source=tarfile.open(sys.argv[1]); target=tarfile.open(sys.argv[2],"w:gz"); [(setattr(member,"name","diag_synthetic/"+member.name),target.addfile(member,source.extractfile(member))) for member in source]; target.close(); source.close()', good, join(movedFrom, 'hash.tgz')]);
+  await mkdir(join(movedFrom,'second','third'),{recursive:true});
+  await copyFile(good,join(movedFrom,'second','third','diag_too_deep.tgz'));
+  await rename(join(movedFrom,'hash.tgz'),join(movedFrom,'second','hash.tgz'));
   await rename(movedFrom, join(root, 'incoming')); await waitTasks(main, ++count);
+  const deep = join(root,'incoming','second','third','diag_too_deep.tgz');
+  await copyFile(good,join(root,'incoming','second','third','diag_new.tgz'));
+  assert.ok((await main.evaluate(command('archive_inputs',{paths:[root]}))).includes(deep));
   await delay(2400); assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
-  results.push('实际移入子目录发现哈希改名诊断包，Temp 与分析产物不重复入队');
+  assert.ok((await main.evaluate(command('snapshot'))).tasks.some(t => t.source === join(root,'incoming','second','hash.tgz')));
+  results.push('实际移入和新增：监控发现第二层改名日志，跳过第三层、Temp 与分析产物，主动选择文件夹仍可深扫');
   await main.evaluate(command('monitor', { enabled: false })); await waitSnapshot(main, s => !s.monitor.enabled);
   const tarGz = join(root, 'diag_合并.TAR.GZ');
   const tgzTemp = join(root, 'diag_合并临时.TGZ.TEMP');
@@ -394,37 +549,38 @@ async function verifyMonitoring(main, settings) {
   await settings.evaluate("document.querySelector('[data-tab=folders]').click()");
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   await waitSnapshot(main, s => s.tasks.length === count);
-  const scanReady = "document.querySelector('#candidate-list .file-category-count')?.textContent";
+  const scanReady = "document.querySelector('#watch-folders .folder-submit')?.textContent";
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#candidate-list label')]
-    .map(row => [row.querySelector('.file-category-name').textContent, row.querySelector('.file-category-count').textContent])`), [['TGZ 日志', '4 项'], ['ZIP 日志', '1 项']]);
-  assert.equal(await settings.evaluate("document.querySelectorAll('#candidate-list input:checked').length"), 0);
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
+  assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')]
+    .map(button => [button.textContent,button.getAttribute('aria-pressed')])`), [['TGZ 4', 'true'], ['ZIP 1', 'true']]);
+  assert.equal(await settings.evaluate(scanReady), '分析 5 份');
+  assert.equal(await settings.evaluate("$('.watch-folder-state').textContent"), '可分析 5 份');
+  assert.equal(await settings.evaluate("!!document.querySelector('dialog[open]')"), false);
   await settings.screenshot('10-scan-candidates.png');
-  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  await settings.evaluate("document.querySelector('.folder-cancel').click()");
   assert.equal(await settings.evaluate("document.activeElement.getAttribute('aria-label').startsWith('扫描')"), true);
   assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  await settings.evaluate("document.querySelector('#candidate-list input').click()");
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').textContent"), '分析 4 个');
-  await settings.evaluate("document.getElementById('scan-submit').click()");
+  await settings.evaluate("document.querySelector('[data-category=ZIP]').click(); renderWatchFolders()");
+  assert.equal(await settings.evaluate(scanReady), '分析 4 份');
+  await settings.evaluate("document.querySelector('.folder-submit').click()");
   const batch = await waitTasks(main, count += 4);
   assert.ok(batch.tasks.slice(-4).every(t => t.suppress_auto_open && t.state === 'succeeded'));
   assert.ok(batch.tasks.some(t => t.source === tarGz) && batch.tasks.some(t => t.source === tgzTemp));
   assert.ok(batch.tasks.every(t => t.source !== zip));
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
   for (let i = 0; i < 100 && !await settings.evaluate(scanReady); i++) await delay(50);
-  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#candidate-list input')].map(input => input.value)"), ['ZIP']);
-  await settings.evaluate("document.querySelector('#candidate-list input').click(); document.getElementById('scan-submit').click()");
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('#watch-folders [data-category]')].map(button => button.dataset.category)"), ['ZIP']);
+  await settings.evaluate("document.querySelector('.folder-submit').click()");
   const zipBatch = await waitTasks(main, ++count);
   assert.ok(zipBatch.tasks.some(t => t.source === zip && t.state === 'succeeded'));
   await settings.evaluate("document.querySelector('.watch-folder button').click()");
-  const emptyScan = "document.querySelector('#scan-description').textContent === '没有可分析的日志包。'";
+  const emptyScan = "document.querySelector('#watch-folders .watch-folder-state').textContent === '没有可分析的日志包。'";
   for (let i = 0; i < 100 && !await settings.evaluate(emptyScan); i++) await delay(50);
   assert.equal(await settings.evaluate(emptyScan), true);
-  assert.equal(await settings.evaluate("document.getElementById('scan-submit').disabled"), true);
-  await settings.evaluate("document.getElementById('scan-cancel').click()");
+  assert.equal(await settings.evaluate("!!document.querySelector('.folder-submit')"), false);
+  await settings.evaluate("document.querySelector('.folder-cancel').click()");
   const directoryLayout = `(() => {
     const content = document.querySelector('.settings-content');
     const edges = [...document.querySelectorAll('#folders :is(.folder-heading > button, .watch-folder > button:last-child, .setting-row > input)')]
@@ -715,6 +871,14 @@ async function verifyBallTransferArtwork(ball) {
       images.push([label, image.image]);
     }
     assert.equal(new Set(images.map(([,image]) => image)).size, images.length, '每个阶段的机器人画面应有区别');
+    assert.equal(await ball.evaluate(`(async () => {
+      updateTransfers([{stage:'下载中',received:0,total:100,log:{id:'test-progress',name:'test.zip'}}]);
+      const tick = (stage,received) => __TAURI__.event.emit('cloud-progress', {id:'test-progress', stage, received, total:100});
+      await tick('下载中', 77);
+      await tick('上传中', 12);
+      await new Promise(requestAnimationFrame);
+      return transfer?.fraction;
+    })()`), .77, '增量更新只接受同 ID 同阶段的字节进度');
     const chart = await ball.evaluate(`(async () => {
       const entries = ${JSON.stringify(images)};
       const comparison = document.createElement('canvas');
@@ -1038,22 +1202,51 @@ time.sleep(.2)
     })()`);
     await main.evaluate(`window.nativeDragEvents = []; for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'blur']) addEventListener(type, event => { if (window.nativeDragEvents.length < 100) window.nativeDragEvents.push([type, event.clientX, event.clientY, event.buttons, event.target?.className]); }, true); true`);
     // 原生鼠标运行期间必须让本地 HTTP 服务继续处理 Edge 的页面和上传请求。
+    const icons = new Map();
     const drag = async mode => {
       const [x, y] = await rowPoint();
-      await promisify(execFile)('python', ['-c', `
+      const {stdout} = await promisify(execFile)('python', ['-c', `
 from ctypes import windll, wintypes, byref, c_void_p, create_unicode_buffer, WINFUNCTYPE
+import ctypes as c, json
 import sys, time
 u = windll.user32
 u.SetProcessDPIAware()
+class Cursor(c.Structure):
+    _fields_ = [('size',wintypes.DWORD), ('flags',wintypes.DWORD), ('handle',wintypes.HANDLE), ('point',wintypes.POINT)]
+class Icon(c.Structure):
+    _fields_ = [('icon',wintypes.BOOL), ('x',wintypes.DWORD), ('y',wintypes.DWORD), ('mask',wintypes.HANDLE), ('color',wintypes.HANDLE)]
+class Bitmap(c.Structure):
+    _fields_ = [('type',c.c_long),('w',c.c_long),('h',c.c_long),('stride',c.c_long),('planes',c.c_ushort),('depth',c.c_ushort),('bits',c.c_void_p)]
+def cursor(state=None):
+    cur=Cursor(c.sizeof(Cursor)); info=Icon(); bitmap=Bitmap()
+    assert u.GetCursorInfo(byref(cur)) and u.GetIconInfo(c_void_p(cur.handle),byref(info))
+    try:
+        if info.color:
+            assert windll.gdi32.GetObjectW(c_void_p(info.color),c.sizeof(bitmap),byref(bitmap))
+        geometry = [bitmap.w,bitmap.h,info.x,info.y,bitmap.depth]
+        if not state or not info.color or bitmap.depth != 32: return geometry, None
+        data = c.create_string_buffer(bitmap.stride * bitmap.h)
+        assert windll.gdi32.GetBitmapBits(c_void_p(info.color),len(data),data)==len(data)
+        # 仅采样独立的光标位图，不截取桌面内容。
+        rgb = data.raw
+        if mode == 'upload':
+            from pathlib import Path
+            Path(sys.argv[6] + '-' + state + '.bgra').write_bytes(rgb)
+        return geometry, [sum(rgb[offset::4]) for offset in range(3)]
+    finally:
+        for handle in (info.color,info.mask):
+            if handle: windll.gdi32.DeleteObject(c_void_p(handle))
+original = wintypes.POINT(); u.GetCursorPos(byref(original))
 x, y = map(int, sys.argv[1:3])
 mode = sys.argv[3]
 edge_pid = int(sys.argv[4])
 app_pid = int(sys.argv[5])
 edge = None
 ball = None
+main_hwnd = None
 @WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 def find(hwnd, _):
-    global edge, ball
+    global edge, ball, main_hwnd
     owner = wintypes.DWORD()
     u.GetWindowThreadProcessId(hwnd, byref(owner))
     title = create_unicode_buffer(256)
@@ -1062,12 +1255,16 @@ def find(hwnd, _):
         edge = hwnd
     if owner.value == app_pid and title.value.endswith('\u60ac\u6d6e\u7403'):
         ball = hwnd
+    if owner.value == app_pid and title.value == 'NAS诊断助手' and u.IsWindowVisible(hwnd):
+        main_hwnd = hwnd
     return True
 for _ in range(100):
     u.EnumWindows(find, 0)
     if edge: break
     time.sleep(.1)
 assert edge, 'Edge test window is missing'
+assert main_hwnd, 'Main test window is missing'
+assert u.SetWindowPos(main_hwnd, c_void_p(-1), 0,0,0,0,0x13)
 if u.IsZoomed(edge) or u.IsIconic(edge): u.ShowWindow(edge, 9)
 u.keybd_event(18, 0, 0, 0)
 u.SetForegroundWindow(edge)
@@ -1091,13 +1288,17 @@ for point in [destination, (rect.left + 55, rect.bottom - 55), (rect.right - 55,
         break
 else:
     raise AssertionError('Edge test window is covered')
+assert u.GetAncestor(u.WindowFromPoint(wintypes.POINT(x,y)),2) == main_hwnd, ('Arclet row is covered',x,y)
 u.SetCursorPos(x, y)
 time.sleep(.08)
+rest, _ = cursor()
 u.mouse_event(2, 0, 0, 0, 0)
 try:
     time.sleep(.12)
+    held, _ = cursor()
     u.SetCursorPos(x + 24, y + 2)
     time.sleep(.35)
+    blocked, blocked_color = cursor('blocked')
     if mode == 'return': destination = (x, y)
     if mode == 'ball':
         assert ball, 'Arclet floating ball window is missing'
@@ -1111,6 +1312,12 @@ try:
         u.SetCursorPos(x + 24 + (destination[0] - x - 24) * step // 8,
                        y + 2 + (destination[1] - y - 2) * step // 8)
         time.sleep(.045)
+    # Edge 的渲染进程异步处理 dragover；在接收区内继续移动，让 OLE 取得最终效果。
+    if mode in ('escape', 'upload'):
+        for offset in (-8, -6, -4, -2, 0):
+            u.SetCursorPos(destination[0] + offset, destination[1])
+            time.sleep(.08)
+    over, over_color = cursor('over')
     if mode == 'escape':
         u.keybd_event(27, 0, 0, 0)
         time.sleep(.08)
@@ -1118,7 +1325,26 @@ try:
     time.sleep(.25)
 finally:
     u.mouse_event(4, 0, 0, 0, 0)
-`, String(x), String(y), mode, String(edge.pid), String(child.pid)], { timeout: 15000 });
+    time.sleep(.12)
+    u.SetCursorPos(original.x,original.y)
+print(json.dumps(dict(rest=rest,held=held,blocked=blocked,over=over,blockedColor=blocked_color,overColor=over_color)))
+`, String(x), String(y), mode, String(edge.pid), String(child.pid), join(output, `cursor-${id}`)], { timeout: 15000 });
+      const sample = JSON.parse(stdout);
+      if (sample.blocked[2] === 0) {
+        sample.debug = await main.evaluate(`({events:window.nativeDragEvents.slice(-20),focus:document.hasFocus(),row:{...document.getElementById(${JSON.stringify('task-' + id)})?.dataset},toast:$('#feedback-text').textContent})`);
+      }
+      await writeFile(join(output, `cursor-${id}-${mode}.json`), JSON.stringify(sample));
+      assert.deepEqual(sample.held, sample.rest, '悬停和未移动按下使用同一光标');
+      assert.notDeepEqual(sample.blocked,sample.rest, '开始拖出后才切换手形');
+      assert.equal(sample.blocked[4],32,'原生拖放须使用彩色光标');
+      if (mode === 'return' || mode === 'ball') assert.deepEqual(sample.overColor,sample.blockedColor,'回拖应保持禁放标记');
+      if (mode === 'upload') {
+        assert.deepEqual(sample.over,sample.blocked,'禁放和可投放光标的尺寸与热点一致');
+        assert.notDeepEqual(sample.overColor,sample.blockedColor,`允许投放后应去掉禁放标记：${browserEvents.join(' ')}`);
+        const kind = await main.evaluate(`document.getElementById(${JSON.stringify('task-' + id)}).dataset.fileDrag`);
+        if (icons.has(kind)) assert.deepEqual(sample.overColor,icons.get(kind));
+        icons.set(kind,sample.overColor);
+      }
     };
     await drag('return');
     await delay(250);
@@ -1180,12 +1406,15 @@ finally:
     await delay(250);
     assert.equal(uploads.length, 3, '文档拖回本应用或 Esc 不应上传');
     await verifyUpload(3, documentPath);
+    assert.deepEqual([...icons.keys()], ['firmware','txt']);
+    assert.notDeepEqual(icons.get('firmware'), icons.get('txt'), '文档和固件拖出时应使用不同的类型图标');
   } finally {
     edge.kill();
     server.close();
   }
   results.push('真实 Windows 鼠标：拖回主窗或悬浮球不入队，Esc 不上传，Edge 连续两次完整上传中文空格文件名原包，并从历史子行上传单个已归档文件');
   results.push('真实 Windows 鼠标：独立刷机链接 TXT 拖入本机上传页，收到字节与合成正文完全一致');
+  results.push('实测系统光标：悬停按下相同、开始拖动才显示手形、禁放标记切换、归档后类型一致且 TXT 图标不同');
   return main;
 }
 
@@ -1275,6 +1504,57 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   const geometry = await main.evaluate(`(() => { const rows = [...document.querySelectorAll('.task')]; return { count: rows.length, heights: rows.map(r=>r.getBoundingClientRect().height), overflow: document.documentElement.scrollWidth > innerWidth, buttons: [...document.querySelectorAll('.task-actions')].map(r=>r.getBoundingClientRect().right), toolbar: document.querySelector('.commands').getBoundingClientRect().right }; })()`);
   assert.equal(geometry.count, 2); assert.ok(geometry.heights.every(height => height >= 42 && height <= 43), JSON.stringify(geometry)); assert.equal(geometry.overflow, false); assert.ok(geometry.buttons.every(x => Math.abs(x - geometry.toolbar) < 1));
   await main.screenshot('02-real-results.png'); results.push('真实主窗口：42–43 逻辑像素紧凑列表、按钮右对齐、无横向溢出');
+  await main.evaluate("searchBox.focus(); searchBox.value = 'diag'; applySearch(); searchBox.select()");
+  await main.screenshot('65-search-focused.png');
+  await main.send('Emulation.setEmulatedMedia', { features: [{name:'forced-colors',value:'active'}] });
+  assert.equal(await main.evaluate("matchMedia('(forced-colors: active)').matches && getComputedStyle($('.task-search')).outlineStyle === 'solid'"), true);
+  await main.send('Emulation.setEmulatedMedia', { features: [] });
+  await main.evaluate('clearSearch()');
+  const controls = await main.evaluate(`(async () => {
+    const normal = getComputedStyle($('.task-search')).backgroundColor;
+    searchBox.focus(); searchBox.value = 'diag'; applySearch(); searchBox.select();
+    const style = getComputedStyle($('.task-search'));
+    const accent = getComputedStyle($('#clear-device-filter')).color;
+    const neutral = style.boxShadow === 'none' && style.backgroundColor === normal && style.borderColor !== accent
+      && getComputedStyle(searchBox).outlineStyle === 'none' && getComputedStyle(searchBox, '::selection').backgroundColor !== accent;
+    const esc = () => searchBox.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true,bubbles:true}));
+    feedback('提示'); esc();
+    const layered = searchBox.value === 'diag' && !$('#feedback').matches(':popover-open');
+    esc();
+    const clean = !searchBox.value;
+    const file = document.getElementById('task-' + ${JSON.stringify(ids[1])});
+    const down = node => node.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true, pointerType:'mouse',button:0,buttons:1,clientX:5,clientY:5}));
+    down(file.querySelector('.task-name'));
+    const armed = fileDragGesture?.row === file && getComputedStyle(file).cursor === 'default' && !fileDragInFlight;
+    window.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',buttons:1,clientX:8,clientY:6}));
+    const smallMove = Boolean(fileDragGesture) && !fileDragInFlight;
+    window.dispatchEvent(new PointerEvent('pointerup'));
+    down(file.querySelector('button'));
+    const protectedAction = !fileDragGesture;
+    $('#selection').click();
+    const batch = document.getElementById(file.id);
+    const name = batch.querySelector('.task-name');
+    down(name); name.click();
+    const multi = !fileDragGesture && selected.size === 1 && batch.querySelector('.task-check').checked && getComputedStyle(name).cursor === 'default';
+    batch.focus();
+    batch.dispatchEvent(new KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true}));
+    const keyboard = !selected.size && !batch.querySelector('.task-check').checked;
+    $('#selection').click();
+    const cases = [['固件','firmware'],['Windows','windows'],['macOS','macos'],['Linux','linux'],['安卓','android'],['iOS','ios'],['鸿蒙','harmony'],['安卓／鸿蒙','mobile'],['播放器','player'],['Web','web'],['','archive']];
+    const kinds = await Promise.all(cases.map(async ([log_type, expected]) => {
+      const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5}};
+      const {row} = createTaskRow(task,'',[],null);
+      const img = row.querySelector('img'); await img.decode();
+      return row.dataset.fileDrag === expected && img.src.endsWith('/'+expected+'.png') && img.naturalWidth >= 64;
+    }));
+    const blocked = [{directory:true},{state:'deferred'},{source_incomplete:true},{cloudId:'loading',dragReady:false}]
+      .every(fields => !canStartDrag({signature:{size:5},...fields}));
+    // 恢复到列表容器，避免上一项的焦点或提示遮住后续行内操作。
+    $('#drop-area').focus({preventScroll:true});
+    return {neutral,layered,clean,armed,smallMove,protectedAction,multi,keyboard,blocked,icons:kinds.every(Boolean)};
+  })()`);
+  assert.ok(Object.values(controls).every(Boolean),JSON.stringify(controls));
+  results.push('搜索聚焦和选字无强调色，Esc 先关闭提示；类型图标一致，轻微移动、按钮、多选和不可拖行不启动拖放');
   await main.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:50 });
   const taskScrollbar = `(() => {
     const area = document.querySelector('#task-list');
@@ -1299,6 +1579,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return { x: area.right - 6, y: area.top + 24 };
   })()`);
   await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...taskScrollbarPoint });
+  await main.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
   // CSSOM 只能读到基本伪元素样式，悬停宽度以两张 WebView 截图核对。
   assert.equal((await main.evaluate(taskScrollbar))[0], 12);
   await main.screenshot('61-main-scrollbar-hover.png');
@@ -1323,7 +1604,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
       buttons: [...actions.querySelectorAll('button')].map(button => button.dataset.action),
       timing: row.querySelector('.task-duration').textContent,
       time: row.querySelector('.task-time').textContent,
-      timingHint: row.querySelector('.task-duration').title,
+      timingHint: row.querySelector('.task-duration').dataset.hint,
       formats: [[55, false], [12340, false], [60500, false], [3661000, false], [900, true], [2810, true]]
         .map(([ms, running]) => formatDuration(ms, running)),
     };
@@ -1331,7 +1612,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.deepEqual(overlay.before, overlay.during);
   assert.equal(overlay.position, 'absolute');
   assert.equal(overlay.fill, 'rgba(0, 0, 0, 0)');
-  assert.ok(overlay.fits && overlay.shortened && overlay.overflow === 'ellipsis');
+  assert.ok(overlay.fits && overlay.shortened && overlay.overflow === 'ellipsis', JSON.stringify(overlay));
   assert.deepEqual(overlay.buttons, ['report', 'locate', 'more']);
   assert.match(overlay.time, /^· [0-9]{2}:[0-9]{2}$/);
   assert.match(overlay.timingHint, /实际处理耗时：\d+\.\d{3} 秒\n处理次数：\d+/);
@@ -1543,7 +1824,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   const logs = await connect('logs');
   const logsPlacement = await verifyWindowCenter(logs, '运行日志窗口');
   await delay(100);
-  assert.ok((await logs.evaluate("document.getElementById('text').textContent")).includes('Rust'));
+  const analysisLogs = await logs.evaluate("document.getElementById('text').textContent");
+  assert.match(analysisLogs, /Rust/);
+  assert.match(analysisLogs, /第 1 次处理耗时 \d+ 毫秒（正在解压日志包 \d+ 毫秒；正在扫描日志 \d+ 毫秒；正在解析设备、磁盘与硬件诊断 \d+ 毫秒；正在生成诊断报告 \d+ 毫秒）/);
   assert.equal(await logs.evaluate("document.querySelector('.titlebar h1').textContent"), '运行日志');
   const logBehavior = await logs.evaluate(`(async () => {
     const text = document.querySelector('#text');
@@ -1558,11 +1841,28 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   })()`);
   assert.equal(logBehavior, true);
   await logs.screenshot('04-runtime-logs.png');
+  assert.equal(await logs.evaluate(`(async () => {
+    const text = $('#text');
+    const before = text.clientHeight;
+    // 仅替代剪贴板写入，确认复制按钮反馈不挤压正文。
+    let copied;
+    Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async value => {copied=value;}});
+    try { await $('#copy').onclick(); } finally { delete navigator.clipboard.writeText; }
+    const notice = $('#notice');
+    const shown = notice.matches(':popover-open') && notice.dataset.kind === 'success' && text.clientHeight === before;
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}));
+    return shown && copied === text.textContent && !notice.matches(':popover-open');
+  })()`), true);
   results.push('设置 → 独立运行日志，内容来自真实 Rust 事件');
   const ball = await connect('ball');
+  await settings.evaluate('window.settingsReuseProbe = true');
   await settings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
   await logs.evaluate("void setTimeout(() => window.__TAURI__.window.getCurrentWindow().close(), 100)");
   await delay(250);
+  assert.equal(await main.evaluate(`(async () => {
+    const window = await __TAURI__.webviewWindow.WebviewWindow.getByLabel('settings');
+    return window ? window.isVisible() : null;
+  })()`), false);
   await main.evaluate("document.querySelector('#minimize').click()");
   for (let i = 0; i < 30 && !(await ball.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), true);
@@ -1599,11 +1899,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
-  await waitBubble(true, /下载中.*50%.*正在解压.*排队 1/);
+  await waitBubble(true, /正在下载.*50%.*正在解压.*排队 1/);
   await ball.evaluate("desktopAlert = true; reportStatus()");
-  await waitBubble(true, /日志包处理异常.*下载中.*正在解压/);
+  await waitBubble(true, /日志包处理异常.*正在下载.*正在解压/);
   await ball.evaluate("desktopAlert = false; tasks.delete('bubble-running'); tasks.delete('bubble-waiting'); reportStatus()");
-  await waitBubble(true, /下载中.*50%/);
+  await waitBubble(true, /正在下载.*50%/);
   await ball.evaluate('downloads = []; reportStatus()');
   await waitBubble(false);
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
@@ -1612,6 +1912,15 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await delay(350);
   await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await waitBubble(true, /就绪|监控已暂停/);
+  await ball.evaluate(`window.restoreDuty = duty; duty = {available:true, self_online:false, shift:'A · 08:30–16:30',
+    countdown:'距下班 4 小时 8 分钟', badge_detail:'接待 7 单 · 折算均值 4.1 单', fact:'领先 2.9 单', reason:'smart_gap'}; reportStatus()`);
+  await waitBubble(true, /离线.*折算均值 4.1 单.*领先 2.9 单/);
+  assert.equal(await bubble.evaluate("[...document.querySelectorAll('main > div')].every(row => row.scrollWidth <= row.clientWidth)"), true);
+  await ball.evaluate("duty = {...duty, reason:'resume', badge_detail:'接待 7 单 · 折算均值 7 单', fact:'接待量已持平，建议上线'}; reportStatus()");
+  await waitBubble(true, /已持平，建议上线/);
+  assert.equal(await bubble.evaluate("document.querySelector('main').dataset.reminder"), 'resume');
+  await ball.evaluate('duty = window.restoreDuty; reportStatus()');
+  results.push('离线差值和建议上线按四行展示，接待量、折算均值与提醒未截断');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await waitBubble(false);
   results.push('主窗最小化时排队、分析和下载气泡常驻，移开后耗时继续更新；任务结束后按悬停状态收起或切回空闲');
@@ -1626,6 +1935,12 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   })()`), { width: 160, height: 52 });
   const placement = "window.__TAURI__.window.getCurrentWindow().outerPosition()";
   const origin = await ball.evaluate(placement);
+  const bubbleOrigin = await bubble.evaluate(placement);
+  const scale = await ball.evaluate('window.__TAURI__.window.getCurrentWindow().scaleFactor()');
+  const horizontalGap = bubbleOrigin.x < origin.x
+    ? origin.x - (bubbleOrigin.x + Math.ceil(160 * scale))
+    : bubbleOrigin.x - (origin.x + Math.round(64 * scale));
+  assert.ok(horizontalGap >= 0 && horizontalGap <= Math.ceil(4 * scale), `气泡横向间距过大：${horizontalGap}px`);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   await waitBubble(true, /排队 1/);
   await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 46, y: 30, button: 'left', buttons: 1, clickCount: 1 });
@@ -1698,6 +2013,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
 
   await main.evaluate("document.getElementById('settings').click()");
   const reopened = await connect('settings');
+  assert.equal(await reopened.evaluate('window.settingsReuseProbe'), true);
+  const settingsSnapshot = await reopened.evaluate(command('settings_snapshot'));
+  assert.deepEqual(Object.keys(settingsSnapshot).sort(), ['cleanup_schedule', 'config', 'monitor']);
   const reopenedSettingsPlacement = await verifyWindowCenter(reopened, '重新打开设置窗口');
   await reopened.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
   results.push('设置窗口首次打开及关闭重开均居中于显示器工作区');
@@ -1795,6 +2113,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
 
   await verifySettingsAppearance(reopened);
+  await verifyThemeKit(reopened, main);
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
   await verifyTicketLogin(reopened);
   await verifyTicketExclusions(reopened);
@@ -1856,6 +2175,24 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok((await readFile(regeneratedTask.report, 'utf8')).includes(archivedTask.id));
   assert.ok(await readFile(archivedTask.report));
   results.push('从任务菜单重新分析已归档日志，沿用原 ID、行数和结果目录，并切换到新版报告');
+  assert.deepEqual(await main.evaluate(`(async () => {
+    const oldOpen = openResult, oldMode = config.open_mode, calls = [];
+    const task = {id:'synthetic-auto-open',source:'fixture.tgz',output:'fixture',report:'fixture/report.html',time:1000,runs:1};
+    try {
+      config.open_mode = 'both';
+      openResult = async (row, report) => calls.push(report);
+      for (let round=0;round<2;round++) {
+        await event({event:'task',data:{...task,state:'running'}});
+        await event({event:'task',data:{...task,state:'succeeded'}});
+        await event({event:'task',data:{...task,state:'succeeded'}});
+      }
+      return calls;
+    } finally {
+      openResult = oldOpen; config.open_mode = oldMode;
+      await event({event:'removed',data:task.id});
+      render();
+    }
+  })()`), [true,false,true,false], '同一任务同路径重新完成时按轮次打开，重复事件不重复打开');
   const duplicate = join(output, 'diag_同设备历史.tgz');
   await copyFile(good, duplicate);
   const [duplicateId] = await main.evaluate(command('enqueue', { paths: [duplicate] }));
@@ -1877,10 +2214,80 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await main.screenshot('35-expanded-history.png');
   results.push('展开的同设备历史在鼠标悬停其他包时仍有两行组标记，图标覆盖两行文字高度');
 
+  const copiedPaths = await main.evaluate(`(async () => {
+    const id = ${JSON.stringify(archivedTask.id)};
+    const row = list.querySelector('[data-id="' + id + '"]');
+    if (!row?.dataset.group || row.querySelector('.history-toggle')) throw new Error('目标应是展开的聚合子行');
+    const label = (panel, value) => [...panel.querySelectorAll('.task-menu-label')]
+      .find(item => item.textContent === value)?.closest('button');
+    const clipboard = navigator.clipboard;
+    const original = Object.getOwnPropertyDescriptor(clipboard, 'write');
+    let complete;
+    Object.defineProperty(clipboard, 'write', { configurable: true, value: async ([item]) => {
+      complete(await (await item.getType('text/plain')).text());
+    }});
+    try {
+      const paths = [];
+      for (const action of ['复制源路径', '复制日志目录路径']) {
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2, clientX: 350, clientY: 140 }));
+        const targets = list.querySelectorAll('.task-menu-target');
+        if (targets.length !== 1 || targets[0] !== row || getComputedStyle(row).outlineStyle !== 'solid') {
+          throw new Error('菜单应只标出当前聚合子行');
+        }
+        label(taskMenu.firstElementChild, '日志操作').click();
+        const option = label(taskMenu.querySelector('.task-submenu:not([hidden])'), action);
+        for (let i = 0; i < 120 && option.disabled; i++) await new Promise(resolve => setTimeout(resolve, 50));
+        if (option.disabled) throw new Error(action + '未启用');
+        const copied = new Promise(resolve => { complete = resolve; });
+        option.click();
+        paths.push(await Promise.race([copied, new Promise((_, reject) => setTimeout(() => reject(new Error(action + '未写入剪贴板')), 6000))]));
+      }
+      return paths;
+    } finally {
+      if (original) Object.defineProperty(clipboard, 'write', original);
+      else delete clipboard.write;
+    }
+  })()`);
+  assert.deepEqual(copiedPaths, [regeneratedTask.source, regeneratedTask.output]);
+  results.push('展开的聚合子行分别复制本行源包与实际日志目录，校验写入剪贴板的文本');
+  assert.equal(await main.evaluate(`(() => {
+    const id = ${JSON.stringify(archivedTask.id)};
+    const row = renderedRows.get(id).row;
+    const entry = tasks.get(id);
+    row.querySelector('[data-action=more]').click();
+    if (taskMenu.hidden || !row.classList.contains('task-menu-target')) return false;
+    try {
+      tasks.set(id, { ...entry, error: '模拟任务刷新' });
+      render();
+      return !row.isConnected && renderedRows.get(id).row.isConnected
+        && taskMenu.hidden && !list.querySelector('.task-menu-target');
+    } finally {
+      tasks.set(id, entry);
+      render();
+    }
+  })()`), true);
+  results.push('聚合子行重建后自动关闭旧菜单并取消目标边框');
+
   const cleanRoot = join(output, 'cleanup');
   await mkdir(cleanRoot);
+  const customerFolder = join(cleanRoot, '合成客户');
+  const unrelatedFolder = join(cleanRoot, '无关的空目录');
+  await mkdir(customerFolder);
+  await mkdir(unrelatedFolder);
+  const downloadHistory = join(output, 'data', 'tauri-proadmin-downloads.json');
+  const previousHistory = await readFile(downloadHistory).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  await writeFile(downloadHistory, JSON.stringify({
+    ...JSON.parse(previousHistory?.toString() || '{}'),
+    'empty-customer': {log:{kind:'firmware'}, root:customerFolder, customer:'合成客户', source:join(customerFolder, 'diag_previous.tgz')},
+  }));
   const cleanSource = join(cleanRoot, 'diag_cleanup.tgz');
   const unprocessed = join(cleanRoot, 'diag_unprocessed.tgz');
+  const beyond = join(cleanRoot, 'a','b','c','diag_keep.tgz');
+  await mkdir(join(cleanRoot,'a','b','c'),{recursive:true});
+  await copyFile(good,beyond);
   await copyFile(good, cleanSource);
   await copyFile(good, unprocessed);
   await main.evaluate(command('config', { config: { watch_dirs: [cleanRoot], monitor_enabled: false } }));
@@ -1893,16 +2300,23 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   const trailing = '\\\\?\\' + join(samba, 'log.');
   await writeFile(trailing, 'exact Windows name');
   await writeFile(join(samba, 'log'), 'ordinary Windows name');
-  const cleanButton = "document.querySelector('[aria-label^=清理]')";
-  const cleanClosed = "!document.querySelector('.directory-dialog[open]') && document.activeElement === " + cleanButton;
+  const cleanButton = "document.querySelector('#watch-folders button[aria-label^=清理]')";
+  const cleanClosed = "!document.querySelector('dialog[open], .folder-cancel') && document.activeElement === " + cleanButton;
+  const waitFolder = async condition => {
+    for (let i = 0; i < 100; i++) { if (await reopened.evaluate(condition)) return; await delay(50); }
+    assert.fail(condition + ': ' + await reopened.evaluate("document.querySelector('#watch-folders').textContent"));
+  };
+  const cleanReady = "!!document.querySelector('.folder-submit')";
+  const cleanDone = "document.querySelector('#watch-folders .watch-folder-state').textContent.startsWith('已清理')";
   await reopened.evaluate("document.querySelector('[data-tab=folders]').click()");
-  assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.file-cancel').click(); " + cleanClosed), true);
+  assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.folder-cancel').click(); " + cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
-  assert.equal(await reopened.evaluate("document.querySelector('[name=sources]').checked && document.querySelector('[name=results]').checked && document.querySelector('.file-details').hidden && document.querySelector('.file-details ul').childElementCount === 0 && document.activeElement.classList.contains('file-cancel')"), true);
+  await waitFolder(cleanReady);
+  assert.equal(await reopened.evaluate("$('#watch-folders .watch-folder-state').textContent"), '可清理 4 项');
+  assert.deepEqual(await reopened.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')].map(b => [b.dataset.category, b.getAttribute('aria-pressed')])`), [['sources','false'],['results','true'],['empty','true']]);
   await reopened.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:5 });
-  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.file-categories label')).backgroundColor"), 'rgba(0, 0, 0, 0)');
-  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.directory-dialog[open]'), '::backdrop').backdropFilter"), 'none');
+  assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.folder-submit')).backgroundColor"), 'rgba(0, 0, 0, 0)');
+  assert.equal(await reopened.evaluate("!document.querySelector('dialog[open]') && document.querySelector('.folder-submit').textContent === '清理 2 项'"), true);
   await reopened.screenshot('39-directory-cleanup.png');
   const clickControl = async selector => {
     const point = await reopened.evaluate(`(() => {
@@ -1912,11 +2326,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     await reopened.send('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...point});
     await reopened.send('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...point});
   };
-  await clickControl('.file-cancel');
+  await clickControl('.folder-cancel');
   assert.equal(await reopened.evaluate(cleanClosed), true);
   const scanControl = '#watch-folders button[aria-label^=扫描]';
   await clickControl(scanControl);
-  await clickControl('#scan-cancel');
+  await clickControl('.folder-cancel');
   await reopened.send('Input.dispatchMouseEvent', {type:'mouseMoved', x:5, y:5});
   await delay(180);
   const idleFolderActions = await reopened.evaluate(`[...document.querySelectorAll('.directory-action')].map(button => {
@@ -1933,7 +2347,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     ['""', 'rgb(29, 95, 193)']);
   await reopened.screenshot('45-directory-actions-keyboard.png');
   await reopened.evaluate('document.activeElement.click()');
-  assert.ok(await reopened.evaluate("document.querySelector('#scan-dialog').open"));
+  assert.ok(await reopened.evaluate("!!document.querySelector('.folder-cancel') && !document.querySelector('dialog[open]')"));
   await reopened.send('Input.dispatchKeyEvent', {type:'keyDown', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
   await reopened.send('Input.dispatchKeyEvent', {type:'keyUp', code:'Escape', key:'Escape', windowsVirtualKeyCode:27});
   const focusAfterEscape = await reopened.evaluate(`(() => {
@@ -2012,31 +2426,37 @@ exit 1`;
   assert.deepEqual(settingsControls.lingering, []);
   results.push('遍查七个设置分类的 ' + settingsControls.count + ' 个可用按钮、开关和下拉控件，操作返回后没有额外描边或底色');
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
+  await waitFolder(cleanReady);
   await writeFile(join(samba, 'arrived-after-preview'), 'new');
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  const cleanError = "document.querySelector('.file-status').textContent.includes('请重新确认')";
+  await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  const cleanError = "document.querySelector('#watch-folders .watch-folder-state').textContent.includes('请重新确认')";
   for (let i = 0; i < 30 && !await reopened.evaluate(cleanError); i++) await delay(100);
   assert.equal(await reopened.evaluate(cleanError), true);
   assert.equal(await readFile(trailing, 'utf8'), 'exact Windows name');
-  await reopened.evaluate("document.querySelector('.file-cancel').click()");
+  assert.ok((await stat(customerFolder)).isDirectory());
+  await reopened.evaluate("document.querySelector('.folder-cancel').click()");
   assert.equal(await reopened.evaluate(cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.file-confirm').disabled"); i++) await delay(100);
-  await reopened.evaluate("document.querySelector('[name=sources]').click()");
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await waitFolder(cleanReady);
+  await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanedTask.report), { code: 'ENOENT' });
   await assert.rejects(readFile(trailing), { code: 'ENOENT' });
+  await assert.rejects(stat(customerFolder), { code: 'ENOENT' });
+  assert.ok((await stat(unrelatedFolder)).isDirectory());
+  if (previousHistory) await writeFile(downloadHistory, previousHistory);
+  else await unlink(downloadHistory);
+  results.push('手动清理默认选中已登记的空客户目录，清单变化则整批停止，保留无关空目录');
   assert.ok(await readFile(cleanSource));
   assert.ok(await readFile(unprocessed));
-  await reopened.evaluate("document.querySelector('[aria-label^=清理]').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("!document.querySelector('[name=sources]')"); i++) await delay(100);
-  assert.equal(await reopened.evaluate("!document.querySelector('.file-confirm').disabled && !document.querySelector('[name=results]')"), true);
-  await reopened.evaluate("document.querySelector('.file-confirm').click()");
-  for (let i = 0; i < 30 && await reopened.evaluate("document.querySelector('.scan-dialog[open]') !== null"); i++) await delay(100);
+  await reopened.evaluate(cleanButton + '.click()');
+  await waitFolder(cleanReady);
+  assert.equal(await reopened.evaluate("document.querySelector('.folder-submit').disabled && !document.querySelector('[data-category=results]')"), true);
+  await reopened.evaluate("document.querySelector('[data-category=sources]').click(); document.querySelector('.folder-submit').click()");
+  await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanSource), { code: 'ENOENT' });
   await assert.rejects(readFile(unprocessed), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(beyond),await readFile(good));
   results.push('真实目录清理尾点与同名文件，变化后拒绝执行，取消关闭并恢复焦点，按类别清理');
   await main.evaluate(command('config', { config: { watch_dirs: [], monitor_enabled: true } }));
   const monitoring = await verifyMonitoring(main, reopened);
@@ -2188,6 +2608,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.deepEqual(toastLayout.before, toastLayout.after);
   await expired.evaluate("feedback('已请求扫描。')");
   await expired.screenshot('main-toast.png');
+  await expired.evaluate("$('.toast-dismiss').click()");
   results.push('主窗操作反馈使用可关闭的 Toast，显示与关闭时任务区尺寸一致');
   assert.equal(await expired.evaluate(`${mobileRow}.querySelector('.state').textContent`), '授权已过期');
   results.push('真实主列表重启恢复待授权解密任务，只在点击登录后调用授权入口，隔离模式保留任务');
@@ -2251,7 +2672,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await cloudKey('ArrowDown', 40);
   await cloudKey('Enter', 13);
   await waitSnapshot(cloud, s => s.config.cloud_download_dir === alternateRoot);
-  const draft = await cloud.evaluate("[input.value, customer.value, type.value, [...picks], $('#folder').title, $('#download-path').textContent]");
+  const draft = await cloud.evaluate("[input.value, customer.value, type.value, [...picks], $('#folder').dataset.hint, $('#download-path').textContent]");
   assert.deepEqual(draft.slice(0, 5), ['SYNTHETIC-DIRECTORY', '客户A', '', ['existing-draft'], join(alternateRoot, '客户A')]);
   assert.match(draft[5], /^[A-Za-z]:\\.*….*客户A$/);
   await expired.evaluate("document.getElementById('settings').click()");
@@ -2260,7 +2681,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 100 && await syncedSettings.evaluate("$('#cloud-path').textContent") !== alternateRoot; i++) await delay(50);
   assert.equal(await syncedSettings.evaluate("$('#cloud-path').textContent"), alternateRoot);
   await syncedSettings.evaluate(`save(${JSON.stringify({ cloud_download_dir: customerRoot })})`);
-  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  assert.equal(await cloud.evaluate("$('#folder').dataset.hint"), join(customerRoot, '客户A'));
   await syncedSettings.evaluate("$('#close').click()");
   await cloud.evaluate("$('#folder').click()");
   await cloudKey('End', 35);
@@ -2287,16 +2708,18 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
     getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
   await cloud.send('Emulation.setEmulatedMedia', { features: [] });
-  assert.equal(await cloud.evaluate("$('#folder').title"), customerRoot);
+  assert.equal(await cloud.evaluate("$('#folder').dataset.hint"), customerRoot);
   assert.equal(await cloud.evaluate("type.value"), '');
   assert.equal(await cloud.evaluate("!recentToggle.hidden && recent.hidden"), true);
   await cloud.evaluate("input.click()");
   assert.equal(await cloud.evaluate("recent.hidden"), true);
-  const cloudHistory = await connect('cloud-history');
+  const cloudTargets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  assert.ok(!cloudTargets.some(target => target.url.endsWith('/cloud-history.html')));
   await cloud.evaluate("input.value = platform.recent[0]; input.dispatchEvent(new Event('input'))");
   for (let i = 0; i < 60 && await cloud.evaluate('innerHeight') <= loginHeight; i++) await delay(50);
   assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
   await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
+  const cloudHistory = await connect('cloud-history');
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);
@@ -2544,16 +2967,29 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       input.value = 'SYNTHETIC-DUPLICATE';
       customer.value = '验收客户';
       updatePath();
-      const pathPreview = $('#folder').title;
+      const pathPreview = $('#folder').dataset.hint;
       await queryLogs(filters());
-      picks.add('0');
+      const selectionStates = [];
+      const toggle = selector => {
+        $('#cloud-rows ' + selector).click();
+        selectionStates.push([picks.size, $('#all').indeterminate, $('#download').disabled]);
+      };
+      toggle('.cloud-log-name');
+      toggle('.cloud-log-meta');
+      toggle('input');
       await run('start', {ids:[...picks],epoch:42});
       const exclusive = [picks.size, input.readOnly, customer.readOnly, customer.value, $('#cloud-message').textContent];
-      $('#cloud-rows .cloud-existing').click();
-      picks.add('0');
-      picks.add('1');
+      toggle('.cloud-existing');
+      toggle('.cloud-log-choice');
+      toggle('.cloud-log:last-child .cloud-log-name');
+      const allSelected = $('#all').checked && !$('#all').indeterminate && $('#selection-summary').textContent === '2 份 · 已选 2';
+      const firstRow = $('#cloud-rows').firstElementChild;
+      $('#all').click();
+      if (picks.size || firstRow.querySelector('input').checked) throw new Error('取消全选未同步到行');
+      $('#all').click();
+      if (firstRow !== $('#cloud-rows').firstElementChild || !firstRow.querySelector('input').checked) throw new Error('全选重建了云端行或未同步勾选');
       await run('start', {ids:[...picks],epoch:42});
-      return {exclusive, pathPreview, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
+      return {exclusive, pathPreview, selectionStates, allSelected, allowedAgain: !busy && !handingOff && !input.readOnly && !customer.readOnly,
         mixed:[picks.size, customer.value, $('#cloud-message').textContent], calls};
     } finally {
       request = original;
@@ -2566,13 +3002,15 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(duplicateDownload.pathPreview, join(customerRoot, '验收客户'));
   assert.deepEqual(duplicateDownload.mixed, [0, '', '新日志已开始下载，已下载的日志可打开原保存目录。']);
   assert.equal(duplicateDownload.allowedAgain, true);
+  assert.deepEqual(duplicateDownload.selectionStates, [[1,true,false],[0,false,true],[1,true,false],[0,false,true],[1,true,false],[2,false,false]]);
+  assert.ok(duplicateDownload.allSelected);
   assert.deepEqual(duplicateDownload.calls.map(([action])=>action), ['start','open_existing','start']);
   assert.equal(duplicateDownload.calls[0][1].customer, '验收客户');
   results.push('模拟云端混合批次与全部重复，核对原位置入口、标题路径、取消勾选和控件恢复');
   await cloud.screenshot('40-cloud-default.png');
   await cloud.evaluate("$('#customer').focus()");
   await cloud.send('Input.insertText', { text: '客户A' });
-  assert.equal(await cloud.evaluate("$('#folder').title"), join(customerRoot, '客户A'));
+  assert.equal(await cloud.evaluate("$('#folder').dataset.hint"), join(customerRoot, '客户A'));
   assert.ok(await cloud.evaluate("$('#download-path').scrollWidth <= $('#download-path').clientWidth"));
   assert.equal(await cloud.evaluate(pathAligned), true);
   assert.ok((await cloud.evaluate("$('#download-path').textContent")).endsWith('客户A'));
@@ -2639,7 +3077,82 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     assert.deepEqual(expanded, { visible: ['document-synthetic-runtime', 'a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
   }
   await expired.screenshot('43-customer-expanded-in-list.png');
+  const searchProbe = await expired.evaluate(`(async () => {
+    const query = value => { searchBox.value = value; searchBox.dispatchEvent(new InputEvent('input')); searchBox.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'})); };
+    document.dispatchEvent(new KeyboardEvent('keydown', {key:'f',ctrlKey:true,bubbles:true}));
+    const focused = document.activeElement === searchBox;
+    searchBox.dispatchEvent(new CompositionEvent('compositionstart'));
+    searchBox.value = '客户'; searchBox.dispatchEvent(new InputEvent('input',{isComposing:true}));
+    await new Promise(resolve => setTimeout(resolve,150));
+    const held = !searchScope;
+    searchBox.value = '客户a  PC'; searchBox.dispatchEvent(new CompositionEvent('compositionend'));
+    await new Promise(resolve => setTimeout(resolve,180));
+    const older = visibleTasks.map(t => t.id);
+    query('SYNTHETIC-NAS-1');
+    const serial = visibleTasks.map(t => t.id).sort();
+    query('链接文档');
+    const doc = visibleTasks.map(t => t.id);
+    searchBox.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true,bubbles:true}));
+    const restored = list.querySelectorAll('[data-group]').length;
+    changeFilter('SYNTHETIC-NAS-1'); query('客户B');
+    const intersection = visibleTasks.map(t => t.id);
+    query('无此文件');
+    const empty = !$('#search-empty').hidden && $('#empty').hidden && $('#device-empty').hidden;
+    $('#task-search-clear').click(); changeFilter();
+    return {focused,held,older,serial,doc,restored,intersection,empty};
+  })()`);
+  assert.deepEqual(searchProbe,{focused:true,held:true,older:['a2'],serial:['a1','b1','n1'],doc:['document-synthetic-runtime'],restored:2,intersection:['b1'],empty:true});
+  results.push('主窗搜索：中文组合输入、空格多词、设备交集、文档、旧记录、无结果和分组恢复');
   await expired.evaluate("window.restoreCustomerFixture()");
+  const batchProbe = await expired.evaluate(`(async () => {
+    const previous = tasks, transfers = cloudTransfers, savedDocuments = documents;
+    try {
+      documents = [];
+      tasks = new Map();
+      for (let i = 0; i < 5000; i++) {
+        const id = 'fixture-' + i;
+        tasks.set(id, {id, state:'succeeded', historical:true, source:id+'.tgz', time:10000-i});
+      }
+      const busy = {id:'busy-fixture',source:'active.tgz',state:'running',stage:'正在解压',time:20000,runs:1};
+      rememberTask(busy);
+      cloudTransfers = [{log:{id:'pending',name:'download.tgz'},stage:'下载中',received:1,total:10}];
+      const start = performance.now();
+      $('#selection').click();
+      const rendered = performance.now();
+      $('#select-all').click();
+      const selectedMs = performance.now() - rendered;
+      const expected = visibleTasks.filter(item => !item.cloudId && item.state === 'succeeded');
+      const valid = expected.length === 50 && selected.size === expected.length && expected.every(t => selected.has(t.id));
+      const row = renderedRows.get(busy.id).row;
+      const focus = renderedRows.get(expected[0].id).row.querySelector('input');
+      focus.focus({preventScroll:true});
+      const lastScroll = list.scrollTop;
+      const tick = performance.now();
+      for (let i=1; i<=100; i++) await event({event:'task',data:{...busy, stage:'进度 '+i,elapsed_ms:i}});
+      const eventMs = performance.now()-tick;
+      await new Promise(requestAnimationFrame);
+      const stable = row === renderedRows.get(busy.id).row && row.textContent.includes('进度 100')
+        && focus === document.activeElement && lastScroll === list.scrollTop;
+      await event({event:'task',data:{...expected[0],state:'waiting'}});
+      const invalidated = !selected.has(expected[0].id);
+      list.scrollTop = 215;
+      const scroll = list.scrollTop;
+      const began = performance.now();
+      searchBox.value = 'FIXTURE-4999'; applySearch();
+      const searchMs = performance.now() - began;
+      const found = visibleTasks.length === 1 && visibleTasks[0].id === 'fixture-4999' && !selected.size;
+      $('#select-all').click();
+      const scoped = selected.size === 1 && selected.has('fixture-4999');
+      clearSearch();
+      return {valid, stable, invalidated, found, scoped, restored:scroll > 0 && list.scrollTop === scroll && !selected.size, searchMs, renderMs:rendered-start, selectedMs, eventMs};
+    } finally {
+      tasks = previous; cloudTransfers = transfers; documents = savedDocuments;
+      selected.clear(); selecting = false; render();
+    }
+  })()`);
+  await writeFile(join(output,'batch-probe.json'), JSON.stringify(batchProbe));
+  assert.ok(batchProbe.valid && batchProbe.invalidated && batchProbe.stable && batchProbe.found && batchProbe.scoped && batchProbe.restored, JSON.stringify(batchProbe));
+  results.push('合成 5000 条历史、100 次进度及勾选失效：全选跳过活动和云端行，进度更新保留焦点与滚动');
   const heldSource = recent + '.held';
   await rename(recent, heldSource);
   await expired.evaluate(`(() => {
@@ -2679,7 +3192,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);
   await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
   assert.ok(await readFile(recent));
-  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包');
+  await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id && !t.output && !t.report));
+  assert.equal(await expired.evaluate(`Boolean(document.getElementById(${JSON.stringify('task-' + recentTask.id)}))`), true);
+  results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包和主窗口任务行');
   cloudHistory.ws.close();
   cloud.ws.close();
   results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
@@ -2704,6 +3219,26 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     assert.deepEqual(await readFile(copy), encoded);
     results.push('真实 iOS 原包隔离副本及合成 XLOG 分流到解密等候授权，原包完整，重复提交无新增');
   }
+  // 密集同级目录只能作为只读扫描样本，不用实际客户目录验收清理。
+  const denseRoot = join(output, 'dense-root');
+  await mkdir(denseRoot);
+  for (let i = 0; i < 256; i++) {
+    const path = join(denseRoot, 'synthetic-' + i);
+    await mkdir(path);
+    await copyFile(good, join(path, 'diag_sample.tgz'));
+  }
+  await expired.evaluate(command('config', {config:{watch_dirs:[denseRoot], cleanup_enabled:false, monitor_enabled:true}}));
+  const denseStart = performance.now();
+  const baseline = await waitSnapshot(expired, s => s.monitor.folders.some(f => f.path === denseRoot && f.state === 'ready'));
+  const baselineMs = performance.now() - denseStart;
+  const scanStart = performance.now();
+  const dense = await expired.evaluate(command('scan_candidates',{root:denseRoot, request:987654}));
+  const scanMs = performance.now() - scanStart;
+  assert.equal(dense.found, 256);
+  assert.equal(dense.candidates.length, 256);
+  assert.equal(baseline.tasks.some(t => t.source.startsWith(denseRoot)),false);
+  await writeFile(join(output,'dense-probe.json'),JSON.stringify({baselineMs,scanMs,found:dense.found}));
+  results.push('256 个同级合成目录：启动登记不入队、手动扫描无漏项');
   await close(expired);
   results.push('模拟资源管理器分析参数成功，真实进程启动时只清理合成过期结果，保留源包和未过期报告');
   assert.equal(failures.length, 0, JSON.stringify(failures));

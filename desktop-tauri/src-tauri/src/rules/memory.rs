@@ -242,7 +242,7 @@ pub fn collect(
     let result = match logs.text(path) {
         Ok(text) => parse(
             &text,
-            &logs.relative(path),
+            &logs.evidence_path(path),
             rule,
             model,
             &diagnostics.memory_compatibility,

@@ -184,9 +184,7 @@ impl Engine {
         protections
             .documents
             .retain(|document| watch::key(&document.path) != watch::key(path));
-        if files::protected(&protections, &self.data, path, false)
-            || files::pending_archive(state, path)
-        {
+        if files::protected(&protections, &self.data, path) || files::pending_archive(state, path) {
             return Err("文档位置与活动任务或受保护目录冲突，请更换位置。".into());
         }
         Ok(())
@@ -557,13 +555,14 @@ impl Engine {
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再删除文档。")?;
         let documents = operations.take_documents(id)?;
-        self.execute_document_deletions(documents, None, None)
+        self.execute_document_deletions(documents, None, None, |_, _| {})
     }
 
     pub(super) fn cleanup_documents(
         &self,
         root: &str,
         config: Option<&super::Config>,
+        check: &impl Fn() -> Result<(), String>,
     ) -> Result<Vec<DocumentDeletion>, String> {
         let root = paths::local_path(root)?;
         let state = self.state.lock().unwrap();
@@ -578,18 +577,20 @@ impl Engine {
         let before = config.map(|config| {
             now().saturating_sub(u64::from(config.retention_days.clamp(1, 90)) * 86_400_000)
         });
-        Ok(state
-            .documents
-            .iter()
-            .filter(|document| {
-                // 隐藏记录也管理，但从不扫描扩展名接管用户 TXT。
-                watch::allowed(&root, &document.path)
-                    && before.is_none_or(|before| document.generated_at < before)
-                    && self.document_admission(&state, &document.path).is_ok()
-                    && checked(&document.path, &document.identity).is_ok()
-            })
-            .filter_map(|document| deletion(document).ok())
-            .collect())
+        let mut documents = Vec::new();
+        for document in &state.documents {
+            check()?;
+            // 隐藏记录也管理，但从不扫描扩展名接管用户 TXT。
+            if watch::allowed(&root, &document.path)
+                && before.is_none_or(|before| document.generated_at < before)
+                && self.document_admission(&state, &document.path).is_ok()
+                && checked(&document.path, &document.identity).is_ok()
+                && let Ok(snapshot) = deletion(document)
+            {
+                documents.push(snapshot);
+            }
+        }
+        Ok(documents)
     }
 
     // 调用方已经持有 file_operations，不能再次拿同一把锁。
@@ -598,6 +599,7 @@ impl Engine {
         documents: Vec<DocumentDeletion>,
         root: Option<&str>,
         automatic: Option<&super::Config>,
+        mut progress: impl FnMut(usize, usize),
     ) -> Result<Value, String> {
         let mut state = self.state.lock().unwrap();
         if root.is_some_and(|root| {
@@ -683,7 +685,7 @@ impl Engine {
         let mut completed = 0;
         let mut failures = Vec::new();
         let mut empty_children = std::collections::BTreeMap::new();
-        for (document, file, _parents, cleanup_parent) in targets {
+        for (index, (document, file, _parents, cleanup_parent)) in targets.into_iter().enumerate() {
             if self.stopping.load(Ordering::SeqCst) {
                 failures.push("程序正在退出，剩余文档未删除。".to_owned());
                 break;
@@ -698,9 +700,10 @@ impl Engine {
                 }
                 Err(error) => failures.push(format!("{}：{error}", document.path.display())),
             }
+            progress(index + 1, completed);
         }
         for (parent, identity) in empty_children {
-            if !files::protected(&state, &self.data, &parent, false)
+            if !files::protected(&state, &self.data, &parent)
                 && let Err(error) = files::remove_empty_cleanup_child(&parent, &identity)
             {
                 // 有保留文件时 Windows 拒绝删除目录；只报告真实失败，不递归清空。

@@ -198,7 +198,10 @@ fn decode(mut buffer: &[u8], root: &Path, notice: &impl Fn(PathBuf, u32)) -> boo
         {
             return false;
         }
-        notice(root.join(relative), action);
+        // Windows 的递归通知没有深度参数，在进入合并队列前丢弃越界事件。
+        if relative.components().count() <= crate::watch::MAX_DEPTH + 1 {
+            notice(root.join(relative), action);
+        }
         if next == 0 {
             return true;
         }

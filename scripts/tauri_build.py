@@ -22,7 +22,10 @@ def prepare(root):
     # 复用已确认的图标、列表尺寸和控件样式，产品页不载入原型脚本与示例状态。
     source = (prototype / 'index.html').read_text(encoding='utf-8')
     symbols = source[source.index('<svg class="symbols"'):source.index('</svg>') + len('</svg>')]
-    (web / 'assets/symbols.svg').write_text(symbols, encoding='utf-8')
+    # Tauri 跟踪 frontendDist 的变更；内容未变时不要仅因重写图标而重新链接。
+    sprite = web / 'assets/symbols.svg'
+    if not sprite.is_file() or sprite.read_text(encoding='utf-8') != symbols:
+        sprite.write_text(symbols, encoding='utf-8')
     for source in (project / 'frontend').iterdir():
         if source.is_file():
             shutil.copy2(source, web / source.name)
@@ -104,6 +107,15 @@ def release_binaries(root):
     return (native / target).resolve() / 'release'
 
 
+def project_version(project):
+    native = project / 'src-tauri'
+    version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    for path in (native / 'tauri.conf.json', project / 'package.json'):
+        if json.loads(path.read_text(encoding='utf-8'))['version'] != version:
+            raise RuntimeError(f'{path.name} 与 Cargo.toml 的版本不一致，请统一为 {version}')
+    return version
+
+
 def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     if os.name != 'nt':
         raise RuntimeError('本轮 Tauri 产品仅验证 Windows x64，请在 Windows 构建')
@@ -117,7 +129,10 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     for name in ('NASDIAG_BETA_VERSION', 'NASDIAG_BETA_PUBLIC_KEY'):
         env.pop(name, None)
     native = project / 'src-tauri'
-    version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    version = project_version(project)
+    if installer:
+        from scripts.dev import resolve_tool
+        resolve_tool('ISCC')
     notes = Path(release_notes[1:]).read_text(encoding='utf-8') if release_notes.startswith('@') else release_notes
     beta_key = None
     display_version = version
@@ -148,10 +163,6 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     subprocess.run([cargo, 'fmt', '--check'], cwd=native, check=True, env=env)
     subprocess.run([cargo, 'test', '--locked'], cwd=native, check=True, env=env)
     subprocess.run([cargo, 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], cwd=native, check=True, env=env)
-    tauri_config = json.loads((native / 'tauri.conf.json').read_text(encoding='utf-8'))
-    if any(version != other for other in [tauri_config['version'],
-                json.loads((project / 'package.json').read_text(encoding='utf-8'))['version']]):
-        raise RuntimeError('Tauri 构建版本不一致')
     bins = release_binaries(root)
     subprocess.run([npm, 'exec', '--', 'tauri', 'build', '--no-bundle', '--', '--locked'], cwd=project, check=True, env=env)
     identity = json.loads(subprocess.check_output([bins / 'nasdiag-tauri.exe', '--build-info'], text=True, encoding='utf-8', timeout=10))

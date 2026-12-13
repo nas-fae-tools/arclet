@@ -543,7 +543,7 @@ pub fn collect(
     rules: &mut Vec<RuleResult>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<BootEvent>, String> {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^syslog(?:\.[1-4])?(?:\.gz)?$"));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^syslog(?:\.[1-4])?(?:\.gz)?$"));
     let notices = notifications(logs, rules, warnings)?;
     // 沿用现版最浅 log 目录优先；平铺输入无 log 时才全根扫描。
     let log_dir = logs
@@ -568,6 +568,8 @@ pub fn collect(
             std::cmp::Reverse(
                 p.file_name()
                     .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
                     .map(|name| name.trim_end_matches(".gz"))
                     .and_then(|name| name.rsplit_once('.'))
                     .and_then(|(_, number)| number.parse::<usize>().ok())
@@ -586,7 +588,7 @@ pub fn collect(
             lines_since: 1 << 30,
             ..SourceState::default()
         });
-        let relative = logs.relative(path);
+        let relative = logs.evidence_path(path);
         let times = all_times.entry(source.clone()).or_default();
         let mut last_prefix = String::new();
         let mut last_time = 0;

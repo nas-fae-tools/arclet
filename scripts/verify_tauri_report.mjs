@@ -52,6 +52,32 @@ try {
   while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof filterAll === 'function'")) await delay(50);
   assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
   assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
+  assert.equal(await evaluate(`(async () => {
+    const times = [...document.querySelectorAll('#boot-records tbody tr td:first-child button')];
+    if (!times.length) return false;
+    const clipboard = navigator.clipboard;
+    const original = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+    try {
+      let copied;
+      Object.defineProperty(clipboard, 'writeText', {configurable: true, value: async value => { copied = value; }});
+      for (const button of times) {
+        const timestamp = button.textContent;
+        filterAll(timestamp.slice(0, 10));
+        for (let frame = 0; frame < 60 && !button.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
+        if (!button.querySelector('mark.search-hit')) return false;
+        copied = undefined;
+        button.click();
+        await Promise.resolve();
+        if (copied !== timestamp || button.textContent !== timestamp || !document.getElementById('copyToast')?.textContent.includes('已复制')) return false;
+      }
+      return true;
+    } finally {
+      filterAll('');
+      if (original) Object.defineProperty(clipboard, 'writeText', original);
+      else delete clipboard.writeText;
+    }
+  })()`), true);
+  results.push('开关机时间可搜索、高亮；点击高亮后的时间复制完整时间戳，原文和提示均正常');
   assert.ok(await evaluate("document.querySelectorAll('.attention-link').length > 0 && [...document.querySelectorAll('.attention-link')].every(a => document.getElementById(a.getAttribute('href').slice(1)))"), '重点关注必须定位到本次真实证据');
   results.push('真实报告载入原样式与脚本，内存和启动结构化数据存在');
   const templates = await evaluate(String.raw`(() => {
@@ -75,6 +101,28 @@ try {
   assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
   assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
   assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden)"));
+  assert.equal(await evaluate(`(async () => {
+    const input = document.querySelector('#q');
+    input.focus();
+    const field = getComputedStyle(input.closest('.search-field'));
+    if (field.boxShadow !== 'none' || !input.matches(':focus')) return false;
+    const folds = [...document.querySelectorAll('details')].map(node => [node, node.open]);
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = 'SYNTHETIC-DISK-SN';
+    input.dispatchEvent(new InputEvent('input', {isComposing:true}));
+    await new Promise(resolve => setTimeout(resolve, 220));
+    if (document.querySelector('mark.search-hit')) return false;
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+    for (let frame = 0; frame < 60 && !document.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
+    if (!document.querySelector('mark.search-hit')) return false;
+    input.value = '日志';
+    input.dispatchEvent(new InputEvent('input'));
+    input.value = '';
+    input.dispatchEvent(new InputEvent('input'));
+    if (!folds.every(([node, open]) => node.open === open)) return false;
+    await new Promise(resolve => setTimeout(resolve, 220));
+    return !document.querySelector('mark.search-hit') && folds.every(([node, open]) => node.open === open);
+  })()`), true, '输入法组合期间不应搜索，清空立即还原展开状态并取消尚未完成的搜索');
   results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
   assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
   results.push('查看详情可展开真实分析对象和目录');

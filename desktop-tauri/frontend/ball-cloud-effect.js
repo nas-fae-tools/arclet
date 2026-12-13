@@ -1,4 +1,3 @@
-const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
@@ -94,4 +93,4 @@ listen('ball-cloud-motion', ({ payload }) => {
     geometry = payload;
     frame = requestAnimationFrame(draw);
   }
-}).then(() => invoke('appearance_ready', { color: null })).catch(console.error);
+}).catch(console.error);

@@ -21,6 +21,7 @@ window.__TAURI__.event.listen('ball-status', ({ payload }) => {
   bubble.classList.toggle('tail-left', !tailOnRight);
   bubble.style.setProperty('--tail-y', tailY + 'px');
   bubble.classList.toggle('warning', status.warning);
+  bubble.dataset.reminder = status.reminder || '';
   const lines = status.lines.map(text => {
     const line = document.createElement('div');
     line.textContent = text;

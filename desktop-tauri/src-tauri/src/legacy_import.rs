@@ -431,6 +431,8 @@ pub(super) fn read_history_matching(
             _ => "failed",
         };
         state.tasks.push(Task {
+            save_pending: false,
+            capture: None,
             customer: String::new(),
             id: format!("rust-{time}-{}", index + 1),
             source,

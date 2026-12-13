@@ -1,11 +1,19 @@
 //! 主窗口只把已核验的单个本地文件交给 Windows，发送或上传由接收程序决定。
 use crate::{Desktop, cloud, update};
+use image::{
+    RgbaImage,
+    imageops::{self, FilterType},
+};
 use nasdiag_tauri::engine::DragFile;
 use std::{cell::Cell, os::windows::ffi::OsStrExt, sync::atomic::Ordering, time::Instant};
 use tauri::{Manager, WebviewWindow};
 use windows::{
     Win32::{
         Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS},
+        Graphics::Gdi::{
+            BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+            DeleteObject,
+        },
         System::{
             Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL},
             Ole::{
@@ -18,8 +26,8 @@ use windows::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
             Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName},
             WindowsAndMessaging::{
-                CreateCursor, DestroyCursor, GetCursor, GetForegroundWindow, GetSystemMetrics,
-                HCURSOR, SM_SWAPBUTTON, SetCursor,
+                CreateIconIndirect, DestroyCursor, GetCursor, GetForegroundWindow,
+                GetSystemMetrics, HCURSOR, ICONINFO, SM_SWAPBUTTON, SetCursor,
             },
         },
     },
@@ -65,80 +73,98 @@ impl Drop for FileDropSource {
     }
 }
 
-fn log_cursor(blocked: bool) -> Option<HCURSOR> {
-    // 黑白握拳扣住折角日志页；两个光标使用相同的热点。
-    let art = [
-        "            #########",
-        "            #++++++##",
-        "            #++++++#+#",
-        "            #++++++####",
-        "            #+++++++++#",
-        "            #+######++#",
-        "    ####    #+++++++++#",
-        "   #++++#   #+######++#",
-        "   #++++########++++++#",
-        "   #++#++++#++++####++#",
-        "   #++#++++#++++#+++#+#",
-        "   #++#++#+#++#+#+++++#",
-        "   #++#++#####++#+++++#",
-        " ###++####++++++++++#+#",
-        "#++#++++++++++++++++####",
-        "#+++#++++++++++++++#",
-        " #+++#+++++++++++++#",
-        "  #++++++++++++++++#",
-        "   #++++++++++++++#",
-        "    #+++++++++++++#",
-        "     #+++++++++++#",
-        "      #++++++++++#",
-        "      ############",
-    ];
-    let mut and = [0xffu8; 128];
-    let mut xor = [0u8; 128];
-    let mut paint = |rows: &[&str], left: usize, top: usize| {
-        for (y, row) in rows.iter().enumerate() {
-            for (x, pixel) in row.bytes().enumerate().filter(|&(_, pixel)| pixel != b' ') {
-                let x = x + left;
-                let index = (y + top) * 4 + x / 8;
-                let bit = 0x80u8 >> (x % 8);
-                and[index] &= !bit;
-                if pixel == b'+' {
-                    xor[index] |= bit;
-                } else {
-                    xor[index] &= !bit;
-                }
+// WebView 只提供展示类型，不能指定路径或像素。列表与原生 OLE 光标共用同一份 PNG。
+fn kind_png(kind: &str) -> &'static [u8] {
+    macro_rules! icons {
+        ($($name:literal),*) => {
+            match kind {
+                $($name => include_bytes!(concat!("../../frontend/assets/file-types/", $name, ".png")),)*
+                _ => include_bytes!("../../frontend/assets/file-types/archive.png"),
             }
-        }
-    };
-    paint(&art, 0, 0);
-    if blocked {
-        paint(
-            &[
-                "  #####",
-                " ##+++##",
-                "##+#+++##",
-                "#+#++#++#",
-                "#+++#+++#",
-                "#++++#++#",
-                "##++++###",
-                " ##+++##",
-                "  #####",
-            ],
-            22,
-            20,
-        );
+        };
     }
-    unsafe {
-        CreateCursor(
-            None,
-            10,
-            11,
-            32,
-            32,
-            and.as_ptr().cast(),
-            xor.as_ptr().cast(),
+    icons!(
+        "firmware", "windows", "macos", "linux", "android", "ios", "harmony", "mobile", "player",
+        "web", "txt"
+    )
+}
+
+fn cursor_images(kind: &str, scale: f64) -> Option<(RgbaImage, RgbaImage)> {
+    let px = |n: u32| (f64::from(n) * scale.clamp(1., 4.)).round() as u32;
+    let layer = |bytes: &[u8], width| {
+        let img = image::load_from_memory(bytes).ok()?;
+        Some(
+            img.resize_exact(px(width), px(width), FilterType::CatmullRom)
+                .into_rgba8(),
         )
+    };
+    let mut normal = RgbaImage::new(px(42), px(42));
+    imageops::overlay(&mut normal, &layer(kind_png(kind), 32)?, px(9).into(), 0);
+    imageops::overlay(
+        &mut normal,
+        &layer(
+            include_bytes!("../../frontend/assets/file-types/grip.png"),
+            21,
+        )?,
+        0,
+        px(20).into(),
+    );
+    let mut blocked = normal.clone();
+    imageops::overlay(
+        &mut blocked,
+        &layer(
+            include_bytes!("../../frontend/assets/file-types/blocked.png"),
+            15,
+        )?,
+        px(27).into(),
+        px(27).into(),
+    );
+    Some((normal, blocked))
+}
+
+fn color_cursor(mut image: RgbaImage) -> Option<HCURSOR> {
+    let side = image.width() as i32;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // 自顶向下的 32 位 DIB 使用预乘 BGRA。复制和禁放两种光标的热点均在手心。
+    for pixel in image.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let premultiply = |v| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+        pixel.0 = [premultiply(b), premultiply(g), premultiply(r), a];
     }
-    .ok()
+    let mut bits = std::ptr::null_mut();
+    // CreateIconIndirect 复制两个位图，调用结束即释放 GDI 对象；光标由 FileDropSource 释放。
+    unsafe {
+        let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        std::ptr::copy_nonoverlapping(image.as_raw().as_ptr(), bits.cast(), image.as_raw().len());
+        let mask = CreateBitmap(side, side, 1, 1, None);
+        let cursor = if mask.is_invalid() {
+            None
+        } else {
+            let cursor = CreateIconIndirect(&ICONINFO {
+                fIcon: false.into(),
+                xHotspot: image.width() / 4,
+                yHotspot: image.height() * 2 / 3,
+                hbmMask: mask,
+                hbmColor: color,
+            })
+            .ok()
+            .map(|icon| HCURSOR(icon.0));
+            let _ = DeleteObject(mask.into());
+            cursor
+        };
+        let _ = DeleteObject(color.into());
+        cursor
+    }
 }
 
 impl IDropSource_Impl for FileDropSource_Impl {
@@ -204,7 +230,12 @@ fn gesture_held(window: &WebviewWindow, started: Instant) -> bool {
     }
 }
 
-fn start(window: &WebviewWindow, file: DragFile, started: Instant) -> Result<(), String> {
+fn start(
+    window: &WebviewWindow,
+    file: DragFile,
+    started: Instant,
+    images: Option<(RgbaImage, RgbaImage)>,
+) -> Result<(), String> {
     if outbound() || !gesture_held(window, started) {
         return Ok(());
     }
@@ -219,10 +250,19 @@ fn start(window: &WebviewWindow, file: DragFile, started: Instant) -> Result<(),
     if !gesture_held(window, started) {
         return Ok(());
     }
+    let (copy, blocked) = images
+        .map(|(normal, blocked)| (color_cursor(normal), color_cursor(blocked)))
+        .unwrap_or_default();
+    let previous = unsafe { GetCursor() };
+    // 鼠标越过阈值后可能停住，OLE 的首次 GiveFeedback 有时要等下一次移动。
+    // 此时仍在源窗口内，先显示禁放手形，后续由目标的实际投放效果接管。
+    if let Some(cursor) = blocked {
+        unsafe { SetCursor(Some(cursor)) };
+    }
     let source: IDropSource = FileDropSource {
-        copy: log_cursor(false),
-        blocked: log_cursor(true),
-        previous: unsafe { GetCursor() },
+        copy,
+        blocked,
+        previous,
     }
     .into();
     let mut effect = DROPEFFECT_NONE;
@@ -236,22 +276,25 @@ pub(super) async fn drag_task_file(
     window: WebviewWindow,
     id: String,
     cloud_id: Option<String>,
+    kind: String,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("请从主窗口任务列表拖出日志包。".into());
     }
     let app = window.app_handle().clone();
     let started = Instant::now();
-    let file = tauri::async_runtime::spawn_blocking(move || {
+    let scale = window.scale_factor().unwrap_or(1.);
+    let (file, images) = tauri::async_runtime::spawn_blocking(move || {
         let desktop = app.state::<Desktop>();
         if desktop.exiting.load(Ordering::SeqCst) || update::waiting_for_install(&app) {
             return Err("程序正在退出或更新，请稍后重试。".into());
         }
-        match cloud_id {
+        let file = match cloud_id {
             Some(cloud_id) => cloud::drag_file(&app, &cloud_id),
             None if id.starts_with("document-") => desktop.engine.document_file(&id),
             None => desktop.engine.drag_file(&id),
-        }
+        }?;
+        Ok::<_, String>((file, cursor_images(&kind, scale)))
     })
     .await
     .map_err(|_| "无法核对日志包，请重试。")??;
@@ -259,8 +302,39 @@ pub(super) async fn drag_task_file(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     window
         .run_on_main_thread(move || {
-            let _ = sender.send(start(&target, file, started));
+            let _ = sender.send(start(&target, file, started, images));
         })
         .map_err(|_| "窗口已关闭，未拖出日志包。")?;
     receiver.await.map_err(|_| "窗口已关闭，未拖出日志包。")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, HICON};
+
+    #[test]
+    fn drag_cursors_preserve_type_transparency_and_hotspot() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (nas, blocked) = cursor_images("firmware", scale).unwrap();
+            let (txt, _) = cursor_images("txt", scale).unwrap();
+            assert_ne!(nas, txt);
+            assert_ne!(nas, blocked);
+            let mut hotspots = Vec::new();
+            for img in [nas, blocked, txt] {
+                assert_eq!(img.get_pixel(0, 0)[3], 0);
+                let cursor = color_cursor(img).unwrap();
+                let mut info = ICONINFO::default();
+                unsafe {
+                    GetIconInfo(HICON(cursor.0), &mut info).unwrap();
+                    assert!(!info.fIcon.as_bool());
+                    hotspots.push((info.xHotspot, info.yHotspot));
+                    assert!(DeleteObject(info.hbmMask.into()).as_bool());
+                    assert!(DeleteObject(info.hbmColor.into()).as_bool());
+                    DestroyCursor(cursor).unwrap();
+                }
+            }
+            assert!(hotspots.iter().all(|point| *point == hotspots[0]));
+        }
+    }
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -46,6 +46,7 @@ pub struct Scan {
     pub ignored: usize,
 }
 pub struct Analysis {
+    pub(crate) capture: Option<PathBuf>,
     pub output: PathBuf,
     pub serial: String,
     pub report: PathBuf,
@@ -189,10 +190,11 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
         .tempdir_in(parent)
         .map_err(|e| format!("创建解压暂存目录失败 {}：{e}", parent.display()))?;
     let result = (|| {
-        let decoder = MultiGzDecoder::new(
-            File::open(path).map_err(|e| format!("打开源日志包失败 {}：{e}", path.display()))?,
-        );
-        let mut archive = tar::Archive::new(decoder);
+        let file =
+            File::open(path).map_err(|e| format!("打开源日志包失败 {}：{e}", path.display()))?;
+        let decoder = gzip_reader(file);
+        // 合并 tar 头和小成员的短读，让解码器按块产出数据。
+        let mut archive = tar::Archive::new(BufReader::with_capacity(64 * 1024, decoder));
         let mut names = BTreeMap::new();
         for entry in archive
             .entries()
@@ -258,6 +260,10 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
     })();
     result.map(|output| Extracted { staging, output })
 }
+pub(crate) fn gzip_reader(file: File) -> impl Read {
+    // 大块读取压缩输入，减少解包时的文件系统调用。
+    flate2::bufread::MultiGzDecoder::new(BufReader::with_capacity(64 * 1024, file))
+}
 fn copy_cancel(
     input: &mut impl Read,
     output: &mut impl Write,
@@ -310,16 +316,16 @@ pub fn files(root: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
     Ok(result)
 }
 pub fn archive_inputs(inputs: &[String], cancel: &AtomicBool) -> Result<Vec<String>, String> {
-    discover_archives(inputs, cancel, None)
+    discover_archives(inputs, None, &|| check_cancel(cancel))
 }
 pub(crate) fn discover_archives(
     inputs: &[String],
-    cancel: &AtomicBool,
-    deadline: Option<Instant>,
+    monitored: Option<&crate::watch::ScanOutputs>,
+    check: &impl Fn() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
     for input in inputs {
-        check_cancel(cancel)?;
+        check()?;
         let path = paths::local_path(input)?;
         if path.is_file() {
             if !is_archive(&path) {
@@ -327,7 +333,7 @@ pub(crate) fn discover_archives(
             }
             result.push(path.to_string_lossy().into_owned());
         } else {
-            discover(&path, &path, cancel, deadline, &mut result)?;
+            discover(&path, &path, monitored, check, &mut result)?;
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -374,7 +380,7 @@ pub(crate) fn log_archive(path: &Path) -> bool {
         .contains("diag_")
 }
 
-pub(crate) fn output_for_scan(path: &Path) -> bool {
+pub(crate) fn output_marker(path: &Path) -> bool {
     // 暂存尚未发布，里面的包也不能被本进程监控重新发现。
     if path
         .file_name()
@@ -391,10 +397,13 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
     {
         return true;
     }
-    if ["report.html", "report-rust.html"]
+    ["report.html", "report-rust.html"]
         .iter()
         .any(|name| path.join("report").join(name).is_file())
-    {
+}
+
+pub(crate) fn output_for_scan(path: &Path) -> bool {
+    if output_marker(path) {
         return true;
     }
     if let Some(parent) = path.parent()
@@ -402,7 +411,7 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
     {
         for item in siblings.flatten() {
             if item.file_type().is_ok_and(|t| t.is_file())
-                && archive_output(&item.path()) == path
+                && crate::watch::key(&archive_output(&item.path())) == crate::watch::key(path)
                 && log_archive(&item.path())
             {
                 return true;
@@ -415,43 +424,48 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
 fn discover(
     root: &Path,
     directory: &Path,
-    cancel: &AtomicBool,
-    deadline: Option<Instant>,
+    monitored: Option<&crate::watch::ScanOutputs>,
+    check: &impl Fn() -> Result<(), String>,
     found: &mut Vec<String>,
 ) -> Result<(), String> {
-    check_cancel(cancel)?;
-    if deadline.is_some_and(|d| Instant::now() >= d) {
-        return Err("扫描超过 25 秒，已取消；请缩小扫描目录后重试。".into());
-    }
     paths::without_links(directory)?;
+    // 一遍枚举即可识别同级改名包的解压目录，不为每个子目录重读整个父目录。
+    let mut children = Vec::new();
+    let mut outputs = std::collections::HashSet::new();
     for item in fs::read_dir(directory).map_err(error)? {
-        check_cancel(cancel)?;
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            return Err("扫描超过 25 秒，已取消；请缩小扫描目录后重试。".into());
-        }
+        check()?;
         let item = item.map_err(error)?;
+        let kind = item.file_type().map_err(error)?;
+        let path = item.path();
+        if kind.is_file() && !is_archive(&path) {
+            continue;
+        }
         if item.metadata().map_err(error)?.file_attributes()
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
             != 0
         {
             continue;
         }
-        let path = item.path();
-        let kind = item.file_type().map_err(error)?;
         if kind.is_dir() {
-            if directory == root
-                && item
-                    .file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("temp")
+            if monitored.is_some_and(|outputs| !outputs.can_enter(root, &path))
+                || directory == root
+                    && item
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case("temp")
             {
                 continue;
             }
-            if !output_for_scan(&path) {
-                discover(root, &path, cancel, deadline, found)?;
-            }
+            children.push(path);
         } else if kind.is_file() && log_archive(&path) {
+            outputs.insert(crate::watch::key(&archive_output(&path)));
             found.push(path.to_string_lossy().into_owned());
+        }
+    }
+    for child in children {
+        check()?;
+        if !outputs.contains(&crate::watch::key(&child)) && !output_marker(&child) {
+            discover(root, &child, monitored, check, found)?;
         }
     }
     Ok(())
@@ -506,9 +520,28 @@ pub(crate) fn analyze_output(
         Some(extract(input, cancel)?)
     };
     let root = extracted.as_ref().map_or(input, |e| e.staging.path());
+    // 整包分析的内层 gzip 与外层解包同属解压阶段，扫描收到的清单只有已解出的文件。
+    let mut logs = crate::structured::Logs::load(root, cancel, extracted.is_some())?;
+    let reuse = match reuse {
+        Some(output) if extracted.is_some() && !logs.matches_output(output)? => None,
+        other => other,
+    };
     let output = reuse.unwrap_or_else(|| extracted.as_ref().map_or(input, |e| e.output.as_path()));
+    // 菜单只使用本次文件清单给出的唯一采集根提示，实际复制时重新枚举核对。
+    let capture = {
+        let mut roots = logs
+            .primary_paths()
+            .filter_map(|p| crate::rules::storage::root_for(p, root));
+        roots
+            .next()
+            .filter(|first| roots.all(|other| other == *first))
+            .and_then(|p| {
+                p.strip_prefix(root)
+                    .ok()
+                    .map(|relative| output.join(relative))
+            })
+    };
     stage("正在扫描日志");
-    let mut logs = crate::structured::Logs::new(root, cancel)?;
     logs.match_root = output;
     for warning in &logs.warnings {
         stage(warning);
@@ -591,6 +624,7 @@ pub(crate) fn analyze_output(
         })?;
     }
     Ok(Analysis {
+        capture,
         output: output.to_path_buf(),
         serial: structured.device.sn.trim().to_owned(),
         report,

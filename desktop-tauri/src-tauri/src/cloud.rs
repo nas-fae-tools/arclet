@@ -363,6 +363,7 @@ pub(super) fn recover_history(
 type AuthorizationLock = tokio::sync::Mutex<()>;
 
 pub struct Cloud {
+    history_window: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     api: Client,
     download: Client,
@@ -440,6 +441,7 @@ impl Cloud {
             isolated,
             active: AtomicBool::new(false),
             batch_idle: tokio::sync::Notify::new(),
+            history_window: tokio::sync::Mutex::new(()),
             authorization: AuthorizationLock::default(),
             flashing: Mutex::new(flashing::State::default()),
             flashing_busy: AtomicBool::new(false),
@@ -554,6 +556,7 @@ impl Cloud {
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
                 "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
                 "source_incomplete":row.source_incomplete,
+                "drag_ready":row.identity.is_some() && !row.source_incomplete && !matches!(row.stage.as_str(), "等待下载" | "下载中"),
                 "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
                     app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
             })).collect::<Vec<_>>(),
@@ -1020,11 +1023,20 @@ pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
 
 pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total: Option<u64>) {
     let cloud = app.state::<Cloud>();
-    if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
+    let stage = {
+        let mut state = cloud.state.lock().unwrap();
+        let Some(row) = state.transfers.get_mut(id) else {
+            return;
+        };
         row.received = received;
         row.total = total;
-    }
-    cloud.publish(app);
+        row.stage.clone()
+    };
+    // 高频字节更新不再重新核验整个下载历史。阶段切换仍由完整快照重置。
+    let _ = app.emit(
+        "cloud-progress",
+        json!({"id":id,"stage":stage,"received":received,"total":total}),
+    );
 }
 
 pub(crate) fn mark_incomplete_source(app: &AppHandle, id: &str) -> Result<bool, String> {
@@ -1512,23 +1524,6 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
         .visible(false)
         .build()
         .map_err(|e| format!("打开云端日志失败：{e}"))?;
-    let history = WebviewWindowBuilder::new(
-        app,
-        "cloud-history",
-        WebviewUrl::App("cloud-history.html".into()),
-    )
-    .title("最近查询 · 云端日志")
-    .owner(&window)
-    .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
-    .decorations(false)
-    .resizable(false)
-    .shadow(false)
-    .focusable(false)
-    .focused(false)
-    .skip_taskbar(true)
-    .visible(false)
-    .build()
-    .map_err(|e| format!("无法打开历史下拉窗口：{e}"))?;
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1557,7 +1552,9 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
                 });
                 return;
             }
-            let _ = crate::window_appearance::hide_cloud_history(&history);
+            if let Some(history) = app.get_webview_window("cloud-history") {
+                let _ = crate::window_appearance::hide_cloud_history(&history);
+            }
             other
                 .app_handle()
                 .state::<Cloud>()
@@ -1818,6 +1815,30 @@ pub async fn cloud_request(
             }
             Ok(result)
         }
+        "history_prepare" if caller.label() == "cloud" => {
+            // 首次展开才创建 WebView；连续点击共用同一个原生下拉窗口。
+            let _guard = cloud.history_window.lock().await;
+            if app.get_webview_window("cloud-history").is_none() {
+                WebviewWindowBuilder::new(
+                    &app,
+                    "cloud-history",
+                    WebviewUrl::App("cloud-history.html".into()),
+                )
+                .title("最近查询 · 云端日志")
+                .owner(&caller)
+                .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
+                .decorations(false)
+                .resizable(false)
+                .shadow(false)
+                .focusable(false)
+                .focused(false)
+                .skip_taskbar(true)
+                .visible(false)
+                .build()
+                .map_err(|e| format!("无法打开历史下拉窗口：{e}"))?;
+            }
+            Ok(json!(true))
+        }
         "history_layout" if caller.label() == "cloud" => {
             let popup = app
                 .get_webview_window("cloud-history")
@@ -1860,12 +1881,9 @@ pub async fn cloud_request(
             Ok(json!(true))
         }
         "history_foreground" if caller.label() == "cloud" => {
-            let popup = app
-                .get_webview_window("cloud-history")
-                .ok_or("历史下拉窗口不可用。")?;
-            Ok(json!(
-                crate::window_appearance::cloud_history_has_foreground(&caller, &popup)
-            ))
+            Ok(json!(app.get_webview_window("cloud-history").is_some_and(
+                |popup| crate::window_appearance::cloud_history_has_foreground(&caller, &popup)
+            )))
         }
         "window_layout" if caller.label() == "cloud" => {
             let height = args["height"].as_u64().unwrap_or(76).clamp(76, 600);

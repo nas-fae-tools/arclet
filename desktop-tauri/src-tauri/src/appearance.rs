@@ -1,4 +1,5 @@
 use crate::Desktop;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nasdiag_tauri::paths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,7 +8,10 @@ use std::{
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tauri::{
     AppHandle, Emitter, Manager, WebviewWindow,
@@ -15,6 +19,9 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 use zip::ZipArchive;
+
+#[path = "theme_kit.rs"]
+mod kit;
 
 const MB: u64 = 1024 * 1024;
 const BUILTINS: [&str; 4] = ["system", "warm-paper", "mist-blue", "midnight"];
@@ -27,7 +34,7 @@ fn renamed_theme(theme: &str) -> &str {
     }
 }
 
-const ICONS: [&str; 17] = [
+const ICONS: [&str; 20] = [
     "window-logo",
     "settings",
     "analyze",
@@ -45,6 +52,25 @@ const ICONS: [&str; 17] = [
     "scan-folder",
     "info",
     "close",
+    "search",
+    "cloud",
+    "more",
+];
+// 旧包的 22 帧维持原约定。新版的接待、离线、提醒和更新与基础帧共用同一角色。
+const EXTRA_BALL: [&str; 13] = [
+    "offline-01",
+    "offline-02",
+    "offline-03",
+    "offline-04",
+    "reception-01",
+    "reception-02",
+    "reception-03",
+    "reception-04",
+    "information-01",
+    "information-02",
+    "information-03",
+    "information-04",
+    "update-ready",
 ];
 const BALL: [&str; 22] = [
     "idle",
@@ -98,6 +124,7 @@ struct Manifest {
     mode: String,
     colors: Colors,
     background: Option<String>,
+    settings_background: Option<String>,
     #[serde(default)]
     illustrations: BTreeMap<String, String>,
     #[serde(default)]
@@ -109,6 +136,20 @@ struct Manifest {
 struct Colors {
     accent: String,
     background: String,
+    text: Option<String>,
+    muted: Option<String>,
+    surface: Option<String>,
+    hover: Option<String>,
+    selection: Option<String>,
+    group: Option<String>,
+    control: Option<String>,
+    border: Option<String>,
+    focus: Option<String>,
+    on_accent: Option<String>,
+    badge: Option<String>,
+    badge_text: Option<String>,
+    bubble: Option<String>,
+    bubble_text: Option<String>,
 }
 
 impl Manifest {
@@ -119,18 +160,27 @@ impl Manifest {
                 && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         };
         let name = |value: &str| !value.trim().is_empty() && value.chars().count() <= 128;
-        if self.schema_version != 1
+        if !matches!(self.schema_version, 1 | 2)
             || !name(&self.id)
             || !name(&self.name)
             || !matches!(self.mode.as_str(), "light" | "dark")
-            || !color(&self.colors.accent)
-            || !color(&self.colors.background)
         {
-            return Err("主题清单的版本、名称、模式或配色无效。".into());
+            return Err("请检查 theme.json：版本应为 1 或 2，名称和 ID 应为 1–128 个字符，mode 为 light 或 dark。".into());
+        }
+        let palette = json!(self.colors);
+        for (field, value) in palette.as_object().unwrap() {
+            if value.as_str().is_some_and(|value| !color(value)) {
+                return Err(format!(
+                    "colors.{field} 必须是 #RRGGBB 格式，例如 #167D74。"
+                ));
+            }
         }
         let mut assets = BTreeMap::new();
         if let Some(background) = &self.background {
             assets.insert("background".into(), background.clone());
+        }
+        if let Some(path) = &self.settings_background {
+            assets.insert("settings-background".into(), path.clone());
         }
         for (key, value) in &self.icons {
             if !ICONS.contains(&key.as_str()) {
@@ -145,7 +195,12 @@ impl Manifest {
             assets.insert(key.clone(), value.clone());
         }
         if let Some(ball) = &self.floating_ball {
-            for frame in BALL {
+            let extra = if self.schema_version == 2 {
+                EXTRA_BALL.as_slice()
+            } else {
+                &[]
+            };
+            for frame in BALL.iter().chain(extra) {
                 assets.insert(format!("ball-{frame}"), format!("{ball}/{frame}.png"));
             }
         }
@@ -165,12 +220,12 @@ fn safe_member(name: &str) -> Result<(), String> {
     }
     paths::archive_member(name).map(|_| ())
 }
-fn image_bytes(bytes: &[u8], png_only: bool, ball: bool) -> Result<&'static str, String> {
+fn image_bytes(bytes: &[u8], png_only: bool, ball: bool) -> Result<image::DynamicImage, String> {
     use image::{ImageFormat, ImageReader};
     let format = image::guess_format(bytes).map_err(|_| "无法识别主题图片。")?;
-    let mime = match format {
-        ImageFormat::Png => "image/png",
-        ImageFormat::Jpeg if !png_only => "image/jpeg",
+    match format {
+        ImageFormat::Png => (),
+        ImageFormat::Jpeg if !png_only => (),
         _ => return Err("图片必须为允许的 PNG 或 JPEG 格式。".into()),
     };
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
@@ -186,16 +241,20 @@ fn image_bytes(bytes: &[u8], png_only: bool, ball: bool) -> Result<&'static str,
         .decode()
         .map_err(|err| format!("图片无法解码：{err}"))?;
     if ball {
-        let rgba = decoded.into_rgba8();
+        use image::GenericImageView;
         if [(0, 0), (255, 0), (0, 255), (255, 255)]
             .iter()
-            .any(|&(x, y)| rgba.get_pixel(x, y)[3] != 0)
-            || rgba.get_pixel(128, 128)[3] < 250
+            .any(|&(x, y)| decoded.get_pixel(x, y)[3] != 0)
+            || decoded.get_pixel(128, 128)[3] < 250
         {
             return Err("悬浮球素材需要透明四角和实色中心。".into());
         }
     }
-    Ok(mime)
+    Ok(decoded)
+}
+
+fn background_key(key: &str) -> bool {
+    matches!(key, "background" | "settings-background")
 }
 
 fn checked_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -262,7 +321,7 @@ pub(super) fn import_legacy(data: &Path, legacy: &Path, config: &Value) -> Resul
                     if size > 128 * MB {
                         return Err("旧主题素材超过大小限制。".into());
                     }
-                    image_bytes(&bytes, key != "background", key.starts_with("ball-"))?;
+                    image_bytes(&bytes, !background_key(&key), key.starts_with("ball-"))?;
                     let target = staging.path().join(member);
                     fs::create_dir_all(target.parent().unwrap()).map_err(|err| err.to_string())?;
                     fs::write(target, &bytes).map_err(|err| err.to_string())?;
@@ -392,7 +451,35 @@ fn status(root: &Path) -> Result<Value, String> {
     Ok(json!({"preferences":state, "catalog":catalog, "manifest":manifest, "assets":assets}))
 }
 
-fn unpack(source: &Path, destination: &Path) -> Result<Manifest, String> {
+// 导入确认只接受最近一次检查的内容。外部 ZIP 在预览后变化不会改变实际导入的文件。
+struct CheckedTheme {
+    manifest: Manifest,
+    files: BTreeMap<String, Vec<u8>>,
+    previews: BTreeMap<String, String>,
+    warnings: Vec<String>,
+}
+
+impl CheckedTheme {
+    fn write_to(&self, destination: &Path) -> Result<(), String> {
+        for (relative, bytes) in &self.files {
+            let target = destination.join(relative);
+            fs::create_dir_all(target.parent().unwrap()).map_err(|err| err.to_string())?;
+            fs::File::create_new(target)
+                .and_then(|mut file| file.write_all(bytes))
+                .map_err(|err| format!("保存主题素材 {relative} 失败：{err}"))?;
+        }
+        Ok(())
+    }
+}
+
+// 设置窗口只有一个待确认包。编号只负责区分重开、取消及迟到的确认，不作为文件路径。
+#[derive(Default)]
+pub struct ThemePreview {
+    pending: Mutex<Option<(String, CheckedTheme)>>,
+    sequence: AtomicU64,
+}
+
+fn inspect_theme(source: &Path) -> Result<CheckedTheme, String> {
     let file = fs::File::open(source).map_err(|err| err.to_string())?;
     if file.metadata().map_err(|err| err.to_string())?.len() > 128 * MB {
         return Err("主题压缩包最多 128 MiB。".into());
@@ -436,7 +523,7 @@ fn unpack(source: &Path, destination: &Path) -> Result<Manifest, String> {
     }
     let mut bytes = Vec::new();
     zip.by_name("theme.json")
-        .map_err(|_| "主题包根目录缺少 theme.json。")?
+        .map_err(|_| "主题包根目录缺少 theme.json。请直接压缩 theme.json 和 assets，不要压缩外层文件夹或导入整个制作包。")?
         .take(64 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
@@ -445,32 +532,79 @@ fn unpack(source: &Path, destination: &Path) -> Result<Manifest, String> {
     }
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|err| format!("主题清单无效：{err}"))?;
-    fs::write(destination.join("theme.json"), &bytes).map_err(|err| err.to_string())?;
-    let mut copied = std::collections::HashSet::new();
+    let mut files = BTreeMap::from([("theme.json".to_owned(), bytes)]);
+    let mut previews = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
     for (key, relative) in manifest.members()? {
-        let mut item = zip
-            .by_name(&relative)
-            .map_err(|_| format!("缺少素材：{relative}"))?;
-        let size = item.size();
-        if item.is_dir() {
-            return Err(format!("素材应为文件：{relative}"));
+        if !files.contains_key(&relative) {
+            let Ok(mut item) = zip.by_name(&relative) else {
+                errors.push(format!("缺少素材：{relative}"));
+                continue;
+            };
+            let size = item.size();
+            if item.is_dir() || size > 128 * MB {
+                errors.push(format!("素材应为不超过 128 MiB 的文件：{relative}"));
+                continue;
+            }
+            let mut data = Vec::new();
+            (&mut item)
+                .take(size + 1)
+                .read_to_end(&mut data)
+                .map_err(|err| format!("读取 {relative} 失败：{err}"))?;
+            if data.len() as u64 != size {
+                return Err(format!("素材大小无效：{relative}"));
+            }
+            files.insert(relative.clone(), data);
         }
-        bytes.clear();
-        (&mut item)
-            .take(size + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|err| err.to_string())?;
-        if bytes.len() as u64 != size {
-            return Err(format!("素材大小无效：{relative}"));
+        let ball = key.starts_with("ball-");
+        let background = background_key(&key);
+        let decoded = match image_bytes(&files[&relative], !background, ball) {
+            Ok(image) => image,
+            Err(error) => {
+                errors.push(format!("{relative}：{error}"));
+                continue;
+            }
+        };
+        if !background && !ball && !decoded.color().has_alpha() {
+            warnings.push(format!("{relative} 没有透明通道，建议导出透明 PNG。"));
         }
-        image_bytes(&bytes, key != "background", key.starts_with("ball-"))?;
-        if copied.insert(relative.clone()) {
-            let target = destination.join(&relative);
-            fs::create_dir_all(target.parent().unwrap()).map_err(|err| err.to_string())?;
-            fs::write(target, &bytes).map_err(|err| err.to_string())?;
+        if !ball
+            || matches!(
+                key.as_str(),
+                "ball-idle"
+                    | "ball-working-07"
+                    | "ball-reception-04"
+                    | "ball-offline-04"
+                    | "ball-warning-05"
+                    | "ball-information-04"
+                    | "ball-update-ready"
+            )
+        {
+            let mut preview = Cursor::new(Vec::new());
+            let size = if background { 400 } else { 72 };
+            decoded
+                .thumbnail(size, size)
+                .write_to(&mut preview, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            previews.insert(
+                key,
+                format!(
+                    "data:image/png;base64,{}",
+                    STANDARD.encode(preview.into_inner())
+                ),
+            );
         }
     }
-    Ok(manifest)
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(CheckedTheme {
+        manifest,
+        files,
+        previews,
+        warnings,
+    })
 }
 
 fn asset(root: &Path, key: &str) -> Result<(Vec<u8>, &'static str), String> {
@@ -496,7 +630,7 @@ fn asset(root: &Path, key: &str) -> Result<(Vec<u8>, &'static str), String> {
     let bytes = read_small(&file, 128 * MB)?;
     let mime = match image::guess_format(&bytes) {
         Ok(image::ImageFormat::Png) => "image/png",
-        Ok(image::ImageFormat::Jpeg) if matches!(key, "custom" | "background") => "image/jpeg",
+        Ok(image::ImageFormat::Jpeg) if key == "custom" || background_key(key) => "image/jpeg",
         _ => return Err("图片无效。".into()),
     };
     Ok((bytes, mime))
@@ -569,11 +703,41 @@ pub async fn appearance_change(
                         .and_then(|file| file.into_path().ok())
                 ));
             }
-            "import" | "background" => {
+            "preview" | "background" => {
                 Some(paths::local_path(value.as_deref().ok_or("请选择文件。")?)?)
+            }
+            "prompt" => return Ok(json!(kit::PROMPT)),
+            "kit" | "example" | "template" => return kit::export(&window, &action),
+            "discard" => {
+                let preview = app.state::<ThemePreview>();
+                let mut pending = preview.pending.lock().unwrap();
+                if pending.as_ref().is_some_and(|(token,_)| Some(token) == value.as_ref()) { pending.take(); }
+                return Ok(Value::Null);
             }
             _ => None,
         };
+        // 解码不占用全局外观锁，其他窗口可继续加载当前主题。
+        if action == "preview" {
+            let preview = app.state::<ThemePreview>();
+            let mut pending = preview.pending.lock().unwrap();
+            pending.take();
+            let theme = inspect_theme(&input.unwrap())?;
+            let token = preview.sequence.fetch_add(1, Ordering::Relaxed).to_string();
+            let _guard = OPERATIONS.lock().unwrap();
+            let themes = catalog(&checked_root(&app)?)?;
+            let duplicate = themes.values().find(|old| old.id == theme.manifest.id).map(|old| &old.name);
+            let result = json!({"token":token,"manifest":theme.manifest,"images":theme.previews,"warnings":theme.warnings,"duplicate":duplicate});
+            *pending = Some((token, theme));
+            return Ok(result);
+        }
+        let checked = if action == "import" {
+            let preview = app.state::<ThemePreview>();
+            let mut pending = preview.pending.lock().unwrap();
+            if pending.as_ref().is_none_or(|(token,_)| Some(token) != value.as_ref()) {
+                return Err("预览已失效，请重新选择主题包。".into());
+            }
+            pending.take().map(|(_, theme)| theme)
+        } else { None };
         let _guard = OPERATIONS.lock().unwrap();
         let root = checked_root(&app)?;
         let mut preference = prefs(&root)?;
@@ -616,15 +780,16 @@ pub async fn appearance_change(
                 remove_background(&root, previous);
             }
             "import" => {
+                let checked = checked.ok_or("请重新预览主题包。")?;
                 let staging = tempfile::Builder::new()
                     .prefix(".import-")
                     .tempdir_in(&root)
                     .map_err(|err| err.to_string())?;
-                let manifest = unpack(&input.unwrap(), staging.path())?;
-                let existing = themes.iter().find(|(_, old)| old.id == manifest.id);
+                checked.write_to(staging.path())?;
+                let existing = themes.iter().find(|(_, old)| old.id == checked.manifest.id);
                 if let Some((key, old)) = existing {
                     if !replace.unwrap_or(false) {
-                        return Ok(json!({"duplicate":old.name}));
+                        return Err(format!("已有同 ID 的主题“{}”，请重新预览并确认替换。", old.name));
                     }
                     let backup = tempfile::Builder::new()
                         .prefix(".previous-")
@@ -675,32 +840,6 @@ pub async fn appearance_change(
                     .close()
                     .map_err(|err| format!("已移除主题，部分文件未能清理：{err}"))?;
             }
-            "template" => {
-                drop(_guard);
-                let chosen = app
-                    .dialog()
-                    .file()
-                    .set_parent(&window)
-                    .set_title("保存离线主题模板")
-                    .set_file_name("NASDiag-主题模板.zip")
-                    .add_filter("主题模板 ZIP", &["zip"])
-                    .blocking_save_file();
-                if let Some(file) = chosen {
-                    let target = file.into_path().map_err(|err| err.to_string())?;
-                    paths::local_path(
-                        &target.parent().ok_or("请选择本地目录。")?.to_string_lossy(),
-                    )?;
-                    if target.symlink_metadata().is_ok() {
-                        paths::without_links(&target)?;
-                    }
-                    let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap())
-                        .map_err(|err| err.to_string())?;
-                    temp.write_all(include_bytes!("../assets/theme-kit/template.zip"))
-                        .map_err(|err| err.to_string())?;
-                    temp.persist(target).map_err(|err| err.to_string())?;
-                }
-                return Ok(Value::Null);
-            }
             _ => return Err("未知外观操作。".into()),
         }
         let state = status(&root)?;
@@ -741,26 +880,55 @@ mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     #[test]
+    fn preview_reports_missing_frames_bad_colors_and_unsafe_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.zip");
+        let check = |manifest: &Value| {
+            let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+            zip.start_file("theme.json", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap();
+            inspect_theme(&path)
+        };
+        let mut manifest = json!({"schema_version":2,"id":"sample","name":"云杉","mode":"dark","colors":{"background":"#112233","accent":"#7FEFAA"}});
+        assert!(check(&manifest).is_ok());
+        manifest["colors"]["text"] = json!("url(remote)");
+        assert!(check(&manifest).err().unwrap().contains("colors.text"));
+        manifest["colors"]["text"] = json!("#FFFFFF");
+        manifest["settings_background"] = json!("../outside.png");
+        assert!(check(&manifest).is_err());
+        manifest["settings_background"] = json!("assets/settings.png");
+        manifest["floating_ball"] = json!("assets/ball");
+        let errors = check(&manifest).err().unwrap();
+        for item in [
+            "settings.png",
+            "working-03.png",
+            "reception-04.png",
+            "update-ready.png",
+        ] {
+            assert!(errors.contains(item));
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn imports_winui_example_and_refuses_archive_path_escape() {
         let temp = tempfile::tempdir().unwrap();
         let example =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/theme-kit/full-example.ugtheme");
         let out = temp.path().join("example");
         fs::create_dir(&out).unwrap();
-        assert!(
-            unpack(&example, &out)
-                .unwrap()
-                .members()
-                .unwrap()
-                .contains_key("ball-idle")
-        );
+        let theme = inspect_theme(&example).unwrap();
+        theme.write_to(&out).unwrap();
+        assert!(theme.manifest.members().unwrap().contains_key("ball-idle"));
         let invalid = temp.path().join("invalid.zip");
         let mut zip = ZipWriter::new(fs::File::create(&invalid).unwrap());
         zip.start_file("../theme.json", SimpleFileOptions::default())
             .unwrap();
         zip.write_all(b"{}").unwrap();
         zip.finish().unwrap();
-        assert!(unpack(&invalid, &out).is_err());
+        assert!(inspect_theme(&invalid).is_err());
         assert!(!temp.path().join("theme.json").exists());
     }
 }

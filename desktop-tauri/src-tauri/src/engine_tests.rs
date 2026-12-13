@@ -83,6 +83,29 @@ fn monitor(engine: &Engine, root: &Path, enabled: bool) {
 }
 
 #[test]
+fn locating_log_directory_uses_the_same_capture_boundary_as_storage() {
+    let output = tempfile::tempdir().unwrap();
+    let capture = output.path().join("capture");
+    for name in ["log/syslog.2.gz", "log_serv/storage_serv.slog"] {
+        let path = capture.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "synthetic evidence").unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        capture_directory(output.path(), &stop).unwrap(),
+        Some(capture)
+    );
+    fs::create_dir_all(output.path().join("another/log")).unwrap();
+    fs::write(
+        output.path().join("another/log/kern.log"),
+        "separate capture",
+    )
+    .unwrap();
+    assert_eq!(capture_directory(output.path(), &stop).unwrap(), None);
+}
+
+#[test]
 fn client_zip_details_return_only_the_registered_result_directory() {
     use std::io::Write;
 
@@ -276,6 +299,88 @@ fn reanalysis_updates_one_task_and_preserves_report_when_input_is_replaced() {
 }
 
 #[test]
+fn reanalysis_publishes_plaintext_missing_from_legacy_result() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("diag_rotations.tgz");
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    std::io::Write::write_all(&mut gzip, b"synthetic log\n").unwrap();
+    let compressed = gzip.finish().unwrap();
+    let writer = GzEncoder::new(fs::File::create(&source).unwrap(), Compression::default());
+    let mut archive = tar::Builder::new(writer);
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(compressed.len() as u64);
+    header.set_cksum();
+    archive
+        .append_data(
+            &mut header,
+            "capture/log/syslog.2.gz",
+            compressed.as_slice(),
+        )
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap();
+
+    let owner = Running(engine(&fixture.path().join("state")));
+    let id = owner.0.enqueue(&[text(&source)]).unwrap().pop().unwrap();
+    let first = finish(&owner.0, 1);
+    let old_output = PathBuf::from(first["tasks"][0]["output"].as_str().unwrap());
+    let relative = "capture/log/syslog.2";
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let reused = finish(&owner.0, 1);
+    assert_eq!(reused["tasks"][0]["output"], text(&old_output));
+    fs::write(old_output.join(relative), b"different log\n").unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let refreshed = finish(&owner.0, 1);
+    let changed = PathBuf::from(refreshed["tasks"][0]["output"].as_str().unwrap());
+    assert_ne!(changed, old_output);
+    assert_eq!(
+        fs::read(old_output.join(relative)).unwrap(),
+        b"different log\n"
+    );
+    fs::remove_file(changed.join(relative)).unwrap();
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let updated = finish(&owner.0, 1);
+    let task = &updated["tasks"][0];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["state"], "succeeded");
+    let new_output = Path::new(task["output"].as_str().unwrap());
+    assert_ne!(new_output, changed);
+    assert_ne!(new_output, old_output);
+    assert_eq!(
+        fs::read(new_output.join(relative)).unwrap(),
+        b"synthetic log\n"
+    );
+    assert!(old_output.join("capture/log/syslog.2.gz").is_file());
+
+    assert_eq!(
+        owner
+            .0
+            .delete_tasks(std::slice::from_ref(&id), false, true)
+            .unwrap()["completed"],
+        1
+    );
+    assert!(!new_output.exists());
+    assert!(source.is_file());
+    let snapshot = owner.0.snapshot();
+    assert_eq!(snapshot["tasks"][0]["id"], id);
+    assert_eq!(snapshot["tasks"][0]["output"], "");
+    assert_eq!(snapshot["tasks"][0]["report"], "");
+    drop(owner);
+    let owner = Running(engine(&fixture.path().join("state")));
+    assert_eq!(owner.0.snapshot()["tasks"][0]["id"], id);
+    assert!(owner.0.reanalyze(&id).unwrap());
+    let rebuilt = finish(&owner.0, 1);
+    let task = &rebuilt["tasks"][0];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["state"], "succeeded");
+    assert!(
+        Path::new(task["output"].as_str().unwrap())
+            .join(relative)
+            .is_file()
+    );
+}
+
+#[test]
 fn report_replacement_can_restore_original_identity_and_rejects_locked_destination() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path();
@@ -347,6 +452,25 @@ fn reanalysis_restores_report_when_new_task_state_cannot_be_saved() {
     assert_eq!(fs::read(&report).unwrap(), content);
     assert_eq!(owner.0.result_path(&id, true).unwrap(), report);
     locked_session.lock().unwrap().take();
+    // 独立新分析没有旧报告可回滚。模拟会话被占用，恢复写权限后退出应接回结果。
+    let other = fixture.path().join("diag_new.tgz");
+    sample(&other, "another synthetic log");
+    lock_on_report.store(true, Ordering::SeqCst);
+    let other_id = owner.0.enqueue(&[text(&other)]).unwrap().pop().unwrap();
+    let completed = finish(&owner.0, 2);
+    assert_eq!(completed["tasks"][1]["save_pending"], true);
+    assert!(
+        completed["tasks"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("结果记录未保存")
+    );
+    let retained = owner.0.result_path(&other_id, true).unwrap();
+    locked_session.lock().unwrap().take();
+    drop(owner);
+    let reopened = Running(engine(&data));
+    assert_eq!(reopened.0.result_path(&other_id, true).unwrap(), retained);
+    assert_eq!(reopened.0.snapshot()["tasks"][1]["error"], "");
 }
 
 #[test]
@@ -729,6 +853,118 @@ fn timeout_and_shutdown_wait_until_cooperative_work_has_finished() {
     assert_eq!(owner.0.snapshot()["tasks"][1]["state"], "interrupted");
     thread::sleep(Duration::from_millis(50));
     assert_eq!(FINISHED.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn task_menu_removes_only_its_empty_customer_folder_after_last_file() {
+    let fixture = tempfile::tempdir().unwrap();
+    let watch = fixture.path().join("downloads");
+    let customer = watch.join("客户甲");
+    fs::create_dir_all(&customer).unwrap();
+    let owner = Running(engine(&fixture.path().join("state")));
+    monitor(&owner.0, &watch, false);
+    let source = customer.join("diag_synthetic.tgz");
+    sample(&source, "synthetic");
+    let ids = owner
+        .0
+        .enqueue_download(&text(&source), false, "客户甲")
+        .unwrap();
+    finish(&owner.0, 1);
+    owner.0.delete_tasks(&ids, false, true).unwrap();
+    assert!(source.is_file());
+    let result = owner.0.delete_tasks(&ids, true, false).unwrap();
+    assert!(!customer.exists(), "{result}");
+    assert!(watch.is_dir());
+}
+
+#[test]
+fn folder_scan_cancellation_is_per_root_and_old_requests_cannot_publish() {
+    let fixture = tempfile::tempdir().unwrap();
+    let a = fixture.path().join("a");
+    let b = fixture.path().join("b");
+    for root in [&a, &b] {
+        fs::create_dir(root).unwrap();
+        sample(&root.join("diag_original.tgz"), "synthetic");
+    }
+    let owner = Running(engine(&fixture.path().join("state")));
+    let engine = &owner.0;
+    let (a, b) = (text(&a), text(&b));
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![a.clone(), b.clone()]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let old = engine.folder_scan(&a, 10, false).unwrap();
+    let other = engine.folder_scan(&b, 11, false).unwrap();
+    engine.cancel_folder_scan(&a, 10);
+    assert!(old.check().is_err());
+    assert!(engine.cleanup_preview(&a, 10).is_err());
+    assert_eq!(engine.scan_candidates_for(&a, 12).unwrap()["found"], 1);
+    engine.cancel_folder_scan(&a, 10);
+    other.check().unwrap();
+    let preview = engine.cleanup_preview(&b, 11).unwrap();
+    assert_eq!(preview["counts"]["sources"], 1);
+    engine.cancel_plan(preview["id"].as_u64().unwrap());
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![a]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(other.check().is_err());
+    assert!(Path::new(&b).join("diag_original.tgz").is_file());
+}
+
+#[test]
+fn monitored_depth_is_relative_to_each_root_even_for_moved_subtrees() {
+    for native in [true, false] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("watch");
+        let incoming = fixture.path().join("incoming");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(incoming.join("设备/三级")).unwrap();
+        sample(&incoming.join("设备/renamed.tgz"), "second");
+        sample(&incoming.join("设备/三级/diag_hidden.tgz"), "third");
+        let owner = Running(
+            Engine::start_with(
+                &fixture.path().join("state"),
+                |_| {},
+                Timings { native, ..timing() },
+                analyzer::analyze_job,
+            )
+            .unwrap(),
+        );
+        let engine = &owner.0;
+        monitor(engine, &root, true);
+        fs::rename(&incoming, root.join("客户")).unwrap();
+        let second = root.join(r"客户\设备\renamed.tgz");
+        let third = root.join(r"客户\设备\三级\diag_hidden.tgz");
+        assert_eq!(finish(engine, 1)["tasks"][0]["source"], text(&second));
+        sample(&third, "modified after move");
+        engine.scan_now();
+        sample(&root.join("diag_visible.tgz"), "root");
+        finish(engine, 2);
+        let found = engine.scan_candidates(&text(&root)).unwrap();
+        assert_eq!(found["found"], 2, "{found}");
+        assert!(
+            engine
+                .enqueue_selected(&text(&root), &[text(&third)])
+                .is_err()
+        );
+        assert!(
+            engine
+                .archive_inputs(&[text(&root)])
+                .unwrap()
+                .contains(&text(&third))
+        );
+        monitor(engine, &root.join("客户"), false);
+        assert_eq!(
+            engine.scan_candidates(&text(&root.join("客户"))).unwrap()["found"],
+            2
+        );
+    }
 }
 
 #[test]
@@ -1410,6 +1646,19 @@ fn delete_stops_running_and_queued_tasks_before_removing_verified_sources() {
     );
     let ids = owner.0.enqueue(&[text(&first), text(&queued)]).unwrap();
     wait(&owner.0, |state| state["tasks"][0]["stage"] == "正在写入");
+    for id in &ids {
+        let outcome = owner
+            .0
+            .batch_files([(id.clone(), [true, false])].into(), true)
+            .unwrap();
+        assert_eq!(outcome["completed"], 0);
+        assert_eq!(outcome["failures"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            owner.0.remove_batch(std::slice::from_ref(id), &[]).unwrap()["completed"],
+            0
+        );
+    }
+    assert!(first.exists() && queued.exists() && !first.with_extension("stopped").exists());
     for id in [&ids[1], &ids[0]] {
         assert_eq!(
             owner

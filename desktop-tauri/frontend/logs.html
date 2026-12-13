@@ -6,13 +6,13 @@
   <header class="titlebar" data-tauri-drag-region>
     <img src="assets/normal.png" alt="" width="16" height="16" data-tauri-drag-region>
     <h1 data-tauri-drag-region>运行日志</h1>
-    <div class="title-actions"><div class="caption-buttons"><button id="close" type="button" aria-label="关闭运行日志"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8m0-8-8 8" fill="none" stroke="currentColor"/></svg></button></div></div>
+    <div class="title-actions"><div class="caption-buttons"><button id="close" type="button" aria-label="关闭运行日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button></div></div>
   </header>
   <main class="log-content">
-    <div class="log-toolbar"><label><input id="follow" class="switch" type="checkbox" role="switch" checked>自动滚动</label><button id="copy" type="button">复制全部</button></div>
+    <div class="log-toolbar"><label><input id="follow" class="switch" type="checkbox" role="switch" checked>自动滚动</label><button id="copy" class="action-link" type="button">复制全部</button></div>
     <pre id="text" tabindex="0" aria-label="运行日志内容，最近 2000 行"></pre>
-    <p id="notice" role="status"></p>
   </main>
 </div>
-<script src="theme.js"></script><script src="logs.js"></script>
+<div id="notice" class="toast" role="status" popover="manual"><span class="toast-message"></span></div>
+<script src="theme.js"></script><script src="toast.js"></script><script src="logs.js"></script>
 </body></html>

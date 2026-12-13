@@ -13,7 +13,7 @@ python build_release.py
 & .\desktop-tauri\src-tauri\target\release\nasdiag-tauri.exe --data-dir "$PWD\dev-data\tauri-dev"
 ```
 
-`doctor` 检查工具，`setup` 依照 Cargo 和 npm 锁文件恢复依赖。统一构建入口恢复 npm CLI，执行 fmt、Rust 测试和 Clippy，再验证生成程序的版本、渠道及构建提交。`--tauri` 和 `--no-deploy` 可用于已有构建命令。`CARGO_TARGET_DIR` 可覆盖 Cargo 输出目录。
+`doctor` 检查工具，`setup` 依照 Cargo 和 npm 锁文件恢复依赖。统一构建入口先核对 Cargo、Tauri 和 npm 项目版本，打包时提前定位 Inno 编译器。随后准备 Web 资源、恢复 npm CLI，执行 fmt、Rust 测试和 Clippy，最后验证生成程序的版本、渠道及构建提交。Release 使用 ThinLTO 和 8 个代码生成单元。`--tauri` 和 `--no-deploy` 可用于已有构建命令。`CARGO_TARGET_DIR` 可覆盖 Cargo 输出目录。
 
 ```powershell
 python scripts/dev.py doctor --profile installer
@@ -38,7 +38,9 @@ node scripts/test_cloud_flashing_ui.mjs
 
 桌面脚本使用独立数据和 WebView2 用户目录，报告脚本使用独立无头 Edge。安装验收使用随机 AppId、测试注册表路径和临时目录。涉及窗口、真实鼠标或显示设置的检查安排在交互式 Windows 桌面；设 `NASDIAG_NATIVE_CLOUD_DRAG_TEST=1` 可在桌面脚本中额外验证云端日志小窗的拖动和标题栏按钮。
 
-在交互式 Windows 桌面设置 `NASDIAG_NATIVE_FILE_DRAG_TEST=1`，再运行同一桌面脚本，只验证任务行原生文件拖出。测试使用独立 Edge 配置和本机回环上传页，移动实际系统鼠标并核对合成包的上传字节；运行期间请勿操作鼠标。
+在交互式 Windows 桌面设置 `NASDIAG_NATIVE_FILE_DRAG_TEST=1`，再运行同一桌面脚本，只验证任务行原生文件拖出。测试使用独立 Edge 配置和本机回环上传页，移动实际系统鼠标，核对按下、拖动、禁放及允许投放的原生光标，并检查合成包和 TXT 的实际上传字节；运行期间请勿操作鼠标。普通桌面验收另检查任务类型图标、菜单焦点、多选手势及主题移除入口。
+
+`NASDIAG_NATIVE_THEME_TEST=1` 为同一桌面脚本追加主题原生文件对话框验收。使用新的隔离输出目录，向本次启动的进程发送保存和打开路径，验证制作包内示例可预览导入。默认路径用示例包的隔离副本验证主题预览、应用、替换和恢复。
 
 Windows CI 在 PR 和手动触发时执行 Python 回归和桌面构建。同一 PR 的新提交自动取消旧检查；手动检查各自独立。安装链路变更或手动完整检查额外构建安装包并执行隔离安装。在 Actions 的 Windows CI 选择 `main` 手动运行完整检查，可为后续 PR 准备 Rust 依赖编译缓存。PR 只恢复缓存，不重复上传；依赖锁文件变化合入后，由 main 检查更新缓存。缓存范围为 Cargo 依赖，应用和安装包按当前提交构建。
 

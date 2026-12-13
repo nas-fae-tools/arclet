@@ -12,7 +12,7 @@ use time::{Date, Month, OffsetDateTime, UtcOffset};
 
 #[derive(Default)]
 pub(in crate::rules) struct Times {
-    offsets: BTreeMap<String, BTreeSet<i32>>,
+    offsets: BTreeMap<Date, BTreeSet<i32>>,
     reference: Option<OffsetDateTime>,
     journal: BTreeMap<String, Option<OffsetDateTime>>,
 }
@@ -110,19 +110,20 @@ pub(in crate::rules) fn short_stamp(line: &str) -> Option<(u8, u8, &str)> {
     Some((month, m[2].parse().ok()?, m.get(3)?.as_str()))
 }
 impl Times {
-    fn offset(&self, date: &str) -> Option<UtcOffset> {
-        let offsets = self
-            .offsets
-            .get(date)
-            .cloned()
-            .unwrap_or_else(|| self.offsets.values().flatten().copied().collect());
-        if offsets.is_empty() {
-            return Some(UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC));
+    fn offset(&self, date: Date) -> Option<UtcOffset> {
+        fn unique<'a>(mut seconds: impl Iterator<Item = &'a i32>) -> Option<UtcOffset> {
+            let Some(&first) = seconds.next() else {
+                return Some(UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC));
+            };
+            if seconds.any(|&other| first != other) {
+                return None;
+            }
+            UtcOffset::from_whole_seconds(first).ok()
         }
-        if offsets.len() != 1 {
-            return None;
+        match self.offsets.get(&date) {
+            Some(offsets) => unique(offsets.iter()),
+            None => unique(self.offsets.values().flatten()),
         }
-        UtcOffset::from_whole_seconds(*offsets.first()?).ok()
     }
     fn short_time(&self, line: &str) -> Option<OffsetDateTime> {
         let reference = self.reference?;
@@ -132,7 +133,7 @@ impl Times {
         if date > reference.date().next_day().unwrap_or(reference.date()) {
             date = Date::from_calendar_date(reference.year() - 1, date.month(), date.day()).ok()?;
         }
-        let local = format!("{date}T{clock}{}", zone(self.offset(&date.to_string())?));
+        let local = format!("{date}T{clock}{}", zone(self.offset(date)?));
         OffsetDateTime::parse(&local, &time::format_description::well_known::Rfc3339).ok()
     }
     pub(in crate::rules) fn at(&self, line: &str) -> Option<OffsetDateTime> {
@@ -150,7 +151,11 @@ impl Times {
         if stamp.is_empty() {
             return None;
         }
-        let date = stamp.get(..10)?;
+        let date = Date::parse(
+            stamp.get(..10)?,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .ok()?;
         let iso = format!(
             "{}{}",
             stamp.replacen(' ', "T", 1),
@@ -174,7 +179,8 @@ impl Times {
                 if let Some(at) = full(line) {
                     result
                         .offsets
-                        .entry(day(at))
+                        // 逐行统计直接使用日期值，只有生成跨来源匹配键时才需要格式化。
+                        .entry(at.date())
                         .or_default()
                         .insert(at.offset().whole_seconds());
                     if result.reference.is_none_or(|r| at > r) {

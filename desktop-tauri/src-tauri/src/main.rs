@@ -35,6 +35,7 @@ use tauri_plugin_opener::OpenerExt;
 struct Desktop {
     engine: Arc<Engine>,
     logs: Arc<Mutex<VecDeque<String>>>,
+    log_sequence: Arc<std::sync::atomic::AtomicU64>,
     exiting: AtomicBool,
     close_to_tray: AtomicBool,
     ball_enabled: AtomicBool,
@@ -135,6 +136,8 @@ async fn core_request(
     }
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" | "snapshot" => Ok(engine.snapshot()),
+        "settings_snapshot" => Ok(engine.settings_snapshot()),
+        "ball_snapshot" => Ok(engine.ball_snapshot()),
         "document_hide" => engine
             .hide_document(args["id"].as_str().ok_or("请选择文档。")?)
             .map(|_| json!(true)),
@@ -178,6 +181,22 @@ async fn core_request(
                 .map_err(|_| "请选择有效日志路径。")?;
             engine.archive_inputs(&inputs).map(|paths| json!(paths))
         }
+        "batch_options" | "batch_delete" => {
+            let scopes = serde_json::from_value(args["scopes"].clone())
+                .map_err(|_| "请选择任务和文件范围。")?;
+            let outcome = engine.batch_files(scopes, method == "batch_delete");
+            if method == "batch_delete" {
+                engine.log_deletion("批量删除任务文件", &outcome);
+            }
+            outcome
+        }
+        "batch_remove" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择任务。")?;
+            let docs: Vec<String> =
+                serde_json::from_value(args["document_ids"].clone()).map_err(|_| "请选择文档。")?;
+            engine.remove_batch(&ids, &docs)
+        }
         "task_delete_options" | "task_delete" => {
             let ids: Vec<String> =
                 serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择任务。")?;
@@ -206,8 +225,11 @@ async fn core_request(
                 _ => Err("未知文件操作。".into()),
             }
         }
-        "cleanup_cancel_preview" => {
-            engine.cancel_cleanup_preview(args["request"].as_u64().ok_or("清理请求无效。")?);
+        "cancel_folder_scan" => {
+            engine.cancel_folder_scan(
+                args["root"].as_str().ok_or("请选择监控目录。")?,
+                args["request"].as_u64().ok_or("扫描请求无效。")?,
+            );
             Ok(json!(true))
         }
         "file_confirm" | "file_cancel" => {
@@ -219,11 +241,12 @@ async fn core_request(
                 }
                 _ if args["kind"] == "archive" => engine.archive_confirm(id),
                 _ => {
-                    let outcome = engine.delete_confirm_with_documents(
+                    let outcome = engine.confirm_cleanup(
                         id,
                         args["sources"] == true,
                         args["results"] == true,
                         args["documents"] == true,
+                        args["empty"] == true,
                     );
                     engine.log_deletion("手动清理", &outcome);
                     outcome
@@ -239,17 +262,19 @@ async fn core_request(
             ..Default::default()
         }),
         "source_location" => engine.source_location(args["id"].as_str().ok_or("请选择任务。")?),
-        "source_details" => engine.source_details(
+        "source_details" => engine.source_details_for(
             args["id"].as_str().ok_or("请选择任务。")?,
             args["check_legacy_zip"].as_bool().unwrap_or(false),
+            args["hint"] == true,
         ),
         "scan" => {
             engine.scan_now();
             Ok(json!(true))
         }
-        "scan_candidates" => {
-            engine.scan_candidates(args["root"].as_str().ok_or("请选择监控文件夹。")?)
-        }
+        "scan_candidates" => engine.scan_candidates_for(
+            args["root"].as_str().ok_or("请选择监控文件夹。")?,
+            args["request"].as_u64().ok_or("扫描请求无效。")?,
+        ),
         "scan_folder" => {
             if args["mode"] != "selected" {
                 return Err("请通过候选清单选择需要分析的包。".into());
@@ -428,8 +453,10 @@ async fn open_auxiliary(
     if let Some(window) = app.get_webview_window(&label) {
         if latest_logs {
             let _ = window.emit("runtime-logs-latest", ());
-        } else if let Some(section) = &section {
-            let _ = window.emit("settings-section", section);
+        } else if label == "settings"
+            && (section.is_some() || !window.is_visible().unwrap_or(false))
+        {
+            let _ = window.emit("settings-section", section.as_deref().unwrap_or("general"));
         }
         window_appearance::show_themed(&window, false).map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {
@@ -490,6 +517,13 @@ async fn open_archive_folder(app: tauri::AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| format!("打开归档文件夹任务失败：{e}"))?
+}
+
+#[tauri::command]
+fn log_snapshot(app: tauri::AppHandle) -> Value {
+    let state = app.state::<Desktop>();
+    let lines = state.logs.lock().unwrap();
+    json!({"lines":*lines,"sequence":state.log_sequence.load(Ordering::Relaxed)})
 }
 
 #[tauri::command]
@@ -617,13 +651,16 @@ fn main() {
             let first_legacy_upgrade = !data.join("rust-session.json").exists();
             let logs = Arc::new(Mutex::new(VecDeque::from(["分析服务已启动。".to_owned()])));
             let buffer = logs.clone();
+            let log_sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let sequence = log_sequence.clone();
             let handle = app.handle().clone();
-            let engine = Engine::start_with_legacy(&data, legacy.as_deref(), move |event| {
+            let engine = Engine::start_with_legacy(&data, legacy.as_deref(), move |mut event| {
                 if event["event"] == "log"
                     && let Some(text) = event["data"]["text"].as_str()
                 {
                     let mut lines = buffer.lock().unwrap();
                     lines.push_back(text.to_owned());
+                    event["data"]["sequence"] = json!(sequence.fetch_add(1, Ordering::Relaxed) + 1);
                     while lines.len() > 2000 {
                         lines.pop_front();
                     }
@@ -679,6 +716,7 @@ fn main() {
             app.manage(Desktop {
                 engine: engine.clone(),
                 logs,
+                log_sequence,
                 exiting: AtomicBool::new(false),
                 close_to_tray: AtomicBool::new(config.close_mode == "tray"),
                 ball_enabled: AtomicBool::new(config.floating_ball),
@@ -695,6 +733,7 @@ fn main() {
                 data,
             });
             app.manage(window_appearance::FirstFrame::default());
+            app.manage(appearance::ThemePreview::default());
             let can_check_updates = channel_reset_error.is_none();
             update::init(app.handle(), channel_reset_error);
             desktop::init(app.handle())?;
@@ -747,6 +786,7 @@ fn main() {
                 open_auxiliary,
                 open_archive_folder,
                 runtime_logs,
+                log_snapshot,
                 appearance::appearance_change,
                 appearance::appearance_state,
                 window_appearance::appearance_ready,

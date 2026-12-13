@@ -54,7 +54,7 @@ function syncHover() {
 function dutyLines() {
   if (!duty.available) return [];
   const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
-  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.fact].filter(Boolean);
+  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.badge_detail, duty.fact].filter(Boolean);
 }
 ball.onpointerenter = event => { if (event.pointerType === 'mouse') setHover(true); };
 ball.onpointerleave = () => setHover(false);
@@ -152,9 +152,12 @@ function acknowledgeCompletion() {
   }, 700);
 }
 
+const transferIndex = new Map();
 function updateTransfers(transfers) {
+  transferIndex.clear();
+  for (const item of transfers) transferIndex.set(item.log.id, item);
   const completed = downloads.some(previous =>
-    transfers.some(item => item.log.id === previous.log.id && item.stage === '已解密')
+    transferIndex.get(previous.log.id)?.stage === '已解密'
     && (transferStages[previous.stage] || previous.stage === '等待解密'));
   downloads = transfers;
   if (completed) acknowledgeCompletion();
@@ -164,7 +167,9 @@ function updateTransfers(transfers) {
 function updateTask(task) {
   const previousTask = tasks.get(task.id);
   const elapsedChanged = previousTask?.elapsed_ms !== task.elapsed_ms || previousTask?.state !== task.state;
-  tasks.set(task.id, { ...task, measured: elapsedChanged ? performance.now() : previousTask.measured });
+  if (['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry) {
+    tasks.set(task.id, { ...task, measured: elapsedChanged ? performance.now() : previousTask.measured });
+  } else tasks.delete(task.id);
   if (task.completion_feedback && task.state === 'succeeded' && !task.error && previousTask?.state === 'running') {
     acknowledgeCompletion();
   }
@@ -205,6 +210,7 @@ function reportStatus() {
   else if (busy) state = 'work';
   else if (authorization) state = 'authorization';
   else if (completionTimer) state = 'complete';
+  else if (duty.available && ['smart_gap', 'resume'].includes(duty.reason)) state = 'information';
   else if (paused) state = 'paused';
   else if (availableUpdate) state = 'update';
   else if (duty.available && duty.self_online === false) state = 'offline';
@@ -218,7 +224,7 @@ function reportStatus() {
   }
   const lines = [];
   let filename = null;
-  if (!initialized) lines.push('服务初始化中');
+  if (!initialized) lines.push('正在初始化服务');
   else if (preparingUpdate) lines.push('准备更新 · 暂停接收');
   const warnings = [unavailable && '监控文件夹不可用', failed && '日志包处理异常'].filter(Boolean);
   if (warnings.length) lines.push(warnings.join(' · '));
@@ -229,7 +235,8 @@ function reportStatus() {
   if (transfer) {
     filename = downloading?.log.name;
     const progress = percent === null ? '' : percent + '%';
-    const step = downloading?.stage || (stage === 'verify' ? '正在核验安装包' : '正在下载安装包');
+    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
+      : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
     if (filename) lines.push('云端：' + filename);
     lines.push([step, progress, ...queuedTransfers].filter(Boolean).join(' · '));
   } else if (queuedTransfers.length) {
@@ -239,25 +246,26 @@ function reportStatus() {
     const workingName = working.source.split(/[\\/]/).pop();
     const seconds = Math.floor(((working.elapsed_ms || 0) + performance.now() - working.measured) / 1000);
     filename ||= workingName;
-    const progress = [working.stage || '正在分析', '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued : ''].filter(Boolean).join(' · ');
-    if (lines.length > 2) lines.push(progress + ' · ' + workingName);
+    const step = working.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : working.stage || '正在分析';
+    const progress = [step, '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued + ' 份' : ''].filter(Boolean).join(' · ');
+    if (lines.length > 2) lines.push(progress);
     else lines.push('分析：' + workingName, progress);
   } else if (queued) {
     const waiting = [
-      deferred && '等待文件写入完成 · ' + deferred,
+      deferred && '等待文件写入完成 · ' + deferred + ' 份',
       retrying && (retrying.stage || '等待自动重试'),
-      queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred),
+      queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred) + ' 份',
     ].filter(Boolean);
     lines.push(waiting.join(' · ') || '排队中');
   }
-  if (authorization) lines.push('日志解密' + authorization.stage + ' · 在任务列表登录');
+  if (authorization) lines.push(authorization.stage === '未登录' ? '解密未登录 · 请在任务列表登录' : '解密登录已过期 · 请重新登录');
   if (!lines.length && state === 'complete') lines.push('任务已完成');
   if (!lines.length && state === 'update') lines.push('发现新版本 ' + availableUpdate, '右键查看更新');
   if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
     lines.push(...dutyLines());
   }
   if (paused && !preparingUpdate && lines.length < 4) {
-    lines.push(lines.length ? '监控已暂停' : '监控已暂停 · 可手动分析');
+    lines.push(lines.length ? '自动监控已暂停' : '自动监控已暂停 · 可手动分析');
   }
   if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
   ball.setAttribute('aria-description', lines.join('，'));
@@ -265,7 +273,8 @@ function reportStatus() {
   const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
   const displayed = lines.slice(0, 4);
   const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
-  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename } : null);
+  const reminder = duty.available && duty.fact && displayed.includes(duty.fact) ? duty.reason : '';
+  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
@@ -314,21 +323,41 @@ listen('ball-file-drop', async ({ payload }) => {
     }
   });
   update = await invoke('update_status');
+  const touched = new Set();
+  let receivedCloud = false, receivedDuty = false;
   await listen('core-event', ({ payload: event }) => {
-    if (event.event === 'task') updateTask(event.data);
-    if (event.event === 'removed') tasks.delete(event.data);
-    if (event.event === 'config') config = event.data;
-    if (event.event === 'monitor_status') monitor = event.data;
+    if (event.event === 'task') {
+      if (!initialized) touched.add(event.data.id);
+      updateTask(event.data);
+    } else if (event.event === 'removed') {
+      if (!initialized) touched.add(event.data);
+      if (!tasks.delete(event.data)) return;
+    } else if (event.event === 'config') config = event.data;
+    else if (event.event === 'monitor_status') monitor = event.data;
+    else return;
     reportStatus();
   });
-  await listen('cloud-state', ({ payload }) => updateTransfers(payload.transfers));
-  await listen('ticket-state', ({ payload }) => { duty = payload.view; reportStatus(); });
+  await listen('cloud-state', ({ payload }) => { receivedCloud = true; updateTransfers(payload.transfers); });
+  await listen('cloud-progress', ({payload}) => {
+    const item = transferIndex.get(payload.id);
+    if (!item || item.stage !== payload.stage) return;
+    item.received = payload.received;
+    item.total = payload.total;
+    reportStatus();
+  });
+  await listen('ticket-state', ({ payload }) => { receivedDuty = true; duty = payload.view; reportStatus(); });
   await listen('desktop-alert', ({ payload }) => { desktopAlert = payload; reportStatus(); });
-  duty = (await invoke('ticket_request', { action: 'state', args: {} })).view;
-  downloads = (await invoke('cloud_request', { action: 'state', args: {} })).transfers;
-  const snapshot = await invoke('core_request', { method: 'snapshot', args: {} });
-  for (const task of snapshot.tasks) if (!tasks.has(task.id)) updateTask(task);
-  config = snapshot.config; monitor = snapshot.monitor;
+  const [tickets, cloud, snapshot] = await Promise.all([
+    invoke('ticket_request', { action: 'state', args: {} }),
+    invoke('cloud_request', { action: 'state', args: {} }),
+    invoke('core_request', { method: 'ball_snapshot', args: {} }),
+  ]);
+  if (!receivedDuty) duty = tickets.view;
+  if (!receivedCloud) updateTransfers(cloud.transfers);
+  for (const task of snapshot.tasks) if (!touched.has(task.id)) updateTask(task);
+  touched.clear();
+  if (!Object.keys(config).length) config = snapshot.config;
+  if (!Object.keys(monitor).length) monitor = snapshot.monitor;
   initialized = true;
   reportStatus();
   await action('sync-status');

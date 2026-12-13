@@ -578,7 +578,7 @@ impl History {
                             slot: m[1].to_uppercase(),
                             serial: sn.clone(),
                             model,
-                            source: format!("{}:{n}（日志候选）", logs.relative(path)),
+                            source: format!("{}:{n}（日志候选）", logs.evidence_path(path)),
                             pools: result.pool_by_serial.get(&sn).cloned().unwrap_or_default(),
                         });
                     if at > 0 {

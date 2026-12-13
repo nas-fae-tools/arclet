@@ -107,7 +107,7 @@ pub struct BuiltinRules {
     pub(crate) matchers: Vec<FileMatcher>,
 }
 // 同一文件组的字面词一次扫描，正则由 RegexSet 共享搜索；一行同规则多次出现仍只计一次。
-// 字面词继续使用 Unicode 小写后匹配，不能用正则大小写折叠替代而改变旧规则语义。
+// 纯 ASCII 行直接匹配；非 ASCII 仍按 Unicode 小写转换，不改用正则大小写折叠。
 pub(crate) struct FileMatcher {
     pub file: String,
     pub indices: Vec<usize>,
@@ -117,9 +117,9 @@ pub(crate) struct FileMatcher {
     pattern_indices: Vec<usize>,
 }
 impl FileMatcher {
-    pub(crate) fn matches(&self, line: &str, lower: &str, hits: &mut Vec<usize>) {
+    pub(crate) fn matches(&self, line: &str, literal_text: &str, hits: &mut Vec<usize>) {
         if let Some(literals) = &self.literals {
-            for hit in literals.find_overlapping_iter(lower) {
+            for hit in literals.find_overlapping_iter(literal_text) {
                 hits.push(self.literal_indices[hit.pattern().as_usize()]);
             }
         }
@@ -129,6 +129,13 @@ impl FileMatcher {
                 .iter()
                 .map(|i| self.pattern_indices[i]),
         );
+    }
+}
+fn literal_text(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.is_ascii() {
+        std::borrow::Cow::Borrowed(line)
+    } else {
+        std::borrow::Cow::Owned(line.to_lowercase())
     }
 }
 // Go/RE2 的 Perl 简写字符类与词边界是 ASCII，Rust 默认是 Unicode。
@@ -290,7 +297,12 @@ fn load() -> Result<BuiltinRules, String> {
             literals: if literals.is_empty() {
                 None
             } else {
-                Some(AhoCorasick::new(&literals).map_err(|e| format!("内置关键词无效：{e}"))?)
+                Some(
+                    AhoCorasick::builder()
+                        .ascii_case_insensitive(true)
+                        .build(&literals)
+                        .map_err(|e| format!("内置关键词无效：{e}"))?,
+                )
             },
             literal_indices,
             patterns: RegexSetBuilder::new(&patterns)
@@ -365,10 +377,11 @@ mod tests {
             "unmarked removeDevice faultyDevice",
             "",
         ] {
+            let literal_text = super::literal_text(line);
             let lower = line.to_lowercase();
             for matcher in &builtin.matchers {
                 let mut actual = Vec::new();
-                matcher.matches(line, &lower, &mut actual);
+                matcher.matches(line, &literal_text, &mut actual);
                 actual.sort_unstable();
                 actual.dedup();
                 let expected: Vec<_> = matcher

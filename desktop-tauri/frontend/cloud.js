@@ -4,6 +4,7 @@ const { emitTo, listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
 const current = getCurrentWindow();
 const $ = selector => document.querySelector(selector);
+bindHints($('#cloud-hint'));
 function request(action, args = {}) {
   return invoke('cloud_request', { action, args });
 }
@@ -35,6 +36,7 @@ function flashingControls() {
   customer.readOnly = locked;
   directoryButton.disabled = locked || !platform;
   for (const control of [from, to, type, $('#all')]) control.disabled = locked;
+  if ($('#cloud-rows').inert !== locked) $('#cloud-rows').inert = locked;
   $('#close').disabled = flashingBusy;
   $('#generate-flashing').textContent = flashingBusy ? '正在生成…' : flashingIntent?.pendingSave ? '重试保存' : '生成刷机包链接';
   $('#generate-flashing').disabled = locked || handingOff || busy || !/^[A-Z0-9]{16}$/.test(input.value.trim().toUpperCase());
@@ -112,8 +114,8 @@ const directoryMenu = mountDirectoryMenu(directoryButton, $('#cloud-directory-me
 function existingLink(id, path) {
   const link = document.createElement('button');
   link.type = 'button';
-  link.className = 'cloud-existing';
-  link.title = path;
+  link.className = 'action-link cloud-existing';
+  link.dataset.hint = path;
   link.textContent = path;
   link.onclick = () => request('open_existing', { id }).catch(message);
   return link;
@@ -196,11 +198,9 @@ function updatePath() {
   fullPath = available ? path : '';
   const label = $('#download-path');
   label.textContent = fullPath || (root ? '下载目录不可用' : '未设置下载目录');
-  directoryButton.title = path || label.textContent;
+  directoryButton.dataset.hint = path || label.textContent;
   directoryButton.disabled = flashingBusy || flashingLogin || !platform;
   directoryButton.setAttribute('aria-label', '更改下载目录 · ' + (path || label.textContent));
-  $('#full-path').textContent = path || '';
-  $('#full-path').hidden = !path;
   fitPath();
 }
 function syncDirectory(config) {
@@ -283,16 +283,20 @@ function renderRows() {
     text.className = 'cloud-log-text';
     const name = document.createElement('span');
     name.className = 'cloud-log-name';
-    name.textContent = name.title = log.name;
+    name.textContent = name.dataset.hint = log.name;
     const meta = document.createElement('span');
     meta.className = 'cloud-log-meta';
     meta.textContent = [log.label, downloaded ? '已下载' : '', log.created].filter(Boolean).join(' · ');
     text.append(name, meta);
-    row.append(check, text);
+    // 用原生标签扩大勾选区域，目录按钮独立放在标签外。
+    const choice = document.createElement('label');
+    choice.className = 'cloud-log-choice';
+    choice.append(check, text);
+    row.append(choice);
     if (downloaded) {
       const link = existingLink(log.id, downloaded);
       link.textContent = '打开原保存目录';
-      link.title = '打开原保存目录 · ' + downloaded;
+      link.dataset.hint = '打开原保存目录 · ' + downloaded;
       link.setAttribute('aria-label', '打开原保存目录 ' + downloaded);
       row.append(link);
     }
@@ -431,7 +435,13 @@ async function run(action, args) {
   }
 }
 function syncHistoryPopup(restoreFocus = false) {
-  if (!historyReady) return;
+  if (!historyReady) {
+    if (!recent.hidden) request('history_prepare').catch(error => {
+      closeSuggestions();
+      message(error);
+    });
+    return;
+  }
   const revision = ++historyRevision;
   historyLayout = historyLayout.then(async () => {
     if (revision !== historyRevision) return;
@@ -593,7 +603,8 @@ for (const control of [from, to, type]) control.onchange = () => {
 $('#all').onchange = () => {
   picks.clear();
   if ($('#all').checked) for (const row of rows) picks.add(row.log.id);
-  renderRows();
+  for (const check of $('#cloud-rows').querySelectorAll('input[type=checkbox]')) check.checked = $('#all').checked;
+  selection();
 };
 $('#download').onclick = () => {
   if (!busy && queryResult?.key === queryKey(currentFilters())) run('start', { ids: [...picks], epoch: queryResult.epoch });
@@ -611,6 +622,10 @@ listen('cloud-history-choice', ({ payload }) => {
 }).catch(message);
 $('#close').onclick = () => current.close();
 listen('cloud-state', event => platformState(event.payload)).catch(message);
+listen('cloud-progress', ({payload}) => {
+  const row = platform?.transfers?.find(row => row.log.id === payload.id);
+  if (row?.stage === payload.stage) Object.assign(row, {received: payload.received, total: payload.total});
+}).catch(message);
 listen('cloud-flashing-blocked', event => message(event.payload)).catch(message);
 listen('cloud-flashing-discarded', () => { flashingIntent = null; flashingLogin = false; selection(); }).catch(message);
 listen('core-event', ({ payload }) => {
