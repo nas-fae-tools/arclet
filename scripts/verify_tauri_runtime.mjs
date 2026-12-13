@@ -529,9 +529,16 @@ async function verifyMonitoring(main, settings) {
   await mkdir(join(root, 'Temp'), { recursive: true }); await copyFile(good, join(root, 'Temp/diag_排除.tgz'));
   const movedFrom = join(output, 'incoming'); await mkdir(movedFrom, { recursive: true });
   execFileSync('python', ['-c', 'import tarfile,sys; source=tarfile.open(sys.argv[1]); target=tarfile.open(sys.argv[2],"w:gz"); [(setattr(member,"name","diag_synthetic/"+member.name),target.addfile(member,source.extractfile(member))) for member in source]; target.close(); source.close()', good, join(movedFrom, 'hash.tgz')]);
+  await mkdir(join(movedFrom,'second','third'),{recursive:true});
+  await copyFile(good,join(movedFrom,'second','third','diag_too_deep.tgz'));
+  await rename(join(movedFrom,'hash.tgz'),join(movedFrom,'second','hash.tgz'));
   await rename(movedFrom, join(root, 'incoming')); await waitTasks(main, ++count);
+  const deep = join(root,'incoming','second','third','diag_too_deep.tgz');
+  await copyFile(good,join(root,'incoming','second','third','diag_new.tgz'));
+  assert.ok((await main.evaluate(command('archive_inputs',{paths:[root]}))).includes(deep));
   await delay(2400); assert.equal((await main.evaluate(command('snapshot'))).tasks.length, count);
-  results.push('实际移入子目录发现哈希改名诊断包，Temp 与分析产物不重复入队');
+  assert.ok((await main.evaluate(command('snapshot'))).tasks.some(t => t.source === join(root,'incoming','second','hash.tgz')));
+  results.push('实际移入和新增：监控发现第二层改名日志，跳过第三层、Temp 与分析产物，主动选择文件夹仍可深扫');
   await main.evaluate(command('monitor', { enabled: false })); await waitSnapshot(main, s => !s.monitor.enabled);
   const tarGz = join(root, 'diag_合并.TAR.GZ');
   const tgzTemp = join(root, 'diag_合并临时.TGZ.TEMP');
@@ -547,6 +554,7 @@ async function verifyMonitoring(main, settings) {
   assert.deepEqual(await settings.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')]
     .map(button => [button.textContent,button.getAttribute('aria-pressed')])`), [['TGZ 4', 'true'], ['ZIP 1', 'true']]);
   assert.equal(await settings.evaluate(scanReady), '分析 5 份');
+  assert.equal(await settings.evaluate("$('.watch-folder-state').textContent"), '可分析 5 份');
   assert.equal(await settings.evaluate("!!document.querySelector('dialog[open]')"), false);
   await settings.screenshot('10-scan-candidates.png');
   await settings.evaluate("document.querySelector('.folder-cancel').click()");
@@ -2277,6 +2285,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   }));
   const cleanSource = join(cleanRoot, 'diag_cleanup.tgz');
   const unprocessed = join(cleanRoot, 'diag_unprocessed.tgz');
+  const beyond = join(cleanRoot, 'a','b','c','diag_keep.tgz');
+  await mkdir(join(cleanRoot,'a','b','c'),{recursive:true});
+  await copyFile(good,beyond);
   await copyFile(good, cleanSource);
   await copyFile(good, unprocessed);
   await main.evaluate(command('config', { config: { watch_dirs: [cleanRoot], monitor_enabled: false } }));
@@ -2301,6 +2312,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.equal(await reopened.evaluate(cleanButton + ".click(); document.querySelector('.folder-cancel').click(); " + cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
   await waitFolder(cleanReady);
+  assert.equal(await reopened.evaluate("$('#watch-folders .watch-folder-state').textContent"), '可清理 4 项');
   assert.deepEqual(await reopened.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')].map(b => [b.dataset.category, b.getAttribute('aria-pressed')])`), [['sources','false'],['results','true'],['empty','true']]);
   await reopened.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:5 });
   assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.folder-submit')).backgroundColor"), 'rgba(0, 0, 0, 0)');
@@ -2444,6 +2456,7 @@ exit 1`;
   await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanSource), { code: 'ENOENT' });
   await assert.rejects(readFile(unprocessed), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(beyond),await readFile(good));
   results.push('真实目录清理尾点与同名文件，变化后拒绝执行，取消关闭并恢复焦点，按类别清理');
   await main.evaluate(command('config', { config: { watch_dirs: [], monitor_enabled: true } }));
   const monitoring = await verifyMonitoring(main, reopened);

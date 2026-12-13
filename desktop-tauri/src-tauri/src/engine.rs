@@ -297,8 +297,6 @@ struct FolderScan<'a> {
     engine: &'a Engine,
     request: u64,
     generation: Arc<AtomicU64>,
-    last: std::cell::Cell<Option<Instant>>,
-    count: std::cell::Cell<usize>,
 }
 
 impl FolderScan<'_> {
@@ -311,26 +309,13 @@ impl FolderScan<'_> {
         Ok(())
     }
 
-    fn tick(&self, phase: &str) -> Result<(), String> {
+    fn verifying(&self) -> Result<(), String> {
         self.check()?;
-        let count = self.count.get() + 1;
-        self.count.set(count);
-        if self
-            .last
-            .get()
-            .is_none_or(|last| last.elapsed().as_millis() >= 120)
-        {
-            self.last.set(Some(Instant::now()));
-            (self.engine.event)(json!({"event":"folder_progress", "data":{
-                "request": self.request, "phase": phase, "count": count
-            }}));
-        }
+        // 枚举、取消检查和任务记录数都不是可操作项数。只在进入核对阶段时通知一次。
+        (self.engine.event)(json!({"event":"folder_progress", "data":{
+            "request": self.request, "phase": "verify"
+        }}));
         Ok(())
-    }
-
-    fn phase(&self) {
-        self.count.set(0);
-        self.last.set(None);
     }
 }
 
@@ -1380,6 +1365,9 @@ impl Engine {
     pub(crate) fn watch_config(&self) -> Config {
         self.state.lock().unwrap().config.clone()
     }
+    pub(crate) fn scan_outputs(&self) -> watch::ScanOutputs {
+        watch::ScanOutputs::from_tasks(&self.state.lock().unwrap().tasks)
+    }
     pub(crate) fn publish_monitor(&self, next: MonitorStatus) {
         let mut state = self.state.lock().unwrap();
         if state.monitor == next {
@@ -2066,8 +2054,6 @@ impl Engine {
             engine: self,
             request,
             generation,
-            last: Default::default(),
-            count: Default::default(),
         })
     }
 
@@ -2091,13 +2077,15 @@ impl Engine {
         let _job = self.read_job()?;
         let scan = self.folder_scan(root, request, false)?;
         let root = self.scan_root(root)?;
-        let paths = analyzer::discover_archives(&[root.to_string_lossy().into_owned()], &|| {
-            scan.tick("discover")
-        })?;
-        scan.phase();
+        let paths = analyzer::discover_archives(
+            &[root.to_string_lossy().into_owned()],
+            Some(&self.scan_outputs()),
+            &|| scan.check(),
+        )?;
+        scan.verifying()?;
         let mut files = Vec::new();
         for path in paths {
-            scan.tick("verify")?;
+            scan.check()?;
             let path = paths::local_path(&path)?;
             let sig = Signature::read(&path).map_err(|e| format!("文件已变化，请重新扫描：{e}"))?;
             files.push((path.to_string_lossy().into_owned(), sig));
@@ -2149,14 +2137,17 @@ impl Engine {
             return Err("请先选择需要分析的日志包。".into());
         }
         let mut seen = std::collections::HashSet::new();
-        let mut outputs = watch::ScanOutputs::default();
+        let mut outputs = self.scan_outputs();
         let mut paths = Vec::new();
         for input in inputs {
             if self.stopping.load(Ordering::SeqCst) {
                 return Err("程序正在退出，未提交所选日志包。".into());
             }
+            if !watch::file_in_scope(&root, Path::new(input)) {
+                return Err("所选日志包不在可扫描范围内，请重新扫描。".into());
+            }
             let path = paths::local_path(input)?;
-            if !path.is_file() || !outputs.allowed(&root, &path) || !analyzer::log_archive(&path) {
+            if !outputs.allowed(&root, &path) || !path.is_file() || !analyzer::log_archive(&path) {
                 return Err("所选日志包不在可扫描范围内，请重新扫描。".into());
             }
             if seen.insert(path.clone()) {

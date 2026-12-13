@@ -61,6 +61,31 @@ fn within(root: &Path, path: &Path) -> bool {
             .strip_prefix(&root)
             .is_some_and(|rest| rest.starts_with('\\'))
 }
+
+// 监控根为第 0 层。局部补扫也以原根计数，不能把移入的子目录重新当作根。
+pub(crate) const MAX_DEPTH: usize = 2;
+
+pub(crate) fn directory_in_scope(root: &Path, directory: &Path) -> bool {
+    let root = key(root);
+    let path = key(directory);
+    if path == root {
+        return true;
+    }
+    let Some(relative) = path.strip_prefix(&root).and_then(|s| s.strip_prefix('\\')) else {
+        return false;
+    };
+    relative.split('\\').enumerate().all(|(depth, part)| {
+        depth < MAX_DEPTH
+            && !(depth == 0 && part == "temp")
+            && !matches!(part, "" | "." | ".." | "report")
+            && !part.starts_with(".nasdiag-rust-")
+    })
+}
+
+pub(crate) fn file_in_scope(root: &Path, path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|dir| directory_in_scope(root, dir))
+}
 pub(crate) enum Probe {
     Ready(Signature),
     Blocked,
@@ -289,17 +314,46 @@ pub(crate) fn allowed(root: &Path, path: &Path) -> bool {
 // 仅用于同一批发现通知或扫描选择，不在不同轮次间缓存，也不替代删除时的复核。
 #[derive(Default)]
 pub(crate) struct ScanOutputs {
+    registered: HashSet<String>,
     parents: HashSet<PathBuf>,
     packages: HashMap<String, Vec<PathBuf>>,
 }
 
 impl ScanOutputs {
+    // 原包移走后，客户端解压目录可能没有报告或 diag_ 标记。登记只用于排除，不能授权删除。
+    pub(crate) fn from_tasks(tasks: &[crate::engine::Task]) -> Self {
+        Self {
+            registered: tasks
+                .iter()
+                .filter(|t| !t.directory && !t.output.is_empty())
+                .map(|t| key(Path::new(&t.output)))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn can_enter(&self, root: &Path, dir: &Path) -> bool {
+        directory_in_scope(root, dir) && (dir == root || !self.registered.contains(&key(dir)))
+    }
+
     pub(crate) fn allowed(&mut self, root: &Path, path: &Path) -> bool {
         allowed_with(root, path, |dir| self.is_output(dir))
     }
 
+    // 清理已在枚举该目录，直接复用这一轮的同级包名。不因自动清理分页而漏掉改名包。
+    pub(crate) fn record_package(&mut self, source: &Path) {
+        self.packages
+            .entry(key(&analyzer::archive_output(source)))
+            .or_default()
+            .push(source.to_owned());
+    }
+
+    pub(crate) fn finish_directory(&mut self, directory: &Path) {
+        self.parents.insert(directory.to_owned());
+    }
+
     pub(crate) fn is_output(&mut self, dir: &Path) -> bool {
-        if analyzer::output_marker(dir) {
+        if self.registered.contains(&key(dir)) || analyzer::output_marker(dir) {
             return true;
         }
         let Some(parent) = dir.parent() else {
@@ -311,10 +365,7 @@ impl ScanOutputs {
                 if entry.file_type().is_ok_and(|kind| kind.is_file())
                     && analyzer::is_archive(&source)
                 {
-                    self.packages
-                        .entry(key(&analyzer::archive_output(&source)))
-                        .or_default()
-                        .push(source);
+                    self.record_package(&source);
                 }
             }
         }
@@ -325,7 +376,7 @@ impl ScanOutputs {
 }
 
 fn allowed_with(root: &Path, path: &Path, mut output: impl FnMut(&Path) -> bool) -> bool {
-    if !within(root, path) || key(root) == key(path) {
+    if !file_in_scope(root, path) {
         return false;
     }
     let mut current = path.to_path_buf();
@@ -363,7 +414,11 @@ impl Watcher {
                 break;
             }
             self.refresh();
-            self.outputs = ScanOutputs::default();
+            self.outputs = if inbox.notices.is_empty() && inbox.scans.is_empty() {
+                ScanOutputs::default()
+            } else {
+                self.engine.scan_outputs()
+            };
             for ((key, generation), error) in inbox.failures {
                 if let Some(root) = self.roots.get_mut(&key)
                     && root.generation == generation
@@ -474,8 +529,11 @@ impl Watcher {
             }
         });
         if old_count != self.roots.len() {
-            self.observed
-                .retain(|_, item| self.roots.values().any(|r| within(&r.path, &item.path)));
+            self.observed.retain(|_, item| {
+                self.roots
+                    .values()
+                    .any(|r| file_in_scope(&r.path, &item.path))
+            });
             self.pending.retain(|name| self.observed.contains_key(name));
         }
         for path in config.watch_dirs {
@@ -580,6 +638,7 @@ impl Watcher {
         let path = root.path.clone();
         let cancel = root.cancelled.clone();
         let wake = self.wake.clone();
+        let outputs = self.engine.scan_outputs();
         root.scanning = Some(thread::spawn(move || {
             let mut scan = Scan {
                 root: name,
@@ -596,7 +655,7 @@ impl Watcher {
             } else if !path.is_dir() {
                 scan.error = Some("路径已变为文件，请重新选择监控文件夹。".into());
             } else {
-                read_tree(&path, &scope, &cancel, &mut scan);
+                read_tree(&path, &scope, &cancel, &mut scan, &outputs);
             }
             if !cancel.load(Ordering::SeqCst) {
                 wake.change(|inbox| inbox.scans.push(scan));
@@ -684,7 +743,8 @@ impl Watcher {
                 }
             }
             self.observed.retain(|name, item| {
-                if within(&scan.scope, &item.path)
+                if file_in_scope(&root.path, &item.path)
+                    && within(&scan.scope, &item.path)
                     && !seen.contains(name)
                     && !under_blocked(&root.blocked, &item.path)
                 {
@@ -759,7 +819,10 @@ impl Watcher {
             return;
         }
         if metadata.is_dir() {
-            if [1, 5].contains(&notice.action) && !self.outputs.is_output(&notice.path) {
+            if [1, 5].contains(&notice.action)
+                && directory_in_scope(&root.path, &notice.path)
+                && !self.outputs.is_output(&notice.path)
+            {
                 if root.scopes.values().any(|p| within(p, &notice.path)) {
                     return;
                 }
@@ -775,7 +838,7 @@ impl Watcher {
     }
     fn blocked(&self, path: &Path) -> bool {
         self.roots.values().any(|r| {
-            within(&r.path, path)
+            file_in_scope(&r.path, path)
                 && (!r.initialized.load(Ordering::SeqCst)
                     || r.resume_pending
                     || r.status.state == "unavailable"
@@ -798,8 +861,21 @@ impl Watcher {
             })
             .map(|(k, _)| k.clone())
             .collect();
+        if !due.is_empty() {
+            self.outputs = self.engine.scan_outputs();
+        }
         for name in due {
             let item = self.observed.get_mut(&name).unwrap();
+            // 稳定等待期间根目录可能被移除，父目录也可能已经成为解压结果。
+            if !self
+                .roots
+                .values()
+                .any(|root| self.outputs.allowed(&root.path, &item.path))
+            {
+                self.pending.remove(&name);
+                item.present = false;
+                continue;
+            }
             match probe(&item.path) {
                 Probe::Invalid(_) => item.present = false,
                 Probe::Blocked => item.at = Instant::now() + self.engine.timings.readable_retry,
@@ -829,7 +905,10 @@ impl Watcher {
         }
     }
 }
-fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
+fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan, known: &ScanOutputs) {
+    if !known.can_enter(root, scope) {
+        return;
+    }
     let mut queue = vec![scope.to_path_buf()];
     while let Some(directory) = queue.pop() {
         if cancel.load(Ordering::SeqCst) {
@@ -870,6 +949,9 @@ fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
                 }
             };
             let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !analyzer::is_archive(&path) {
+                continue;
+            }
             let metadata = match entry.metadata() {
                 Ok(m) => m,
                 Err(error) => {
@@ -883,10 +965,9 @@ fn read_tree(root: &Path, scope: &Path, cancel: &AtomicBool, scan: &mut Scan) {
                 continue;
             }
             if metadata.is_dir() {
-                if key(&directory) == key(root) && entry.file_name().eq_ignore_ascii_case("Temp") {
-                    continue;
+                if known.can_enter(root, &path) {
+                    children.push(path);
                 }
-                children.push(path);
             } else if metadata.is_file() && analyzer::log_archive(&path) {
                 outputs.insert(key(&analyzer::archive_output(&path)));
                 if let Ok(sig) = Signature::from_metadata(&metadata) {

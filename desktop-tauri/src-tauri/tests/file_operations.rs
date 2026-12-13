@@ -178,6 +178,107 @@ fn archive_progress_does_not_block_snapshots_and_cancel_keeps_original() {
 }
 
 #[test]
+fn cleanup_depth_matches_monitor_and_skips_deep_registered_results() {
+    use nasdiag_tauri::engine::CleanupKind;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("watch");
+    let second = root.join("客户/设备");
+    let third = second.join("旧文件");
+    fs::create_dir_all(&third).unwrap();
+    let engine = Engine::start(&dir.path().join("data"), |_| {}).unwrap();
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![string(&root)]),
+            monitor_enabled: Some(false),
+            cleanup_kinds: Some(vec![CleanupKind::Firmware, CleanupKind::Results]),
+            ..Default::default()
+        })
+        .unwrap();
+    let visible = second.join("diag_second.tgz");
+    let excluded = third.join("diag_third.tgz");
+    for path in [&visible, &excluded] {
+        archive(path);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(7 * 86400))
+            .unwrap();
+    }
+    analyze_fixture(&engine, &excluded);
+    let output = analyzer::archive_output(&excluded);
+    let plan = engine.cleanup_preview(&string(&root), 1).unwrap();
+    assert_eq!(plan["counts"]["sources"], 1, "{plan}");
+    assert_eq!(plan["counts"]["results"], 0, "{plan}");
+    engine.cancel_plan(confirm_id(&plan));
+    engine
+        .configure(ConfigPatch {
+            cleanup_enabled: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    engine.cleanup_expired().unwrap();
+    assert!(!visible.exists());
+    assert!(excluded.exists() && output.exists());
+    engine.shutdown();
+}
+
+#[test]
+fn cleanup_defers_opening_result_children_until_selected() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("watch");
+    fs::create_dir(&root).unwrap();
+    let engine = Engine::start(&dir.path().join("data"), |_| {}).unwrap();
+    engine
+        .configure(ConfigPatch {
+            watch_dirs: Some(vec![string(&root)]),
+            monitor_enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let source = root.join("diag_test.tgz");
+    archive(&source);
+    analyze_fixture(&engine, &source);
+    let nested = analyzer::archive_output(&source).join("log/extra");
+    fs::create_dir_all(&nested).unwrap();
+    let locked = nested.join("locked.txt");
+    fs::write(&locked, "keep").unwrap();
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let preview = |id| engine.cleanup_preview(&string(&root), id).unwrap();
+    let plan = preview(1);
+    assert_eq!(plan["counts"]["results"], 1);
+    assert!(
+        engine
+            .delete_confirm(confirm_id(&plan), true, true)
+            .is_err()
+    );
+    assert!(source.exists());
+    let plan = preview(2);
+    assert_eq!(
+        engine
+            .delete_confirm(confirm_id(&plan), true, false)
+            .unwrap()["completed"],
+        1
+    );
+    drop(handle);
+    let plan = preview(3);
+    let added = nested.join("added.txt");
+    fs::write(&added, "keep").unwrap();
+    assert!(
+        engine
+            .delete_confirm(confirm_id(&plan), false, true)
+            .is_err()
+    );
+    assert!(added.exists() && locked.exists());
+    engine.shutdown();
+}
+
+#[test]
 fn cleanup_continues_after_a_full_page_of_fresh_archives() {
     use nasdiag_tauri::engine::CleanupKind;
     let dir = tempfile::tempdir().unwrap();

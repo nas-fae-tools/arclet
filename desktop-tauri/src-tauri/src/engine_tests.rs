@@ -918,6 +918,56 @@ fn folder_scan_cancellation_is_per_root_and_old_requests_cannot_publish() {
 }
 
 #[test]
+fn monitored_depth_is_relative_to_each_root_even_for_moved_subtrees() {
+    for native in [true, false] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("watch");
+        let incoming = fixture.path().join("incoming");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(incoming.join("设备/三级")).unwrap();
+        sample(&incoming.join("设备/renamed.tgz"), "second");
+        sample(&incoming.join("设备/三级/diag_hidden.tgz"), "third");
+        let owner = Running(
+            Engine::start_with(
+                &fixture.path().join("state"),
+                |_| {},
+                Timings { native, ..timing() },
+                analyzer::analyze_job,
+            )
+            .unwrap(),
+        );
+        let engine = &owner.0;
+        monitor(engine, &root, true);
+        fs::rename(&incoming, root.join("客户")).unwrap();
+        let second = root.join(r"客户\设备\renamed.tgz");
+        let third = root.join(r"客户\设备\三级\diag_hidden.tgz");
+        assert_eq!(finish(engine, 1)["tasks"][0]["source"], text(&second));
+        sample(&third, "modified after move");
+        engine.scan_now();
+        sample(&root.join("diag_visible.tgz"), "root");
+        finish(engine, 2);
+        let found = engine.scan_candidates(&text(&root)).unwrap();
+        assert_eq!(found["found"], 2, "{found}");
+        assert!(
+            engine
+                .enqueue_selected(&text(&root), &[text(&third)])
+                .is_err()
+        );
+        assert!(
+            engine
+                .archive_inputs(&[text(&root)])
+                .unwrap()
+                .contains(&text(&third))
+        );
+        monitor(engine, &root.join("客户"), false);
+        assert_eq!(
+            engine.scan_candidates(&text(&root.join("客户"))).unwrap()["found"],
+            2
+        );
+    }
+}
+
+#[test]
 fn candidate_scan_is_read_only_and_submission_rechecks_scope_and_history() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("watch");

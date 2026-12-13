@@ -316,10 +316,11 @@ pub fn files(root: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
     Ok(result)
 }
 pub fn archive_inputs(inputs: &[String], cancel: &AtomicBool) -> Result<Vec<String>, String> {
-    discover_archives(inputs, &|| check_cancel(cancel))
+    discover_archives(inputs, None, &|| check_cancel(cancel))
 }
 pub(crate) fn discover_archives(
     inputs: &[String],
+    monitored: Option<&crate::watch::ScanOutputs>,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
@@ -332,7 +333,7 @@ pub(crate) fn discover_archives(
             }
             result.push(path.to_string_lossy().into_owned());
         } else {
-            discover(&path, &path, check, &mut result)?;
+            discover(&path, &path, monitored, check, &mut result)?;
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -423,6 +424,7 @@ pub(crate) fn output_for_scan(path: &Path) -> bool {
 fn discover(
     root: &Path,
     directory: &Path,
+    monitored: Option<&crate::watch::ScanOutputs>,
     check: &impl Fn() -> Result<(), String>,
     found: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -433,20 +435,24 @@ fn discover(
     for item in fs::read_dir(directory).map_err(error)? {
         check()?;
         let item = item.map_err(error)?;
+        let kind = item.file_type().map_err(error)?;
+        let path = item.path();
+        if kind.is_file() && !is_archive(&path) {
+            continue;
+        }
         if item.metadata().map_err(error)?.file_attributes()
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
             != 0
         {
             continue;
         }
-        let path = item.path();
-        let kind = item.file_type().map_err(error)?;
         if kind.is_dir() {
-            if directory == root
-                && item
-                    .file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("temp")
+            if monitored.is_some_and(|outputs| !outputs.can_enter(root, &path))
+                || directory == root
+                    && item
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case("temp")
             {
                 continue;
             }
@@ -459,7 +465,7 @@ fn discover(
     for child in children {
         check()?;
         if !outputs.contains(&crate::watch::key(&child)) && !output_marker(&child) {
-            discover(root, &child, check, found)?;
+            discover(root, &child, monitored, check, found)?;
         }
     }
     Ok(())

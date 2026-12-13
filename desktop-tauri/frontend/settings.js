@@ -351,10 +351,10 @@ function createWatchFolder(path) {
   name.setAttribute('aria-label', path);
   const state = document.createElement('div'); state.className = 'watch-folder-state'; state.setAttribute('role', 'status');
   text.append(name, state); row.append(text);
-  const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包'; scan.setAttribute('aria-label', `扫描 ${path} 中的已有日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; row.append(scan);
+  const scan = document.createElement('button'); scan.className = 'icon-button directory-action'; scan.dataset.hint = '扫描日志包（当前目录及两层子目录）'; scan.setAttribute('aria-label', `扫描 ${path} 及两层子目录中的日志包`); scan.innerHTML = '<svg><use href="assets/symbols.svg#icon-analyze"/></svg>'; row.append(scan);
   scan.firstElementChild.dataset.themeIcon = 'scan-folder';
   const cleanup = document.createElement('button');
-  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '扫描可清理的日志包、解压结果和链接文档';
+  cleanup.className = 'icon-button directory-action'; cleanup.dataset.hint = '查找可清理项（当前目录及两层子目录）';
   cleanup.setAttribute('aria-label', '清理 ' + path);
   cleanup.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
   cleanup.firstElementChild.dataset.themeIcon = 'delete';
@@ -448,7 +448,7 @@ async function scanDirectory(entry, cleanup) {
   const actions = document.createElement('div'); actions.className = 'folder-actions';
   scanSequence = Math.max(scanSequence + 1, Date.now() * 1000);
   const job = entry.job = { request: scanSequence, cleanup, scanning: true, cancel, actions,
-    message: cleanup ? '正在扫描可清理项…' : '正在扫描日志包…' };
+    message: cleanup ? '正在查找可清理项…' : '正在查找日志包…' };
   renderWatchFolders();
   cancel.focus({ preventScroll: true });
   cancel.dataset.hint = '取消扫描';
@@ -473,7 +473,7 @@ async function scanDirectory(entry, cleanup) {
     }
     cancel.dataset.hint = '收起结果';
     cancel.setAttribute('aria-label', `收起 ${root} 的结果`);
-    directoryMessage(entry, cleanup ? `清理扫描完成 · 可清理 ${total} 项` : `扫描完成 · 可分析 ${total} 份`);
+    directoryMessage(entry, cleanup ? `可清理 ${total} 项` : `可分析 ${total} 份`);
     const choices = document.createElement('div'); choices.className = 'setting-toggle-group';
     choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', cleanup ? '清理类型' : '分析类型');
     const action = document.createElement('button'); action.className = 'action-link folder-submit';
@@ -533,10 +533,9 @@ function directoryProgress({ event, data }) {
   for (const entry of watchFolderRows.values()) {
     const job = entry.job;
     if (event === 'folder_progress' && job?.scanning && job.request === data.request) {
-      const phase = { discover: job.cleanup ? '清理扫描' : '扫描日志包', verify: '核对候选', snapshot: '核对文件' }[data.phase];
-      directoryMessage(entry, `${phase} · 已检查 ${data.count.toLocaleString('zh-CN')} 项`);
+      directoryMessage(entry, job.cleanup ? '正在核对清理范围…' : '正在核对日志包…');
     } else if (event === 'cleanup_progress' && job?.busy && job.cleanup && job.id === data.id) {
-      if (data.stage === 'verify') directoryMessage(entry, '正在核对所选文件…');
+      if (data.stage === 'verify') directoryMessage(entry, `正在核对所选项目 · ${data.finished}/${data.total}`);
       else if (data.total) {
         const label = data.stage === 'documents' ? '清理链接文档' : '正在清理';
         directoryMessage(entry, `${label} · 已删除 ${data.completed}/${data.total} 项 · ${Math.floor(data.finished * 100 / data.total)}%`);
