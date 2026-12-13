@@ -13,7 +13,7 @@ python build_release.py
 & .\desktop-tauri\src-tauri\target\release\nasdiag-tauri.exe --data-dir "$PWD\dev-data\tauri-dev"
 ```
 
-`doctor` 检查工具，`setup` 依照 Cargo 和 npm 锁文件恢复依赖。统一构建入口恢复 npm CLI，执行 fmt、Rust 测试和 Clippy，再验证生成程序的版本、渠道及构建提交。`--tauri` 和 `--no-deploy` 可用于已有构建命令。`CARGO_TARGET_DIR` 可覆盖 Cargo 输出目录。
+`doctor` 检查工具，`setup` 依照 Cargo 和 npm 锁文件恢复依赖。统一构建入口先核对 Cargo、Tauri 和 npm 项目版本，打包时提前定位 Inno 编译器。随后准备 Web 资源、恢复 npm CLI，执行 fmt、Rust 测试和 Clippy，最后验证生成程序的版本、渠道及构建提交。Release 使用 ThinLTO 和 8 个代码生成单元。`--tauri` 和 `--no-deploy` 可用于已有构建命令。`CARGO_TARGET_DIR` 可覆盖 Cargo 输出目录。
 
 ```powershell
 python scripts/dev.py doctor --profile installer

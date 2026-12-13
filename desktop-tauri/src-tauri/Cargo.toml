@@ -52,7 +52,8 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Secu
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "local-offset", "serde-well-known"] }
 
 [profile.release]
-codegen-units = 1
-lto = true
+# Tauri 和分析器在同一进程中，分单元并行优化，避免每次修改都串行执行全量 LTO。
+codegen-units = 8
+lto = "thin"
 strip = true
 panic = "abort"
