@@ -1856,7 +1856,14 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('设置 → 独立运行日志，内容来自真实 Rust 事件');
   const ball = await connect('ball');
   await settings.evaluate('window.settingsReuseProbe = true');
-  await settings.evaluate("void setTimeout(() => document.querySelector('#close').click(), 100)");
+  // DOM click 不会产生鼠标悬停和焦点，需模拟鼠标实际点击关闭按钮。
+  const settingsClosePoint = await settings.evaluate(`(() => {
+    const rect = document.querySelector('#close').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await settings.send('Input.dispatchMouseEvent', { type, ...settingsClosePoint, button: 'left', clickCount: 1 });
+  }
   await logs.evaluate("void setTimeout(() => window.__TAURI__.window.getCurrentWindow().close(), 100)");
   await delay(250);
   assert.equal(await main.evaluate(`(async () => {
@@ -1978,6 +1985,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
   await main.evaluate("document.querySelector('#settings').click()");
   const themeSettings = await connect('settings');
+  assert.equal(await themeSettings.evaluate(`document.activeElement.id !== 'close' &&
+    getComputedStyle(document.querySelector('#close')).backgroundColor === 'rgba(0, 0, 0, 0)'`), true,
+    '重开设置时关闭按钮应清除焦点和悬停高亮');
   await themeSettings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
   for (let i = 0; i < 30 && await main.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
   assert.equal(await main.evaluate("document.body.dataset.palette"), 'midnight');

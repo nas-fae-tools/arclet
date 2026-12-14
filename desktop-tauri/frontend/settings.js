@@ -43,7 +43,9 @@ const ticketGap = bindStepper('ticket-gap', 'ticket_gap', 2, 100, '0 关闭接�
 const cloudHistory = bindStepper('cloud-history', 'cloud_serial_history_limit', 5, 10, '0 关闭历史建议', '#cloud-history-error');
 
 let closing = false;
-$('#close').onclick = () => settingsWindow.close();
+const closeButton = $('#close');
+closeButton.onclick = () => settingsWindow.close();
+closeButton.addEventListener('pointermove', () => closeButton.removeAttribute('data-ignore-hover'));
 settingsWindow.onCloseRequested(async event => {
   event.preventDefault();
   if (closing) return;
@@ -57,7 +59,9 @@ settingsWindow.onCloseRequested(async event => {
       const cancel = new Event('cancel', { cancelable: true });
       if (dialog.dispatchEvent(cancel)) dialog.close();
     }
-    // 保存后只隐藏，保留已加载的 WebView 供下次打开。
+    // 隐藏后复用 WebView，鼠标可能在窗口外移走，关闭按钮收不到离开事件。
+    closeButton.blur();
+    closeButton.toggleAttribute('data-ignore-hover', closeButton.matches(':hover'));
     await settingsWindow.hide();
   } catch (error) {
     notice(error);

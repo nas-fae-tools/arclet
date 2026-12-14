@@ -87,7 +87,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .desktop-ui .caption-buttons button { border: 0; border-radius: 0; }
 .desktop-ui .caption-buttons button:focus-visible { outline-offset: -3px; }
 .desktop-ui .caption-buttons #close:hover { color: white; background: #b52423; }
-.main-page[data-restored-by-ball] .caption-buttons #close:hover { color: inherit; background: transparent; }
+.main-page[data-restored-by-ball] .caption-buttons #close:hover,
+.settings-page .caption-buttons #close[data-ignore-hover]:hover { color: inherit; background: transparent; }
 .desktop-ui .icon-button[aria-pressed="true"] { color: var(--ink); background: var(--selection); }
 .desktop-ui .primary {
   color: var(--on-accent);
