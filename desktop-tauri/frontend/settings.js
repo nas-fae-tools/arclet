@@ -892,13 +892,15 @@ function renderTicketSettings(config) {
   ticketGap.render(config.ticket_gap ?? 2);
   $('#ticket-resume').checked = Boolean(config.ticket_resume);
   $('#ticket-mode').value = config.ticket_mode || 'same_shift';
+  document.querySelector('label[for="ticket-mode"]').dataset.hint = config.ticket_mode === 'smart'
+    ? '均值按今天的上班时长折算，扣除排定休息。计算方式为同事接待总量 ÷ 同事上班总时长 × 本人上班时长。' : '';
   $('#ticket-excluded-row').hidden = !['exclude_shifts', 'smart'].includes(config.ticket_mode);
   document.querySelector('label[for="ticket-gap"]').dataset.hint = config.ticket_mode === 'smart'
     ? '领先达到阈值立即提醒，离线时也提示差值。设为 0 关闭差值提醒。'
     : '0 关闭接待差值提醒，1–100 设置提醒阈值';
   const exclusionKey = mode => mode === 'smart' ? 'ticket_smart_excluded_shifts' : 'ticket_excluded_shifts';
   document.querySelector('label[for="ticket-resume"]').dataset.hint = config.ticket_mode === 'smart'
-    ? '离线时，接待量持平或低于折算均值就提醒上线。' : '离线时，接待量不高于比较范围内最低值就提醒上线。';
+    ? '离线时，接待量不高于均值就提醒上线。' : '离线时，接待量不高于比较范围内最低值就提醒上线。';
   const excluded = config[exclusionKey(config.ticket_mode)] || [];
   const container = $('#ticket-excluded');
   const shifts = defaultTicketShifts;

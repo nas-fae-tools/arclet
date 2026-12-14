@@ -29,7 +29,7 @@ function render(state) {
       left.title = person.name + detail.textContent;
       left.append(name, detail);
       const count = document.createElement('span');
-      count.textContent = upcoming ? person.starts : person.count == null ? '—' : `${person.count} 单`;
+      count.textContent = upcoming ? person.starts : person.count ?? '—';
       if (upcoming) row.classList.add('upcoming-person');
       row.append(left, count);
       return row;

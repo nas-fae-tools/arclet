@@ -13,7 +13,7 @@ let hoverReady = false, hoverTimer = 0, clock = 0;
 let shortcutTimer = 0, shortcutHover = false, shortcutWrite = Promise.resolve();
 let statusWrite = Promise.resolve(), lastStatus = '';
 const statusMeasure = document.createElement('canvas').getContext('2d');
-statusMeasure.font = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--status-font').trim();
+const statusFont = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--status-font').trim();
 
 function sendStatus(status) {
   const next = JSON.stringify(status);
@@ -51,10 +51,15 @@ function syncHover() {
   reportStatus();
 }
 
-function dutyLines() {
-  if (!duty.available) return [];
-  const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
-  return [[duty.shift, status].filter(Boolean).join(' · '), duty.countdown, duty.badge_detail, duty.fact].filter(Boolean);
+function statusLine(kind, ...parts) {
+  return { kind, parts };
+}
+
+function lineWidth({ kind, parts }) {
+  // 跟随气泡的列间距和在线圆点测宽，给加粗的数值预留空间。
+  statusMeasure.font = ['primary', 'metrics', 'reminder'].includes(kind) ? '600 ' + statusFont : statusFont;
+  const spacing = (parts.length - 1) * 12 + (kind.startsWith('shift') ? 11 : 0);
+  return parts.reduce((width, text) => width + statusMeasure.measureText(text).width, spacing);
 }
 ball.onpointerenter = event => { if (event.pointerType === 'mouse') setHover(true); };
 ball.onpointerleave = () => setHover(false);
@@ -223,58 +228,76 @@ function reportStatus() {
     invoke('ball_cloud_action', { action: 'clear-motion' }).catch(notify);
   }
   const lines = [];
-  let filename = null;
-  if (!initialized) lines.push('正在初始化服务');
-  else if (preparingUpdate) lines.push('准备更新 · 暂停接收');
+  // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
+  if (authorization) lines.push(statusLine('warning', authorization.stage === '未登录'
+    ? '解密未登录，请在任务列表登录' : '解密授权已过期，请重新登录'));
   const warnings = [unavailable && '监控文件夹不可用', failed && '日志包处理异常'].filter(Boolean);
-  if (warnings.length) lines.push(warnings.join(' · '));
+  if (warnings.length) lines.push(statusLine('warning', warnings.join(' · ')));
   const queuedTransfers = [
     pendingDownloads && '待下载 ' + pendingDownloads + ' 份',
     pendingDecryptions && '待解密 ' + pendingDecryptions + ' 份',
-  ].filter(Boolean);
+  ].filter(Boolean).join(' · ');
+  const parallel = (transfer || queuedTransfers) && (working || queued);
+  if (!parallel || lines.length < 2) {
+    if (!initialized) lines.push(statusLine('primary', '正在初始化'));
+    else if (preparingUpdate) lines.push(statusLine('primary', '准备更新 · 暂停接收'));
+  }
   if (transfer) {
-    filename = downloading?.log.name;
     const progress = percent === null ? '' : percent + '%';
     const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
       : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
-    if (filename) lines.push('云端：' + filename);
-    lines.push([step, progress, ...queuedTransfers].filter(Boolean).join(' · '));
+    const title = [step, progress].filter(Boolean).join(' ');
+    if (parallel || lines.length >= 2) {
+      lines.push(statusLine('primary', [title, queuedTransfers].filter(Boolean).join(' · ')));
+      if (downloading?.log.name && lines.length < (parallel ? 3 : 4)) lines.push(statusLine('filename', downloading.log.name));
+    } else {
+      lines.push(statusLine('primary', title));
+      if (downloading?.log.name) lines.push(statusLine('filename', downloading.log.name));
+      if (queuedTransfers) lines.push(statusLine('detail', queuedTransfers));
+    }
   } else if (queuedTransfers.length) {
-    lines.push(queuedTransfers.join(' · '));
+    lines.push(statusLine('detail', queuedTransfers));
   }
   if (working) {
     const workingName = working.source.split(/[\\/]/).pop();
     const seconds = Math.floor(((working.elapsed_ms || 0) + performance.now() - working.measured) / 1000);
-    filename ||= workingName;
     const step = working.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : working.stage || '正在分析';
-    const progress = [step, '已用 ' + seconds + ' 秒', queued ? '排队 ' + queued + ' 份' : ''].filter(Boolean).join(' · ');
-    if (lines.length > 2) lines.push(progress);
-    else lines.push('分析：' + workingName, progress);
+    const progress = ['已用 ' + seconds + ' 秒', queued ? '排队 ' + queued + ' 份' : ''].filter(Boolean).join(' · ');
+    if (parallel || lines.length >= 2) {
+      lines.push(statusLine('primary', step + ' · ' + progress));
+      if (lines.length < 4) lines.push(statusLine('filename', workingName));
+    } else {
+      lines.push(statusLine('primary', step), statusLine('filename', workingName), statusLine('detail', progress));
+    }
   } else if (queued) {
     const waiting = [
       deferred && '等待文件写入完成 · ' + deferred + ' 份',
       retrying && (retrying.stage || '等待自动重试'),
       queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred) + ' 份',
     ].filter(Boolean);
-    lines.push(waiting.join(' · ') || '排队中');
+    lines.push(statusLine('detail', waiting.join(' · ') || '排队中'));
   }
-  if (authorization) lines.push(authorization.stage === '未登录' ? '解密未登录 · 请在任务列表登录' : '解密登录已过期 · 请重新登录');
-  if (!lines.length && state === 'complete') lines.push('任务已完成');
-  if (!lines.length && state === 'update') lines.push('发现新版本 ' + availableUpdate, '右键查看更新');
+  if (!lines.length && state === 'complete') lines.push(statusLine('primary', '任务已完成'));
+  if (!lines.length && state === 'update') lines.push(statusLine('primary', '发现新版本 ' + availableUpdate), statusLine('detail', '右键悬浮球查看更新'));
+  let reminder = '';
   if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
-    lines.push(...dutyLines());
+    const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
+    lines.push(statusLine(duty.self_online ? 'shift-online' : 'shift', duty.shift, status));
+    if (duty.countdown) lines.push(statusLine('primary', duty.countdown));
+    if (duty.badge_detail.length) lines.push(statusLine('metrics', ...duty.badge_detail));
+    if (duty.fact) lines.push(statusLine('reminder', duty.fact));
+    reminder = duty.reason;
   }
   if (paused && !preparingUpdate && lines.length < 4) {
-    lines.push(lines.length ? '自动监控已暂停' : '自动监控已暂停 · 可手动分析');
+    if (lines.length) lines.push(statusLine('detail', '监控已暂停'));
+    else lines.push(statusLine('primary', '监控已暂停'), statusLine('detail', '仍可手动分析'));
   }
-  if (!lines.length) lines.push(config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控');
-  ball.setAttribute('aria-description', lines.join('，'));
+  if (!lines.length) lines.push(statusLine('detail', config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控'));
+  ball.setAttribute('aria-description', lines.flatMap(line => line.parts).join('，'));
   // 有任务时持续显示进度；空闲提示才等待鼠标悬停。
   const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
-  const displayed = lines.slice(0, 4);
-  const textWidth = allowed ? Math.max(...displayed.map(line => statusMeasure.measureText(line).width)) : 0;
-  const reminder = duty.available && duty.fact && displayed.includes(duty.fact) ? duty.reason : '';
-  sendStatus(allowed ? { lines: displayed, textWidth, warning: hasWarning, filename, reminder } : null);
+  const textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
+  sendStatus(allowed ? { lines, textWidth, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
