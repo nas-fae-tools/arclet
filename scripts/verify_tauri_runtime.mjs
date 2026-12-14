@@ -787,22 +787,27 @@ async function nativeClick(target, selector) {
   execFileSync('python', ['-c', 'from ctypes import windll; import sys,time; u=windll.user32; u.SetProcessDPIAware(); u.SetCursorPos(int(sys.argv[1]),int(sys.argv[2])); time.sleep(.05); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)', String(x), String(y)]);
 }
 
-async function verifyCloudTitlebarDrag(cloud) {
-  const focused = () => cloud.evaluate('document.hasFocus()');
+async function titlebarDrag(page) {
+  const focused = () => page.evaluate('document.hasFocus()');
   for (let i = 0; i < 60 && !await focused(); i++) await delay(50);
-  assert.equal(await focused(), true, '原生拖动前云端日志窗口应在前台');
-  const outer = () => cloud.evaluate(`(async () => {
+  assert.equal(await focused(), true, '原生拖动前窗口应在前台');
+  const outer = () => page.evaluate(`(async () => {
     const current = __TAURI__.window.getCurrentWindow();
     return { position: await current.outerPosition(), size: await current.outerSize() };
   })()`);
-  const drag = async (selector, direction, name) => {
+  return async (selector, direction, name) => {
     const before = await outer();
-    const [x, y] = await cloud.evaluate(`(async () => {
+    const [x, y] = await page.evaluate(`(async () => {
       const origin = await __TAURI__.window.getCurrentWindow().innerPosition();
       const target = $(${JSON.stringify(selector)});
       const rect = target.getBoundingClientRect();
-      const left = target.matches('.cloud-title-path') ? $('#folder').getBoundingClientRect().right : rect.left;
-      const x = (left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      let { left, right } = rect;
+      if (target.matches('.cloud-title-path')) left = $('#folder').getBoundingClientRect().right;
+      if (target.matches('.title-actions')) {
+        left = $('#settings').getBoundingClientRect().right;
+        right = $('.caption-buttons').getBoundingClientRect().left;
+      }
+      const x = (left + right) / 2, y = (rect.top + rect.bottom) / 2;
       if (document.elementFromPoint(x, y) !== target) throw new Error('鼠标起点没有命中标题栏拖动区');
       return [Math.round(origin.x + x * devicePixelRatio), Math.round(origin.y + y * devicePixelRatio)];
     })()`);
@@ -827,6 +832,10 @@ finally:
       (after.position.y - before.position.y) * direction > 20, `${name}应能拖动窗口`);
     assert.deepEqual(after.size, before.size, '拖动标题栏不应改变窗口尺寸');
   };
+}
+
+async function verifyCloudTitlebarDrag(cloud) {
+  const drag = await titlebarDrag(cloud);
   await drag('.cloud-title-path', 1, '下载路径旁的空白处');
   await drag('.titlebar h1', -1, '标题文字');
   await nativeClick(cloud, '#folder');
@@ -1435,6 +1444,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   launch(); const main = await connect();
   const startupPlacement = await verifyWindowCenter(main, '主窗口首次启动');
   results.push('真实主窗口冷启动在当前显示器工作区居中');
+  if (process.env.NASDIAG_NATIVE_CLOUD_DRAG_TEST === '1') {
+    const drag = await titlebarDrag(main);
+    await drag('.title-actions', 1, '设置与最小化按钮之间的空白处');
+    await drag('.titlebar', -1, '主窗口标题栏中部');
+  }
   await main.evaluate(command('config', { config: { open_mode: 'none' } }));
   assert.deepEqual(await main.evaluate(`[...document.querySelector('.commands').children].map(control => control.id)`),
     ['cloud', 'selection', 'analyze']);

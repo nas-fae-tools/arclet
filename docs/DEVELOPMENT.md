@@ -36,7 +36,7 @@ node scripts/test_cloud_flashing_ui.mjs
 
 更新交接实测可使用同一临时签名密钥制作两个连续 Beta 构建，分别保留各自的 `nasdiag-tauri.exe` 和 `ugreen-diag-core.exe`。在 Windows 交互桌面运行 `python scripts/verify_tauri_installer.py --beta-handoff <旧构建目录> <新构建目录> <临时私钥文件>`，检查被修改的签名材料、等待退出、覆盖安装和重启。测试使用独立 AppId 和数据目录。
 
-桌面脚本使用独立数据和 WebView2 用户目录，报告脚本使用独立无头 Edge。安装验收使用随机 AppId、测试注册表路径和临时目录。涉及窗口、真实鼠标或显示设置的检查安排在交互式 Windows 桌面；设 `NASDIAG_NATIVE_CLOUD_DRAG_TEST=1` 可在桌面脚本中额外验证云端日志小窗的拖动和标题栏按钮。
+桌面脚本使用独立数据和 WebView2 用户目录，报告脚本使用独立无头 Edge。安装验收使用随机 AppId、测试注册表路径和临时目录。涉及窗口、真实鼠标或显示设置的检查安排在交互式 Windows 桌面；设 `NASDIAG_NATIVE_CLOUD_DRAG_TEST=1` 可在桌面脚本中额外验证主窗口标题栏中部、按钮间隙的拖动，以及云端日志小窗的拖动和标题栏按钮。
 
 在交互式 Windows 桌面设置 `NASDIAG_NATIVE_FILE_DRAG_TEST=1`，再运行同一桌面脚本，只验证任务行原生文件拖出。测试使用独立 Edge 配置和本机回环上传页，移动实际系统鼠标，核对按下、拖动、禁放及允许投放的原生光标，并检查合成包和 TXT 的实际上传字节；运行期间请勿操作鼠标。普通桌面验收另检查任务类型图标、菜单焦点、多选手势及主题移除入口。
 
