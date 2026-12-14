@@ -13,7 +13,7 @@ function request(action, args = {}) {
 function refresh({ view }) {
   caption.textContent = view.badge;
   badge.dataset.reminder = view.reason || '';
-  badge.title = [view.badge, view.badge_detail, view.fact].filter(Boolean).join('\n');
+  badge.title = [view.badge, view.badge_detail.join(' · '), view.fact].filter(Boolean).join('\n');
   badge.setAttribute('aria-label', badge.title);
   measure.selectNodeContents(caption);
   const style = getComputedStyle(badge);

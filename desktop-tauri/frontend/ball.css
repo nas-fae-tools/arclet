@@ -26,7 +26,7 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   position: absolute;
   inset: 4px 10px 4px 4px;
   box-sizing: border-box;
-  padding: 12px;
+  padding: 9px 12px;
   border-radius: 12px;
   background: var(--surface);
   color: var(--ink);
@@ -50,10 +50,28 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   left: -4px;
   transform: rotate(225deg);
 }
-.ball-status main > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ball-status main.warning > div:first-child { color: var(--warning); }
-.ball-status main:is([data-reminder="smart_gap"], [data-reminder="gap"]) > div:last-child { color: var(--danger); }
-.ball-status main[data-reminder="resume"] > div:last-child { color: var(--success); }
+.ball-status main > div { height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ball-status :is(.shift, .shift-online, .metrics) {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ball-status :is(.shift, .shift-online, .filename) { color: var(--muted); }
+.ball-status :is(.shift, .shift-online) > :last-child::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ball-status .shift-online > :last-child::before { background: var(--success); }
+.ball-status :is(.primary, .metrics b, .reminder) { font-weight: 600; }
+.ball-status .warning { color: var(--warning); }
+.ball-status main:is([data-reminder="smart_gap"], [data-reminder="gap"]) .reminder { color: var(--danger); }
+.ball-status main[data-reminder="resume"] .reminder { color: var(--success); }
 @media (forced-colors: active) {
   .ball-status main { outline: 1px solid CanvasText; }
 }

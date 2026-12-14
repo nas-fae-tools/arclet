@@ -26,12 +26,12 @@ impl Display {
             - i128::from(self.peer_units) * i128::from(self.own_seconds)
     }
 
-    pub(super) fn signed(&self) -> String {
+    fn difference(&self, positive: &str, negative: &str, equal: &str) -> String {
         let diff = self.difference_numerator();
         let sign = match diff.cmp(&0) {
-            std::cmp::Ordering::Greater => "+",
-            std::cmp::Ordering::Less => "−",
-            std::cmp::Ordering::Equal => "",
+            std::cmp::Ordering::Greater => positive,
+            std::cmp::Ordering::Less => negative,
+            std::cmp::Ordering::Equal => return equal.into(),
         };
         format!(
             "{sign}{}",
@@ -39,31 +39,21 @@ impl Display {
         )
     }
 
-    pub(super) fn detail(&self) -> String {
+    pub(super) fn signed(&self) -> String {
+        self.difference("+", "−", "0")
+    }
+
+    pub(super) fn detail(&self) -> Vec<String> {
         let expected = self.peer_units as f64 * self.own_seconds as f64 / self.peer_seconds as f64;
-        format!("接待 {} 单 · 折算均值 {} 单", self.own, number(expected))
+        vec![
+            format!("接待 {}", self.own),
+            format!("均值 {}", number(expected)),
+            self.difference("多 ", "少 ", "持平"),
+        ]
     }
 
     pub(super) fn caught_up(&self) -> bool {
         self.difference_numerator() <= 0
-    }
-
-    pub(super) fn summary(&self, online: bool, resume: bool) -> String {
-        let delta = self.difference_numerator();
-        let amount = number(delta.abs() as f64 / self.peer_seconds as f64);
-        if self.highlight && online {
-            format!("领先 {amount} 单，建议挂起")
-        } else if self.highlight {
-            format!("领先 {amount} 单")
-        } else if resume && delta == 0 {
-            "接待量已持平，建议上线".into()
-        } else if resume {
-            format!("落后 {amount} 单，建议上线")
-        } else if delta == 0 {
-            "接待量已持平".into()
-        } else {
-            format!("差值 {}", self.signed())
-        }
     }
 }
 
@@ -186,11 +176,8 @@ pub(super) fn update(state: &mut State, config: &Config, now: OffsetDateTime) ->
     let alone = own.online && !rows.iter().any(|row| row.online && row.name != own.name);
     display.highlight = ahead && !alone && shift.covers(at, now);
     let notice = (display.highlight && !tracker.notified).then(|| {
-        format!(
-            "{}。{}。",
-            display.detail(),
-            display.summary(own.online, false)
-        )
+        let action = if own.online { "，建议挂起" } else { "" };
+        format!("{}{action}。", display.detail().join(" · "))
     });
     tracker.notified = ahead && (tracker.notified || notice.is_some());
     tracker.display = Some(display);
@@ -283,10 +270,7 @@ mod tests {
         let (mut state, config) = scenario("11:00", "08:00");
         let online = [true, true, true];
         let notice = feed(&mut state, &config, 0, [6, 14, 14], online).unwrap();
-        assert_eq!(
-            notice,
-            "接待 6 单 · 折算均值 3.5 单。领先 2.5 单，建议挂起。"
-        );
+        assert_eq!(notice, "接待 6 · 均值 3.5 · 多 2.5，建议挂起。");
         assert!(update(&mut state, &config, NOON).is_none());
         assert!(feed(&mut state, &config, 1, [7, 14, 14], online).is_none());
 
@@ -306,7 +290,7 @@ mod tests {
         let (mut state, config) = scenario("11:00", "11:00");
         let offline = [false, true, false];
         let notice = feed(&mut state, &config, -1, [6, 4, 4], offline).unwrap();
-        assert!(notice.contains("领先 2 单") && !notice.contains("挂起"));
+        assert_eq!(notice, "接待 6 · 均值 4 · 多 2。");
         assert!(feed(&mut state, &config, 0, [6, 4, 4], offline).is_none());
         let display = state.smart.display(&config, NOON).unwrap();
         assert_eq!(display.signed(), "+2");
@@ -331,12 +315,12 @@ mod tests {
         assert!(
             feed(&mut state, &config, 3, [7, 8, 8], offline)
                 .unwrap()
-                .contains("领先 2.9 单")
+                .contains("多 2.9")
         );
         let view = calculate(&state, &config, at);
         assert_eq!(view.reason, "smart_gap");
-        assert_eq!(view.badge_detail, "接待 7 单 · 折算均值 4.1 单");
-        assert_eq!(view.fact, "领先 2.9 单");
+        assert_eq!(view.badge_detail, ["接待 7", "均值 4.1", "多 2.9"]);
+        assert!(view.fact.is_empty());
         feed(&mut state, &config, 4, [7, 12, 12], offline);
         assert_ne!(
             calculate(&state, &config, at + time::Duration::MINUTE).reason,
@@ -355,10 +339,17 @@ mod tests {
         config.ticket_resume = true;
         config.ticket_gap = 0;
         feed(&mut state, &config, 0, [7, 6, 8], offline);
+        let view = calculate(&state, &config, NOON);
+        assert_eq!(view.badge_detail, ["接待 7", "均值 7", "持平"]);
+        assert_eq!(view.fact, "建议上线");
         assert_eq!(
-            calculate(&state, &config, NOON).fact,
-            "接待量已持平，建议上线"
+            state.reminders.observe(&view, NOON).unwrap(),
+            "接待 7 · 均值 7 · 持平，建议上线。"
         );
+        feed(&mut state, &config, 1, [7, 8, 8], [true; 3]);
+        let view = calculate(&state, &config, NOON + time::Duration::MINUTE);
+        assert_eq!(view.badge_detail, ["接待 7", "均值 8", "少 1"]);
+        assert!(view.fact.is_empty());
     }
 
     #[test]

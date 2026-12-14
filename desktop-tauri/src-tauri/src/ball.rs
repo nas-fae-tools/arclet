@@ -770,13 +770,16 @@ pub async fn ball_action(
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+struct StatusLine {
+    kind: String,
+    parts: Vec<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    lines: Vec<String>,
+    lines: Vec<StatusLine>,
     text_width: f64,
-    warning: bool,
-    filename: Option<String>,
-    #[serde(default)]
     reminder: String,
 }
 
@@ -816,8 +819,8 @@ pub async fn ball_status(
     let scale = monitor.scale_factor();
     let work = monitor.work_area();
     let size = (SIZE * scale).round() as i32;
-    // 以 WinUI 的气泡外框计量，38 DIP 包含箭头、外缘和正文内边距。
-    let height = ((32. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
+    // 与 ball.css 同步：上下各 4 DIP 外缘、9 DIP 内边距，正文每行 20 DIP。
+    let height = ((26. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
     let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]
         .into_iter()
         .filter_map(|label| app.get_webview_window(label))

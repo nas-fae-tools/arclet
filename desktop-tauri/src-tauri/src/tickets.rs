@@ -120,15 +120,14 @@ impl Reminders {
             } else {
                 ""
             };
-            if reason == "resume" && !self.resume_notified {
-                output = Some(if view.badge_detail.is_empty() {
+            let resume = reason == "resume" && !self.resume_notified;
+            if resume || (matches!(reason, "alone" | "gap") && self.previous != reason) {
+                output = Some(if reason == "alone" || view.badge_detail.is_empty() {
                     view.fact.clone()
                 } else {
-                    format!("{}。{}。", view.badge_detail, view.fact)
+                    format!("{}，{}。", view.badge_detail.join(" · "), view.fact)
                 });
-                self.resume_notified = true;
-            } else if matches!(reason, "alone" | "gap") && self.previous != reason {
-                output = Some(view.fact.clone());
+                self.resume_notified |= resume;
             }
             if view.comparison || reason == "alone" {
                 self.previous = reason;
@@ -501,7 +500,7 @@ fn unique_shift<'a>(
 #[derive(Default, Serialize)]
 struct View {
     available: bool,
-    badge_detail: String,
+    badge_detail: Vec<String>,
     badge: String,
     shift: String,
     countdown: String,
@@ -598,7 +597,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                 "假" => "今日请假".into(),
                 _ => interval(row, definitions).map_or_else(String::new, |shift| {
                     if now >= shift.end {
-                        format!("今日班次已结束 · {}", shift.definition.end_time)
+                        format!("{} 已下班", shift.definition.end_time)
                     } else {
                         format!(
                             "今日 {} · {} 开始",
@@ -623,7 +622,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                     panel.start.format(clock).unwrap()
                 )
             } else {
-                format!("今日班次已结束 · {}", panel.end.format(clock).unwrap())
+                format!("{} 已下班", panel.end.format(clock).unwrap())
             };
         }
     }
@@ -692,7 +691,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             .min();
         if own.online && online == 1 {
             view.reason = "alone";
-            view.fact = "当前仅你在线".into();
+            view.fact = "仅你在线".into();
         } else if config.ticket_mode != "smart"
             && own.online
             && config.ticket_gap > 0
@@ -700,7 +699,11 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             && own.recep.saturating_sub(minimum) >= config.ticket_gap
         {
             view.reason = "gap";
-            view.fact = format!("比最低接待量多 {} 单，建议挂起", own.recep - minimum);
+            view.badge_detail = vec![
+                format!("接待 {}", own.recep),
+                format!("比最低接待量多 {}", own.recep - minimum),
+            ];
+            view.fact = "建议挂起".into();
         } else if config.ticket_mode != "smart"
             && !own.online
             && config.ticket_resume
@@ -712,7 +715,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                 .is_some_and(|minimum| own.recep <= minimum)
         {
             view.reason = "resume";
-            view.fact = "已达到上线条件，建议上线".into();
+            view.fact = "建议上线".into();
         }
     }
     if config.ticket_mode == "smart" && view.available {
@@ -723,26 +726,34 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                     .display(config, state.stats.as_ref()?.updated_at)
             })
         });
-        let value = display.map_or_else(|| "—".into(), smart::Display::signed);
-        view.badge.push_str(&format!(" · 差 {value}"));
-        view.badge_detail = display.map_or_else(String::new, smart::Display::detail);
         if let Some(display) = display {
+            let value = display.signed();
+            if value == "0" {
+                view.badge.push_str(" · 持平");
+            } else {
+                view.badge.push_str(&format!(" · 差 {value}"));
+            }
+            view.badge_detail = display.detail();
             if view.reason.is_empty()
                 && let Some(own) = own
                 && shift.as_ref().is_some_and(|shift| shift.covers(now, now))
             {
                 // 挂起和上线均使用未舍入的折算差值；上线开关独立于差值通知阈值。
                 let resume = !own.online && config.ticket_resume && display.caught_up();
-                view.fact = display.summary(own.online, resume);
                 if display.highlight {
                     view.reason = "smart_gap";
+                    if own.online {
+                        view.fact = "建议挂起".into();
+                    }
                 } else if resume {
                     view.reason = "resume";
+                    view.fact = "建议上线".into();
                 }
             }
         } else if shift.as_ref().is_some_and(|shift| shift.covers(now, now)) && view.fact.is_empty()
         {
-            view.fact = "暂无可比较数据".into();
+            let count = own.map_or("—".into(), |row| row.recep.to_string());
+            view.badge_detail = vec![format!("接待 {count}"), "暂无比较数据".into()];
         }
     }
     view
