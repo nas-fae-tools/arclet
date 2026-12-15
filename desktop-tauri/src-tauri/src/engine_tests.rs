@@ -1183,6 +1183,30 @@ fn prior_rust_session_without_monitor_fields_still_restores_without_replaying_wo
 }
 
 #[test]
+fn shutdown_wakes_waiter_between_empty_queue_check_and_sleep() {
+    let fixture = tempfile::tempdir().unwrap();
+    let engine = engine(fixture.path());
+    // 模拟 worker 已检查空队列，但尚未原子释放状态锁并进入等待。
+    let state = engine.state.lock().unwrap();
+    assert!(state.queue.is_empty() && !engine.stopping.load(Ordering::SeqCst));
+    let shutdown = engine.clone();
+    let thread = thread::spawn(move || shutdown.shutdown());
+    while !engine.stopping.load(Ordering::SeqCst) {
+        thread::yield_now();
+    }
+    // 让退出线程有机会先发出通知。限时等待避免回归时挂住整个测试套件。
+    thread::sleep(Duration::from_millis(50));
+    let (state, result) = engine
+        .ready
+        .wait_timeout(state, Duration::from_secs(2))
+        .unwrap();
+    drop(state);
+    engine.ready.notify_all();
+    thread.join().unwrap();
+    assert!(!result.timed_out(), "退出通知在进入等待前丢失");
+}
+
+#[test]
 fn shutdown_waits_for_registered_read_jobs_and_rejects_new_ones() {
     let fixture = tempfile::tempdir().unwrap();
     let owner = Running(engine(&fixture.path().join("data")));

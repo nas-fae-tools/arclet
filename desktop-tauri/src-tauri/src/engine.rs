@@ -3004,11 +3004,16 @@ impl Engine {
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.archive_cancel.store(true, Ordering::SeqCst);
-        if let Some((_, cancel)) = &*self.active_cancel.lock().unwrap() {
-            cancel.store(true, Ordering::SeqCst);
+        {
+            // 先置退出位，再与队列、清理线程共用状态锁，避免在检查退出位和进入等待之间丢失通知。
+            // 同时等已出队的任务登记取消标记，释放状态锁后才能 join。
+            let _state = self.state.lock().unwrap();
+            if let Some((_, cancel)) = &*self.active_cancel.lock().unwrap() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            self.ready.notify_all();
+            self.cleanup_ready.notify_all();
         }
-        self.ready.notify_all();
-        self.cleanup_ready.notify_all();
         self.wake.signal();
         if let Some(monitor) = self.monitor.lock().unwrap().take() {
             let _ = monitor.join();
