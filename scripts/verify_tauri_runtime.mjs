@@ -2963,21 +2963,33 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       const samePromise = a === queryLogs(filters());
       type.value = 'firmware';
       const b = queryLogs(filters());
-      pendingRequests[1]({epoch:12, rows:[fixture('new')]});
+      const previous = [fixture('new'), ...Array.from({length:8}, (_, i) => fixture('log-' + i))];
+      pendingRequests[1]({epoch:12, rows:previous});
       await b;
       pendingRequests[0]({epoch:11, rows:[fixture('old')]});
       await a;
       const newestSurvived = queryResult.epoch === 12 && rows[0].log.id === 'new';
+      $('#cloud-rows input').click();
+      $('#cloud-rows').scrollTop = 100;
+      const refresh = $('#refresh-query');
+      refresh.click();
+      const refreshing = refresh.disabled && !$('#query-progress').hidden && $('#download').disabled;
+      refresh.click();
+      pendingRequests[2]({epoch:13, rows:[fixture('uploaded'), ...previous]});
+      await runningQuery.promise;
+      const refreshed = actions[2].action === 'query' && queryKey(actions[2].args) === queryKey(actions[1].args)
+        && !refresh.disabled && $('#cloud-rows').scrollTop === 0 && rows[0].log.id === 'uploaded'
+        && picks.has('new') && picks.size === 1;
       input.value = 'SUPERSEDED-NAS-2';
       input.dispatchEvent(new Event('input'));
       const cancelRevision = actions.at(-1).args.revision;
       const c = queryLogs(filters());
       await window.__TAURI__.event.emit('cloud-closed');
       for (let i = 0; runningQuery && i < 30; i++) await new Promise(resolve => setTimeout(resolve,10));
-      pendingRequests[2]({epoch:13, rows:[fixture('closed')]});
+      pendingRequests[3]({epoch:14, rows:[fixture('closed')]});
       await c;
-      return {samePromise, newestSurvived, cancelled:actions[2].action === 'cancel_query',
-        ordered:cancelRevision < actions[3].args.revision, closedRows:rows.length};
+      return {samePromise, newestSurvived, refreshing, refreshed, cancelled:actions[3].action === 'cancel_query',
+        ordered:cancelRevision < actions[4].args.revision, closedRows:rows.length};
     } finally {
       request = original;
       input.value = '';
@@ -2985,7 +2997,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       type.value = '';
     }
   })()`);
-  assert.deepEqual(supersededQuery, {samePromise:true, newestSurvived:true, cancelled:true, ordered:true, closedRows:0});
+  assert.deepEqual(supersededQuery, {samePromise:true, newestSurvived:true, refreshing:true, refreshed:true, cancelled:true, ordered:true, closedRows:0});
   results.push('连续查询复用同条件，过期及关窗后的响应不会改写结果，取消与新查询按编号排序');
   const duplicateDownload = await cloud.evaluate(`(async () => {
     const original = request;

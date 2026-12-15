@@ -21,7 +21,10 @@
         <div class="serial-field">
           <input id="serial" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="recent" aria-label="设备序列号" placeholder="粘贴序列号即查，回车下载最新固件日志" maxlength="128">
           <progress id="query-progress" aria-label="正在查询" hidden></progress>
-          <button id="recent-toggle" type="button" aria-label="最近查询" data-hint="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
+          <div class="serial-actions">
+            <button id="refresh-query" type="button" aria-label="重新查询" data-hint="重新查询" hidden><svg aria-hidden="true"><use href="assets/symbols.svg#icon-refresh"/></svg></button>
+            <button id="recent-toggle" type="button" aria-label="最近查询" data-hint="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
+          </div>
         </div>
         <input id="customer" aria-label="企微名称（选填）" placeholder="企微名称（选填）" maxlength="48">
       </div>
