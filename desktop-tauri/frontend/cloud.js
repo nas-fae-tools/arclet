@@ -32,6 +32,7 @@ async function confirmFlashing(text, accept = '确认') {
 }
 function flashingControls() {
   const locked = flashingBusy || flashingLogin || handingOff;
+  $('#refresh-query').disabled = locked || busy || Boolean(flashingIntent);
   input.readOnly = locked;
   customer.readOnly = locked;
   directoryButton.disabled = locked || !platform;
@@ -319,6 +320,7 @@ function filters() {
     renderRows();
   }
   $('#filters').hidden = !serial;
+  $('#refresh-query').hidden = !serial;
   renderCloudAccount();
   return args;
 }
@@ -553,6 +555,11 @@ input.oninput = async event => {
   if (!recent.hidden && !composing(event)) showSuggestions(input.value);
 };
 input.addEventListener('compositionend', () => { if (!recent.hidden) showSuggestions(input.value); });
+$('#refresh-query').onclick = async () => {
+  closeSuggestions();
+  const result = await queryLogs(filters());
+  if (result && result === queryResult) $('#cloud-rows').scrollTop = 0;
+};
 recentToggle.onpointerdown = event => event.preventDefault();
 recentToggle.onclick = () => {
   if (recent.hidden) showSuggestions(); else closeSuggestions();
