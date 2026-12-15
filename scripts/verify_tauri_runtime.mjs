@@ -388,7 +388,8 @@ async function verifyTicketPanels() {
   const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:['接待 7','均值 4.1','多 2.9'], reason:'smart_gap', fact:'建议挂起', people:[person], upcoming:[upcoming] };
   await badge.evaluate(`refresh({view:${JSON.stringify(view)}})`);
   assert.equal(await badge.evaluate("document.querySelector('#badge span').textContent"), view.badge);
-  assert.match(await badge.evaluate("document.querySelector('#badge').title"), /接待 7 · 均值 4.1 · 多 2.9\n建议挂起/);
+  assert.equal(await badge.evaluate("document.querySelector('#badge').hasAttribute('title')"), false);
+  assert.match(await badge.evaluate("document.querySelector('#badge').getAttribute('aria-label')"), /接待 7 · 均值 4.1 · 多 2.9\n建议挂起/);
   assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6$/);
@@ -396,7 +397,7 @@ async function verifyTicketPanels() {
   await roster.evaluate(`render({view:${JSON.stringify({...view, people:[person,{...upcoming,count:0}], upcoming:[]})}})`);
   assert.equal(await roster.evaluate("document.querySelector('#next-duty').hidden"), true);
   assert.equal(await roster.evaluate("document.querySelectorAll('#roster [role=listitem]').length"), 2);
-  results.push('真实接待窗口展示紧凑差值及悬浮详情，接班预告独立展示并随工单状态移入当班名单');
+  results.push('工单标记保留无障碍详情并移除原生提示，接班预告独立展示并随工单状态移入当班名单');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -1952,9 +1953,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.evaluate("duty = {...duty, self_online:false, fact:''}; reportStatus()");
   await waitBubble(true, /离线.*均值 4.1多 2.9$/);
   assert.equal(await bubble.evaluate("[...document.querySelectorAll('main > div')].every(row => row.scrollWidth <= row.clientWidth)"), true);
-  await ball.evaluate("duty = {...duty, reason:'resume', badge_detail:['接待 7','均值 7','持平'], fact:'建议上线'}; reportStatus()");
+  await ball.evaluate("duty = {...duty, reason:'resume', resume_tied:true, badge_detail:['接待 7','均值 7','持平'], fact:'建议上线'}; reportStatus()");
   await waitBubble(true, /持平建议上线/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'offline');
   assert.equal(await bubble.evaluate("document.querySelector('main').dataset.reminder"), 'resume');
+  await ball.evaluate("duty = {...duty, resume_tied:false, badge_detail:['接待 7','均值 8','少 1']}; reportStatus()");
+  await waitBubble(true, /少 1建议上线/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'information');
   await ball.evaluate('duty = window.restoreDuty; config.monitor_enabled = window.restoreMonitor; reportStatus()');
   await waitBubble(true, /就绪|监控已暂停/);
   results.push('常规值班三行、挂起和上线提醒四行，长文件名保留首尾，异常与并行任务进度可同时查看');

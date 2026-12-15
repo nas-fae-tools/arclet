@@ -215,7 +215,8 @@ function reportStatus() {
   else if (busy) state = 'work';
   else if (authorization) state = 'authorization';
   else if (completionTimer) state = 'complete';
-  else if (duty.available && ['smart_gap', 'resume'].includes(duty.reason)) state = 'information';
+  // 持平仍可触发上线通知，机器人按正常在线或离线状态显示。
+  else if (duty.available && (duty.reason === 'smart_gap' || (duty.reason === 'resume' && !duty.resume_tied))) state = 'information';
   else if (paused) state = 'paused';
   else if (availableUpdate) state = 'update';
   else if (duty.available && duty.self_online === false) state = 'offline';

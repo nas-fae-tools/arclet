@@ -500,6 +500,7 @@ fn unique_shift<'a>(
 #[derive(Default, Serialize)]
 struct View {
     available: bool,
+    resume_tied: bool,
     badge_detail: Vec<String>,
     badge: String,
     shift: String,
@@ -708,13 +709,11 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
             && !own.online
             && config.ticket_resume
             && minimum.is_some()
-            && comparison
-                .iter()
-                .map(|row| row.recep)
-                .min()
-                .is_some_and(|minimum| own.recep <= minimum)
+            && let Some(lowest) = comparison.iter().map(|row| row.recep).min()
+            && own.recep <= lowest
         {
             view.reason = "resume";
+            view.resume_tied = own.recep == lowest;
             view.fact = "建议上线".into();
         }
     }
@@ -728,7 +727,8 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
         });
         if let Some(display) = display {
             let value = display.signed();
-            if value == "0" {
+            let tied = value == "0";
+            if tied {
                 view.badge.push_str(" · 持平");
             } else {
                 view.badge.push_str(&format!(" · 差 {value}"));
@@ -747,6 +747,7 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
                     }
                 } else if resume {
                     view.reason = "resume";
+                    view.resume_tied = tied;
                     view.fact = "建议上线".into();
                 }
             }

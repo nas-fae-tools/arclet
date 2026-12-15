@@ -330,6 +330,7 @@ mod tests {
         let now = NOON + time::Duration::minutes(5);
         let view = calculate(&state, &config, now);
         assert_eq!(view.reason, "resume");
+        assert!(!view.resume_tied);
         assert!(view.fact.contains("建议上线"));
         assert!(state.reminders.observe(&view, now).is_some());
         assert!(state.reminders.observe(&view, now).is_none());
@@ -341,6 +342,7 @@ mod tests {
         feed(&mut state, &config, 0, [7, 6, 8], offline);
         let view = calculate(&state, &config, NOON);
         assert_eq!(view.badge_detail, ["接待 7", "均值 7", "持平"]);
+        assert!(view.resume_tied);
         assert_eq!(view.fact, "建议上线");
         assert_eq!(
             state.reminders.observe(&view, NOON).unwrap(),

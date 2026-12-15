@@ -13,8 +13,8 @@ function request(action, args = {}) {
 function refresh({ view }) {
   caption.textContent = view.badge;
   badge.dataset.reminder = view.reason || '';
-  badge.title = [view.badge, view.badge_detail.join(' · '), view.fact].filter(Boolean).join('\n');
-  badge.setAttribute('aria-label', badge.title);
+  const label = [view.badge, view.badge_detail.join(' · '), view.fact].filter(Boolean).join('\n');
+  badge.setAttribute('aria-label', label);
   measure.selectNodeContents(caption);
   const style = getComputedStyle(badge);
   const arrow = badge.querySelector('i');
@@ -35,7 +35,7 @@ badge.addEventListener('pointerenter', event => {
 badge.addEventListener('pointerleave', event => {
   if (event.pointerType === 'mouse') request('roster_leave').catch(console.error);
 });
-badge.onclick = () => request('roster').catch(error => { badge.title = String(error); });
+badge.onclick = () => request('roster').catch(console.error);
 listen('ticket-badge-layout', ({ payload }) => {
   badge.setAttribute('aria-expanded', String(payload.expanded));
   badge.classList.toggle('above', payload.above);
