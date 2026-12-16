@@ -34,7 +34,7 @@ node scripts/verify_tauri_report.mjs "C:/隔离样例/report.html"
 node scripts/test_cloud_flashing_ui.mjs
 ```
 
-更新交接实测可使用同一临时签名密钥制作两个连续 Beta 构建，分别保留各自的 `nasdiag-tauri.exe` 和 `ugreen-diag-core.exe`。在 Windows 交互桌面运行 `python scripts/verify_tauri_installer.py --beta-handoff <旧构建目录> <新构建目录> <临时私钥文件>`，检查被修改的签名材料、等待退出、覆盖安装和重启。测试使用独立 AppId 和数据目录。
+单个 Beta 构建运行 `python scripts/verify_tauri_installer.py --beta N` 验收。更新交接实测在隔离源码副本中将 `desktop-tauri/src-tauri/assets/release-beta.spki.b64` 设为临时测试公钥，用配套的临时私钥制作两个连续 Beta 构建，分别保留各自的 `nasdiag-tauri.exe` 和 `ugreen-diag-core.exe`。在 Windows 交互桌面运行 `python scripts/verify_tauri_installer.py --beta-handoff <旧构建目录> <新构建目录> <临时私钥文件>`，检查被修改的签名材料、等待退出、覆盖安装和重启。测试使用独立 AppId 和数据目录。
 
 桌面脚本使用独立数据和 WebView2 用户目录，报告脚本使用独立无头 Edge。安装验收使用随机 AppId、测试注册表路径和临时目录。涉及窗口、真实鼠标或显示设置的检查安排在交互式 Windows 桌面；设 `NASDIAG_NATIVE_CLOUD_DRAG_TEST=1` 可在桌面脚本中额外验证主窗口标题栏中部、按钮间隙的拖动，以及云端日志小窗的拖动和标题栏按钮。
 

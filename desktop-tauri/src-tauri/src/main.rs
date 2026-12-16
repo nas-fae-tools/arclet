@@ -173,6 +173,12 @@ async fn core_request(
             };
             cloud::enqueue_inputs(&app, &[], false, Some(id), platform).map(|ids| json!(ids))
         }
+        "prioritize" => engine
+            .prioritize(args["id"].as_str().ok_or("请选择排队任务。")?)
+            .map(|_| json!(true)),
+        "stop_task" => engine
+            .stop_task(args["id"].as_str().ok_or("请选择要停止的任务。")?)
+            .map(|_| json!(true)),
         "reanalyze" => engine
             .reanalyze(args["id"].as_str().ok_or("请选择要重新分析的任务。")?)
             .map(|queued| json!(queued)),
@@ -584,10 +590,13 @@ fn desktop_build_info() -> serde_json::Value {
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--verify-release-installer")) {
+    let command = args.next();
+    let verify_beta = command.as_deref() == Some(std::ffi::OsStr::new("--verify-beta-installer"));
+    if verify_beta || command.as_deref() == Some(std::ffi::OsStr::new("--verify-release-installer"))
+    {
         let result = match (args.next(), args.next(), args.next()) {
             (Some(manifest), Some(package), None) => {
-                update::verify_release_files(Path::new(&manifest), Path::new(&package))
+                update::verify_release_files(Path::new(&manifest), Path::new(&package), verify_beta)
             }
             _ => Err("请提供发布清单及安装包路径。".into()),
         };
@@ -598,7 +607,7 @@ fn main() {
         println!("发布清单签名、包体长度、SHA-256 和 Windows 程序信息校验通过。");
         return;
     }
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+    if command.as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
         println!("{}", desktop_build_info());
         return;
     }

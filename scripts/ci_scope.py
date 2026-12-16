@@ -16,7 +16,7 @@ INSTALLER_PATHS = (
     'scripts/dev.py', 'scripts/test_dev.py', 'scripts/ci_scope.py', 'scripts/test_ci_scope.py',
     'scripts/tauri_build.py', 'scripts/test_tauri_build.py', 'scripts/verify_tauri_installer.py',
     'scripts/*release*.py', 'scripts/sign_manifest.py', 'scripts/requirements-publish.txt',
-    '.github/workflows/windows-ci.yml', '.github/workflows/release.yml',
+    '.github/workflows/windows-ci.yml', '.github/workflows/release.yml', '.github/workflows/beta.yml',
 )
 
 

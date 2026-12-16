@@ -115,6 +115,17 @@ def builtin_public_key(legacy=False, release_version=None) -> str:
     return (PUBLIC_KEYS / name).read_text(encoding='ascii').strip()
 
 
+def beta_public_key() -> str:
+    return (PUBLIC_KEYS / 'release-beta.spki.b64').read_text(encoding='ascii').strip()
+
+
+def secret_key(material):
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    try:
+        return load_pem_private_key(material.encode('utf-8'), password=None)
+    except (ValueError, TypeError):
+        raise ValueError('签名 Secret 不是有效的未加密 PEM 私钥') from None
+
 
 def keygen(args) -> None:
     from cryptography.hazmat.primitives import serialization
@@ -138,14 +149,10 @@ def sign(args) -> None:
     # CI 通过 Secret 提供集中保管的当前私钥，仅在内存中解析，不写入产物或日志。
     key_env = getattr(args, 'key_env', None)
     if key_env:
-        from cryptography.hazmat.primitives.serialization import load_pem_private_key
         material = os.environ.get(key_env, '')
         if not material:
             raise ValueError(f'缺少签名环境变量 {key_env}，请管理员完成一次性配置')
-        try:
-            key = load_pem_private_key(material.encode('utf-8'), password=None)
-        except (ValueError, TypeError):
-            raise ValueError('签名 Secret 不是有效的未加密 PEM 私钥') from None
+        key = secret_key(material)
     else:
         key = load_private_key(Path(args.key))
     if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != 'secp256r1':
@@ -186,10 +193,15 @@ def verify(args) -> None:
         raise SystemExit('清单签名必须是 Base64 字符串')
     if not fields:
         raise SystemExit(f'清单没有有效签名字段：{path}')
-    if not args.public_key and version(manifest['version']) >= (1, 1, 4) and 'sig_v2' not in fields:
+    public = args.public_key
+    if manifest.get('channel') == 'beta':
+        if fields != ['sig_v2'] or not re.fullmatch(r'\d+\.\d+\.\d+-beta\.[1-9]\d*', manifest['version']):
+            raise SystemExit('Beta 清单版本或签名字段无效')
+        public = public or beta_public_key()
+    if not public and version(manifest['version']) >= (1, 1, 4) and 'sig_v2' not in fields:
         raise SystemExit('清单缺少新发布者签名')
     for field in fields:
-        verify_signature(manifest, field, args.public_key or builtin_public_key(
+        verify_signature(manifest, field, public or builtin_public_key(
             legacy=field == 'sig', release_version=manifest['version']))
     print(f'签名校验通过：{path}（版本 {manifest["version"]}）')
 

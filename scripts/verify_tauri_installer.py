@@ -157,10 +157,12 @@ def verify_update_handoff(from_binaries, to_binaries, test_key):
             subprocess.run([uninstall.strip('"'), *options], check=True, timeout=90)
 
 
-def main():
+def main(beta=None):
     native = ROOT / 'desktop-tauri/src-tauri'
     binaries = release_binaries(ROOT)
     version = tomllib.loads((native / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    if beta is not None:
+        version = f'{version}-beta.{beta}'
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     identity = uuid.uuid4().hex
     test = Path(tempfile.gettempdir()).resolve() / ('ugreen-installer-' + identity)
@@ -205,7 +207,7 @@ def main():
                 raise ValueError('覆盖安装没有沿用原目录')
             uninstall = Path(winreg.QueryValueEx(key, 'UninstallString')[0].strip('"'))
         info = json.loads(subprocess.check_output([executable, '--build-info'], timeout=15))
-        if info != {'version': version, 'revision': revision, 'channel': 'stable'}:
+        if info != {'version': version, 'revision': revision, 'channel': 'beta' if beta is not None else 'stable'}:
             raise ValueError('安装后的主程序版本、提交或更新通道不符')
         if not (installed / 'ugreen-diag-core.exe').is_file() or uninstall.parent != installed:
             raise ValueError('核心助手或卸载器未正确安装')
@@ -251,9 +253,11 @@ def main():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--beta-handoff', nargs=3, type=Path, metavar=('FROM', 'TO', 'TEST_KEY'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--beta', type=int, help='验收指定序号的 Beta 安装包')
+    mode.add_argument('--beta-handoff', nargs=3, type=Path, metavar=('FROM', 'TO', 'TEST_KEY'))
     arguments = parser.parse_args()
     if arguments.beta_handoff:
         verify_update_handoff(*(path.resolve(strict=True) for path in arguments.beta_handoff))
     else:
-        main()
+        main(arguments.beta)

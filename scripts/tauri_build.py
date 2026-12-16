@@ -116,7 +116,30 @@ def project_version(project):
     return version
 
 
+def beta_signing_key(root, material):
+    from scripts.sign_manifest import beta_public_key, builtin_public_key, load_private_key, public_key_base64, secret_key
+
+    if material:
+        key = secret_key(material)
+    else:
+        path = os.environ.get('NASDIAG_BETA_KEY_PATH')
+        if not path or os.environ.get('GITHUB_ACTIONS') == 'true':
+            raise RuntimeError('请使用 GitHub 的「构建 Beta」工作流并配置 NASDIAG_BETA_PRIVATE_KEY；本地可指定 NASDIAG_BETA_KEY_PATH')
+        path = Path(path).resolve(strict=True)
+        if path.is_relative_to(root.resolve()):
+            raise RuntimeError('Beta 私钥须保存在仓库外')
+        key = load_private_key(path)
+    public = public_key_base64(key)
+    if public != beta_public_key():
+        raise RuntimeError('Beta 私钥与客户端内置公钥不匹配，请核对 NASDIAG_BETA_PRIVATE_KEY')
+    if public in (builtin_public_key(), builtin_public_key(legacy=True), builtin_public_key(release_version='1.1.4')):
+        raise RuntimeError('Beta 须使用独立签名密钥')
+    return key
+
+
 def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
+    # 在启动 Git、编译器及安装工具之前取走 Secret，避免子进程继承私钥。
+    material = os.environ.pop('NASDIAG_BETA_PRIVATE_KEY', '')
     if os.name != 'nt':
         raise RuntimeError('本轮 Tauri 产品仅验证 Windows x64，请在 Windows 构建')
     project = root / 'desktop-tauri'
@@ -126,8 +149,7 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     env = {**os.environ, 'NASDIAG_BUILD_REVISION': revision}
     env.pop('NASDIAG_BETA_KEY_PATH', None)
-    for name in ('NASDIAG_BETA_VERSION', 'NASDIAG_BETA_PUBLIC_KEY'):
-        env.pop(name, None)
+    env.pop('NASDIAG_BETA_VERSION', None)
     native = project / 'src-tauri'
     version = project_version(project)
     if installer:
@@ -139,23 +161,13 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     if beta is not None:
         if not notes.strip():
             raise RuntimeError('Beta 构建请通过 --release-notes 填写本版更新说明')
-        from scripts.sign_manifest import builtin_public_key, load_private_key, public_key_base64, version as stable_version
+        from scripts.sign_manifest import version as stable_version
 
         if any(part > 65535 for part in stable_version(version)):
             raise RuntimeError('Beta 的基础版本超出 Windows 文件版本范围')
-        path = os.environ.get('NASDIAG_BETA_KEY_PATH')
-        if not path:
-            raise RuntimeError('请设置 NASDIAG_BETA_KEY_PATH，指向独立的 ECDSA P-256 私钥')
-        path = Path(path).resolve(strict=True)
-        if path.is_relative_to(root.resolve()):
-            raise RuntimeError('Beta 私钥须保存在仓库外')
-        beta_key = load_private_key(path)
-        public = public_key_base64(beta_key)
-        if public in (builtin_public_key(), builtin_public_key(legacy=True), builtin_public_key(release_version='1.1.4')):
-            raise RuntimeError('Beta 须使用独立签名密钥')
+        beta_key = beta_signing_key(root, material)
         display_version = f'{version}-beta.{beta}'
         env['NASDIAG_BETA_VERSION'] = display_version
-        env['NASDIAG_BETA_PUBLIC_KEY'] = public
     prepare(root)
     npm = shutil.which('npm.cmd')
     subprocess.run([npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=project, check=True, env=env)
@@ -170,5 +182,9 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
         raise RuntimeError('主程序内嵌版本或 Git 提交与当前构建不一致')
     if installer:
         # Tauri CLI 用 --bins 一次生成桌面程序和保留给旧版升级助手的兼容程序。
-        print(f'Inno 安装候选：{build_installer(root, bins, display_version, notes, beta_key=beta_key)}')
+        package = build_installer(root, bins, display_version, notes, beta_key=beta_key)
+        if beta_key:
+            subprocess.run([bins / 'nasdiag-tauri.exe', '--verify-beta-installer',
+                            package.parent / 'latest.json', package], check=True, env=env)
+        print(f'Inno 安装候选：{package}')
     print(f'已构建 {display_version}：{bins / "nasdiag-tauri.exe"}')

@@ -1,4 +1,5 @@
 """统一构建入口通过一条路径生成程序、正式包和 Beta 包。"""
+import os
 import sys
 import tempfile
 import unittest
@@ -7,10 +8,33 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_release
-from scripts import tauri_build
+from scripts import sign_manifest, tauri_build
 
 
 class TauriBuildTests(unittest.TestCase):
+    def test_beta_requires_the_client_identity_for_secret_and_file(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption()).decode()
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, clear=True):
+            root = Path(folder) / 'source'
+            path = Path(folder) / 'test.pem'
+            path.write_text(pem, encoding='ascii')
+            os.environ['NASDIAG_BETA_KEY_PATH'] = str(path)
+            for material in (pem, ''):
+                with self.assertRaisesRegex(RuntimeError, '不匹配'):
+                    tauri_build.beta_signing_key(root, material)
+                public = sign_manifest.public_key_base64(key)
+                with patch.object(sign_manifest, 'beta_public_key', return_value=public):
+                    loaded = tauri_build.beta_signing_key(root, material)
+                    self.assertEqual(sign_manifest.public_key_base64(loaded), public)
+            os.environ['GITHUB_ACTIONS'] = 'true'
+            with self.assertRaisesRegex(RuntimeError, 'NASDIAG_BETA_PRIVATE_KEY'):
+                tauri_build.beta_signing_key(root, '')
+
     def test_version_mismatch_stops_before_dependency_restore(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder) / 'desktop-tauri'
