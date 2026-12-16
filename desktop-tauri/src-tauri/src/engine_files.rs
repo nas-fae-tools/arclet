@@ -174,21 +174,30 @@ impl DragFile {
 
 pub(super) fn mark_deleted(file: &File) -> Result<(), String> {
     let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    if unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileDispositionInfo,
-            std::ptr::from_mut(&mut disposition).cast(),
-            std::mem::size_of_val(&disposition) as u32,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "删除失败，请检查文件占用及权限：{}",
-            std::io::Error::last_os_error()
-        ));
+    let mut delays = [1, 4, 16].into_iter();
+    loop {
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_mut(&mut disposition).cast(),
+                std::mem::size_of_val(&disposition) as u32,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // 子项标记删除后可能仍在等待最后一个句柄关闭。只重试同一目录句柄，
+        // 不重新枚举或删除新增项，目录仍非空时由 Windows 拒绝删除。
+        if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+            && let Some(delay) = delays.next()
+        {
+            std::thread::sleep(Duration::from_millis(delay));
+            continue;
+        }
+        return Err(format!("删除失败，请检查文件占用及权限：{error}"));
     }
-    Ok(())
 }
 
 // 同一批的相邻文件共享已固定的祖先。切换分支时只释放不再使用的句柄。
