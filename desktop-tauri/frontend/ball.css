@@ -51,16 +51,11 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   transform: rotate(225deg);
 }
 .ball-status main > div { height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ball-status main { font-variant-numeric: tabular-nums; }
-.ball-status :is(.shift, .shift-online, .metrics, .primary, .detail, .job) {
+.ball-status :is(.shift, .shift-online, .metrics) {
   display: flex;
   justify-content: space-between;
   gap: 12px;
 }
-.ball-status .job > :first-child { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); }
-.ball-status .job > :nth-child(2) { font-weight: 600; }
-.ball-status .job > :last-child { min-width: 44px; text-align: right; }
-.ball-status .detail { color: var(--muted); }
 .ball-status :is(.shift, .shift-online, .filename) { color: var(--muted); }
 .ball-status :is(.shift, .shift-online) > :last-child::before {
   content: '';

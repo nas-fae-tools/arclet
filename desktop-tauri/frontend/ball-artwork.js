@@ -212,12 +212,9 @@ function draw(now) {
   if (cloudCue && acceptsCloudMotion()) {
     drawCloudReception(cloudMotion.sample(cloudCue.start, performance.timeOrigin + now), cloudCue.direction);
   } else cloudCue = null;
-  if (warning && ['drop', 'work', 'download'].includes(requested)) {
+  if (warning && requested === 'drop') {
     ctx.fillStyle = '#ec791e';
     ctx.beginPath(); ctx.arc(52, 13, 4, 0, 2 * Math.PI); ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
   }
   const moving = cloudCue || transition || requested === 'work' && running
     || requested === 'download' && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage)

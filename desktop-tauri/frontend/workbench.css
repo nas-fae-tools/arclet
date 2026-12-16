@@ -162,14 +162,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   padding: 12px;
   overflow: auto;
 }
-.main-page #empty { cursor: pointer; }
 .main-page .empty img { width: 88px; height: 88px; object-fit: contain; }
-.main-page #pick-input { display: grid; justify-items: center; gap: 6px; padding: 6px 14px; background: transparent; border: 0; color: var(--ink); cursor: pointer; }
-#pick-input strong { font-size: 16px; font-weight: 600; }
-#pick-input span { font-size: 13px; color: var(--accent); }
-#pick-input:hover span { text-decoration: underline; }
-.main-page #analyze { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
-.main-page #analyze:hover { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.main-page .empty h2 { margin: 0; font-size: 16px; font-weight: 600; text-align: center; }
 
 .main-page #task-list { min-height: 0; overflow: auto; }
 .main-page .task {
@@ -180,8 +174,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   /* 恢复窗口时任务行仍持有焦点，覆盖原型的浅色 focus-within 背景。 */
   background: transparent;
 }
-.main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; filter: saturate(.87); }
-:root[data-theme-mode="dark"] .main-page .task > .task-kind-icon { filter: brightness(1.08); }
+.main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; }
 .main-page .task { user-select: none; }
 .main-page .task, .main-page .task-name { cursor: default; }
 .main-page .task :is(.task-customer,.state[tabindex]) { cursor: default; }
@@ -197,16 +190,11 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   outline-offset: -1px;
 }
 .main-page .task[data-group].task-history-child .task-name { color: var(--muted); }
-.main-page .task.task-history-child { padding-inline-start: calc(var(--row-inset) + 16px); }
-.main-page .task:hover, [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
+.main-page .task:is(:hover, .task-group-active), [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
 .main-page .task.selected { background: var(--selection); color: var(--selection-text); }
 .main-page[data-palette="warm-paper"] .task.selected { box-shadow: inset 2px 0 var(--accent); }
 .main-page .task-name { margin-bottom: 1px; font-size: 14px; line-height: 18px; color: var(--ink); font-weight: 550; }
-.main-page .task-name:has(> span) { display: flex; white-space: nowrap; }
-.main-page .task-name > span { overflow: hidden; text-overflow: ellipsis; }
-.main-page .task-duration { font-variant-numeric: tabular-nums; }
-.main-page .task-actions :is([data-action="locate"], [data-action="report"]) svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .main-page .task-meta { gap: 7px; min-height: 18px; line-height: 17px; font-size: 12px; color: var(--muted); }
 .main-page .task-meta .state { min-width: 0; display: block; }
 .main-page .task-meta .task-customer { max-width: min(104px, 26%); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
@@ -293,11 +281,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   border-width: 1px 1px 0 0;
   transform: rotate(45deg);
 }
-.main-page .batch { color: var(--muted); flex-wrap: wrap; gap: 4px 10px; }
-#delete-confirm { width: min(360px, calc(100vw - 32px)); }
-#delete-confirm p { margin: 8px 0; }
-#task-menu button.destructive, .main-page #delete-selected:not(:disabled) { color: var(--danger); }
-[data-keyboard-navigation] #task-menu button:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+.main-page .batch { color: var(--muted); }
 .main-page #selection-count { margin-right: auto; }
 .main-page .drop-overlay {
   color: var(--accent);
@@ -323,8 +307,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   font-size: 12px;
 }
 .desktop-ui .toast:popover-open { display: flex; align-items: center; gap: 8px; }
-.toast-message { min-width: 0; max-height: 36vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; line-height: 1.5; }
-.desktop-ui .toast[data-kind="error"] { border-inline-start: 3px solid var(--danger); }
+.toast-message { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .desktop-ui .toast button { flex: none; min-height: 26px; padding: 0 3px; }
 .desktop-ui .toast .toast-dismiss { width: 26px; height: 26px; font-size: 16px; font-weight: 400; }
 .desktop-ui .toast:not(:has(button)) { padding: 7px 10px; pointer-events: none; }
@@ -506,7 +489,6 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   row-gap: 2px;
 }
 .settings-page .watch-folder-state { margin-top: 1px; }
-.settings-page .watch-folder-state:empty { margin-top: 0; }
 .settings-page .watch-folder > button[hidden] { display: none; }
 .settings-page .folder-actions {
   display: flex; flex: 0 0 100%; align-items: center; flex-wrap: wrap;

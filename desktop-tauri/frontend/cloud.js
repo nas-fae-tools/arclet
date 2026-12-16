@@ -357,14 +357,8 @@ async function downloadLatest(args = filters()) {
       const promise = runningQuery?.key === key ? runningQuery.promise : queryLogs(args);
       result = await promise;
     }
-    if (!result || queuedEnter !== intent || queryKey(filters()) !== key || picks.size) return;
+    if (!result || queuedEnter !== intent || queryKey(filters()) !== key) return;
     if (!result.rows.length) return message('下载失败：当前条件下没有日志。');
-    if (args.type === 'client' || args.type === 'player') {
-      // 查询按上传时间倒序返回。只采用当前类型，提交时仍由核心核对查询批次和日志编号。
-      const latest = result.rows.find(row => row.log.kind === args.type);
-      if (!latest) return message('当前条件下没有所选类型的日志。');
-      return await run('start', { ids: [latest.log.id], epoch: result.epoch });
-    }
     if (!result.rows.some(row => row.firmware)) return message('当前条件下没有可下载的固件日志。');
     await run('latest', { ...args, epoch: result.epoch });
   } finally {
@@ -578,9 +572,6 @@ input.onkeydown = event => {
     if (!event.repeat) {
       if (!recent.hidden && suggestions[activeSuggestion]) {
         suggestions[activeSuggestion].click();
-      } else if (picks.size) {
-        closeSuggestions();
-        $('#download').click();
       } else {
         closeSuggestions();
         downloadLatest();

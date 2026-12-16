@@ -47,8 +47,6 @@ window.__TAURI__.event.listen('ball-status', ({ payload }) => {
       if (!line.isConnected) continue;
       if (line.className === 'filename') {
         fit(line, line.textContent);
-      } else if (line.className === 'job') {
-        fit(line.firstElementChild, line.firstElementChild.textContent);
       } else if (line.scrollWidth > line.clientWidth) {
         // 多位计数和并行进度可能超过窗口宽度上限，保留末尾的差值与排队数。
         const width = line.scrollWidth;

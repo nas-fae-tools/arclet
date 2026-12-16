@@ -240,12 +240,7 @@ function fallbackCopy(text){
     menu.append(alternate);
     return {link:link, alternate:alternate, target:document.getElementById(link.hash.slice(1))};
   });
-  var active = null, frame = 0, revealCurrent = true, anchored = location.hash;
-  // 多个末尾章节会落在同一个最大滚动位置，记录用户明确选择的目录项。
-  tools.addEventListener('click', function(event){
-    var link = event.target.closest('a[href^="#"]');
-    if (link) { anchored = link.hash; layout(); }
-  });
+  var active = null, frame = 0, revealCurrent = true;
   function closeMenu(){menu.hidden = true; more.setAttribute('aria-expanded','false');}
   more.addEventListener('click', function(){
     menu.hidden = !menu.hidden;
@@ -271,12 +266,9 @@ function fallbackCopy(text){
     visible.forEach(function(entry){
       if (entry.target.getBoundingClientRect().top <= offset + 1) current = entry;
     });
-    if (Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 2) {
-      var chosen = visible.find(function(entry){
-        return entry.link.hash === anchored && entry.target.getBoundingClientRect().top >= offset - 2;
-      });
-      if (chosen) current = chosen;
-      else if (window.scrollY > 0) current = visible[visible.length - 1];
+    // 最后一章可能不足一屏；到达文末时仍能准确标记，不受其标题能否顶到导航下方的限制。
+    if (window.scrollY > 0 && Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 2) {
+      current = visible[visible.length - 1];
     }
     var changed = active !== current;
     if (changed) {
@@ -295,12 +287,9 @@ function fallbackCopy(text){
   }
   function schedule(){ if (!frame) frame = requestAnimationFrame(update); }
   function layout(){ revealCurrent = true; schedule(); }
-  window.addEventListener('scroll', function(){
-    if (window.scrollY + window.innerHeight < document.documentElement.scrollHeight - 3) anchored = '';
-    schedule();
-  }, {passive:true});
+  window.addEventListener('scroll', schedule, {passive:true});
   window.addEventListener('resize', layout);
-  window.addEventListener('hashchange', function(){ anchored = location.hash; layout(); });
+  window.addEventListener('hashchange', layout);
   window.addEventListener('pageshow', layout);
   document.addEventListener('toggle', layout, true);
   document.addEventListener('report-search-change', layout);

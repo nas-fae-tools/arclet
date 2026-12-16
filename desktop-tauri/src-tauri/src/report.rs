@@ -50,11 +50,7 @@ pub fn render(
         }
     }
     let issues: usize = scan.rules.iter().map(|r| r.count).sum();
-    let title = if data.device.sn.is_empty() {
-        escape(&root.file_name().unwrap_or_default().to_string_lossy())
-    } else {
-        escape(&data.device.sn)
-    };
+    let title = escape(&root.file_name().unwrap_or_default().to_string_lossy());
     let name = escape(&input.file_name().unwrap_or_default().to_string_lossy());
     let clock =
         time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -73,7 +69,7 @@ pub fn render(
     crate::report_sections::attention(&mut attention, scan, data, &categories);
     let mut html = format!(
         r##"<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · 系统日志分析报告</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>系统日志分析报告 · {title}</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
 <header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div>
 {overview}
 <div id="report-details" class="report-details" hidden><dl><div><dt>分析对象</dt><dd>{}</dd></div><div><dt>日志目录</dt><dd id="folderPath">{}</dd></div><div><dt>过滤噪声</dt><dd>{} 行</dd></div></dl></div>
@@ -172,21 +168,10 @@ pub fn render(
                 r#"<details class="fold-disk{fault}{mcu}" id="rule-{ci}-{ri}" data-report-search data-t="{}"><summary><span>{warn}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span></summary>"#,
                 escape(&format!("{} {}", kw.term, kw.result).to_lowercase()),
                 escape(&kw.result),
-                if mcu.is_empty() {
-                    escape(&kw.term)
-                } else {
-                    "固件版本记录".into()
-                },
+                escape(&kw.term),
                 result.count
             );
             html.push_str(r#"<div class="fold-body">"#);
-            if !mcu.is_empty() {
-                let _ = write!(
-                    html,
-                    r#"<div class="loc">匹配规则 <code>{}</code></div>"#,
-                    escape(&kw.term)
-                );
-            }
             if !kw.advice.is_empty() {
                 let _ = write!(html, r#"<p class="hint">{}</p>"#, escape(&kw.advice));
             }

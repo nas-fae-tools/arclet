@@ -396,16 +396,6 @@ pub fn http_client(seconds: u64) -> Result<Client, String> {
 }
 
 impl Cloud {
-    pub(super) fn failed_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap()
-            .transfers
-            .values()
-            .filter(|row| !row.hidden && !row.core && row.stage == "失败")
-            .count()
-    }
-
     pub fn new(data: &Path, isolated: bool) -> Result<Self, String> {
         let restored = if isolated {
             Ok((true, None))

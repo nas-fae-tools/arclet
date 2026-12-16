@@ -173,12 +173,6 @@ async fn core_request(
             };
             cloud::enqueue_inputs(&app, &[], false, Some(id), platform).map(|ids| json!(ids))
         }
-        "prioritize" => engine
-            .prioritize(args["id"].as_str().ok_or("请选择排队任务。")?)
-            .map(|_| json!(true)),
-        "stop_task" => engine
-            .stop_task(args["id"].as_str().ok_or("请选择要停止的任务。")?)
-            .map(|_| json!(true)),
         "reanalyze" => engine
             .reanalyze(args["id"].as_str().ok_or("请选择要重新分析的任务。")?)
             .map(|queued| json!(queued)),

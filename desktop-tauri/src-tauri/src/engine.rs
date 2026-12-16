@@ -137,7 +137,6 @@ pub enum CleanupKind {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub analysis_limit: usize,
     pub open_mode: String,
     pub task_order: String,
     pub monitor_enabled: bool,
@@ -166,7 +165,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            analysis_limit: 2,
             open_mode: "report".into(),
             task_order: "newest".into(),
             monitor_enabled: true,
@@ -196,7 +194,6 @@ impl Default for Config {
 }
 #[derive(Default, Deserialize)]
 pub struct ConfigPatch {
-    pub analysis_limit: Option<usize>,
     pub open_mode: Option<String>,
     pub task_order: Option<String>,
     pub monitor_enabled: Option<bool>,
@@ -243,8 +240,6 @@ struct State {
     reanalysis: HashMap<String, Task>,
     #[serde(skip)]
     queue: VecDeque<String>,
-    #[serde(skip)]
-    running: HashMap<String, ActiveAnalysis>,
     // 成功签名独立于可见任务；移除行或结果缺失不会导致旧包被监控重新分析。
     #[serde(default)]
     processed: HashMap<String, Signature>,
@@ -324,59 +319,7 @@ impl FolderScan<'_> {
     }
 }
 
-const MAX_ANALYSES: usize = 4;
-
-// 占用范围从领取任务一直保留到发布、回滚和最后一次写入全部结束。
-#[derive(Clone)]
-struct ActiveAnalysis {
-    cancel: Arc<AtomicBool>,
-    paths: Vec<PathBuf>,
-    identity: Option<String>,
-}
-
-impl ActiveAnalysis {
-    fn for_task(task: &Task) -> Self {
-        let source = Path::new(&task.source);
-        let mut paths = vec![source.to_owned()];
-        if !task.directory {
-            let output = analyzer::archive_output(source);
-            // 解压遇到重名会追加 _rustN 或 (N)，同一组候选名必须串行分配。
-            if let Some(name) = output.file_name().and_then(|name| name.to_str()) {
-                let lower = name.to_lowercase();
-                let suffix = lower
-                    .rsplit_once("_rust")
-                    .or_else(|| lower.strip_suffix(')')?.rsplit_once(" ("));
-                if let Some((base, number)) = suffix
-                    && number.parse::<usize>().is_ok()
-                {
-                    paths.push(output.with_file_name(base));
-                }
-            }
-            paths.push(output);
-        }
-        if !task.output.is_empty() {
-            paths.push(PathBuf::from(&task.output));
-        }
-        Self {
-            cancel: Arc::default(),
-            paths,
-            identity: task
-                .source_info
-                .as_ref()
-                .map(|info| info.identity.clone())
-                .or_else(|| task.source_directory_id.clone()),
-        }
-    }
-
-    fn conflicts(&self, other: &Self) -> bool {
-        self.identity.is_some() && self.identity == other.identity
-            || self
-                .paths
-                .iter()
-                .any(|a| other.paths.iter().any(|b| file_operations::overlaps(a, b)))
-    }
-}
-
+// 一个 worker 持有所有分析工作；退出置取消位后 join，返回前不再有文件写入。
 pub struct Engine {
     state: Mutex<State>,
     ready: Condvar,
@@ -384,9 +327,10 @@ pub struct Engine {
     file_operations: Mutex<file_operations::Operations>,
     archive_cancel: AtomicBool,
     folder_scans: Mutex<HashMap<String, Arc<AtomicU64>>>,
-    workers: Mutex<Vec<JoinHandle<()>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
     wake: Arc<watch::Wake>,
+    active_cancel: Mutex<Option<(String, Arc<AtomicBool>)>>,
     read_jobs: Mutex<usize>,
     reads_done: Condvar,
     session_lock: Mutex<Option<fs::File>>,
@@ -401,10 +345,11 @@ pub struct Engine {
     event: Box<dyn Fn(Value) + Send + Sync>,
 }
 // 删除需等待当前分析结束并释放写入，取消标记始终绑定本次任务。
-struct WorkerRun<'a>(&'a Engine, &'a str);
+struct WorkerRun<'a>(&'a Engine);
 impl Drop for WorkerRun<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().running.remove(self.1);
+        let _state = self.0.state.lock().unwrap();
+        self.0.active_cancel.lock().unwrap().take();
         self.0.ready.notify_all();
     }
 }
@@ -543,7 +488,6 @@ impl Engine {
                 Err(error) => migration_messages.push(error),
             }
         }
-        state.config.analysis_limit = state.config.analysis_limit.clamp(1, MAX_ANALYSES);
         let mut imported_archives = false;
         if let Some(legacy) = legacy.filter(|path| !fresh && path.join("processed.json").exists())
             && !state.legacy_archives_imported
@@ -588,9 +532,10 @@ impl Engine {
             file_operations: Mutex::new(file_operations::Operations::default()),
             archive_cancel: AtomicBool::new(false),
             folder_scans: Mutex::default(),
-            workers: Mutex::new(Vec::new()),
+            worker: Mutex::new(None),
             monitor: Mutex::new(None),
             wake: Arc::new(watch::Wake::default()),
+            active_cancel: Mutex::new(None),
             read_jobs: Mutex::new(0),
             reads_done: Condvar::new(),
             session_lock: Mutex::new(Some(session_lock)),
@@ -620,14 +565,8 @@ impl Engine {
         for message in migration_messages {
             engine.log_message(&message);
         }
-        for _ in 0..MAX_ANALYSES {
-            let owner = engine.clone();
-            engine
-                .workers
-                .lock()
-                .unwrap()
-                .push(thread::spawn(move || owner.run()));
-        }
+        let owner = engine.clone();
+        *engine.worker.lock().unwrap() = Some(thread::spawn(move || owner.run()));
         *engine.monitor.lock().unwrap() = Some(watch::start(engine.clone(), engine.wake.clone()));
         Ok(engine)
     }
@@ -689,12 +628,6 @@ impl Engine {
         json!({"config":state.config,"monitor":state.monitor,"tasks":tasks})
     }
     pub fn configure(&self, mut patch: ConfigPatch) -> Result<Value, String> {
-        if patch
-            .analysis_limit
-            .is_some_and(|limit| !(1..=MAX_ANALYSES).contains(&limit))
-        {
-            return Err("同时分析日志数量请选择 1 到 4 份。".into());
-        }
         if self.stopping.load(Ordering::SeqCst) {
             return Err("程序正在退出，未保存设置。".into());
         }
@@ -830,9 +763,6 @@ impl Engine {
             return Err("排除班次列表无效。".into());
         }
         let previous = state.config.clone();
-        if let Some(limit) = patch.analysis_limit {
-            state.config.analysis_limit = limit;
-        }
         if let Some(mode) = patch.open_mode {
             state.config.open_mode = mode;
         }
@@ -930,9 +860,6 @@ impl Engine {
         if let Err(error) = self.persist(&state) {
             state.config = previous;
             return Err(error);
-        }
-        if previous.analysis_limit != state.config.analysis_limit {
-            self.ready.notify_all();
         }
         if previous.watch_dirs != state.config.watch_dirs {
             self.folder_scans.lock().unwrap().retain(|root, token| {
@@ -1592,7 +1519,7 @@ impl Engine {
         state.queue.push_back(id.into());
         self.emit_task(&state.tasks[index]);
         drop(state);
-        self.ready.notify_all();
+        self.ready.notify_one();
         Ok(true)
     }
 
@@ -2053,7 +1980,7 @@ impl Engine {
             self.emit_task(&state.tasks[index]);
         }
         drop(state);
-        self.ready.notify_all();
+        self.ready.notify_one();
         self.wake.signal();
         Ok(added.iter().map(|t| t.id.clone()).collect())
     }
@@ -2254,56 +2181,20 @@ impl Engine {
         self.emit_task(&task);
         drop(state);
     }
-    pub fn prioritize(&self, id: &str) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
-        let index = state
-            .queue
-            .iter()
-            .position(|entry| entry == id)
-            .ok_or("任务已离开等待队列，请查看当前进度。")?;
-        let entry = state.queue.remove(index).unwrap();
-        state.queue.push_front(entry);
-        self.ready.notify_all();
-        Ok(())
-    }
-
-    // 在同一把锁内检查限额、挑选最早可运行的任务并登记取消位。调低限额只影响下一次领取。
-    fn claim(state: &mut State) -> Option<(Task, Arc<AtomicBool>)> {
-        if state.running.len() >= state.config.analysis_limit || state.deleting {
-            return None;
-        }
-        for (index, id) in state.queue.iter().enumerate() {
-            let task = state.tasks.iter().find(|task| task.id == *id)?;
-            let analysis = ActiveAnalysis::for_task(task);
-            if state
-                .running
-                .values()
-                .any(|active| active.conflicts(&analysis))
-            {
-                continue;
-            }
-            let cancel = analysis.cancel.clone();
-            state.running.insert(id.clone(), analysis);
-            state.queue.remove(index);
-            return Some((task.clone(), cancel));
-        }
-        None
-    }
-
     fn run(&self) {
         loop {
             let mut state = self.state.lock().unwrap();
-            let (task, cancel) = loop {
-                if self.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Some(job) = Self::claim(&mut state) {
-                    break job;
-                }
+            while state.queue.is_empty() && !self.stopping.load(Ordering::SeqCst) {
                 state = self.ready.wait(state).unwrap();
-            };
-            let id = task.id.clone();
-            let _run = WorkerRun(self, &id);
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            let id = state.queue.pop_front().unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            *self.active_cancel.lock().unwrap() = Some((id.clone(), cancel.clone()));
+            let _run = WorkerRun(self);
+            let task = state.tasks.iter().find(|t| t.id == id).unwrap().clone();
             let reanalysis = state.reanalysis.get(&id).cloned();
             drop(state);
             if reanalysis.is_none() && !task.directory && !self.check_source(&task) {
@@ -2439,15 +2330,10 @@ impl Engine {
                 let directory_id = source_directory_id.filter(|info| {
                     paths::directory_identity(Path::new(&task.source)).as_ref() == Ok(info)
                 });
-                // 已完成发布的结果仍然登记。用户取消导致的中止不触发坏包提醒或自动重试。
-                let cancelled = !expired && cancel.load(Ordering::SeqCst) && result.is_err();
-                self.complete(&task, result, source_info, directory_id, cancelled);
+                self.complete(&task, result, source_info, directory_id);
             }
             self.log("本次任务已结束。");
         }
-    }
-    // 所有分析线程都已返回后才能统一恢复未完成记录，避免覆盖仍在发布的报告。
-    fn interrupt_remaining(&self) {
         let mut state = self.state.lock().unwrap();
         let mut reanalysis = std::mem::take(&mut state.reanalysis);
         let mut changed = !reanalysis.is_empty() || self.retry_save.load(Ordering::Relaxed);
@@ -2540,7 +2426,6 @@ impl Engine {
         result: Result<analyzer::Analysis, analyzer::AnalysisError>,
         source_info: Option<ReportInfo>,
         source_directory_id: Option<String>,
-        cancelled: bool,
     ) {
         let bad_archive = matches!(result, Err(analyzer::AnalysisError::Incomplete(_)));
         let mut replacement = None;
@@ -2561,9 +2446,9 @@ impl Engine {
         let task = state.tasks.iter_mut().find(|t| t.id == id).unwrap();
         task.stage.clear();
         task.waiting_retry = false;
-        if self.stopping.load(Ordering::SeqCst) || cancelled {
+        if self.stopping.load(Ordering::SeqCst) {
             task.state = "interrupted".into();
-            task.error = "分析已停止，内部工作已结束，可手动重试。".into();
+            task.error = "分析已停止；本次内部工作已结束，可在重新打开后手动重试。".into();
         } else {
             match result {
                 Ok((result, info, client)) => {
@@ -2770,47 +2655,9 @@ impl Engine {
             state.queue.push_back(task.id);
             self.emit_task(&current);
             drop(state);
-            self.ready.notify_all();
+            self.ready.notify_one();
         }
     }
-    pub fn failed_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap()
-            .tasks
-            .iter()
-            .filter(|task| task.state == "failed" && !task.waiting_retry)
-            .count()
-    }
-
-    pub fn latest_report_id(&self) -> Option<String> {
-        // 并行任务完成顺序可能与入队顺序相反，按报告的实际写入时间排序。
-        let mut candidates = {
-            let state = self.state.lock().unwrap();
-            state
-                .tasks
-                .iter()
-                .filter(|task| {
-                    task.state == "succeeded"
-                        && !task.report.is_empty()
-                        && task.report_unavailable.is_empty()
-                })
-                .map(|task| {
-                    let written = task
-                        .report_info
-                        .as_ref()
-                        .or(task.legacy_report_info.as_ref())
-                        .map_or(0, |info| info.write_time);
-                    (written, task.id.clone())
-                })
-                .collect::<Vec<_>>()
-        };
-        candidates.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
-        candidates
-            .into_iter()
-            .find_map(|(_, id)| self.result_path(&id, true).ok().map(|_| id))
-    }
-
     pub fn latest_result_path(&self) -> Option<PathBuf> {
         let candidates = {
             let state = self.state.lock().unwrap();
@@ -3034,10 +2881,24 @@ impl Engine {
         }
         Ok(path)
     }
-    pub fn stop_task(&self, id: &str) -> Result<(), String> {
+    fn stop_task(&self, id: &str) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
-        while let Some(active) = state.running.get(id) {
-            active.cancel.store(true, Ordering::SeqCst);
+        loop {
+            let running =
+                self.active_cancel
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(current, cancel)| {
+                        if current != id {
+                            return false;
+                        }
+                        cancel.store(true, Ordering::SeqCst);
+                        true
+                    });
+            if !running {
+                break;
+            }
             state = self.ready.wait(state).unwrap();
         }
         let Some(index) = state
@@ -3146,9 +3007,9 @@ impl Engine {
         {
             // 先置退出位，再与队列、清理线程共用状态锁，避免在检查退出位和进入等待之间丢失通知。
             // 同时等已出队的任务登记取消标记，释放状态锁后才能 join。
-            let state = self.state.lock().unwrap();
-            for active in state.running.values() {
-                active.cancel.store(true, Ordering::SeqCst);
+            let _state = self.state.lock().unwrap();
+            if let Some((_, cancel)) = &*self.active_cancel.lock().unwrap() {
+                cancel.store(true, Ordering::SeqCst);
             }
             self.ready.notify_all();
             self.cleanup_ready.notify_all();
@@ -3157,10 +3018,9 @@ impl Engine {
         if let Some(monitor) = self.monitor.lock().unwrap().take() {
             let _ = monitor.join();
         }
-        for worker in self.workers.lock().unwrap().drain(..) {
+        if let Some(worker) = self.worker.lock().unwrap().take() {
             let _ = worker.join();
         }
-        self.interrupt_remaining();
         // 用户发起的只读扫描也归核心所有；退出等待它观察取消并返回，避免遗留读任务。
         let mut reads = self.read_jobs.lock().unwrap();
         while *reads != 0 {

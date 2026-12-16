@@ -143,20 +143,6 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(join(output, 'report.png'), Buffer.from(image.data, 'base64'));
-  assert.equal(await evaluate(`(async () => {
-    const chapters = [...document.querySelectorAll('nav.toc a:not([hidden])')];
-    const target = chapters.at(-2);
-    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-    document.documentElement.style.scrollBehavior = 'auto';
-    target.click();
-    await frame(); await frame();
-    if (target.getAttribute('aria-current') !== 'location') return false;
-    chapters.at(-1).click();
-    await frame(); await frame();
-    return chapters.at(-1).getAttribute('aria-current') === 'location';
-  })()`), true);
-  assert.equal(await evaluate(`document.title.includes('SYNTHETIC-NAS-SN') && [...document.querySelectorAll('.mcu-version .dsub')].some(node => node.textContent === '固件版本记录')`), true);
-  results.push('页底连续章节高亮与点击目标一致，设备序列号进入标题，MCU 匹配规则收进详情');
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
   await writeFile(join(output, 'results.json'), JSON.stringify({ report, results, exceptions }, null, 2));
   console.log(JSON.stringify({ output, passed: results }, null, 2));

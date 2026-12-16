@@ -238,8 +238,7 @@ fn leave(app: &AppHandle) {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        // 指针从球体移往云朵时会短暂穿过两个窗口的透明间隙。
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         let ui = app.clone();
         let _ = app.run_on_main_thread(move || {
             if ui.state::<Mutex<Shortcut>>().lock().unwrap().leave_revision == revision

@@ -471,9 +471,6 @@ fn reanalysis_restores_report_when_new_task_state_cannot_be_saved() {
     let reopened = Running(engine(&data));
     assert_eq!(reopened.0.result_path(&other_id, true).unwrap(), retained);
     assert_eq!(reopened.0.snapshot()["tasks"][1]["error"], "");
-    assert_eq!(reopened.0.latest_report_id(), Some(other_id));
-    fs::remove_file(retained).unwrap();
-    assert_eq!(reopened.0.latest_report_id(), Some(id));
 }
 
 #[test]
@@ -625,70 +622,6 @@ fn write_handle_waiting_continues_while_paused_and_root_removed() {
 }
 
 #[test]
-fn parallel_slots_skip_conflicts_prioritize_and_drain_on_limit_change() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path();
-    let owner = Running(
-        Engine::start_with(
-            &root.join("data"),
-            |_| {},
-            timing(),
-            |_, cancel, stage, _| {
-                stage("正在等待测试取消");
-                while !cancel.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                Err(analyzer::AnalysisError::Incomplete("测试取消".into()))
-            },
-        )
-        .unwrap(),
-    );
-    let engine = &owner.0;
-    let set_limit = |limit| {
-        engine.configure(ConfigPatch {
-            analysis_limit: Some(limit),
-            ..Default::default()
-        })
-    };
-    assert_eq!(engine.configuration().analysis_limit, 2);
-    assert!(set_limit(0).is_err() && set_limit(5).is_err());
-    let inputs = ["a.tgz", "a.tar.gz", "b.tgz", "c.tgz", "d.tgz", "e.tgz"].map(|name| {
-        let path = root.join(name);
-        fs::write(&path, b"sample").unwrap();
-        text(&path)
-    });
-    let ids = engine.enqueue(&inputs).unwrap();
-    let running = |index: usize| {
-        wait(engine, |s| s["tasks"][index]["stage"] == "正在等待测试取消");
-    };
-    running(0);
-    running(2);
-    assert!(engine.prioritize(&ids[0]).is_err());
-    engine.prioritize(&ids[5]).unwrap();
-    set_limit(3).unwrap();
-    running(5);
-    set_limit(4).unwrap();
-    running(3);
-    set_limit(1).unwrap();
-    for index in [0, 3, 2] {
-        engine.stop_task(&ids[index]).unwrap();
-    }
-    let snapshot = engine.snapshot();
-    assert_eq!(snapshot["tasks"][5]["state"], "running");
-    assert_eq!(snapshot["tasks"][0]["state"], "interrupted");
-    assert_eq!(snapshot["tasks"][0]["waiting_retry"], false);
-    assert!(Path::new(&inputs[0]).is_file());
-    assert_eq!(snapshot["tasks"][1]["runs"], 0);
-    assert_eq!(snapshot["tasks"][4]["runs"], 0);
-    engine.stop_task(&ids[5]).unwrap();
-    running(1);
-    set_limit(2).unwrap();
-    running(4);
-    engine.shutdown();
-    assert!(engine.state.lock().unwrap().running.is_empty());
-}
-
-#[test]
 fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
     static FAILS: AtomicUsize = AtomicUsize::new(0);
     fn failing(
@@ -715,12 +648,6 @@ fn retry_budget_is_three_same_id_and_serial_queue_keeps_working() {
         Engine::start_with(&fixture.path().join("data"), |_| {}, timing(), failing).unwrap(),
     );
     let engine = &owner.0;
-    engine
-        .configure(ConfigPatch {
-            analysis_limit: Some(1),
-            ..Default::default()
-        })
-        .unwrap();
     let ids = engine.enqueue(&[text(&failure), text(&good)]).unwrap();
     wait(engine, |s| s["tasks"][0]["waiting_retry"] == true);
     assert!(engine.enqueue(&[text(&failure)]).unwrap().is_empty());

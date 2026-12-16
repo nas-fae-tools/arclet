@@ -181,21 +181,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn menu_event(app: &AppHandle, id: &str) {
-    if let Some(id) = id.strip_prefix("ball-report-") {
-        let app = app.clone();
-        let id = id.to_owned();
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = super::open_result(app.clone(), id, true).await {
-                super::ball::ball_operation_error(app, error);
-            }
-        });
-        return;
-    }
     match id {
-        "ball-failures" => {
-            show_main(app);
-            let _ = app.emit_to("main", "ball-show-failures", ());
-        }
         "cloud-open" => {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
