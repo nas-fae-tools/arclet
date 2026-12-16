@@ -117,11 +117,27 @@ pub(crate) struct FileMatcher {
     pattern_indices: Vec<usize>,
 }
 impl FileMatcher {
-    pub(crate) fn matches(&self, line: &str, literal_text: &str, hits: &mut Vec<usize>) {
+    pub(crate) fn matches(&self, line: &str, hits: &mut Vec<usize>) {
         if let Some(literals) = &self.literals {
-            for hit in literals.find_overlapping_iter(literal_text) {
-                hits.push(self.literal_indices[hit.pattern().as_usize()]);
+            // 纯正则组无需逐行转换大小写。单个字面词每行只计一次，命中即可停止。
+            let text = literal_text(line);
+            if literals.is_match(text.as_ref()) {
+                if let [index] = self.literal_indices.as_slice() {
+                    hits.push(*index);
+                } else {
+                    for hit in literals.find_overlapping_iter(text.as_ref()) {
+                        hits.push(self.literal_indices[hit.pattern().as_usize()]);
+                    }
+                }
             }
+        }
+        // 大多数行不命中，先用无分配查询，命中时才构造完整的匹配集合。
+        if self.pattern_indices.is_empty() || !self.patterns.is_match(line) {
+            return;
+        }
+        if let [index] = self.pattern_indices.as_slice() {
+            hits.push(*index);
+            return;
         }
         hits.extend(
             self.patterns
@@ -351,8 +367,38 @@ pub(crate) fn evaluate(
         &mut data.warnings,
     )?;
     data.apps = apps::collect(logs, &rules.file_categories, &mut data.warnings)?;
-    data.boots = boot::collect(logs, &mut scan.rules, &mut data.warnings)?;
-    data.storage = storage::collect(logs, &data.disks, scan, &mut data.warnings)?;
+    // 开关机只追加专项结论（无关键词来源文件），存储归并只处理普通关键词。
+    // 两者共享只读日志，独立收集结果，按原顺序合并。取消也要等任务内线程退出。
+    let has_syslog = logs.primary_paths().any(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("syslog"))
+    });
+    std::thread::scope(|scope| -> Result<(), String> {
+        let collect_boot = || {
+            let mut rules = Vec::new();
+            let mut warnings = Vec::new();
+            let events = boot::collect(logs, &mut rules, &mut warnings)?;
+            Ok::<_, String>((events, rules, warnings))
+        };
+        if has_syslog
+            && let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, collect_boot)
+        {
+            let mut storage_warnings = Vec::new();
+            let storage = storage::collect(logs, &data.disks, scan, &mut storage_warnings);
+            let (events, rules, warnings) = worker
+                .join()
+                .map_err(|_| "开关机分析线程异常退出，请重新分析。")??;
+            data.boots = events;
+            scan.rules.extend(rules);
+            data.warnings.extend(warnings);
+            data.storage = storage?;
+            data.warnings.extend(storage_warnings);
+        } else {
+            data.boots = boot::collect(logs, &mut scan.rules, &mut data.warnings)?;
+            data.storage = storage::collect(logs, &data.disks, scan, &mut data.warnings)?;
+        }
+        Ok(())
+    })?;
     crate::analyzer::check_cancel(logs.cancel)?;
     Ok(data)
 }
@@ -377,11 +423,10 @@ mod tests {
             "unmarked removeDevice faultyDevice",
             "",
         ] {
-            let literal_text = super::literal_text(line);
             let lower = line.to_lowercase();
             for matcher in &builtin.matchers {
                 let mut actual = Vec::new();
-                matcher.matches(line, &literal_text, &mut actual);
+                matcher.matches(line, &mut actual);
                 actual.sort_unstable();
                 actual.dedup();
                 let expected: Vec<_> = matcher

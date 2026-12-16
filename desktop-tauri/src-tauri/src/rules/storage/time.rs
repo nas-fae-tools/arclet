@@ -16,6 +16,37 @@ pub(in crate::rules) struct Times {
     reference: Option<OffsetDateTime>,
     journal: BTreeMap<String, Option<OffsetDateTime>>,
 }
+// 关键词扫描时只保留每个文件的日期、时区和最新时间。短格式内核日志需要跨来源校时，
+// 由 prepare 按原有轮转顺序处理，不能把扫描顺序当成历史顺序。
+#[derive(Default)]
+pub(in crate::rules) struct FileTimes {
+    offsets: BTreeMap<Date, BTreeSet<i32>>,
+    reference: Option<OffsetDateTime>,
+    needs_journal: bool,
+}
+impl FileTimes {
+    pub(in crate::rules) fn observe(&mut self, line: &str) {
+        if self.needs_journal {
+            return;
+        }
+        if let Some(at) = full(line) {
+            if self
+                .reference
+                .is_none_or(|r| r.date() != at.date() || r.offset() != at.offset())
+            {
+                self.offsets
+                    .entry(at.date())
+                    .or_default()
+                    .insert(at.offset().whole_seconds());
+            }
+            if self.reference.is_none_or(|r| at > r) {
+                self.reference = Some(at);
+            }
+        } else if line.contains("kernel:") && short_stamp(line).is_some() {
+            self.needs_journal = true;
+        }
+    }
+}
 #[derive(Default)]
 struct Candidate {
     at: Option<OffsetDateTime>,
@@ -30,9 +61,6 @@ struct Short {
     conflict: bool,
     second: Option<OffsetDateTime>,
 }
-fn day(at: OffsetDateTime) -> String {
-    at.date().to_string()
-}
 fn zone(offset: UtcOffset) -> String {
     format!(
         "{}{:02}:{:02}",
@@ -42,6 +70,9 @@ fn zone(offset: UtcOffset) -> String {
     )
 }
 pub(in crate::rules) fn full(line: &str) -> Option<OffsetDateTime> {
+    if let Some((_, at)) = crate::rules::device::leading_iso(line) {
+        return Some(at);
+    }
     let stamp = timestamp_text(line)?;
     let format = &time::format_description::well_known::Rfc3339;
     // 标准 ISO 时间直接解析借用的切片，格式兼容路径仍处理斜线、空格和紧凑时区。
@@ -174,6 +205,16 @@ impl Times {
         let mut result = Self::default();
         let mut pending = Vec::new();
         for path in paths {
+            analyzer::check_cancel(logs.cancel)?;
+            if let Some(file) = logs.file_times.get(path).filter(|file| !file.needs_journal) {
+                for (&day, offsets) in &file.offsets {
+                    result.offsets.entry(day).or_default().extend(offsets);
+                }
+                if file.reference > result.reference {
+                    result.reference = file.reference;
+                }
+                continue;
+            }
             let mut boot = String::new();
             if let Err(e) = logs.lines(path, |_, line| {
                 if let Some(at) = full(line) {
@@ -186,7 +227,7 @@ impl Times {
                     if result.reference.is_none_or(|r| at > r) {
                         result.reference = Some(at);
                     }
-                } else if short_stamp(line).is_some() && journal_message(line).is_some() {
+                } else if line.contains("kernel:") && short_stamp(line).is_some() {
                     if line.contains("Linux version ") {
                         boot = line.to_string();
                     }
@@ -202,48 +243,50 @@ impl Times {
             }
             analyzer::check_cancel(logs.cancel)?;
         }
-        let key = |line: &str, times: &Self| -> Option<String> {
-            Some(format!(
-                "{}\0{}",
-                day(times.short_time(line)?),
-                journal_message(line)?
-            ))
-        };
-        let mut shorts = BTreeMap::<String, Short>::new();
+        let mut shorts = BTreeMap::<(Date, String), Short>::new();
         for (line, boot, source) in &pending {
             // 无唯一时区的短日志也保留为明确的未知，不能回退本机时区。
             result.journal.insert(line.clone(), None);
-            let Some(key) = key(line, &result) else {
+            let Some(second) = result.short_time(line) else {
                 continue;
             };
-            let second = result.short_time(line);
-            let entry = shorts.entry(key).or_insert_with(|| Short {
-                line: line.clone(),
-                boot: boot.clone(),
-                second,
-                ..Short::default()
-            });
+            let Some(body) = journal_message(line) else {
+                continue;
+            };
+            let entry = shorts
+                .entry((second.date(), body))
+                .or_insert_with(|| Short {
+                    line: line.clone(),
+                    boot: boot.clone(),
+                    second: Some(second),
+                    ..Short::default()
+                });
             *entry.per_source.entry(source.clone()).or_default() += 1;
-            entry.conflict |= entry.second != second || entry.boot != *boot;
+            entry.conflict |= entry.second != Some(second) || entry.boot != *boot;
             if entry.line != *line {
                 entry.conflict = true;
             }
         }
-        let mut candidates = BTreeMap::<String, Candidate>::new();
+        let mut candidates = BTreeMap::<(Date, String), Candidate>::new();
         if !shorts.is_empty() {
             for path in paths {
                 let mut boot = 0;
                 if let Err(e) = logs.lines(path, |_, line| {
+                    // 启动锚可能单独出现；其它非内核行不参与短时间校准。
+                    let is_boot = line.contains("Linux version ");
+                    if !is_boot && !line.contains("kernel:") {
+                        return;
+                    }
                     let Some(at) = full(line) else {
                         return;
                     };
-                    if line.contains("Linux version ") {
+                    if is_boot {
                         boot = at.unix_timestamp_nanos();
                     }
                     let Some(body) = journal_message(line) else {
                         return;
                     };
-                    let key = format!("{}\0{body}", day(at));
+                    let key = (at.date(), body);
                     if !shorts.contains_key(&key) {
                         return;
                     }
@@ -260,24 +303,21 @@ impl Times {
             }
         }
         for (line, boot, _) in pending {
-            let Some(key) = key(&line, &result) else {
+            let Some(key) = journal_key(&line, &result) else {
                 continue;
             };
             let s = &shorts[&key];
             let candidate = candidates.get(&key);
             let boot_matches = boot.is_empty()
-                || key_for_boot(&boot, &result)
-                    .and_then(|key| candidates.get(&key))
-                    .is_some_and(|b| {
+                || journal_key(&boot, &result)
+                    .and_then(|key| Some((candidates.get(&key)?, shorts.get(&key)?)))
+                    .is_some_and(|(b, short)| {
                         !b.ambiguous
                             && b.at.is_some_and(|t| {
                                 candidate.is_some_and(|c| c.boot == t.unix_timestamp_nanos())
                             })
-                            && key_for_boot(&boot, &result)
-                                .and_then(|k| shorts.get(&k))
-                                .is_some_and(|s| {
-                                    !s.conflict && s.per_source.values().all(|n| *n == 1)
-                                })
+                            && !short.conflict
+                            && short.per_source.values().all(|n| *n == 1)
                     });
             let ambiguous = s.conflict || s.per_source.values().any(|n| *n > 1);
             let mut at = match candidate {
@@ -311,10 +351,6 @@ impl Times {
         Ok(result)
     }
 }
-fn key_for_boot(line: &str, times: &Times) -> Option<String> {
-    Some(format!(
-        "{}\0{}",
-        day(times.short_time(line)?),
-        journal_message(line)?
-    ))
+fn journal_key(line: &str, times: &Times) -> Option<(Date, String)> {
+    Some((times.short_time(line)?.date(), journal_message(line)?))
 }

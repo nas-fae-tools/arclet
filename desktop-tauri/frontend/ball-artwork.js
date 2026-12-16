@@ -26,36 +26,40 @@ function frames(name, count) {
   return ['idle', ...Array.from({ length: count }, (_, i) => name + '-0' + (i + 1))];
 }
 let images = {};
-let themeGeneration = 0;
-let requestedArtwork = "";
-for (const key of new Set([...Object.values(series).flat(), 'blink', 'wink'])) {
+const builtinSource = key => 'assets/floating-ball/' + key + '.png';
+let artworkSource = builtinSource;
+let requestedArtwork = builtinSource('idle');
+function loadFrame(key) {
+  if (images[key]) return images[key];
   const image = new Image();
   images[key] = image;
-  image.src = 'assets/floating-ball/' + key + '.png';
-  image.onload = schedule;
+  image.onload = () => { if (images[key] === image) schedule(); };
+  image.onerror = () => {
+    image.onerror = null;
+    image.src = builtinSource(key);
+  };
+  image.src = artworkSource(key);
+  return image;
 }
+function prepareFrames(state) {
+  for (const key of series[state]) loadFrame(key);
+  if (state === 'idle') {
+    loadFrame('blink');
+    loadFrame('wink');
+  }
+}
+prepareFrames('idle');
 
 window.addEventListener('theme-artwork', ({detail}) => {
-  const keys = Object.keys(images);
   const identity = detail.sources('idle');
   if (requestedArtwork === identity) return;
   requestedArtwork = identity;
-  const generation = ++themeGeneration;
-  function load(resolvePath) {
-    return Promise.all(keys.map(key => new Promise((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve([key, image]);
-      image.onerror = reject;
-      image.src = resolvePath(key);
-    })));
-  }
-  load(detail.sources).catch(() => load(key => 'assets/floating-ball/' + key + '.png')).then(entries => {
-    if (generation !== themeGeneration) return;
-    images = Object.fromEntries(entries);
-    transition = null;
-    frameProgress = 1;
-    schedule();
-  }).catch(() => {});
+  artworkSource = detail.sources;
+  images = {};
+  prepareFrames(requested);
+  transition = null;
+  frameProgress = 1;
+  schedule();
 });
 let visible = false, hover = false, pressed = false, frozen = false, warning = false;
 let requested = 'idle', running = false, transition = null, animation = 0, lastFrame = 0;
@@ -85,6 +89,7 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
   running = isRunning;
   warning = hasWarning;
   if (state !== requested) {
+    prepareFrames(state);
     expression = '';
     clearTimeout(expressionTimer);
     if (state === 'warning') warningAge = 0;
@@ -137,6 +142,15 @@ function drawImage(image, opacity = 1) {
 function draw(now) {
   animation = 0;
   if (!visible) return;
+  // 首次切换姿态时等新图就绪再清屏，避免主题图片加载期间出现透明空帧。
+  const shape = transition?.shape || requested;
+  if (series[shape].some(key => !images[key]?.complete)) return;
+  const looping = requested === 'work' && running || requested === 'download'
+    && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage);
+  if (looping && !transition && !pressed && !frozen && !reduced.matches && lastFrame && now - lastFrame < 32) {
+    schedule();
+    return;
+  }
   const dt = lastFrame ? Math.min(now - lastFrame, 50) : 0;
   lastFrame = now;
   if (transition && !frozen && !pressed) {
@@ -219,8 +233,7 @@ function draw(now) {
     ctx.lineWidth = 1.25;
     ctx.stroke();
   }
-  const moving = cloudCue || transition || requested === 'work' && running
-    || requested === 'download' && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage)
+  const moving = cloudCue || transition || looping
     || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
   if (!frozen && !pressed && !reduced.matches && moving) schedule();
   else lastFrame = 0;

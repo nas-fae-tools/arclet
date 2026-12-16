@@ -12,7 +12,7 @@ use std::{
     fmt::Write,
 };
 
-fn cell(html: &mut String, text: &str, warning: bool) {
+fn cell(html: &mut crate::report::Html<'_>, text: &str, warning: bool) {
     let class = if warning {
         r#" style="color:#b91c1c;font-weight:700;background:#fee2e2""#
     } else {
@@ -24,7 +24,7 @@ fn cell(html: &mut String, text: &str, warning: bool) {
         e(if text.is_empty() { "-" } else { text })
     );
 }
-fn badge(html: &mut String, warnings: &[String]) {
+fn badge(html: &mut crate::report::Html<'_>, warnings: &[String]) {
     if !warnings.is_empty() {
         let _ = write!(
             html,
@@ -33,7 +33,11 @@ fn badge(html: &mut String, warnings: &[String]) {
         );
     }
 }
-fn disk_summary(html: &mut String, disk: &DiskHistory, max_detection_count: Option<usize>) {
+fn disk_summary(
+    html: &mut crate::report::Html<'_>,
+    disk: &DiskHistory,
+    max_detection_count: Option<usize>,
+) {
     let count = disk.records.len();
     let _ = write!(
         html,
@@ -62,7 +66,7 @@ fn disk_summary(html: &mut String, disk: &DiskHistory, max_detection_count: Opti
     badge(html, &disk.warnings());
     html.push_str(r#"</summary><div class="fold-body">"#);
 }
-pub fn database(html: &mut String, storage: &Storage) {
+pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
     let db = &storage.database;
     if !storage.notice.is_empty() {
         let _ = write!(html, r#"<p class="hint">{}</p>"#, e(&storage.notice));
@@ -281,7 +285,7 @@ pub fn database(html: &mut String, storage: &Storage) {
     }
     html.push_str("</div></div></details>");
 }
-fn plans(html: &mut String, db: &Database) {
+fn plans(html: &mut crate::report::Html<'_>, db: &Database) {
     if db.plans.is_empty() {
         return;
     }
@@ -305,10 +309,10 @@ fn plans(html: &mut String, db: &Database) {
         );
     }
 }
-fn evidence_body(html: &mut String, hit: &Evidence) {
+fn evidence_body(html: &mut crate::report::Html<'_>, hit: &Evidence) {
     let _ = write!(html, r#"<span class="hl">{}</span>"#, e(&hit.line));
     for line in &hit.context {
-        html.push('\n');
+        html.push_str("\n");
         html.push_str(&e(line));
     }
 }
@@ -335,7 +339,7 @@ fn same_context(first: &Evidence, last: &Evidence) -> bool {
             .eq(last.context.iter().filter(|line| !timed.is_match(line)))
 }
 pub fn groups(
-    html: &mut String,
+    html: &mut crate::report::Html<'_>,
     storage: &Storage,
     category: &str,
     category_index: usize,
@@ -530,7 +534,11 @@ fn identity_label(identity: &Identity, line: &str) -> String {
     label
 }
 
-fn candidate_labels(html: &mut String, identities: &[Identity], candidates: &[Candidate]) {
+fn candidate_labels(
+    html: &mut crate::report::Html<'_>,
+    identities: &[Identity],
+    candidates: &[Candidate],
+) {
     if !identities
         .iter()
         .any(|i| i.serial.is_empty() && i.transport != "usb")

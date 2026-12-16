@@ -71,7 +71,11 @@ pub fn collect(
         if name.starts_with("app_serv.")
             && !name.contains("_panic")
             && (name.contains(".slog") || name.contains(".log"))
+            && logs.may_contain(path, "app_name:com.ugreen.")
             && let Err(e) = logs.lines(path, |_, line| {
+                if !line.contains("app_name:com.ugreen.") {
+                    return;
+                }
                 let lower = line.to_lowercase();
                 if !lower.contains("appcenter") && !lower.contains("system_cloud_installation") {
                     return;

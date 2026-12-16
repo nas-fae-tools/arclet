@@ -1,8 +1,55 @@
 use crate::analyzer::Scan;
-use std::{fmt::Write, path::Path};
+use std::{borrow::Cow, fmt::Write, path::Path};
 
 const CSS: &str = include_str!("../assets/report.css");
 const JS: &str = include_str!("../assets/report.js");
+
+const CHUNK: usize = 64 * 1024;
+
+// 章节共用一个缓冲区。格式化调用只返回 fmt::Error，保留首次写入失败的原始原因，
+// 此后停止输出，只有 finish 成功的临时文件才允许发布。
+pub(crate) struct Html<'a> {
+    buffer: Vec<u8>,
+    output: &'a mut dyn FnMut(&[u8]) -> Result<(), String>,
+    status: Result<(), String>,
+}
+impl<'a> Html<'a> {
+    fn new(output: &'a mut dyn FnMut(&[u8]) -> Result<(), String>) -> Self {
+        Self {
+            buffer: Vec::with_capacity(CHUNK),
+            output,
+            status: Ok(()),
+        }
+    }
+    pub(crate) fn push_str(&mut self, text: &str) {
+        let mut bytes = text.as_bytes();
+        while !bytes.is_empty() && self.status.is_ok() {
+            let size = (CHUNK - self.buffer.len()).min(bytes.len());
+            self.buffer.extend_from_slice(&bytes[..size]);
+            bytes = &bytes[size..];
+            if self.buffer.len() == CHUNK {
+                self.status = (self.output)(&self.buffer);
+                self.buffer.clear();
+            }
+        }
+    }
+    fn finish(self) -> Result<(), String> {
+        self.status?;
+        if !self.buffer.is_empty() {
+            (self.output)(&self.buffer)?;
+        }
+        Ok(())
+    }
+}
+impl Write for Html<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.push_str(text);
+        self.status
+            .as_ref()
+            .map(|_| ())
+            .map_err(|_| std::fmt::Error)
+    }
+}
 
 pub(crate) fn mcu_class(term: &str) -> &str {
     if term.to_ascii_lowercase().contains("mcu_ver") {
@@ -12,13 +59,31 @@ pub(crate) fn mcu_class(term: &str) -> &str {
     }
 }
 
-pub fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+pub fn escape(value: &str) -> Cow<'_, str> {
+    let mut result = String::new();
+    let mut start = 0;
+    // 五个分隔符都是单字节 ASCII，切片边界不会落在多字节字符中间。
+    for (i, byte) in value.bytes().enumerate() {
+        let entity = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        if start == 0 {
+            result.reserve(value.len() + entity.len());
+        }
+        result.push_str(&value[start..i]);
+        result.push_str(entity);
+        start = i + 1;
+    }
+    if start == 0 {
+        return Cow::Borrowed(value);
+    }
+    result.push_str(&value[start..]);
+    Cow::Owned(result)
 }
 
 // 保留现版报告的布局类、折叠证据、搜索、复制和内联资源。
@@ -30,7 +95,8 @@ pub fn render(
     data: &crate::structured::Structured,
     elapsed_ms: u64,
     task_id: Option<&str>,
-) -> String {
+    mut output: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     let folder_link = task_id
         .filter(|id| crate::paths::valid_report_task_id(id))
         .map_or_else(
@@ -51,11 +117,13 @@ pub fn render(
     }
     let issues: usize = scan.rules.iter().map(|r| r.count).sum();
     let title = if data.device.sn.is_empty() {
-        escape(&root.file_name().unwrap_or_default().to_string_lossy())
+        root.file_name().unwrap_or_default().to_string_lossy()
     } else {
-        escape(&data.device.sn)
+        Cow::Borrowed(data.device.sn.as_str())
     };
-    let name = escape(&input.file_name().unwrap_or_default().to_string_lossy());
+    let title = escape(&title);
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    let name = escape(&name);
     let clock =
         time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     let now = clock
@@ -71,7 +139,9 @@ pub fn render(
     crate::report_sections::device(&mut overview, data);
     let mut attention = String::new();
     crate::report_sections::attention(&mut attention, scan, data, &categories);
-    let mut html = format!(
+    let mut html = Html::new(&mut output);
+    let _ = write!(
+        html,
         r##"<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · 系统日志分析报告</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
 <header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div>
@@ -199,7 +269,7 @@ pub fn render(
                     escape(&evidence.line)
                 );
                 for context in &evidence.context {
-                    html.push('\n');
+                    html.push_str("\n");
                     html.push_str(&escape(context));
                 }
                 html.push_str("</pre></div>");
@@ -217,5 +287,37 @@ pub fn render(
         html,
         r#"<div class="foot">NAS诊断助手 {version}</div></div><script>{JS}</script></body></html>"#
     );
-    html
+    html.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_keeps_utf8_bytes_and_stops_after_a_failed_chunk() {
+        let text = "中".repeat(CHUNK);
+        let mut bytes = Vec::new();
+        let mut output = |part: &[u8]| {
+            if bytes.len() == CHUNK {
+                return Err("写入失败".to_string());
+            }
+            bytes.extend_from_slice(part);
+            Ok(())
+        };
+        let mut html = Html::new(&mut output);
+        html.push_str(&text);
+        html.push_str("后续内容");
+        assert_eq!(html.finish().unwrap_err(), "写入失败");
+        assert_eq!(bytes, text.as_bytes()[..CHUNK]);
+    }
+
+    #[test]
+    fn escape_preserves_unicode_and_escapes_each_delimiter_once() {
+        assert!(matches!(escape("中文日志"), Cow::Borrowed(_)));
+        assert_eq!(
+            escape("<&\"'中文🙂>&lt;"),
+            "&lt;&amp;&quot;&#39;中文🙂&gt;&amp;lt;"
+        );
+    }
 }

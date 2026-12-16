@@ -261,6 +261,9 @@ fn factory(
         let mut all = Vec::<Snapshot>::new();
         let mut unknown = false;
         for path in files.syslogs {
+            if !logs.may_contain(&path, "SYS INFO START:") {
+                continue;
+            }
             let mut current = None::<Snapshot>;
             let (mut in_df, mut header, mut bad, mut seen_df) = (false, false, false, false);
             let result = logs.lines(&path, |n, line| {
@@ -411,7 +414,7 @@ fn factory(
                         "分区采集快照 {}（{} : {}；不代表升级时或当前状态）：",
                         s.ts, s.hit.file, s.hit.line_no
                     ),
-                    s.hit.line.clone(),
+                    s.hit.line.to_string(),
                 ]);
             }
         }
@@ -430,7 +433,7 @@ fn factory(
                 let e = &rows[0].1;
                 events[0].context.extend([
                     format!("文件清单（{} : {}；采集时间未标明）：", e.file, e.line_no),
-                    e.line.clone(),
+                    e.line.to_string(),
                 ]);
             }
         }

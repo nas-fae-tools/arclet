@@ -200,6 +200,10 @@ fn tray_menu(hwnd: HWND, app: &AppHandle) {
     desktop::menu_event(app, action);
 }
 
+pub fn alerting() -> bool {
+    TRAY.with(|state| state.borrow().as_ref().is_some_and(|tray| tray.alerting))
+}
+
 pub fn clear_alert(app: &AppHandle) {
     let hwnd = main_hwnd(app);
     TRAY.with(|state| {

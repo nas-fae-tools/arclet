@@ -59,8 +59,8 @@ pub(super) fn devices(line: &str) -> Vec<String> {
     }
     tokens.into_iter().collect()
 }
-pub(super) fn is_storage(line: &str) -> bool {
-    !devices(line).is_empty()
+pub(super) fn is_storage(line: &str, devices: &[String]) -> bool {
+    !devices.is_empty()
         || crate::parser_regex!(
             r"(?i)\bpool\d+\b|/?\bvolume\d+\b|\bSN\s+[^\s，）;]+|sn\[[^\]]*\]|slot\[[^\]]*\]"
         )
@@ -117,6 +117,23 @@ pub(crate) fn root_for(path: &Path, scan_root: &Path) -> Option<PathBuf> {
 fn database_name(name: &str) -> bool {
     crate::parser_regex!(r"(?i)^storage[\s_.-]*db(\.\w+)?$").is_match(name)
 }
+pub(super) fn time_source(name: &str) -> bool {
+    [
+        "kern",
+        "syslog",
+        "journal",
+        "dmesg",
+        "messages",
+        "storage_serv",
+        "ugvolume",
+        "lsblk",
+        "blkid",
+        "mount",
+        "df.log",
+    ]
+    .iter()
+    .any(|s| name.starts_with(s))
+}
 fn source_paths(logs: &Logs<'_>, root: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = logs
         .primary_paths()
@@ -130,22 +147,7 @@ fn source_paths(logs: &Logs<'_>, root: &Path) -> Vec<PathBuf> {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_ascii_lowercase();
-            within
-                && [
-                    "kern",
-                    "syslog",
-                    "journal",
-                    "dmesg",
-                    "messages",
-                    "storage_serv",
-                    "ugvolume",
-                    "lsblk",
-                    "blkid",
-                    "mount",
-                    "df.log",
-                ]
-                .iter()
-                .any(|s| low.starts_with(s))
+            within && time_source(&low)
         })
         .cloned()
         .collect();
@@ -218,7 +220,7 @@ pub(super) fn collect(
         .map(|f| TimelineEvent {
             at: f.at,
             clock: crate::structured::timestamp(&f.evidence.line).replace('T', " "),
-            source: f.evidence.file.clone(),
+            source: f.evidence.file.to_string(),
             kind: if f.state { "state" } else { f.source_kind },
             text: format!(
                 "{} — {}",

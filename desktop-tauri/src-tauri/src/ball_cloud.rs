@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, atomic::Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows_sys::Win32::{
     Foundation::POINT,
     UI::WindowsAndMessaging::{
@@ -24,54 +24,12 @@ const DUTY: [&str; 2] = ["ticket-badge", "ticket-roster"];
 
 #[derive(Default)]
 struct Shortcut {
-    prepared: bool,
     requested: bool,
     leave_revision: u64,
 }
 
 pub(super) fn init(app: &AppHandle) {
     app.manage(Mutex::new(Shortcut::default()));
-}
-
-pub(super) fn prepare(app: &AppHandle) {
-    let state = app.state::<Mutex<Shortcut>>();
-    let mut state = state.lock().unwrap();
-    if state.prepared {
-        return;
-    }
-    state.prepared = true;
-    drop(state);
-    let ui = app.clone();
-    // 球体首次显示后再准备 WebView，避免主窗口冷启动等待快捷层。
-    let _ = app.run_on_main_thread(move || {
-        let build = |label: &str| {
-            WebviewWindowBuilder::new(&ui, label, WebviewUrl::App(format!("{label}.html").into()))
-                .title(if label == BUTTON {
-                    "云端日志"
-                } else {
-                    "云端日志悬停动效"
-                })
-                .inner_size(BUTTON_WIDTH, BUTTON_HEIGHT)
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .skip_taskbar(true)
-                .always_on_top(true)
-                .resizable(false)
-                .focusable(false)
-                .focused(false)
-                .visible(false)
-                .disable_drag_drop_handler()
-                .build()
-        };
-        if let Err(error) =
-            build(BUTTON).and_then(|_| build(EFFECT)?.set_ignore_cursor_events(true))
-        {
-            ui.state::<Desktop>().engine.log_message(&format!(
-                "悬浮球云端快捷入口无法初始化，可从右键菜单打开云端日志：{error}"
-            ));
-        }
-    });
 }
 
 fn visible_bounds(app: &AppHandle, label: &str) -> Option<Bounds> {
@@ -138,9 +96,6 @@ fn position(ball: Bounds, work: Bounds, scale: f64, occupied: &[Bounds]) -> Opti
 
 fn show(app: &AppHandle) {
     if show_button(app)
-        && app
-            .get_webview_window(EFFECT)
-            .is_some_and(|window| window_appearance::ready(&window))
         && let Some(ball) = app.get_webview_window("ball")
     {
         let _ = ball.emit("ball-cloud-motion", json!({"kind": "request"}));
@@ -148,16 +103,12 @@ fn show(app: &AppHandle) {
 }
 
 fn show_button(app: &AppHandle) -> bool {
-    let (Some(ball), Some(button), Some(bounds)) = (
-        app.get_webview_window("ball"),
-        app.get_webview_window(BUTTON),
-        visible_bounds(app, "ball"),
-    ) else {
+    let (Some(ball), Some(bounds)) = (app.get_webview_window("ball"), visible_bounds(app, "ball"))
+    else {
         return false;
     };
     let state = app.state::<Desktop>();
-    if !window_appearance::ready(&button)
-        || !cursor_inside(bounds, true)
+    if !cursor_inside(bounds, true)
         || state.exiting.load(Ordering::SeqCst)
         || state.ball_menu.load(Ordering::SeqCst)
         || state.ball_origin.lock().unwrap().is_some()
@@ -167,6 +118,12 @@ fn show_button(app: &AppHandle) -> bool {
             .unwrap()
             .drop_inside
     {
+        return false;
+    }
+    let Some(button) = super::overlay(app, BUTTON) else {
+        return false;
+    };
+    if !window_appearance::ready(&button) {
         return false;
     }
     if visible_bounds(app, BUTTON).is_some() {
@@ -189,13 +146,16 @@ fn show_button(app: &AppHandle) -> bool {
     if let Some(bounds) = position(bounds, work, monitor.scale_factor(), &occupied) {
         place_overlay(&button, bounds);
         set_visible_no_activate(&button, true);
+        let _ = button.emit("ball-cloud-visibility", true);
         return true;
     }
     false
 }
 
 pub(crate) fn ready(app: &AppHandle) {
-    if app.state::<Mutex<Shortcut>>().lock().unwrap().requested {
+    if visible_bounds(app, BUTTON).is_some_and(|bounds| cursor_inside(bounds, true)) {
+        show_effect(app, false);
+    } else if app.state::<Mutex<Shortcut>>().lock().unwrap().requested {
         show(app);
     }
 }
@@ -223,6 +183,9 @@ pub(super) fn hide(app: &AppHandle) {
         if let Some(window) = app.get_webview_window(label)
             && unsafe { IsWindowVisible(handle(&window)) } != 0
         {
+            if label == BUTTON {
+                let _ = window.emit("ball-cloud-visibility", false);
+            }
             set_visible_no_activate(&window, false);
         }
     }
@@ -277,16 +240,21 @@ fn clear_motion(app: &AppHandle, dismiss: bool) {
 }
 
 fn show_effect(app: &AppHandle, animate: bool) {
-    let (Some(ball), Some(button), Some(effect), Some(button_window)) = (
+    let (Some(ball), Some(button), Some(button_window)) = (
         visible_bounds(app, "ball"),
         visible_bounds(app, BUTTON),
-        app.get_webview_window(EFFECT),
         app.get_webview_window(BUTTON),
     ) else {
         return;
     };
     let hover_target = if animate { ball } else { button };
-    if !window_appearance::ready(&effect) || !cursor_inside(hover_target, true) {
+    if !cursor_inside(hover_target, true) {
+        return;
+    }
+    let Some(effect) = super::overlay(app, EFFECT) else {
+        return;
+    };
+    if !window_appearance::ready(&effect) {
         return;
     }
     let Ok(Some(monitor)) = button_window.current_monitor() else {

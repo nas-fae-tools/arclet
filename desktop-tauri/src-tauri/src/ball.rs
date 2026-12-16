@@ -120,59 +120,55 @@ pub fn unwatch_foreground() {
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Mutex::new(DutyOverlay::default()));
     cloud_shortcut::init(app);
-    WebviewWindowBuilder::new(
-        app,
-        "ticket-roster",
-        WebviewUrl::App("ticket-roster.html".into()),
-    )
-    .title("当前值班 · NAS诊断助手")
-    .inner_size(192., 38.)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .focusable(false)
-    .focused(false)
-    .visible(false)
-    .disable_drag_drop_handler()
-    .build()?;
-    WebviewWindowBuilder::new(
-        app,
-        "ticket-badge",
-        WebviewUrl::App("ticket-badge.html".into()),
-    )
-    .title("工单值班")
-    .inner_size(132., 23.)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .focusable(false)
-    .visible(false)
-    .build()?;
-    let bubble = WebviewWindowBuilder::new(
-        app,
-        "ball-status",
-        WebviewUrl::App("ball-status.html".into()),
-    )
-    .title("小弧状态")
-    .inner_size(288., 64.)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .resizable(false)
-    .visible(false)
-    .focused(false)
-    .focusable(false)
-    .disable_drag_drop_handler()
-    .build()?;
-    bubble.set_ignore_cursor_events(true)?;
+    watch_foreground(app);
+    if app.state::<Desktop>().ball_enabled.load(Ordering::SeqCst) {
+        create_ball(app)?;
+    }
+    Ok(())
+}
+
+// 仅在 UI 线程注册和撤销 OLE 拖放，销毁窗口前先释放对应的原生句柄。
+pub fn configure(app: &AppHandle) {
+    let state = app.state::<Desktop>();
+    if state.exiting.load(Ordering::SeqCst) {
+        return;
+    }
+    if state.ball_enabled.load(Ordering::SeqCst) {
+        if app.get_webview_window("ball").is_none()
+            && let Err(error) = create_ball(app)
+        {
+            state
+                .engine
+                .log_message(&format!("无法创建悬浮球，请重新开启或重启程序：{error}"));
+        }
+    } else if app.get_webview_window("ball").is_some() && !state.ball_menu.load(Ordering::SeqCst) {
+        super::ball_drop_target::unregister("ball");
+        state.ball_origin.lock().unwrap().take();
+        *app.state::<Mutex<DutyOverlay>>().lock().unwrap() = DutyOverlay::default();
+        cloud_shortcut::hide(app);
+        for label in [
+            "ball-status",
+            "ball-cloud-effect",
+            "ball-cloud",
+            "ticket-roster",
+            "ticket-badge",
+            "ball",
+        ] {
+            if let Some(window) = app.get_webview_window(label) {
+                set_visible_no_activate(&window, false);
+                if let Err(error) = window.destroy() {
+                    state
+                        .engine
+                        .log_message(&format!("释放悬浮球窗口 {label} 失败，请重启程序：{error}"));
+                }
+            }
+        }
+        return;
+    }
+    sync(app);
+}
+
+fn create_ball(app: &AppHandle) -> tauri::Result<()> {
     let ball = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
         .title("小弧 · NAS诊断助手悬浮球")
         .inner_size(SIZE, SIZE)
@@ -191,8 +187,61 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     ball.set_size(LogicalSize::new(SIZE, SIZE))?;
     restore_position(app, &ball)?;
     super::ball_drop_target::register(&ball, "ball-file-drop");
-    watch_foreground(app);
     Ok(())
+}
+
+// 首次需要时创建，页面主题就绪后再按最新状态定位并显示。
+fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
+    if let Some(window) = app.get_webview_window(label) {
+        return Some(window);
+    }
+    let state = app.state::<Desktop>();
+    if !state.ball_enabled.load(Ordering::SeqCst) || state.exiting.load(Ordering::SeqCst) {
+        return None;
+    }
+    let (title, width, height) = match label {
+        "ball-status" => ("小弧状态", 288., 64.),
+        "ticket-badge" => ("工单值班", 132., 23.),
+        "ticket-roster" => ("当前值班 · NAS诊断助手", 192., 38.),
+        "ball-cloud" => ("云端日志", 44., 36.),
+        "ball-cloud-effect" => ("云端日志悬停动效", 44., 36.),
+        _ => return None,
+    };
+    let mut builder =
+        WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("{label}.html").into()))
+            .title(title)
+            .inner_size(width, height)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focusable(false)
+            .focused(false)
+            .visible(false);
+    if label != "ticket-badge" {
+        builder = builder.disable_drag_drop_handler();
+    }
+    let result = builder.build().and_then(|window| {
+        if matches!(label, "ball-status" | "ball-cloud-effect")
+            && let Err(error) = window.set_ignore_cursor_events(true)
+        {
+            let _ = window.destroy();
+            return Err(error);
+        }
+        super::window_appearance::retire_hidden(&window);
+        Ok(window)
+    });
+    match result {
+        Ok(window) => Some(window),
+        Err(error) => {
+            state
+                .engine
+                .log_message(&format!("无法创建{title}窗口，请重试或重启程序：{error}"));
+            None
+        }
+    }
 }
 
 fn handle(window: &WebviewWindow) -> HWND {
@@ -225,6 +274,9 @@ fn set_visible_no_activate(window: &WebviewWindow, visible: bool) {
     if visible && !super::window_appearance::ready(window) {
         return;
     }
+    if window.label() != "ball" && unsafe { IsWindowVisible(handle(window)) } != 0 && !visible {
+        super::window_appearance::retire_hidden(window);
+    }
     let visibility = if visible {
         SWP_SHOWWINDOW
     } else {
@@ -253,6 +305,10 @@ pub fn sync(app: &AppHandle) {
     let Some(state) = app.try_state::<Desktop>() else {
         return;
     };
+    let front = foreground(app);
+    if front {
+        super::notifications::clear_alert(app);
+    }
     let Some(ball) = app.get_webview_window("ball") else {
         return;
     };
@@ -260,21 +316,15 @@ pub fn sync(app: &AppHandle) {
         return;
     }
     let duty = app.state::<crate::tickets::Tickets>().panel_available();
-    let front = foreground(app);
-    if front {
-        super::notifications::clear_alert(app);
-    }
     let show = state.ball_enabled.load(Ordering::SeqCst)
         && !state.exiting.load(Ordering::SeqCst)
         && (!front || duty);
     if !show || !duty {
         app.state::<Mutex<DutyOverlay>>().lock().unwrap().expanded = false;
     }
-    sync_badge(
-        app,
-        &ball,
-        show && duty && state.ball_origin.lock().unwrap().is_none(),
-    );
+    // 创建 WebView 时可能重入窗口事件，避免在此期间持有拖动锁。
+    let show_duty = show && duty && state.ball_origin.lock().unwrap().is_none();
+    sync_badge(app, &ball, show_duty);
     if !show {
         hide_status(app);
         cloud_shortcut::hide(app);
@@ -283,7 +333,6 @@ pub fn sync(app: &AppHandle) {
         set_visible_no_activate(&ball, show);
     }
     if show && super::window_appearance::ready(&ball) {
-        cloud_shortcut::prepare(app);
         cloud_shortcut::avoid_duty(app);
     }
     let _ = ball.emit("ball-visibility", serde_json::json!({ "visible": show }));
@@ -451,12 +500,6 @@ fn place_overlay(window: &WebviewWindow, bounds: Bounds) {
 }
 
 fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
-    let (Some(badge), Some(roster)) = (
-        app.get_webview_window("ticket-badge"),
-        app.get_webview_window("ticket-roster"),
-    ) else {
-        return;
-    };
     let (expanded, drop_inside, width, people) = {
         let overlay = app.state::<Mutex<DutyOverlay>>();
         let mut overlay = overlay.lock().unwrap();
@@ -470,9 +513,16 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
             overlay.people,
         )
     };
+    let badge = if show && !drop_inside {
+        overlay(app, "ticket-badge")
+    } else {
+        app.get_webview_window("ticket-badge")
+    };
+    let mut roster = app.get_webview_window("ticket-roster");
     let mut show_panel = false;
     let mut show_badge = false;
-    if show
+    if let Some(badge) = &badge
+        && show
         && !drop_inside
         && let (Some(ball_bounds), Ok(Some(monitor))) =
             (window_bounds(ball), ball.current_monitor())
@@ -491,20 +541,25 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
             width.max(72.),
             people,
         );
-        place_overlay(&badge, header);
+        place_overlay(badge, header);
         show_badge = true;
         if let Some(panel) = panel.filter(|_| expanded) {
-            place_overlay(&roster, panel);
-            show_panel = true;
+            roster = overlay(app, "ticket-roster");
+            if let Some(window) = &roster {
+                place_overlay(window, panel);
+                show_panel = true;
+            }
         }
         let _ = badge.emit(
             "ticket-badge-layout",
             serde_json::json!({"expanded":show_panel,"above":above}),
         );
     }
-    for (window, show) in [(&badge, show_badge), (&roster, show_panel)] {
-        if window.is_visible().unwrap_or(false) != show {
-            set_visible_no_activate(window, show);
+    for (window, show) in [(badge, show_badge), (roster, show_panel)] {
+        if let Some(window) = window
+            && window.is_visible().unwrap_or(false) != show
+        {
+            set_visible_no_activate(&window, show);
         }
     }
 }
@@ -704,8 +759,14 @@ pub async fn ball_action(
     match action.as_str() {
         "sync-status" => {
             let handle = app.clone();
-            app.run_on_main_thread(move || sync(&handle))
-                .map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || {
+                sync(&handle);
+                // 关闭期间球体没有订阅通知，重建后从托盘补回仍有效的坏包提醒。
+                if super::notifications::alerting() {
+                    let _ = handle.emit_to("ball", "desktop-alert", true);
+                }
+            })
+            .map_err(|e| e.to_string())?;
         }
         "show" => {
             cloud_shortcut::hide(&app);
@@ -786,7 +847,7 @@ pub async fn ball_action(
             })();
             state.ball_menu.store(false, Ordering::SeqCst);
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || sync(&handle));
+            let _ = app.run_on_main_thread(move || configure(&handle));
             result.map_err(|e| format!("无法打开悬浮球菜单：{e}"))?;
         }
         _ => return Err("未知悬浮球操作。".into()),
@@ -821,9 +882,6 @@ pub async fn ball_status(
         return Ok(());
     };
     let state = app.state::<Desktop>();
-    let Some(bubble) = app.get_webview_window("ball-status") else {
-        return Ok(());
-    };
     let Some(status) = status.filter(|_| {
         !state.ball_menu.load(Ordering::SeqCst)
             && state.ball_origin.lock().unwrap().is_none()
@@ -835,6 +893,14 @@ pub async fn ball_status(
             && window.is_visible().unwrap_or(false)
     }) else {
         hide_status(&app);
+        return Ok(());
+    };
+    let Some(bubble) = app.get_webview_window("ball-status") else {
+        let ui = app.clone();
+        app.run_on_main_thread(move || {
+            overlay(&ui, "ball-status");
+        })
+        .map_err(|e| e.to_string())?;
         return Ok(());
     };
     let Some(monitor) = window.current_monitor().map_err(|e| e.to_string())? else {

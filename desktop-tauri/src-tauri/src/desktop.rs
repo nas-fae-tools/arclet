@@ -165,10 +165,13 @@ pub fn show_main(app: &AppHandle) {
 }
 
 pub fn hide_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+    if let Some(window) = app.get_webview_window("main")
+        && window.hide().is_ok()
+    {
+        super::window_appearance::main_memory_target(&window, true);
     }
-    super::ball::sync(app);
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || super::ball::sync(&ui));
 }
 
 pub(crate) fn item(app: &AppHandle, id: &str, text: &str) -> tauri::Result<MenuItem<tauri::Wry>> {

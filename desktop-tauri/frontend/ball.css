@@ -113,8 +113,8 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   height: 12px;
   background: #124a9a;
   clip-path: polygon(40% 0, 60% 0, 60% 63%, 85% 38%, 100% 53%, 50% 100%, 0 53%, 15% 38%, 40% 63%);
-  animation: cloud-download-pulse 1.6s ease-in-out infinite;
 }
+.ball-cloud.active .cloud-download { animation: cloud-download-pulse 1.6s ease-in-out infinite; }
 @keyframes cloud-download-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: .62; }
@@ -124,7 +124,7 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
 .ball-cloud-effect canvas { display: block; width: 100vw; height: 100vh; }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .cloud-shape { transition: none; }
-  .cloud-download { animation: none; }
+  .ball-cloud.active .cloud-download { animation: none; }
   .ball-cloud button:hover { outline: 1px solid currentColor; outline-offset: -2px; }
   .ball-cloud button:active .cloud-shape { transform: none; }
 }
