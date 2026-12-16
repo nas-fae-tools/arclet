@@ -477,6 +477,12 @@ fn cleanup_rejects_hard_links_and_junctions_inside_verified_output() {
 #[test]
 fn cleanup_preserves_trailing_dot_in_verified_windows_paths() {
     let dir = tempfile::tempdir().unwrap();
+    // Windows 的写入通知可能延后到下一次预览。先在结果目录外写好文件，
+    // 再同卷移入，让两次预览之间只发生要验证的文件名新增。
+    let staged_trailing = dir.path().join("trailing");
+    let staged_ordinary = dir.path().join("ordinary");
+    fs::write(&staged_trailing, b"trailing dot").unwrap();
+    fs::write(&staged_ordinary, b"ordinary name").unwrap();
     let watch = dir.path().join("watch");
     let output = watch.join("diag_legacy");
     fs::create_dir(&watch).unwrap();
@@ -489,7 +495,7 @@ fn cleanup_preserves_trailing_dot_in_verified_windows_paths() {
     fs::create_dir_all(&samba).unwrap();
     let exact_samba = fs::canonicalize(&samba).unwrap();
     let trailing = exact_samba.join("log.");
-    fs::write(&trailing, b"trailing dot").unwrap();
+    fs::rename(&staged_trailing, &trailing).unwrap();
     let retained = dir.path().join("log");
     fs::write(&retained, b"outside").unwrap();
 
@@ -509,7 +515,7 @@ fn cleanup_preserves_trailing_dot_in_verified_windows_paths() {
     assert_eq!(fs::read(&trailing).unwrap(), b"trailing dot");
 
     let ordinary = exact_samba.join("log");
-    fs::write(&ordinary, b"ordinary name").unwrap();
+    fs::rename(&staged_ordinary, &ordinary).unwrap();
     assert!(
         engine
             .delete_confirm(confirm_id(&preview), false, true)
