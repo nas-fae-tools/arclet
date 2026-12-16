@@ -129,19 +129,6 @@ pub(super) fn newer(candidate: &Version, current: &Version, receive_beta: bool) 
     candidate > current && (stable(candidate) || (receive_beta && beta(candidate)))
 }
 
-fn release_keys(beta: bool) -> [&'static str; 2] {
-    if beta {
-        // 正式版也需要信任商店的 Beta 签名。隔离构建可注入测试公钥。
-        const BETA_KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExyuRsdnR5/r97AnKU4U9LAQrPLffxpLMvu6Y0vx4j4+NV+qib5k1uJdSgQJMJgiyEOKKMpBoJ050tral+aAIsQ==";
-        [
-            "",
-            option_env!("NASDIAG_BETA_PUBLIC_KEY").unwrap_or(BETA_KEY),
-        ]
-    } else {
-        KEYS
-    }
-}
-
 impl Source {
     fn new(value: &str) -> Result<Option<Self>, String> {
         let value = normalize(value)?;
@@ -403,8 +390,13 @@ impl Manifest {
 }
 
 pub(super) fn authenticate_release(manifest: &Manifest) -> Result<(), String> {
+    if manifest.is_beta() {
+        // 两种构建必须信任同一个 Beta 发布者，构建环境不能改写客户端信任的公钥。
+        const BETA_KEY: &str = include_str!("../assets/release-beta.spki.b64").trim_ascii();
+        return authenticate(manifest, &["", BETA_KEY]);
+    }
     // 过渡版及更早的正式清单沿用既有公钥。后续正式版本必须由新身份签名。
-    if !manifest.is_beta() && manifest.version >= Version::new(1, 1, 4) {
+    if manifest.version >= Version::new(1, 1, 4) {
         if manifest
             .sig_v2
             .as_deref()
@@ -414,11 +406,15 @@ pub(super) fn authenticate_release(manifest: &Manifest) -> Result<(), String> {
         }
         return authenticate(manifest, &[KEYS[0], ROTATED_KEY]);
     }
-    authenticate(manifest, &release_keys(manifest.is_beta()))
+    authenticate(manifest, &KEYS)
 }
 
 // 发布脚本与客户端共用校验，验收只读文件且不启动安装器。
-pub(super) fn verify_release_files(manifest_path: &Path, package: &Path) -> Result<(), String> {
+pub(super) fn verify_release_files(
+    manifest_path: &Path,
+    package: &Path,
+    expect_beta: bool,
+) -> Result<(), String> {
     let mut bytes = Vec::new();
     File::open(manifest_path)
         .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
@@ -429,10 +425,10 @@ pub(super) fn verify_release_files(manifest_path: &Path, package: &Path) -> Resu
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|error| format!("发布清单格式错误：{error}"))?;
     authenticate_release(&manifest)?;
-    if manifest.channel.is_some()
+    if manifest.is_beta() != expect_beta
         || package.file_name() != Some(std::ffi::OsStr::new(manifest.filename()))
     {
-        return Err("正式版安装包文件名或更新通道不匹配。".into());
+        return Err("安装包文件名或更新通道不匹配。".into());
     }
     let mut file = OpenOptions::new()
         .read(true)

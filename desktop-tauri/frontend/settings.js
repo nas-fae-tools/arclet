@@ -131,6 +131,7 @@ function save(patch, errorSelector = '#settings-error', control = document.activ
 function pendingConfig() { return Object.assign({}, config, ...pendingSettings); }
 $('#task-order').onchange = () => save({ task_order: $('#task-order').value });
 $('#open-mode').onchange = () => save({ open_mode: $('#open-mode').value });
+$('#analysis-limit').onchange = () => save({ analysis_limit: Number($('#analysis-limit').value) });
 $('#close-mode').onchange = () => save({ close_mode: $('#close-mode').value });
 $('#ball-enabled').onchange = () => save({ floating_ball: $('#ball-enabled').checked });
 $('#cleanup-enabled').onchange = () => save({ cleanup_enabled: $('#cleanup-enabled').checked });
@@ -331,8 +332,9 @@ function render() {
   const shown = pendingConfig();
   $('#task-order').value = shown.task_order || 'newest';
   $('#open-mode').value = shown.open_mode;
+  $('#analysis-limit').value = shown.analysis_limit ?? 2;
   $('#monitor-enabled').checked = shown.monitor_enabled;
-  for (const label of ['open-mode', 'close-mode', 'monitor-enabled', 'ball-enabled', 'cleanup-enabled', 'update-check', 'add-folder', 'change-archive']) {
+  for (const label of ['analysis-limit', 'open-mode', 'close-mode', 'monitor-enabled', 'ball-enabled', 'cleanup-enabled', 'update-check', 'add-folder', 'change-archive']) {
     $('#' + label).disabled = !ready;
   }
   $('#close-mode').value = shown.close_mode;
@@ -392,7 +394,7 @@ function renderWatchFolders(paths = pendingConfig().watch_dirs) {
     const status = statuses.get(path.toLowerCase());
     const text = status?.error || (!monitor.enabled ? '自动监控已暂停' : status?.state === 'ready'
       ? status.mode === 'polling' ? '已就绪 · 兼容轮询' : '已就绪 · 原生监听' : '正在初始化');
-    const message = job?.message || text;
+    const message = job?.message ?? text;
     if (state.textContent !== message) state.dataset.hint = state.textContent = message;
     scan.disabled = cleanup.disabled = !config.watch_dirs.includes(path) || Boolean(job?.busy || job?.scanning);
     remove.hidden = Boolean(job);
@@ -477,7 +479,7 @@ async function scanDirectory(entry, cleanup) {
     }
     cancel.dataset.hint = '收起结果';
     cancel.setAttribute('aria-label', `收起 ${root} 的结果`);
-    directoryMessage(entry, cleanup ? `可清理 ${total} 项` : `可分析 ${total} 份`);
+    job.message = '';
     const choices = document.createElement('div'); choices.className = 'setting-toggle-group';
     choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', cleanup ? '清理类型' : '分析类型');
     const action = document.createElement('button'); action.className = 'action-link folder-submit';
@@ -493,6 +495,7 @@ async function scanDirectory(entry, cleanup) {
       if (!counts[key]) continue;
       const button = document.createElement('button');
       button.dataset.category = key;
+      if (key === 'results') button.dataset.hint = '解压结果包含其中的诊断报告';
       button.textContent = `${label} ${counts[key]}`;
       if (!cleanup || key === 'results' || key === 'empty') selected.add(key);
       button.setAttribute('aria-pressed', String(selected.has(key)));

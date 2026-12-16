@@ -1,10 +1,11 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const tasks = new Map();
+const recentFailures = new Set();
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
 let initialized = false, update = {}, desktopAlert = false;
-let completionTimer = 0;
+let completionTimer = 0, progressWidth = 0;
 const transferStages = {
   '下载中': 'down', '下载结果': 'down', '上传中': 'up', '获取结果': 'waiting',
   '核验中': 'verify', '解压中': 'extract',
@@ -170,6 +171,8 @@ function updateTransfers(transfers) {
 }
 
 function updateTask(task) {
+  if (!task.historical && task.state === 'failed' && !task.waiting_retry) recentFailures.add(task.id);
+  else recentFailures.delete(task.id);
   const previousTask = tasks.get(task.id);
   const elapsedChanged = previousTask?.elapsed_ms !== task.elapsed_ms || previousTask?.state !== task.state;
   if (['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry) {
@@ -181,7 +184,8 @@ function updateTask(task) {
 }
 function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
-  const working = active.find(task => task.state === 'running' && !task.waiting_retry);
+  const runningTasks = active.filter(task => task.state === 'running' && !task.waiting_retry);
+  const working = runningTasks[0];
   const downloading = downloads.find(item => Object.hasOwn(transferStages, item.stage));
   const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
   const pendingDecryptions = downloads.filter(item => item.stage === '等待解密').length;
@@ -191,9 +195,11 @@ function reportStatus() {
   const installer = ['downloading', 'verifying'].includes(update.state);
   const preparingUpdate = update.state === 'waiting';
   const availableUpdate = update.state === 'available' && update.candidate?.version;
-  const queued = active.length - Number(Boolean(working));
+  const queued = active.filter(task => task.state === 'waiting' && !task.waiting_retry).length;
   const unavailable = (monitor.folders || []).some(folder => ['partial', 'unavailable'].includes(folder.state));
-  const failed = desktopAlert;
+  // 桌面通知只覆盖部分坏包，普通分析和传输失败也需要在小弧上提示。
+  const failureCount = recentFailures.size + downloads.filter(row => !row.core && !row.covered && row.stage === '失败').length;
+  const failed = desktopAlert || failureCount > 0;
   const paused = config.monitor_enabled === false;
   const hasWarning = unavailable || failed;
   const total = downloading ? downloading.total : update.candidate?.size;
@@ -210,9 +216,9 @@ function reportStatus() {
   if (!initialized) state = 'initializing';
   else if (preparingUpdate) state = 'paused';
   else if (acceptedInput) state = 'drop';
-  else if (hasWarning) state = 'warning';
   else if (transfer) state = 'download';
   else if (busy) state = 'work';
+  else if (hasWarning) state = 'warning';
   else if (authorization) state = 'authorization';
   else if (completionTimer) state = 'complete';
   // 持平仍可触发上线通知，机器人按正常在线或离线状态显示。
@@ -223,7 +229,7 @@ function reportStatus() {
   else if (duty.available && duty.self_online === true) {
     state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
-  setArtwork(state, Boolean(working), hasWarning, transfer);
+  setArtwork(state, Boolean(working), hasWarning || Boolean(authorization), transfer);
   if (cloudCue && !acceptsCloudMotion()) {
     receiveCloudMotion({ kind: 'clear' });
     invoke('ball_cloud_action', { action: 'clear-motion' }).catch(notify);
@@ -232,13 +238,13 @@ function reportStatus() {
   // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
   if (authorization) lines.push(statusLine('warning', authorization.stage === '未登录'
     ? '解密未登录，请在任务列表登录' : '解密授权已过期，请重新登录'));
-  const warnings = [unavailable && '监控文件夹不可用', failed && '日志包处理异常'].filter(Boolean);
+  const warnings = [unavailable && '监控文件夹不可用', failed && (failureCount ? `处理失败 ${failureCount} 份` : '日志包处理异常')].filter(Boolean);
   if (warnings.length) lines.push(statusLine('warning', warnings.join(' · ')));
   const queuedTransfers = [
     pendingDownloads && '待下载 ' + pendingDownloads + ' 份',
     pendingDecryptions && '待解密 ' + pendingDecryptions + ' 份',
   ].filter(Boolean).join(' · ');
-  const parallel = (transfer || queuedTransfers) && (working || queued);
+  const parallel = (transfer || queuedTransfers) && active.length;
   if (!parallel || lines.length < 2) {
     if (!initialized) lines.push(statusLine('primary', '正在初始化'));
     else if (preparingUpdate) lines.push(statusLine('primary', '准备更新 · 暂停接收'));
@@ -247,37 +253,47 @@ function reportStatus() {
     const progress = percent === null ? '' : percent + '%';
     const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
       : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
-    const title = [step, progress].filter(Boolean).join(' ');
     if (parallel || lines.length >= 2) {
-      lines.push(statusLine('primary', [title, queuedTransfers].filter(Boolean).join(' · ')));
-      if (downloading?.log.name && lines.length < (parallel ? 3 : 4)) lines.push(statusLine('filename', downloading.log.name));
+      lines.push(statusLine('primary', step, [progress, queuedTransfers].filter(Boolean).join(' · ')));
+      if (downloading?.log.name && runningTasks.length < 2 && lines.length < (parallel ? 3 : 4)) lines.push(statusLine('filename', downloading.log.name));
     } else {
-      lines.push(statusLine('primary', title));
+      lines.push(statusLine('primary', step, progress));
       if (downloading?.log.name) lines.push(statusLine('filename', downloading.log.name));
       if (queuedTransfers) lines.push(statusLine('detail', queuedTransfers));
     }
   } else if (queuedTransfers.length) {
     lines.push(statusLine('detail', queuedTransfers));
   }
-  if (working) {
-    const workingName = working.source.split(/[\\/]/).pop();
-    const seconds = Math.floor(((working.elapsed_ms || 0) + performance.now() - working.measured) / 1000);
-    const step = working.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : working.stage || '正在分析';
-    const progress = ['已用 ' + seconds + ' 秒', queued ? '排队 ' + queued + ' 份' : ''].filter(Boolean).join(' · ');
-    if (parallel || lines.length >= 2) {
-      lines.push(statusLine('primary', step + ' · ' + progress));
-      if (lines.length < 4) lines.push(statusLine('filename', workingName));
+  const waiting = [
+    deferred && `等待文件写入完成 · ${deferred} 份`,
+    retrying && (retrying.stage || '等待自动重试'),
+    queued && `排队 ${queued} 份`,
+  ].filter(Boolean).join(' · ');
+  const seconds = task => Math.floor(((task.elapsed_ms || 0) + performance.now() - task.measured) / 1000);
+  const stageName = task => task.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : task.stage || '正在分析';
+  const filename = task => task.source.split(/[\\/]/).pop();
+  // 四行以内展示各自的阶段和计时。异常、传输占用空间时合并数量，不把并行任务计作排队。
+  if (runningTasks.length > 1) {
+    const summary = `正在分析 ${runningTasks.length} 份`;
+    const room = 4 - lines.length;
+    if (runningTasks.length + Number(Boolean(waiting)) <= room) {
+      if (runningTasks.length < room) lines.push(statusLine('primary', summary, waiting));
+      for (const task of runningTasks) {
+        lines.push(statusLine('job', task.serial || filename(task), stageName(task).replace(/^正在/, ''), `${seconds(task)} 秒`));
+      }
     } else {
-      lines.push(statusLine('primary', step), statusLine('filename', workingName), statusLine('detail', progress));
+      lines.push(statusLine('primary', summary, waiting));
     }
-  } else if (queued) {
-    const waiting = [
-      deferred && '等待文件写入完成 · ' + deferred + ' 份',
-      retrying && (retrying.stage || '等待自动重试'),
-      queued > deferred && (!retrying || queued > 1) && '排队 ' + (queued - deferred) + ' 份',
-    ].filter(Boolean);
-    lines.push(statusLine('detail', waiting.join(' · ') || '排队中'));
-  }
+  } else if (working) {
+    const step = stageName(working);
+    const elapsed = `已用 ${seconds(working)} 秒`;
+    if (parallel || lines.length >= 2) {
+      lines.push(statusLine('primary', step, [elapsed, waiting].filter(Boolean).join(' · ')));
+      if (lines.length < 4) lines.push(statusLine('filename', filename(working)));
+    } else {
+      lines.push(statusLine('primary', step), statusLine('filename', filename(working)), statusLine('detail', elapsed, waiting));
+    }
+  } else if (waiting) lines.push(statusLine('detail', waiting));
   if (!lines.length && state === 'complete') lines.push(statusLine('primary', '任务已完成'));
   if (!lines.length && state === 'update') lines.push(statusLine('primary', '发现新版本 ' + availableUpdate), statusLine('detail', '右键悬浮球查看更新'));
   let reminder = '';
@@ -297,7 +313,12 @@ function reportStatus() {
   ball.setAttribute('aria-description', lines.flatMap(line => line.parts).join('，'));
   // 有任务时持续显示进度；空闲提示才等待鼠标悬停。
   const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
-  const textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
+  if (!busy && !transfer) progressWidth = 0;
+  let textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
+  if (allowed && (busy || transfer)) {
+    progressWidth = Math.max(progressWidth, Math.ceil(textWidth / 16) * 16);
+    textWidth = progressWidth;
+  }
   sendStatus(allowed ? { lines, textWidth, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
@@ -355,7 +376,8 @@ listen('ball-file-drop', async ({ payload }) => {
       updateTask(event.data);
     } else if (event.event === 'removed') {
       if (!initialized) touched.add(event.data);
-      if (!tasks.delete(event.data)) return;
+      const removedFailure = recentFailures.delete(event.data);
+      if (!tasks.delete(event.data) && !removedFailure) return;
     } else if (event.event === 'config') config = event.data;
     else if (event.event === 'monitor_status') monitor = event.data;
     else return;
@@ -370,7 +392,11 @@ listen('ball-file-drop', async ({ payload }) => {
     reportStatus();
   });
   await listen('ticket-state', ({ payload }) => { receivedDuty = true; duty = payload.view; reportStatus(); });
-  await listen('desktop-alert', ({ payload }) => { desktopAlert = payload; reportStatus(); });
+  await listen('desktop-alert', ({ payload }) => {
+    desktopAlert = payload;
+    if (!payload) recentFailures.clear();
+    reportStatus();
+  });
   const [tickets, cloud, snapshot] = await Promise.all([
     invoke('ticket_request', { action: 'state', args: {} }),
     invoke('cloud_request', { action: 'state', args: {} }),

@@ -373,10 +373,21 @@ pub fn groups(
                 ""
             },
             e(title),
-            e(term),
+            if mcu_class(term).is_empty() {
+                e(term)
+            } else {
+                "固件版本记录".into()
+            },
             count
         );
         html.push_str(r#"</summary><div class="fold-body">"#);
+        if !mcu_class(term).is_empty() {
+            let _ = write!(
+                html,
+                r#"<div class="loc">匹配规则 <code>{}</code></div>"#,
+                e(term)
+            );
+        }
         if !rule.advice.is_empty() {
             let _ = write!(html, r#"<p class="hint">{}</p>"#, e(&rule.advice));
         }

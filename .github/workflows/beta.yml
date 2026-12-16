@@ -1,0 +1,27 @@
+name: 构建 Beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      beta:
+        description: Beta 序号（从 1 开始）
+        required: true
+        type: string
+      notes:
+        description: 本版更新说明
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  beta:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/windows-ci.yml
+    with:
+      full_check: true
+      beta: ${{ inputs.beta }}
+      notes: ${{ inputs.notes }}
+    secrets:
+      NASDIAG_BETA_PRIVATE_KEY: ${{ secrets.NASDIAG_BETA_PRIVATE_KEY }}

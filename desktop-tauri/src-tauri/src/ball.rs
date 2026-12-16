@@ -752,7 +752,32 @@ pub async fn ball_action(
                 let cloud = item(&app, "cloud-open", "云端日志")?;
                 let main = item(&app, "show-main", "打开主窗口")?;
                 let disable = item(&app, "ball-disable", "关闭悬浮球「小弧」")?;
-                let menu = Menu::with_items(&app, &[&cloud, &main])?;
+                let menu = Menu::with_items(&app, &[&cloud])?;
+                if let Some(id) = state.engine.latest_report_id() {
+                    menu.append(&item(&app, &format!("ball-report-{id}"), "打开最近的报告")?)?;
+                }
+                menu.append(&main)?;
+                let failures =
+                    state.engine.failed_count() + app.state::<crate::cloud::Cloud>().failed_count();
+                if failures > 0 {
+                    menu.append(&item(
+                        &app,
+                        "ball-failures",
+                        &format!("查看失败任务（{failures}）"),
+                    )?)?;
+                }
+                menu.append(&tauri::menu::PredefinedMenuItem::separator(&app)?)?;
+                let config = state.engine.configuration();
+                let label = if config.monitor_enabled {
+                    "暂停自动监控"
+                } else {
+                    "恢复自动监控"
+                };
+                let toggle = item(&app, "toggle-monitor", label)?;
+                toggle.set_enabled(!config.watch_dirs.is_empty())?;
+                menu.append(&toggle)?;
+                menu.append(&item(&app, "show-settings", "设置")?)?;
+                menu.append(&tauri::menu::PredefinedMenuItem::separator(&app)?)?;
                 if super::update::available_from_ball(&app) {
                     menu.append(&item(&app, "ball-update", "查看更新")?)?;
                 }

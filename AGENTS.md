@@ -24,7 +24,7 @@
 
 ## 安全与兼容边界
 
-- 保留旧配置和历史兼容。[任务队列](desktop-tauri/MONITORING.md)串行执行，取消须等内部工作结束，返回后不能继续写文件。
+- 保留旧配置和历史兼容。[任务队列](desktop-tauri/MONITORING.md)按配置并行执行 1–4 份，默认 2 份；输入、输出冲突的任务串行。取消须等对应任务内部工作结束，返回后不能继续写文件。
 - [诊断规则](desktop-tauri/RULES.md)只用编译内置版本，保留但不读取旧外部规则。结论须有日志证据，不跨设备、盘位、卷或错误原因强行合并。
 - 分析、拖出、删除和清理由 Rust 重新核对文件身份、链接和父子路径，保护活动任务、源数据及监控根；前端或恢复记录中的标志不能授权操作。
 - 手动启动必须传独立 `--data-dir`。安装、自启和更新用 `python scripts/verify_tauri_installer.py` 的隔离机制，勿改真实注册表、快捷方式或文件关联。原生窗口、鼠标、DPI 变更须在 Windows 交互桌面验收并恢复显示设置；交付区分本轮实测、模拟和未验证项。
@@ -32,6 +32,6 @@
 ## CI 与发布
 
 - 合并检查以 [Windows CI](.github/workflows/windows-ci.yml) 为准，不套用全局 pytest、Ruff 或 pnpm 检查；npm 只提供 Tauri CLI。仅面向 `main` 的 PR（纯 Markdown 除外）或手动运行触发该工作流，`scripts/ci_scope.py` 决定安装验收。构建和 CI 均不发布。
-- [Beta](desktop-tauri/DESKTOP.md#局域网-beta-推送)：`python build_release.py --installer --beta N --release-notes "@说明文件"`，`NASDIAG_BETA_KEY_PATH` 指向仓库外的独立私钥。后缀由脚本生成，勿写入基础版本。向商店 Beta 通道导入同次生成的安装包和 `latest.json`。
+- [Beta](desktop-tauri/DESKTOP.md#局域网-beta-推送)：优先使用 `main` 的「构建 Beta」工作流，私钥由 `NASDIAG_BETA_PRIVATE_KEY` 提供。后缀由脚本生成，勿写入基础版本。向商店 Beta 通道导入同次生成的安装包和 `latest.json`。
 - [正式版](docs/RELEASING.md)：同步 Cargo、Tauri、npm 版本及 `docs/releases/vX.Y.Z.md`。`main` 手动 Windows CI 选 `full_check`，成功后 `release.yml` 复用同一提交当前轮次候选（保留 7 天）；PR 检查不能替代。分别核验 GitHub 和商店，商店失败只重试同步，不覆盖附件、改旧标签、换密钥或关闭验签。
 - [客户端更新](docs/UPDATES.md) 只使用 `tool_store_url`，清空即停用联网；保留来源路径、签名、下载完整性及用户数据保护。

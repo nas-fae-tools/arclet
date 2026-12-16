@@ -1,6 +1,20 @@
 name: Windows CI
 
 on:
+  workflow_call:
+    inputs:
+      full_check:
+        required: true
+        type: boolean
+      beta:
+        required: true
+        type: string
+      notes:
+        required: true
+        type: string
+    secrets:
+      NASDIAG_BETA_PRIVATE_KEY:
+        required: true
   pull_request:
     branches: [main]
     paths-ignore:
@@ -113,7 +127,7 @@ jobs:
           python build_release.py
 
       - name: Windows 安装包构建与隔离验收
-        if: steps.scope.outputs.installer == 'true'
+        if: steps.scope.outputs.installer == 'true' && !inputs.beta
         run: |
           python scripts/dev.py doctor --profile installer
           if ($LASTEXITCODE -ne 0) { throw '安装环境检查失败。' }
@@ -122,11 +136,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '安装包构建失败。' }
           python scripts/verify_tauri_installer.py
 
+      - name: 构建并签名 Beta
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.beta
+        env:
+          NASDIAG_BETA_PRIVATE_KEY: ${{ secrets.NASDIAG_BETA_PRIVATE_KEY }}
+          BETA_NUMBER: ${{ inputs.beta }}
+          BETA_NOTES: ${{ inputs.notes }}
+        run: |
+          $env:BETA_NOTES | Set-Content -LiteralPath "$env:RUNNER_TEMP/beta-notes.txt" -Encoding utf8NoBOM -NoNewline
+          python build_release.py --installer --beta $env:BETA_NUMBER --release-notes "@$env:RUNNER_TEMP/beta-notes.txt"
+
+      - name: Beta 隔离安装验收
+        if: inputs.beta
+        env:
+          BETA_NUMBER: ${{ inputs.beta }}
+        run: python scripts/verify_tauri_installer.py --beta $env:BETA_NUMBER
+
       - name: 检查构建对源码的影响
         run: git diff --exit-code
 
       - name: 保存 main 已验收安装候选
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.scope.outputs.installer == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.scope.outputs.installer == 'true' && !inputs.beta
         uses: actions/upload-artifact@v7.0.2
         with:
           # 重跑使用独立名称，发布不能误取上一次失败轮次留下的产物。
@@ -139,3 +169,15 @@ jobs:
             desktop-tauri/src-tauri/target/release/ugreen-diag-core.exe
             dev-data/tauri/installer/*/UGREEN-NasDiag-*-Setup.exe
             dev-data/tauri/installer/*/latest.json
+
+      - name: 保存商店 Beta 导入文件
+        if: inputs.beta
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: nasdiag-beta-${{ github.run_attempt }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dev-data/tauri/installer/*-beta.*/UGREEN-NasDiag-*-Setup.exe
+            dev-data/tauri/installer/*-beta.*/latest.json
