@@ -96,10 +96,7 @@ details.fold-disk>summary .cnt{margin-left:auto;font-weight:400;font-size:12px;c
 /* v2.3.27：重大故障高亮——红边框卡片 + 红标题 + 红 ⚠ + 红计数胶囊 + 红导航胶囊 + 红 h2 */
 details.fold-disk.fault{border-color:#f8b4b4;background:#fff8f8;box-shadow:inset 3px 0 0 #dc2626}
 details.fold-disk.fault>summary>span:first-child{color:#b91c1c;font-weight:700}
-details.fold-disk.fault>summary .fic{color:#b91c1c;font-weight:700}
-details.fold-disk>summary .cnt{font-variant-numeric:tabular-nums}
-details.fold-disk>summary .dsub{overflow-wrap:anywhere}
-details.fold-disk .loc code{overflow-wrap:anywhere;user-select:text}
+details.fold-disk.fault>summary .fic{color:#dc2626;font-weight:700}
 details.fold-disk.fault>summary .cnt{background:#fee2e2;color:#b91c1c;border-color:#fca5a5;font-weight:700}
 details.fold-disk.fault>summary .dsub{color:#9f1d1d}
 details.fold-disk.mcu-version.fault .hint{color:#b91c1c}

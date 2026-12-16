@@ -31,8 +31,7 @@
         <div class="setting-row"><label for="ball-enabled">显示悬浮球「小弧」</label><input id="ball-enabled" class="switch" type="checkbox" role="switch"></div>
         <div class="setting-row"><label for="close-mode">关闭主窗口时</label><select id="close-mode"><option value="tray">隐藏到托盘</option><option value="exit">退出程序</option></select></div>
         <div class="setting-row"><label for="task-order">任务排序</label><select id="task-order"><option value="newest">最新在前</option><option value="oldest">最新在后</option></select></div>
-        <div class="setting-row"><label for="analysis-limit">同时分析日志数量</label><select id="analysis-limit" data-hint="默认 2 份。调低数量时，正在分析的日志会继续完成。"><option value="1">1 份</option><option value="2">2 份</option><option value="3">3 份</option><option value="4">4 份</option></select></div>
-        <div class="setting-row"><label for="open-mode">分析完成后的操作</label><select data-hint="手动批量分析时不自动打开" id="open-mode"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div>
+        <div class="setting-row"><label for="open-mode">分析完成后的操作</label><select data-hint="批量分析时不自动打开" id="open-mode"><option value="report">打开报告</option><option value="folder">打开文件夹</option><option value="both">打开报告和文件夹</option><option value="none">不自动打开</option></select></div>
       </div>
     </section>
     <section id="appearance" hidden aria-labelledby="appearance-title">
@@ -79,7 +78,7 @@
             <button type="button" data-cleanup-kind="mobile" aria-pressed="false" data-hint="移动端原包和解密包">移动端</button>
             <button type="button" data-cleanup-kind="pc" aria-pressed="false" data-hint="PC 日志包">PC</button>
             <button type="button" data-cleanup-kind="player" aria-pressed="false" data-hint="播放器日志包">播放器</button>
-            <button type="button" data-cleanup-kind="results" aria-pressed="true" data-hint="清理解压结果时一并删除诊断报告">解压结果</button>
+            <button type="button" data-cleanup-kind="results" aria-pressed="true">解压结果</button>
             <button type="button" data-cleanup-kind="flashing_link" aria-pressed="false" data-hint="只清理本程序登记的刷机包链接文档，按最近生成时间计龄">链接文档</button>
           </div>
         </div>

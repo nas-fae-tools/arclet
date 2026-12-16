@@ -1,8 +1,7 @@
 // 三个 WebView 共用同一起点和周期，光片、云朵吸收和机器人变形不会漂移。
 const cloudMotion = (() => {
   const uplinkEnd = 280, downlinkEnd = 600, end = 920, durationScale = 1.36;
-  // 动作完成后短暂停顿，持续悬停时降低闪动频率，各窗口仍共用同一时钟。
-  const cycleDuration = end * durationScale + 900;
+  const cycleDuration = end * durationScale;
   const absorbStart = uplinkEnd - 35, absorbDuration = 82;
   const clamp = value => Math.max(0, Math.min(1, value));
   const ease = value => {

@@ -79,7 +79,7 @@ const app = vm.createContext({
   removeTask: async () => { throw new Error('文档不能由日志删除 fallback 隐藏'); },
   feedback() {}, feedbackError(error) { throw new Error(error); },
 });
-vm.runInContext(appSource.slice(appSource.indexOf('function deletionSummary'), appSource.indexOf('function addDeleteOptions')), app);
+vm.runInContext(appSource.slice(appSource.indexOf('async function runFileDeletion'), appSource.indexOf('function addDeleteOptions')), app);
 app.entries = [
   { task: { id: 'document-synthetic', kind: 'flashing_link' }, sources: false, results: false },
   { task: { id: 'rust-synthetic' }, sources: true, results: false },

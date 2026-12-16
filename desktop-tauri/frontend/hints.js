@@ -20,8 +20,7 @@ function bindHints(hint) {
       if (!target.getClientRects().length || target.matches('[aria-expanded=true],input[type=search]:focus') || (menu && !menu.contains(target)) ||
           document.querySelector('dialog[open], #task-menu:not([hidden]), #monitor-menu:not([hidden])')) return;
       const text = target.matches('.task-name,.task-customer,.cloud-log-name') ? target : target.querySelector('.theme-name,.cloud-directory-path');
-      const measured = text?.matches('.task-name') && text.firstElementChild || text;
-      if (measured && measured.scrollWidth <= measured.clientWidth) return;
+      if (text && text.scrollWidth <= text.clientWidth) return;
       hint.textContent = target.dataset.hint || label?.dataset.hint || '';
       if (!hint.textContent) return;
       if (!target.hasAttribute('aria-describedby')) target.setAttribute('aria-describedby', hint.id);
