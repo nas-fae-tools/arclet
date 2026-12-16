@@ -292,6 +292,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await settings.evaluate("$('#theme-confirm [value=cancel]').click()");
   await wait(settings, "document.activeElement === $('.theme-remove')");
   const ball = await connect('ball');
+  await ball.evaluate("['idle','offline','reception','information','update'].forEach(prepareFrames)");
   await wait(ball,"['idle','offline-04','reception-04','information-04','update-ready'].every(key => images[key].src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
   ball.ws.close();
   const duplicate = await change('preview',sample);
@@ -380,9 +381,11 @@ async function verifyTicketExclusions(settings) {
   await settings.screenshot('18-ticket-exclusions.png');
   results.push('五项排除班次可用，未登录可编辑，快速保存及写入失败回滚');
 }
-async function verifyTicketPanels() {
+async function verifyTicketPanels(ball) {
+  // 隔离账号没有真实排班。复用即将退出的测试窗口加载打包页面，验证模拟值班数据的渲染。
+  const origin = await ball.evaluate('location.origin');
+  await ball.send('Page.navigate', {url: `${origin}/ticket-badge.html`});
   const badge = await connect('ticket-badge');
-  const roster = await connect('ticket-roster');
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
   const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:['接待 7','均值 4.1','多 2.9'], reason:'smart_gap', fact:'建议挂起', people:[person], upcoming:[upcoming] };
@@ -391,12 +394,16 @@ async function verifyTicketPanels() {
   assert.equal(await badge.evaluate("document.querySelector('#badge').hasAttribute('title')"), false);
   assert.match(await badge.evaluate("document.querySelector('#badge').getAttribute('aria-label')"), /接待 7 · 均值 4.1 · 多 2.9\n建议挂起/);
   assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
+  await badge.send('Page.navigate', {url: `${origin}/ticket-roster.html`});
+  badge.ws.close();
+  const roster = await connect('ticket-roster');
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6$/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
   await roster.evaluate(`render({view:${JSON.stringify({...view, people:[person,{...upcoming,count:0}], upcoming:[]})}})`);
   assert.equal(await roster.evaluate("document.querySelector('#next-duty').hidden"), true);
   assert.equal(await roster.evaluate("document.querySelectorAll('#roster [role=listitem]').length"), 2);
+  roster.ws.close();
   results.push('工单标记保留无障碍详情并移除原生提示，接班预告独立展示并随工单状态移入当班名单');
 }
 async function verifyCloudDirectory(settings) {
@@ -882,7 +889,9 @@ async function verifyBallTransferArtwork(ball) {
     for (const [label, fixture, state, fraction] of cases) {
       const image = await ball.evaluate(`(async () => {
         updateTransfers([{${JSON.stringify(fixture).slice(1,-1)}, log:{id:'test-progress',name:'test.zip'}}]);
+        await Promise.all(series[requested].map(key => images[key].decode()));
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        for (let frame = 0; animation && frame < 10; frame++) await new Promise(requestAnimationFrame);
         return { state: requested, fraction: transfer?.fraction ?? null, animation, image: canvas.toDataURL() };
       })()`);
       assert.equal(image.state, state, label);
@@ -975,8 +984,6 @@ async function verifyBallTransferArtwork(ball) {
 }
 
 async function verifyBallCloudShortcut(ball) {
-  const shortcut = await connect('ball-cloud');
-  const effect = await connect('ball-cloud-effect');
   const { x, y, size, gap, scale } = await ball.evaluate(`(async () => {
     const ballWindow = __TAURI__.window.getCurrentWindow();
     const {x,y} = await ballWindow.innerPosition();
@@ -993,8 +1000,17 @@ if len(sys.argv) > 1:
     if len(sys.argv) > 3:
         u.mouse_event(2, 0, 0, 0, 0)
         u.mouse_event(4, 0, 0, 0, 0)
-shortcut = u.FindWindowW(None, '云端日志')
-effect = u.FindWindowW(None, '云端日志悬停动效')
+# 入口按需创建，桌面上可能已有另一份程序的同名窗口。
+def owned(title):
+    hwnd = 0
+    pid = wintypes.DWORD()
+    while hwnd := u.FindWindowExW(None, hwnd, None, title):
+        u.GetWindowThreadProcessId(hwnd, byref(pid))
+        if pid.value == ${child.pid}:
+            return hwnd
+    return 0
+shortcut = owned('云端日志')
+effect = owned('云端日志悬停动效')
 bounds = wintypes.RECT()
 u.GetWindowRect(shortcut, byref(bounds))
 print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisible(shortcut)),
@@ -1016,6 +1032,8 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   assert.equal(native().visible, false, '快速经过球体时不显示云朵');
   native(center);
   await wait(() => native().visible, '悬停球体后应显示云朵');
+  const shortcut = await connect('ball-cloud');
+  const effect = await connect('ball-cloud-effect');
   const { edges: [left, top, right, bottom] } = native();
   assert.equal(bottom + gap, y, '常规位置应在球体上方');
   assert.deepEqual([right-left,bottom-top], [Math.round(44*scale),Math.round(36*scale)]);
@@ -1036,6 +1054,7 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   await wait(() => ball.evaluate('!cloudCue'), '离开球体后机器人应恢复原状');
   native(outside);
   await wait(() => !native().visible, '鼠标离开后应收起云朵');
+  await wait(async () => await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`) === 'none', '隐藏后应停止下载箭头动画');
   assert.equal(await effect.evaluate('label.hidden'), true);
 
   for (const page of [ball, shortcut, effect]) {
@@ -1932,6 +1951,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   })()`), ['warning', 'warning', false]);
   await verifyBallTransferArtwork(ball);
   if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
+  await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   const bubble = await connect('ball-status');
   const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   const bubbleText = "document.querySelector('main').textContent";
@@ -1942,6 +1962,8 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     }
     assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
   };
+  await waitBubble(true, /排队 1/);
+  await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await ball.evaluate('setHover(false)');
   await waitBubble(false);
@@ -2215,7 +2237,6 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
   await verifyTicketLogin(reopened);
   await verifyTicketExclusions(reopened);
-  await verifyTicketPanels();
   await verifyCloudDirectory(reopened);
   await verifySettingsAlignment(reopened);
   await reopened.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -2623,6 +2644,25 @@ exit 1`;
   assert.equal(await silent.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), false);
   assert.equal(await silentBall.evaluate("window.__TAURI__.window.getCurrentWindow().isVisible()"), true);
   assert.deepEqual(await silentBall.evaluate("window.__TAURI__.window.getCurrentWindow().outerPosition().then(p => [p.x,p.y])"), [moved.x, moved.y]);
+  const overlayPages = async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json())
+    .filter(page => page.type === 'page' && /\/(ball[^/]*|ticket-[^/]*)\.html$/.test(page.url));
+  assert.deepEqual((await overlayPages()).map(page => new URL(page.url).pathname), ['/ball.html']);
+  await silent.evaluate(command('config', {config:{floating_ball:false}}));
+  for (let i = 0; i < 60 && (await overlayPages()).length; i++) await delay(50);
+  assert.equal((await overlayPages()).length, 0, '关闭悬浮球应释放所属 WebView');
+  const alertInput = join(output, 'diag_ball_alert.tgz');
+  await copyFile(bad, alertInput);
+  const [alertId] = await silent.evaluate(command('enqueue', {paths:[alertInput]}));
+  await waitSnapshot(silent, state => state.tasks.some(task => task.id === alertId && task.state === 'failed'));
+  await silent.evaluate(command('config', {config:{floating_ball:true}}));
+  const rebuilt = await connect('ball');
+  const restoredAlert = "initialized && visible && desktopAlert && requested === 'warning'";
+  for (let i = 0; i < 60 && !await rebuilt.evaluate(restoredAlert); i++) await delay(50);
+  assert.equal(await rebuilt.evaluate(restoredAlert), true, '重新开启应恢复托盘仍有效的坏包提醒');
+  assert.deepEqual(await rebuilt.evaluate('window.__TAURI__.window.getCurrentWindow().outerPosition().then(p => [p.x,p.y])'), [moved.x, moved.y]);
+  results.push('静默启动按需创建悬浮层，关闭释放并可恢复位置');
+  await verifyTicketPanels(rebuilt);
+  rebuilt.ws.close();
   await close(silent); silentBall.ws.close();
   launch(['--shell-archive', shellInput]); const shell = await connect();
   const archiveReady = "document.querySelector('dialog[open] .file-confirm:not(:disabled)')?.textContent === '归档'";

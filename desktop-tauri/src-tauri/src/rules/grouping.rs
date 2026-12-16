@@ -29,9 +29,11 @@ fn problem(line: &str) -> String {
     let mut value = time::message(line);
     macro_rules! replace {
         ($pattern:literal, $replacement:literal) => {
-            value = crate::parser_regex!($pattern)
-                .replace_all(&value, $replacement)
-                .into_owned();
+            if let std::borrow::Cow::Owned(replaced) =
+                crate::parser_regex!($pattern).replace_all(&value, $replacement)
+            {
+                value = replaced;
+            }
         };
     }
     replace!(r"\[\d+\]", "[#]");
@@ -55,18 +57,25 @@ fn problem(line: &str) -> String {
 }
 #[derive(Default)]
 struct GroupBuild {
-    events: BTreeMap<(String, String), BTreeMap<usize, usize>>,
+    events: BTreeMap<(i128, bool, String), SourceCount>,
     count: usize,
     first_at: Option<i128>,
     last_at: Option<i128>,
     first: Option<Evidence>,
     last: Option<Evidence>,
-    sources: BTreeSet<String>,
+    sources: BTreeSet<std::sync::Arc<str>>,
     identities: Vec<Identity>,
     last_identities: Vec<Identity>,
     presentation_key: Option<String>,
     candidates: Vec<Candidate>,
     rule: usize,
+}
+// 外层按规则下标顺序遍历，同一来源的命中必定连续。只需当前来源计数和历史最大值。
+#[derive(Default)]
+struct SourceCount {
+    index: usize,
+    current: usize,
+    max: usize,
 }
 pub(super) fn collect(
     scan: &mut Scan,
@@ -88,10 +97,10 @@ pub(super) fn collect(
         migrated.insert(index);
         for hit in &rule.matches {
             analyzer::check_cancel(cancel)?;
-            let storage = is_storage(&hit.line);
+            let devices = devices(&hit.line);
+            let storage = is_storage(&hit.line, &devices);
             let at = times.at(&hit.line);
             let nano = at.map_or(0, |t| t.unix_timestamp_nanos());
-            let devices = devices(&hit.line);
             let identities: Vec<_> = devices.iter().map(|d| history.identity(d, nano)).collect();
             let mut candidates = Vec::new();
             for identity in identities
@@ -174,12 +183,7 @@ pub(super) fn collect(
             build.sources.insert(hit.file.clone());
             if at.is_some() {
                 // 精确消息和全部数值参与事件去重；不使用归一化问题文本。
-                let precision =
-                    if time::short_stamp(&hit.line).is_some() && nano % 1_000_000_000 == 0 {
-                        "short"
-                    } else {
-                        "iso"
-                    };
+                let short = nano % 1_000_000_000 == 0 && time::short_stamp(&hit.line).is_some();
                 // 普通多行块中无时间戳的附加内容也是证据，不能仅凭首行相同吞掉不同块。
                 let context = if storage {
                     String::new()
@@ -187,24 +191,25 @@ pub(super) fn collect(
                     hit.context
                         .iter()
                         .filter(|line| {
-                            crate::structured::timestamp(line).is_empty()
+                            super::device::timestamp_text(line).is_none()
                                 && time::short_stamp(line).is_none()
                         })
-                        .cloned()
+                        .map(String::as_str)
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
                 let event = (
-                    format!("{precision}:{nano}"),
+                    nano,
+                    short,
                     format!("{}\0{context}", time::message(&hit.line)),
                 );
-                *build
-                    .events
-                    .entry(event)
-                    .or_default()
-                    // 同文件组的轮转内容沿用现版累加；不同规则来源才按精确事件取最大次数。
-                    .entry(index)
-                    .or_default() += 1;
+                let counts = build.events.entry(event).or_default();
+                if counts.index != index {
+                    counts.index = index;
+                    counts.current = 0;
+                }
+                counts.current += 1;
+                counts.max = counts.max.max(counts.current);
             } else {
                 build.count += 1;
             }
@@ -227,17 +232,14 @@ pub(super) fn collect(
     }
     for (_, mut build) in builds {
         let mut buckets = BTreeMap::<(i128, String), (usize, usize)>::new();
-        for ((stamp, text), sources) in &build.events {
-            let (kind, nano) = stamp.split_once(':').unwrap();
-            let nano = nano.parse::<i128>().unwrap();
-            let count = sources.values().copied().max().unwrap_or(0);
+        for ((nano, short, text), sources) in build.events {
             let bucket = buckets
-                .entry((nano.div_euclid(1_000_000_000), text.clone()))
+                .entry((nano.div_euclid(1_000_000_000), text))
                 .or_default();
-            if kind == "short" {
-                bucket.1 += count;
+            if short {
+                bucket.1 += sources.max;
             } else {
-                bucket.0 += count;
+                bucket.0 += sources.max;
             }
         }
         build.count += buckets
@@ -259,7 +261,7 @@ pub(super) fn collect(
             candidates: build.candidates,
             first: build.first.unwrap(),
             last: build.last.unwrap(),
-            sources: build.sources.into_iter().collect(),
+            sources: build.sources.iter().map(ToString::to_string).collect(),
             at: build.last_at.or(build.first_at).unwrap_or(0),
         });
     }
@@ -268,22 +270,14 @@ pub(super) fn collect(
 }
 
 fn normalize(line: &str) -> String {
-    let mut text =
+    let text =
         crate::parser_regex!(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2})?")
-            .replace_all(line, "<TS>")
-            .into_owned();
-    text = crate::parser_regex!(r"[A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2}")
-        .replace_all(&text, "<TS>")
-        .into_owned();
-    text = crate::parser_regex!(r"\[ *\d+\.\d+\]")
-        .replace_all(&text, "[<T>]")
-        .into_owned();
-    text = crate::parser_regex!(r"0[xX][0-9a-fA-F]+")
-        .replace_all(&text, "0x#")
-        .into_owned();
-    text = crate::parser_regex!(r"\[\d+\]")
-        .replace_all(&text, "[#]")
-        .into_owned();
+            .replace_all(line, "<TS>");
+    let text = crate::parser_regex!(r"[A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2}")
+        .replace_all(&text, "<TS>");
+    let text = crate::parser_regex!(r"\[ *\d+\.\d+\]").replace_all(&text, "[<T>]");
+    let text = crate::parser_regex!(r"0[xX][0-9a-fA-F]+").replace_all(&text, "0x#");
+    let text = crate::parser_regex!(r"\[\d+\]").replace_all(&text, "[#]");
     crate::parser_regex!(r"\d+")
         .replace_all(text.trim(), "#")
         .into_owned()

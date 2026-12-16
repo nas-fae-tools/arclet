@@ -9,6 +9,11 @@ function stopResponse() {
   response?.cancel();
   response = null;
 }
+// Win32 无激活显隐不会可靠地触发页面 visibilitychange。
+listen('ball-cloud-visibility', ({ payload }) => {
+  document.body.classList.toggle('active', payload);
+  if (!payload) stopResponse();
+}).catch(reportError);
 listen('ball-cloud-motion', ({ payload }) => {
   if (payload.kind === 'clear') stopResponse();
   if (payload.kind !== 'start' || staticFeedback.matches) return;

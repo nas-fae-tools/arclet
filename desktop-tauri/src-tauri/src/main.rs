@@ -685,7 +685,7 @@ fn main() {
                             .store(config["floating_ball"] == true, Ordering::SeqCst);
                         let app = handle.clone();
                         let _ = handle.run_on_main_thread(move || {
-                            ball::sync(&app);
+                            ball::configure(&app);
                         });
                     }
                 }

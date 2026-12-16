@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tauri::{Emitter, Manager, WebviewWindow};
 
 #[derive(Default)]
@@ -8,6 +12,61 @@ pub struct FirstFrame(Mutex<HashMap<String, Frame>>);
 struct Frame {
     ready: bool,
     show: Option<bool>,
+    hidden_since: Option<Instant>,
+}
+
+// 只回收可从当前任务、值班状态重建的悬浮层。延时期间不持有旧窗口引用，
+// 避免快速开关后旧定时器销毁同名新窗口。
+pub fn retire_hidden(window: &WebviewWindow) {
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let since = Instant::now();
+    app.state::<FirstFrame>()
+        .0
+        .lock()
+        .unwrap()
+        .entry(label.clone())
+        .or_default()
+        .hidden_since = Some(since);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let current = ui
+                .state::<FirstFrame>()
+                .0
+                .lock()
+                .unwrap()
+                .get(&label)
+                .and_then(|frame| frame.hidden_since);
+            if current == Some(since)
+                && let Some(window) = ui.get_webview_window(&label)
+                && window.is_visible().is_ok_and(|visible| !visible)
+            {
+                let _ = window.destroy();
+            }
+        });
+    });
+}
+
+// 主窗在托盘中仍需接收文件和任务事件，让 WebView2 回收缓存并继续执行脚本。
+pub fn main_memory_target(window: &WebviewWindow, hidden: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |view| unsafe {
+        if let Ok(core) = view.controller().CoreWebView2()
+            && let Ok(webview) = core.cast::<ICoreWebView2_19>()
+        {
+            let _ = webview.SetMemoryUsageTargetLevel(if hidden {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
+        }
+    });
 }
 
 pub fn ready(window: &WebviewWindow) -> bool {
@@ -25,6 +84,9 @@ pub fn forget(app: &tauri::AppHandle, label: &str) {
 }
 
 fn show(window: &WebviewWindow, centered: bool) -> tauri::Result<()> {
+    if window.label() == "main" {
+        main_memory_target(window, false);
+    }
     window.show()?;
     if !centered {
         window.unminimize()?;
@@ -87,6 +149,9 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
                 frame.ready = true;
                 let pending = frame.show.take();
                 drop(frames);
+                if first && target.label() == "main" && pending.is_none() && !target.is_visible()? {
+                    main_memory_target(&target, true);
+                }
                 if let Some(centered) = pending {
                     if centered {
                         show_centered(&target)?;

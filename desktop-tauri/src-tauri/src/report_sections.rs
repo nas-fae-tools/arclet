@@ -39,6 +39,7 @@ pub fn device(html: &mut String, data: &Structured) {
                     r#"<a href="{}" target="_blank" rel="noopener noreferrer">{text}</a>"#,
                     e(url.as_str())
                 )
+                .into()
             })
         } else {
             text
@@ -124,10 +125,10 @@ pub fn attention(
     }
     html.push_str(r#"<span id="attention-note" class="attention-note">规则命中和指标提醒不等于独立故障数。</span></div>"#);
 }
-fn cell(html: &mut String, text: &str) {
+fn cell(html: &mut crate::report::Html<'_>, text: &str) {
     let _ = write!(html, "<td>{}</td>", e(text));
 }
-fn metric(html: &mut String, value: &structured::Cell) {
+fn metric(html: &mut crate::report::Html<'_>, value: &structured::Cell) {
     let _ = write!(
         html,
         r#"<td><span class="{}">{}</span></td>"#,
@@ -135,7 +136,7 @@ fn metric(html: &mut String, value: &structured::Cell) {
         e(&value.text)
     );
 }
-pub fn disks(html: &mut String, data: &Structured) {
+pub fn disks(html: &mut crate::report::Html<'_>, data: &Structured) {
     if !data.disks.is_empty() {
         html.push_str(r#"<section class="report-section"><div class="metric-heading metric-heading-section"><h2 id="disksec">磁盘与 SMART 信息</h2><p class="metric-note" data-search-ignore>红色为 SMART 指标提醒；累计值不能直接代表本次故障。点击盘位可复制原始信息。</p></div>"#);
         for nvme in [false, true] {
@@ -307,7 +308,7 @@ pub fn disks(html: &mut String, data: &Structured) {
         html.push_str("</section>");
     }
 }
-pub fn apps(html: &mut String, data: &Structured) {
+pub fn apps(html: &mut crate::report::Html<'_>, data: &Structured) {
     if data.apps.is_empty() {
         return;
     }
@@ -344,7 +345,7 @@ fn fill(template: &str, values: &[&str]) -> String {
     }
     out
 }
-pub fn system(html: &mut String, data: &Structured) {
+pub fn system(html: &mut crate::report::Html<'_>, data: &Structured) {
     let d = &data.device;
     let basic = fill(
         include_str!("../assets/basic-info.txt"),
@@ -435,7 +436,7 @@ pub fn system(html: &mut String, data: &Structured) {
     boots(html, data);
     html.push_str("</section>");
 }
-fn boots(html: &mut String, data: &Structured) {
+fn boots(html: &mut crate::report::Html<'_>, data: &Structured) {
     if data.boots.is_empty() {
         return;
     }

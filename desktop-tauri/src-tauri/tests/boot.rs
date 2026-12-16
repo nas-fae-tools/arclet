@@ -300,6 +300,13 @@ fn naive_notification_requires_same_day_unique_source_offset() {
         "2026-09-01T10:00:00+07:00 NAS-TEST kernel: other time zone\n",
     );
     assert!(!events(dir.path()).0[0].abnormal);
+    // .0 只参与通知时区核对，常规时间线不扫描它。
+    std::fs::rename(
+        dir.path().join("log/syslog.1"),
+        dir.path().join("log/syslog.0"),
+    )
+    .unwrap();
+    assert!(!events(dir.path()).0[0].abnormal);
 }
 #[test]
 fn pstore_panic_keeps_raw_evidence_and_does_not_guess_boot_time() {

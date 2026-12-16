@@ -1,6 +1,5 @@
 //! 现版结构化采集的 Rust 实现。所有来源只属于一次任务；缺少采集不能当作正常。
 use crate::analyzer::{self, Evidence, Scan};
-use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +65,20 @@ pub fn normalize_model(s: &str) -> String {
         .unwrap_or(s)
         .to_owned()
 }
+// 只走两种时间规则都接受的行首格式，紧凑时区、嵌入时间及其它格式交回各自解析器。
+pub(super) fn leading_iso(line: &str) -> Option<(&str, time::OffsetDateTime)> {
+    let bytes = line.as_bytes();
+    if !bytes.starts_with(b"20") || bytes.get(10) != Some(&b'T') {
+        return None;
+    }
+    let stamp = line.split_once(' ').map_or(line, |(stamp, _)| stamp);
+    if stamp.len() < 25 || !matches!(stamp.as_bytes()[stamp.len() - 6], b'+' | b'-') {
+        return None;
+    }
+    let at =
+        time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).ok()?;
+    Some((stamp, at))
+}
 pub(super) fn timestamp_text(line: &str) -> Option<&str> {
     static STAMP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         re(r"20\d\d[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
@@ -129,6 +142,8 @@ pub struct Logs<'a> {
     pub(crate) match_root: &'a Path,
     pub paths: Vec<PathBuf>,
     primary: Vec<usize>,
+    pub(super) file_times: BTreeMap<PathBuf, super::storage::time::FileTimes>,
+    pub(super) absent_markers: BTreeMap<PathBuf, &'static str>,
     pub(crate) warnings: Vec<String>,
     pub cancel: &'a AtomicBool,
 }
@@ -144,6 +159,14 @@ impl<'a> Logs<'a> {
     ) -> Result<Self, String> {
         let mut paths = Vec::new();
         let mut warnings = Vec::new();
+        let mut buffer = vec![
+            0;
+            if extract_gzip {
+                analyzer::EXTRACT_BLOCK
+            } else {
+                64 * 1024
+            }
+        ];
         // 外层包损坏仍使任务失败；内层轮转日志沿用现版的整文件跳过语义。
         // 在任何规则读取前流式校验一次，避免 CRC 尾部失败后留下部分命中，
         // 也避免设备、开关机等多次采集各自贡献不同的损坏前缀。源文件不改写。
@@ -200,7 +223,6 @@ impl<'a> Logs<'a> {
                     })
                     .transpose()
                     .map_err(write_error)?;
-                let mut buffer = [0; 64 * 1024];
                 let damaged = loop {
                     analyzer::check_cancel(cancel)?;
                     match decoder.read(&mut buffer) {
@@ -259,6 +281,8 @@ impl<'a> Logs<'a> {
             match_root: root,
             paths,
             primary,
+            file_times: BTreeMap::new(),
+            absent_markers: BTreeMap::new(),
             warnings,
             cancel,
         })
@@ -268,6 +292,10 @@ impl<'a> Logs<'a> {
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/")
+    }
+    // 只有本次完整读过、且确实缺少该规则必要标记的文件才能跳过复读。
+    pub(super) fn may_contain(&self, path: &Path, marker: &str) -> bool {
+        self.absent_markers.get(path).copied() != Some(marker)
     }
     pub(crate) fn evidence_path(&self, path: &Path) -> String {
         self.relative(path)
@@ -320,7 +348,7 @@ impl<'a> Logs<'a> {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
         {
-            Box::new(MultiGzDecoder::new(file))
+            Box::new(analyzer::gzip_reader(file))
         } else {
             Box::new(file)
         };
@@ -357,7 +385,7 @@ impl<'a> Logs<'a> {
     }
     pub fn evidence(&self, path: &Path, line_no: usize, line: &str) -> Evidence {
         Evidence {
-            file: self.evidence_path(path),
+            file: self.evidence_path(path).into(),
             line_no,
             line: line.into(),
             context: Vec::new(),
@@ -421,9 +449,10 @@ fn device(logs: &Logs<'_>, warnings: &mut Vec<String>) -> Result<Device, String>
                 }
                 Err(e) => warnings.push(e),
             }
-        } else if ["kern", "discovery_serv", "hwmon", "ctl_serv"]
-            .iter()
-            .any(|p| name.starts_with(p))
+        } else if name.starts_with("discovery_serv")
+            || name.starts_with("hwmon")
+            || (name.starts_with("kern") && logs.may_contain(path, "DMI:"))
+            || (name.starts_with("ctl_serv") && logs.may_contain(path, r#""uglink":"#))
         {
             let mut first_dmi = false;
             if let Err(e) = logs.lines(path, |_, line| {

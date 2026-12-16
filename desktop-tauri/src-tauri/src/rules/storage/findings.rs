@@ -267,7 +267,9 @@ impl Matcher {
         times: &Times,
         out: &mut Vec<Finding>,
     ) {
-        if let Some(index) = self.set.matches(line).iter().next() {
+        if self.set.is_match(line)
+            && let Some(index) = self.set.matches(line).iter().next()
+        {
             let pattern = &self.patterns[index];
             out.push(Finding {
                 title: pattern.title.into(),

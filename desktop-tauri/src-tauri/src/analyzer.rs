@@ -9,7 +9,10 @@ use std::{
     io::{BufReader, Read, Write},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -17,9 +20,9 @@ pub const SCOPE: &str = "未命中规则不代表设备无故障。";
 pub(crate) const REPORT_PATH: &str = "report/report.html";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Evidence {
-    pub file: String,
+    pub file: Arc<str>,
     pub line_no: usize,
-    pub line: String,
+    pub line: Arc<str>,
     pub context: Vec<String>,
 }
 pub struct RuleResult {
@@ -181,6 +184,9 @@ struct Extracted {
     staging: tempfile::TempDir,
     output: PathBuf,
 }
+// 大成员直接解码到可复用的输出块，减少写调用。压缩输入和 tar 小成员仍按 64 KiB 缓冲。
+pub(crate) const EXTRACT_BLOCK: usize = 256 * 1024;
+
 fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError> {
     let desired = archive_output(path);
     let parent = path.parent().ok_or("日志包路径无效")?;
@@ -196,6 +202,8 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
         // 合并 tar 头和小成员的短读，让解码器按块产出数据。
         let mut archive = tar::Archive::new(BufReader::with_capacity(64 * 1024, decoder));
         let mut names = BTreeMap::new();
+        let mut buffer = vec![0; EXTRACT_BLOCK];
+        let mut last_dir = staging.path().to_owned();
         for entry in archive
             .entries()
             .map_err(|e| AnalysisError::Incomplete(e.to_string()))?
@@ -228,26 +236,27 @@ fn extract(path: &Path, cancel: &AtomicBool) -> Result<Extracted, AnalysisError>
             }
             names.insert(key, source_name);
             let destination = staging.path().join(relative);
-            if kind.is_dir() {
-                fs::create_dir_all(&destination)
-                    .map_err(|e| format!("创建包内目录失败 {}：{e}", destination.display()))?;
-            } else if kind.is_file() {
-                if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("创建包内目录失败 {}：{e}", parent.display()))?;
-                }
+            // 只在独占暂存目录中复用上一次建目录的结果，成员路径和冲突仍逐个校验。
+            let directory = if kind.is_dir() {
+                destination.as_path()
+            } else {
+                destination.parent().ok_or("包内文件路径无效")?
+            };
+            if directory != last_dir {
+                fs::create_dir_all(directory)
+                    .map_err(|e| format!("创建包内目录失败 {}：{e}", directory.display()))?;
+                directory.clone_into(&mut last_dir);
+            }
+            if kind.is_file() {
                 // 暂存目录由本次任务新建且从不创建链接；重复成员沿用现版最后一份覆盖语义。
                 let mut output = File::create(&destination)
                     .map_err(|e| format!("无法写入 {}：{e}", destination.display()))?;
-                copy_cancel(&mut entry, &mut output, cancel)?;
-            } else {
-                // 与现版相同，忽略链接和其它特殊成员，不将它们写到 Windows 文件系统。
-                continue;
+                copy_cancel(&mut entry, &mut output, &mut buffer, cancel)?;
             }
         }
         // tar 的结束标志不代表 gzip CRC 正确；必须将解码器读到真正 EOF。
         let mut decoder = archive.into_inner();
-        copy_cancel(&mut decoder, &mut std::io::sink(), cancel)?;
+        copy_cancel(&mut decoder, &mut std::io::sink(), &mut buffer, cancel)?;
         check_cancel(cancel)?;
         let mut output = desired.clone();
         let name = desired.file_name().ok_or("结果路径无效")?.to_string_lossy();
@@ -267,13 +276,13 @@ pub(crate) fn gzip_reader(file: File) -> impl Read {
 fn copy_cancel(
     input: &mut impl Read,
     output: &mut impl Write,
+    buffer: &mut [u8],
     cancel: &AtomicBool,
 ) -> Result<(), AnalysisError> {
-    let mut buffer = [0; 64 * 1024];
     loop {
         check_cancel(cancel)?;
         let n = input
-            .read(&mut buffer)
+            .read(buffer)
             .map_err(|e| AnalysisError::Incomplete(e.to_string()))?;
         if n == 0 {
             return Ok(());
@@ -472,8 +481,8 @@ fn discover(
 }
 
 pub fn scan(root: &Path, cancel: &AtomicBool) -> Result<Scan, String> {
-    let logs = crate::structured::Logs::new(root, cancel)?;
-    crate::rules::scan::scan_logs(&logs)
+    let mut logs = crate::structured::Logs::new(root, cancel)?;
+    crate::rules::scan::scan_logs(&mut logs)
 }
 
 pub fn analyze(
@@ -546,7 +555,7 @@ pub(crate) fn analyze_output(
     for warning in &logs.warnings {
         stage(warning);
     }
-    let mut scan = crate::rules::scan::scan_logs(&logs)?;
+    let mut scan = crate::rules::scan::scan_logs(&mut logs)?;
     stage("正在解析设备、磁盘与硬件诊断");
     let structured = crate::structured::collect_logs(&logs, &mut scan)?;
     check_cancel(cancel)?;
@@ -559,20 +568,20 @@ pub(crate) fn analyze_output(
         fs::create_dir(&report_dir).map_err(error)?;
     }
     let report = report_root.join(REPORT_PATH);
-    let html = report::render(
+    let mut file = tempfile::NamedTempFile::new_in(&report_dir).map_err(error)?;
+    report::render(
         input,
         output,
         &scan,
         &structured,
         started.elapsed().as_millis() as u64,
         task_id,
-    );
+        |chunk| {
+            check_cancel(cancel)?;
+            file.write_all(chunk).map_err(error)
+        },
+    )?;
     check_cancel(cancel)?;
-    let mut file = tempfile::NamedTempFile::new_in(&report_dir).map_err(error)?;
-    for chunk in html.as_bytes().chunks(64 * 1024) {
-        check_cancel(cancel)?;
-        file.write_all(chunk).map_err(error)?;
-    }
     file.as_file().sync_all().map_err(error)?;
     check_cancel(cancel)?;
     let published = paths::report_info(file.path())?;

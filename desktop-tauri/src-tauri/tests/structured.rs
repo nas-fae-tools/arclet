@@ -379,7 +379,10 @@ fn memory_source_ambiguity_is_reported_and_exact_source_wins() {
     assert!(data.warnings.iter().any(|w| w.contains("多个")));
     write(root, "cmd/dmidecode.log", dimm);
     let (data, _) = collect(root);
-    assert_eq!(data.memory.unwrap().evidence[0].file, "cmd/dmidecode.log");
+    assert_eq!(
+        data.memory.unwrap().evidence[0].file.as_ref(),
+        "cmd/dmidecode.log"
+    );
 }
 #[test]
 fn report_renders_real_device_and_original_editable_templates_and_raw_block_file() {

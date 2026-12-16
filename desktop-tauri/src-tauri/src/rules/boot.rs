@@ -62,6 +62,16 @@ static P: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     message: re(r#"\bbody\s*:\s*"abnormal_shutdown"[^\r\n{}<>]*?\btime\s*:\s*([0-9]+)\b"#),
 });
 pub fn iso(line: &str) -> Option<(&str, i128)> {
+    iso_with_offset(line).map(|(stamp, at, _)| (stamp, at))
+}
+fn iso_with_offset(line: &str) -> Option<(&str, i128, i32)> {
+    if let Some((stamp, time)) = super::device::leading_iso(line) {
+        return Some((
+            stamp,
+            time.unix_timestamp_nanos(),
+            time.offset().whole_seconds(),
+        ));
+    }
     for m in P.stamp.find_iter(line).take(8) {
         if line.as_bytes().get(m.end()).is_some_and(|b| *b != b' ') {
             continue;
@@ -71,8 +81,8 @@ pub fn iso(line: &str) -> Option<(&str, i128)> {
         if stamp.len() < 24 {
             continue;
         }
-        if let Some((time, _)) = explicit_iso(stamp) {
-            return Some((stamp, time));
+        if let Some((time, offset)) = explicit_iso(stamp) {
+            return Some((stamp, time, offset));
         }
     }
     None
@@ -112,6 +122,37 @@ pub struct BootEvent {
     reset: String,
     #[serde(skip)]
     reset_ref: String,
+}
+// 会话只查询边界之前的最后一次活动。常用日期用 64 位纳秒，超出范围的原值单独保留。
+#[derive(Default)]
+struct ActivityTimes {
+    normal: Vec<i64>,
+    extended: Vec<i128>,
+}
+impl ActivityTimes {
+    fn push(&mut self, at: i128) {
+        if let Ok(at) = i64::try_from(at) {
+            if self.normal.last() != Some(&at) {
+                self.normal.push(at);
+            }
+        } else {
+            self.extended.push(at);
+        }
+    }
+    fn sort(&mut self) {
+        self.normal.sort_unstable();
+        self.extended.sort_unstable();
+    }
+    fn last_before(&self, end: Option<i128>) -> Option<i128> {
+        let end = end.unwrap_or(i128::MAX);
+        let normal = self.normal.partition_point(|&t| i128::from(t) < end);
+        let extended = self.extended.partition_point(|&t| t < end);
+        self.normal[..normal]
+            .last()
+            .copied()
+            .map(i128::from)
+            .max(self.extended[..extended].last().copied())
+    }
 }
 #[derive(Default)]
 struct SourceState {
@@ -266,10 +307,13 @@ struct Notification {
     source: String,
     hit: Evidence,
 }
+type DayOffsets = BTreeMap<String, BTreeSet<i32>>;
+
 fn notifications(
     logs: &Logs<'_>,
     rules: &mut Vec<RuleResult>,
     warnings: &mut Vec<String>,
+    scanned: &BTreeMap<&Path, Option<DayOffsets>>,
 ) -> Result<Vec<Notification>, String> {
     static ENTRY: LazyLock<Regex> =
         LazyLock::new(|| re(r"^entry_serv\.(?:slog|log)(?:\.[0-9]+)?$"));
@@ -285,7 +329,8 @@ fn notifications(
             .is_some_and(|n| n.eq_ignore_ascii_case("pstore"))
             && logical_name.starts_with("klog")
             && logical_name.ends_with(".log");
-        if !panic && !ENTRY.is_match(logical_name) {
+        if !panic && (!ENTRY.is_match(logical_name) || !logs.may_contain(path, "abnormal_shutdown"))
+        {
             continue;
         }
         let root = scope(path, "appLog");
@@ -306,11 +351,18 @@ fn notifications(
                         .contains(&n.to_string_lossy().trim_end_matches(".gz"))
                     })
             }) {
-                if logs
+                // 只复用本次时间线已读的同一文件。syslog.0 和其它采集根仍独立核对。
+                if let Some(observed) = scanned.get(p.as_path()) {
+                    if let Some(observed) = observed {
+                        for (day, offsets) in observed {
+                            days.entry(day.clone()).or_default().extend(offsets);
+                        }
+                    } else {
+                        failed = true;
+                    }
+                } else if logs
                     .lines(p, |_, line| {
-                        if let Some((stamp, _)) = iso(line)
-                            && let Some((_, offset)) = explicit_iso(stamp)
-                        {
+                        if let Some((stamp, _, offset)) = iso_with_offset(line) {
                             days.entry(stamp[..10].into()).or_default().insert(offset);
                         }
                     })
@@ -450,7 +502,7 @@ fn normal(reason: &str) -> bool {
     matches!(reason, "poweroff" | "normal_reboot")
 }
 fn classify(events: &mut [BootEvent]) {
-    events.sort_by_key(|e| (e.source.clone(), e.at));
+    events.sort_by(|a, b| a.source.cmp(&b.source).then(a.at.cmp(&b.at)));
     let mut chain = 0;
     for i in 0..events.len() {
         if i > 0 && events[i].source != events[i - 1].source {
@@ -544,7 +596,8 @@ pub fn collect(
     warnings: &mut Vec<String>,
 ) -> Result<Vec<BootEvent>, String> {
     static NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^syslog(?:\.[1-4])?(?:\.gz)?$"));
-    let notices = notifications(logs, rules, warnings)?;
+    let mut scanned = BTreeMap::new();
+    let mut timeline_warnings = Vec::new();
     // 沿用现版最浅 log 目录优先；平铺输入无 log 时才全根扫描。
     let log_dir = logs
         .paths
@@ -580,7 +633,7 @@ pub fn collect(
     let mut events = Vec::new();
     let mut seen = BTreeSet::new();
     let mut states = BTreeMap::<String, SourceState>::new();
-    let mut all_times = BTreeMap::<String, Vec<i128>>::new();
+    let mut all_times = BTreeMap::<String, ActivityTimes>::new();
     let mut recoveries = BTreeMap::<String, Vec<(i128, String)>>::new();
     for path in files {
         let source = logs.relative(&scope(path, "log"));
@@ -592,6 +645,9 @@ pub fn collect(
         let times = all_times.entry(source.clone()).or_default();
         let mut last_prefix = String::new();
         let mut last_time = 0;
+        let mut days = DayOffsets::new();
+        let mut last_day = String::new();
+        let mut last_offset = 0;
         if let Err(e) = logs.lines(path, |n, line| {
             if line.starts_with('\0') && state.shutdown_start != 0 {
                 state.nul_at = state.last_at;
@@ -605,12 +661,19 @@ pub fn collect(
             {
                 Some((&line[..last_prefix.len()], last_time))
             } else {
-                iso(line).inspect(|(stamp, at)| {
+                iso_with_offset(line).map(|(stamp, at, offset)| {
+                    if last_day != stamp[..10] || last_offset != offset {
+                        last_day.clear();
+                        last_day.push_str(&stamp[..10]);
+                        last_offset = offset;
+                        days.entry(last_day.clone()).or_default().insert(offset);
+                    }
                     if line.starts_with(stamp) {
                         last_prefix.clear();
                         last_prefix.push_str(stamp);
-                        last_time = *at;
+                        last_time = at;
                     }
+                    (stamp, at)
                 })
             };
             let Some((stamp, at)) = timestamp else {
@@ -708,12 +771,14 @@ pub fn collect(
                 && !off
                 && !tail
             {
-                state
-                    .users
-                    .push_back((at, format!("{}（{stamp} {}）", state.last_ref, &m[1])));
-                if state.users.len() > 512 {
-                    state.users.pop_front();
-                }
+                let mut evidence = if state.users.len() == 512 {
+                    state.users.pop_front().unwrap().1
+                } else {
+                    String::new()
+                };
+                evidence.clear();
+                let _ = write!(evidence, "{}（{stamp} {}）", state.last_ref, &m[1]);
+                state.users.push_back((at, evidence));
             }
             state.recent.push_back(at);
             if state.recent.len() > 512 {
@@ -730,10 +795,15 @@ pub fn collect(
             times.push(at);
             state.lines_since += 1;
         }) {
-            warnings.push(e);
+            timeline_warnings.push(e);
+            scanned.insert(path.as_path(), None);
+        } else {
+            scanned.insert(path.as_path(), Some(days));
         }
         analyzer::check_cancel(logs.cancel)?;
     }
+    let notices = notifications(logs, rules, warnings, &scanned)?;
+    warnings.extend(timeline_warnings);
     events.sort_by_key(|e| e.at);
     let mut last = BTreeMap::<String, i128>::new();
     events.retain(|e| {
@@ -748,7 +818,7 @@ pub fn collect(
         true
     });
     for times in all_times.values_mut() {
-        times.sort_unstable();
+        times.sort();
     }
     // 先构建每次启动的右边界，再用二分查询会话活动；不能对每次启动重扫整份日志。
     let mut following = BTreeMap::new();
@@ -775,10 +845,8 @@ pub fn collect(
                     .join("；")
             });
         if let Some(times) = all_times.get(&events[i].source) {
-            let high = next.map_or(times.len(), |n| times.partition_point(|t| *t < n - FLUSH));
-            events[i].session_max = high
-                .checked_sub(1)
-                .map(|j| times[j])
+            events[i].session_max = times
+                .last_before(next.map(|n| n - FLUSH))
                 .filter(|t| *t >= events[i].at)
                 .unwrap_or(0);
         }
@@ -818,4 +886,23 @@ pub fn collect(
     }
     events.sort_by_key(|e| std::cmp::Reverse(e.at));
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_keeps_strict_boundaries_across_rotations_and_wide_dates() {
+        let mut times = ActivityTimes::default();
+        let future = i128::from(i64::MAX) + 1;
+        for at in [future, 14, 14, 11, 12, -future - 1] {
+            times.push(at);
+        }
+        times.sort();
+        assert_eq!(times.last_before(Some(11)), Some(-future - 1));
+        assert_eq!(times.last_before(Some(14)), Some(12));
+        assert_eq!(times.last_before(Some(future)), Some(14));
+        assert_eq!(times.last_before(None), Some(future));
+    }
 }
