@@ -61,8 +61,12 @@
     <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
     <div class="task-area" id="drop-area" aria-busy="true" tabindex="-1" role="region" aria-label="任务列表">
       <div id="empty" class="empty" hidden>
-        <img src="assets/empty-analysis.png" width="80" height="80" alt="">
-        <h2>拖入日志包或已解压目录</h2>
+        <button id="pick-input" type="button" aria-label="选择日志包或文件夹">
+          <img src="assets/empty-analysis.png" width="80" height="80" alt="">
+          <strong>拖入日志包或已解压目录</strong>
+          <span>选择文件或文件夹</span>
+        </button>
+        <button id="check-monitor" class="action-link" hidden>检查监控目录</button>
       </div>
       <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
       <div id="search-empty" class="empty" hidden><span>没有匹配的记录，试试其他关键词</span></div>
@@ -70,7 +74,8 @@
       <div class="drop-overlay" hidden>松开以加入本次任务</div>
     </div>
     <div class="batch" id="batch" hidden>
-      <button id="select-all" class="action-link">全选</button><span id="selection-count">已选择 0 项</span>
+      <button id="select-all" class="action-link">全选</button><span id="selection-count" role="status">已选择 0 项</span>
+      <button id="select-matches" class="action-link" hidden></button>
       <button id="archive-selected" class="action-link" disabled>归档…</button><button id="remove-selected" class="action-link">移除任务</button><button id="delete-selected" class="action-link" disabled>删除…</button>
     </div>
   </div>
@@ -80,6 +85,14 @@
 </div>
 <p id="feedback-text" class="sr-only" role="status"></p>
 <div id="task-menu" hidden></div>
+<dialog id="delete-confirm" class="directory-dialog" aria-labelledby="delete-title" aria-describedby="delete-scope">
+  <h2 id="delete-title" class="directory-dialog-header">删除任务文件</h2>
+  <p class="directory-dialog-body" id="delete-scope"></p>
+  <form method="dialog" class="scan-footer">
+    <button value="cancel" autofocus>取消</button>
+    <button value="delete" class="destructive">确认删除</button>
+  </form>
+</dialog>
 <div id="main-hint" class="settings-floating-tip" popover="manual" role="tooltip"></div>
 <script src="hints.js"></script>
 <script src="toast.js"></script>

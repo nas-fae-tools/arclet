@@ -1975,7 +1975,8 @@ impl Engine {
         }
         save?;
         Ok(
-            json!({"completed":deleted,"failures":failures,"verify_ms":verify_ms,"delete_ms":delete_ms}),
+            json!({"completed":deleted,"failures":failures,"verify_ms":verify_ms,"delete_ms":delete_ms,
+                "deleted_sources":deleted_files.len(),"deleted_results":deleted_outputs.len()}),
         )
     }
 

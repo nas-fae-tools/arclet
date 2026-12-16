@@ -207,6 +207,7 @@ fn config(old: LegacyConfig) -> Config {
         }
     }
     Config {
+        analysis_limit: defaults.analysis_limit,
         open_mode: choose(
             old.open_mode,
             &["none", "report", "folder", "both"],
