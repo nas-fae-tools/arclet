@@ -7,7 +7,7 @@ let pointer = null, dragged = false, menu = false, draggingInput = false, accept
 let initialized = false, update = {}, desktopAlert = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
-  '下载中': 'down', '下载结果': 'down', '上传中': 'up', '获取结果': 'waiting',
+  '下载中': 'down', '下载结果': 'down', '上传中': 'up', '解密中': 'waiting', '获取结果': 'waiting',
   '核验中': 'verify', '解压中': 'extract',
 };
 let hoverReady = false, hoverTimer = 0, clock = 0;
@@ -186,7 +186,9 @@ function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
   const runningTasks = active.filter(task => task.state === 'running' && !task.waiting_retry);
   const working = runningTasks[0];
-  const downloading = downloads.find(item => Object.hasOwn(transferStages, item.stage));
+  // 下载和解密可以同时进行，优先显示仍在传输的字节进度。
+  const downloading = downloads.find(item => ['下载中', '上传中', '下载结果'].includes(item.stage))
+    || downloads.find(item => Object.hasOwn(transferStages, item.stage));
   const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
   const pendingDecryptions = downloads.filter(item => item.stage === '等待解密').length;
   const authorization = downloads.find(item => ['未登录', '授权已过期'].includes(item.stage));
@@ -251,7 +253,7 @@ function reportStatus() {
   }
   if (transfer) {
     const progress = percent === null ? '' : percent + '%';
-    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
+    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: downloading.stage === '解密中' ? '正在解密' : '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
       : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
     if (parallel || lines.length >= 2) {
       lines.push(statusLine('primary', step, [progress, queuedTransfers].filter(Boolean).join(' · ')));
