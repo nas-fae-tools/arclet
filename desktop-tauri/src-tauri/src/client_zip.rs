@@ -204,7 +204,7 @@ pub(crate) fn cleanup_log(path: &Path) -> Option<CleanupKind> {
         if !entry.is_file() || paths::archive_member(&name).is_err() {
             continue;
         }
-        if name.starts_with("log/uglogs/") && (name.ends_with(".xlog") || name.ends_with(".txt")) {
+        if ios_app_log(&name) || name.starts_with("log/uglogs/") && name.ends_with(".xlog") {
             return Some(CleanupKind::Mobile);
         }
         if (name.starts_with("log/ugnplayerlogs/") && name.ends_with(".log"))
@@ -225,6 +225,12 @@ pub(crate) fn cleanup_log(path: &Path) -> Option<CleanupKind> {
 pub fn is_xlog(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("xlog"))
+}
+
+pub fn ios_app_log(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    (name.starts_with("log/uglogs/") || name.starts_with("log/ugwidgetlogs/"))
+        && name.ends_with(".txt")
 }
 
 pub fn mobile_type(path: &Path) -> Option<&'static str> {
@@ -257,10 +263,7 @@ pub fn mobile_type(path: &Path) -> Option<&'static str> {
         {
             return Some("安卓／鸿蒙");
         }
-        if name.starts_with("log/uglogs/")
-            && name.ends_with(".txt")
-            && paths::archive_member(&name).is_ok()
-        {
+        if ios_app_log(&name) && paths::archive_member(&name).is_ok() {
             let mut reader = BufReader::new(entry.take(remaining));
             let mut line = Vec::new();
             let mut long_line = false;
@@ -321,7 +324,7 @@ pub(crate) fn extract(
     cancel: &AtomicBool,
     stage: &dyn Fn(&str),
 ) -> Result<Analysis, AnalysisError> {
-    extract_zip(path, cancel, stage, false)
+    extract_zip(path, cancel, stage, false, None)
 }
 
 fn extract_zip(
@@ -329,12 +332,9 @@ fn extract_zip(
     cancel: &AtomicBool,
     stage: &dyn Fn(&str),
     ios: bool,
+    local_source: Option<&Path>,
 ) -> Result<Analysis, AnalysisError> {
     let started = Instant::now();
-    let mut archive = open(path)?;
-    if archive.is_empty() || archive.len() > MAX_ZIP_ENTRIES {
-        return Err(AnalysisError::Incomplete("ZIP 条目数量超出范围。".into()));
-    }
     let parent = path.parent().ok_or("客户端包路径无效。")?;
     let name = path
         .file_stem()
@@ -345,75 +345,109 @@ fn extract_zip(
         .tempdir_in(parent)
         .map_err(analyzer::error)?;
     let mut names = HashSet::new();
+    let mut returned_originals = HashSet::new();
     let mut total = 0_u64;
     let mut buffer = [0; 64 * 1024];
     stage("正在解压客户端日志");
-    for index in 0..archive.len() {
-        analyzer::check_cancel(cancel)?;
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| AnalysisError::Incomplete(error.to_string()))?;
-        let name = entry
-            .name()
-            .map_err(|error| AnalysisError::Incomplete(error.to_string()))?;
-        let member =
-            decoded_member(&name, ios, entry.is_file()).map_err(AnalysisError::Incomplete)?;
-        let destination = staging.path().join(&member);
-        let key = member
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/")
-            .to_lowercase();
-        if key.is_empty()
-            || !names.insert(key)
-            || !(entry.is_dir() || entry.is_file())
-            || entry
-                .unix_mode()
-                .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o040000 | 0o100000))
-        {
-            return Err(AnalysisError::Incomplete(
-                "ZIP 含重复路径、链接或不支持的条目。".into(),
-            ));
+    // 两个包共用路径集合、展开上限和暂存目录，任一失败都不发布半成品。
+    for (input, local) in [(path, false)]
+        .into_iter()
+        .chain(local_source.map(|source| (source, true)))
+    {
+        let mut archive = open(input)?;
+        if archive.is_empty() || archive.len() > MAX_ZIP_ENTRIES {
+            return Err(AnalysisError::Incomplete("ZIP 条目数量超出范围。".into()));
         }
-        if entry.is_dir() {
-            fs::create_dir_all(destination).map_err(analyzer::error)?;
-            continue;
-        }
-        total = total.saturating_add(entry.size());
-        if total > 8 * 1024 * 1024 * 1024
-            || entry.size() > 64 * 1024 * 1024
-                && entry.size() > entry.compressed_size().saturating_mul(1000)
-        {
-            return Err(AnalysisError::Incomplete("ZIP 展开大小超出限制。".into()));
-        }
-        fs::create_dir_all(destination.parent().ok_or("ZIP 文件路径无效。")?)
-            .map_err(analyzer::error)?;
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .open(destination)
-            .map_err(analyzer::error)?;
-        let mut written = 0_u64;
-        loop {
+        for index in 0..archive.len() {
             analyzer::check_cancel(cancel)?;
-            let size = entry
-                .read(&mut buffer)
+            let mut entry = archive
+                .by_index(index)
                 .map_err(|error| AnalysisError::Incomplete(error.to_string()))?;
-            if size == 0 {
-                break;
+            // 部分 iOS 导出器使用 UTF-8 中文文件名，但未写 ZIP 的 UTF-8 标志。
+            let name = match std::str::from_utf8(entry.name_raw()) {
+                Ok(raw) if local => std::borrow::Cow::Borrowed(raw),
+                _ => entry
+                    .name()
+                    .map_err(|error| AnalysisError::Incomplete(error.to_string()))?,
+            };
+            let mut member =
+                decoded_member(&name, ios, entry.is_file()).map_err(AnalysisError::Incomplete)?;
+            if local {
+                if entry.is_dir() {
+                    continue;
+                }
+                // 平台将上传内容放在 UGLogs/Log 下，其他日志还原为同级目录。
+                member = Path::new("UGLogs").join(member);
             }
-            written += size as u64;
-            if written > entry.size() {
-                return Err(AnalysisError::Incomplete("ZIP 文件长度与清单不符。".into()));
+            // 解密服务通常会带回上传的原文件。缺少原文件时从本地补齐。
+            if local_source.is_some() && entry.is_file() {
+                let original = (member.clone(), entry.size(), entry.crc32());
+                if local && ios_app_log(&name) && returned_originals.remove(&original) {
+                    continue;
+                }
+                if !local && name.strip_prefix("UGLogs/").is_some_and(ios_app_log) {
+                    returned_originals.insert(original);
+                }
             }
-            file.write_all(&buffer[..size]).map_err(analyzer::error)?;
-        }
-        if written != entry.size() {
-            return Err(AnalysisError::Incomplete("ZIP 文件不完整。".into()));
+            if names.len() >= MAX_ZIP_ENTRIES {
+                return Err(AnalysisError::Incomplete("ZIP 条目数量超出范围。".into()));
+            }
+            let destination = staging.path().join(&member);
+            let key = member
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+                .to_lowercase();
+            if key.is_empty()
+                || !names.insert(key)
+                || !(entry.is_dir() || entry.is_file())
+                || entry
+                    .unix_mode()
+                    .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o040000 | 0o100000))
+            {
+                return Err(AnalysisError::Incomplete(
+                    "ZIP 含重复路径、链接或不支持的条目。".into(),
+                ));
+            }
+            if entry.is_dir() {
+                fs::create_dir_all(destination).map_err(analyzer::error)?;
+                continue;
+            }
+            total = total.saturating_add(entry.size());
+            if total > 8 * 1024 * 1024 * 1024
+                || entry.size() > 64 * 1024 * 1024
+                    && entry.size() > entry.compressed_size().saturating_mul(1000)
+            {
+                return Err(AnalysisError::Incomplete("ZIP 展开大小超出限制。".into()));
+            }
+            fs::create_dir_all(destination.parent().ok_or("ZIP 文件路径无效。")?)
+                .map_err(analyzer::error)?;
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(destination)
+                .map_err(analyzer::error)?;
+            let mut written = 0_u64;
+            loop {
+                analyzer::check_cancel(cancel)?;
+                let size = entry
+                    .read(&mut buffer)
+                    .map_err(|error| AnalysisError::Incomplete(error.to_string()))?;
+                if size == 0 {
+                    break;
+                }
+                written += size as u64;
+                if written > entry.size() {
+                    return Err(AnalysisError::Incomplete("ZIP 文件长度与清单不符。".into()));
+                }
+                file.write_all(&buffer[..size]).map_err(analyzer::error)?;
+            }
+            if written != entry.size() {
+                return Err(AnalysisError::Incomplete("ZIP 文件不完整。".into()));
+            }
         }
     }
-    drop(archive);
     analyzer::check_cancel(cancel)?;
     paths::without_links(parent)?;
     // Windows rename 到已存在目录会失败，保留源包和其它任务的产物。
@@ -442,13 +476,70 @@ fn extract_zip(
 }
 
 pub fn extract_decoded(path: &Path, cancel: &AtomicBool, ios: bool) -> Result<Analysis, String> {
-    extract_zip(path, cancel, &|_| {}, ios).map_err(|error| error.to_string())
+    extract_zip(path, cancel, &|_| {}, ios, None).map_err(|error| error.to_string())
+}
+
+pub fn merge_ios_logs(path: &Path, source: &Path, cancel: &AtomicBool) -> Result<Analysis, String> {
+    extract_zip(path, cancel, &|_| {}, true, Some(source)).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn ios_merge_publishes_both_sources_together_or_neither() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("source.zip");
+        let result = root.path().join("decoded.zip");
+        let write_zip = |path: &Path, members: &[(&str, &[u8])]| {
+            let mut zip = ZipWriter::new(File::create(path).unwrap());
+            for &(name, bytes) in members {
+                zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        write_zip(
+            &original,
+            &[
+                ("Log/UgLogs/a.txt", b"cipher"),
+                ("Log/UgWidgetLogs/UGWidgetIntent/widget.txt", b"widget"),
+                ("Log/PlayerLogs/播放.log", b"player\xff"),
+                ("Log/WLChannel/a,12:00:01.002.txt", b"channel"),
+            ],
+        );
+        let cancel = AtomicBool::new(false);
+        write_zip(&result, &[("UGLogs/Log/playerlogs/播放.log", b"collision")]);
+        assert!(merge_ios_logs(&result, &original, &cancel).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        write_zip(
+            &result,
+            &[
+                ("UGLogs/Log/UgLogs/a.txt", b"cipher"),
+                ("UGLogs/Log/UgLogs/a.decoded", b"plain"),
+            ],
+        );
+        assert!(merge_ios_logs(&result, &original, &AtomicBool::new(true)).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+        let merged = merge_ios_logs(&result, &original, &cancel).unwrap();
+        let logs = merged.output.join("UGLogs/Log");
+        assert_eq!(merged.files, 5);
+        assert_eq!(
+            fs::read(logs.join("UgWidgetLogs/UGWidgetIntent/widget.txt")).unwrap(),
+            b"widget"
+        );
+        assert_eq!(fs::read(logs.join("UgLogs/a.decoded")).unwrap(), b"plain");
+        assert_eq!(
+            fs::read(logs.join("PlayerLogs/播放.log")).unwrap(),
+            b"player\xff"
+        );
+        assert_eq!(
+            fs::read(logs.join("WLChannel/a,12_00_01.002.txt")).unwrap(),
+            b"channel"
+        );
+    }
 
     #[test]
     fn mobile_zip_preflight_checks_local_headers_and_central_directory() {

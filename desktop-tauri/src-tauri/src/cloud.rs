@@ -84,6 +84,22 @@ struct Transfer {
 }
 
 impl Transfer {
+    fn set_stage(&mut self, stage: &str) {
+        self.stage = stage.into();
+        self.received = 0;
+        self.total = None;
+    }
+
+    fn progress(&mut self, received: u64, total: Option<u64>) {
+        // 解密接口接收完原包后才开始处理，响应中的结果编号可能稍后才返回。
+        if self.stage == "上传中" && received > 0 && total == Some(received) {
+            self.set_stage("解密中");
+        } else {
+            self.received = received;
+            self.total = total;
+        }
+    }
+
     fn complete_file(&self) -> bool {
         self.identity.is_some() && paths::report_info(&self.source).ok() == self.identity
     }
@@ -926,7 +942,11 @@ pub fn publish_file(
     Err("下载目录中同名文件过多，请先整理该目录。".into())
 }
 
-async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), String> {
+async fn download(
+    app: &AppHandle,
+    row: Transfer,
+    suppress: bool,
+) -> Result<Option<Transfer>, String> {
     let cloud = app.state::<Cloud>();
     let id = &row.log.id;
     if canceled(app, id) {
@@ -963,6 +983,10 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
     if canceled(app, id) {
         return Err("已取消".into());
     }
+    let mobile = matches!(
+        row.log.label.as_str(),
+        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
+    );
     {
         let mut state = cloud.state.lock().unwrap();
         let stored = state.transfers.get_mut(id).unwrap();
@@ -972,7 +996,12 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
             stored.source_incomplete = false;
         }
         stored.source = source.clone();
-        stored.stage = "已下载".into();
+        stored.set_stage(if mobile { "等待解密" } else { "已下载" });
+        if mobile {
+            let pending = stored.clone();
+            cloud.save(&state)?;
+            return Ok(Some(pending));
+        }
         cloud.save(&state)?;
     }
     if row.log.firmware() || row.log.pc() {
@@ -989,13 +1018,8 @@ async fn process(app: &AppHandle, row: Transfer, suppress: bool) -> Result<(), S
         stored.core = true;
         stored.stage = "等待分析".into();
         cloud.save(&state)?;
-    } else if matches!(
-        row.log.label.as_str(),
-        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
-    ) {
-        crate::mobile::process(app, id, &source, row.log.label == "iOS").await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) fn drag_file(
@@ -1023,10 +1047,7 @@ pub(crate) fn drag_file(
 pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
     let cloud = app.state::<Cloud>();
     if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
-        row.stage = stage.into();
-        // 每个传输阶段独立计量，等待授权和解压时不显示上一步的百分比。
-        row.received = 0;
-        row.total = None;
+        row.set_stage(stage);
     }
     cloud.publish(app);
 }
@@ -1038,10 +1059,17 @@ pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total:
         let Some(row) = state.transfers.get_mut(id) else {
             return;
         };
-        row.received = received;
-        row.total = total;
+        // 取消或响应先到时，忽略 HTTP 请求体迟到的字节通知。
+        if !matches!(row.stage.as_str(), "下载中" | "上传中" | "下载结果") {
+            return;
+        }
+        row.progress(received, total);
         row.stage.clone()
     };
+    if stage == "解密中" {
+        cloud.publish(app);
+        return;
+    }
     // 高频字节更新不再重新核验整个下载历史。阶段切换仍由完整快照重置。
     let _ = app.emit(
         "cloud-progress",
@@ -1065,39 +1093,73 @@ pub(crate) fn transfer_canceled(app: &AppHandle, id: &str) -> bool {
     canceled(app, id)
 }
 
-async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs::File>) {
-    let cloud = app.state::<Cloud>();
-    let engine = app.state::<Desktop>().engine.clone();
-    let roots: Vec<_> = batch.iter().map(|row| row.root.clone()).collect();
+async fn download_batch(
+    app: &AppHandle,
+    batch: Vec<Transfer>,
+    decode: tokio::sync::mpsc::UnboundedSender<Transfer>,
+) {
     let suppress = batch.len() > 1;
     for item in batch {
         let id = item.log.id.clone();
         if !item.local {
-            transfer_stage(&app, &id, "下载中");
+            transfer_stage(app, &id, "下载中");
         }
-        let result = process(&app, item, suppress).await;
-        {
-            let mut state = cloud.state.lock().unwrap();
-            let row = state.transfers.get_mut(&id).unwrap();
-            if let Err(error) = result {
-                if row.stage != "已解密 · 待登记" && !crate::mobile::needs_login(&row.stage)
-                {
-                    row.stage = if error == "已取消" {
-                        "已取消"
-                    } else {
-                        "失败"
-                    }
-                    .into();
+        let result = match download(app, item, suppress).await {
+            Ok(Some(row)) => {
+                app.state::<Cloud>().publish(app);
+                if decode.send(row).is_ok() {
+                    continue;
                 }
-                row.error = error;
+                Err("解密队列已关闭，原包已保留，请重试。".into())
             }
-            if let Err(error) = cloud.save(&state) {
-                state.transfers.get_mut(&id).unwrap().error = error;
-            }
-            state.canceled.remove(&id);
-        }
-        cloud.publish(&app);
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        finish_transfer(app, &id, result);
     }
+}
+
+fn finish_transfer(app: &AppHandle, id: &str, result: Result<(), String>) {
+    let cloud = app.state::<Cloud>();
+    let mut state = cloud.state.lock().unwrap();
+    let row = state.transfers.get_mut(id).unwrap();
+    if let Err(error) = result {
+        if row.stage != "已解密 · 待登记" && !crate::mobile::needs_login(&row.stage) {
+            row.set_stage(if error == "已取消" {
+                "已取消"
+            } else {
+                "失败"
+            });
+        }
+        row.error = error;
+    }
+    if let Err(error) = cloud.save(&state) {
+        state.transfers.get_mut(id).unwrap().error = error;
+    }
+    state.canceled.remove(id);
+    drop(state);
+    cloud.publish(app);
+}
+
+async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs::File>) {
+    let cloud = app.state::<Cloud>();
+    let engine = app.state::<Desktop>().engine.clone();
+    let roots: Vec<_> = batch.iter().map(|row| row.root.clone()).collect();
+    // 一个批次内下载和解密各自串行。只传递原包记录，两边都结束后才释放目录和原包保护。
+    let (send, mut pending) = tokio::sync::mpsc::unbounded_channel();
+    tokio::join!(download_batch(&app, batch, send), async {
+        while let Some(row) = pending.recv().await {
+            let id = &row.log.id;
+            let result = if canceled(&app, id) {
+                Err("已取消".into())
+            } else if !row.reusable_source() {
+                Err("排队期间原包已移除或被替换，请重新选择原包。".into())
+            } else {
+                crate::mobile::process(&app, id, &row.source, row.log.label == "iOS").await
+            };
+            finish_transfer(&app, id, result);
+        }
+    });
     drop(pins);
     engine.release_transfers(&roots);
     cloud.finish_batch();
@@ -1273,7 +1335,7 @@ pub fn enqueue_inputs(
                     continue;
                 }
                 let mut row = old.clone();
-                row.stage = "等待解密".into();
+                row.set_stage("等待解密");
                 row.error.clear();
                 row.hidden = false;
                 batch.push(row);
@@ -2136,6 +2198,7 @@ pub async fn cloud_request(
                             | "等待解密"
                             | "下载中"
                             | "上传中"
+                            | "解密中"
                             | "获取结果"
                             | "下载结果"
                             | "核验中"
@@ -2265,6 +2328,26 @@ pub(crate) fn mobile_registration(
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener};
+
+    #[test]
+    fn upload_completion_waits_for_decode_without_a_stale_percentage() {
+        let mut row: Transfer = serde_json::from_value(json!({
+            "log": {"id":"ios", "name":"test.zip", "label":"iOS", "kind":"client",
+                "file_path":"", "serial":"", "created":""},
+            "root":"", "source":"", "stage":"上传中", "error":"", "received":0, "core":false
+        }))
+        .unwrap();
+        row.progress(99, Some(100));
+        assert_eq!(row.stage, "上传中");
+        assert_eq!(row.received, 99);
+        row.progress(100, Some(100));
+        assert_eq!(row.stage, "解密中");
+        assert_eq!((row.received, row.total), (0, None));
+        row.set_stage("下载结果");
+        row.progress(100, Some(100));
+        assert_eq!(row.stage, "下载结果");
+        assert_eq!(row.received, 100);
+    }
 
     #[test]
     fn replacing_or_closing_a_cloud_query_cancels_its_pending_request() {

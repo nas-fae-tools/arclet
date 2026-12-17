@@ -1968,6 +1968,12 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     assert.fail('气泡状态不符：' + await bubble.evaluate(bubbleText));
   };
   await waitBubble(true, /排队 1/);
+  await ball.evaluate(`updateTransfers([{ stage:'解密中', log:{ id:'ios', name:'ios.zip' } }])`);
+  await waitBubble(true, /正在解密.*ios.zip/);
+  assert.doesNotMatch(await bubble.evaluate(bubbleText), /100%/);
+  await ball.evaluate(`updateTransfers([...downloads, { stage:'下载中', received:1, total:4, log:{ id:'firmware', name:'diag.tgz' } }])`);
+  await waitBubble(true, /正在下载.*25%.*diag.tgz/);
+  await ball.evaluate('updateTransfers([])');
   await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await ball.evaluate('setHover(false)');
@@ -3328,6 +3334,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       }
       const busy = {id:'busy-fixture',source:'active.tgz',state:'running',stage:'正在解压',time:20000,runs:1};
       rememberTask(busy);
+      cloudTransfers = [{log:{id:'canceled',name:'old.zip'},stage:'已取消',received:10,total:10}];
+      const canceled = listTasks().find(task => task.cloudId === 'canceled');
+      if (taskPinned(canceled) || canceled.stage !== '已取消') throw new Error('取消后仍置顶或显示传输进度');
       cloudTransfers = [{log:{id:'pending',name:'download.tgz'},stage:'下载中',received:1,total:10}];
       const start = performance.now();
       $('#selection').click();

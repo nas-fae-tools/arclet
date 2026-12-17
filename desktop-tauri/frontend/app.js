@@ -131,12 +131,13 @@ function listTasks() {
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: transferText(row),
       error: row.error, sourceIncomplete: row.source_incomplete, dragReady: row.drag_ready, cloudFailed: row.stage === '失败',
-      decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: false });
+      decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: row.stage === '已取消' });
   }
   return [...core, ...documents.map(document => ({ ...document, source: document.path, time: document.generated_at,
     state: 'succeeded', historical: true, log_type: '刷机包链接文档', error: document.unavailable || '' }))];
 }
 function transferText(row) {
+  if (!cloudActive(row)) return row.stage;
   return row.stage + (!row.received ? '' : ' · ' + (row.total
     ? Math.min(100, Math.floor(row.received / row.total * 100)) + '%'
     : (row.received / 1048576).toFixed(1) + ' MiB'));

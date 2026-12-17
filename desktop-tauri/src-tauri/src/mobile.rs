@@ -7,7 +7,7 @@ use nasdiag_tauri::{
 use reqwest::{Client, Url, multipart};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Write,
+    io::{Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -29,6 +29,9 @@ const TRANSFER_TIMEOUT_SECS: u64 = 1800;
 pub(crate) struct Checkpoint {
     identity: Option<paths::ReportInfo>,
     result_id: String,
+    // 跟随结果编号持久化，重试下载或解压时仍能区分旧版整包结果。
+    #[serde(default)]
+    merge_ios: bool,
     pub(crate) archive: PathBuf,
     pub(crate) archive_identity: Option<paths::ReportInfo>,
     pub(crate) output: PathBuf,
@@ -358,17 +361,58 @@ fn upload_client() -> Result<Client, String> {
         .map_err(|_| "无法启动解密上传客户端，请重试。".into())
 }
 
+// 混合 iOS 包直传可能长时间收不到结果。只复制应用日志的压缩数据，
+// 不解压、不改写原包。临时文件随上传句柄关闭自动删除。
+fn upload_file(
+    source: &Path,
+    ios: bool,
+    canceled: impl Fn() -> bool,
+) -> std::io::Result<(std::fs::File, bool)> {
+    let file = std::fs::File::open(source)?;
+    if !ios || file.metadata()?.len() > LIMIT {
+        return Ok((file, false));
+    }
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut selected = Vec::new();
+    for index in 0..archive.len() {
+        if canceled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let entry = archive.by_index_raw(index)?;
+        let Ok(name) = entry.name() else { continue };
+        if entry.is_file() && client_zip::ios_app_log(&name) {
+            paths::archive_member(&name).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            selected.push(index);
+        }
+    }
+    // 手动选择的旧格式包仍交由平台识别。
+    if selected.is_empty() || selected.len() == archive.len() {
+        let mut file = archive.into_inner();
+        file.rewind()?;
+        return Ok((file, false));
+    }
+    let mut zip = zip::ZipWriter::new(tempfile::tempfile()?);
+    for index in selected {
+        if canceled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        zip.raw_copy_file(archive.by_index_raw(index)?)?;
+    }
+    let mut file = zip.finish()?;
+    file.rewind()?;
+    Ok((file, true))
+}
+
 async fn upload(
     client: &Client,
     origin: &str,
     source: &Path,
+    file: std::fs::File,
     ios: bool,
     token: &str,
     mut progress: impl FnMut(u64, u64) + Send + 'static,
 ) -> Result<String, DecodeError> {
-    let file = tokio::fs::File::open(source)
-        .await
-        .map_err(|_| DecodeError::Message("无法打开原包。".into()))?;
+    let file = tokio::fs::File::from_std(file);
     let size = file
         .metadata()
         .await
@@ -382,7 +426,7 @@ async fn upload(
     let mut sent = 0;
     let mut last = std::time::Instant::now();
     progress(0, size);
-    // 统计 HTTP 正文实际读取的原包字节，保持原包直传且不把整包载入内存。
+    // 统计 HTTP 正文实际读取的字节，避免将整个上传文件载入内存。
     let stream =
         tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024).map_ok(move |chunk| {
             sent += chunk.len() as u64;
@@ -431,7 +475,7 @@ async fn upload(
         .await
         .map_err(DecodeError::Message)?;
     match cloud::field(&body, "code").as_str() {
-        "1001" | "401" => Err(DecodeError::Authorization),
+        "1001" | "401" | "403" => Err(DecodeError::Authorization),
         "0" => {
             let data = &body["data"];
             let id = if let Some(text) = data.as_str() {
@@ -693,6 +737,23 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                 if cloud::transfer_canceled(app, id) {
                     return Err("已取消".into());
                 }
+                let path = source.to_owned();
+                let handle = app.clone();
+                let transfer_id = id.to_owned();
+                // 等待阻塞线程结束，确保取消返回时临时文件已停止写入。
+                let prepared = tauri::async_runtime::spawn_blocking(move || {
+                    upload_file(&path, ios, || {
+                        cloud::transfer_canceled(&handle, &transfer_id)
+                    })
+                })
+                .await
+                .map_err(|_| "准备上传文件失败，请重试。")?;
+                if cloud::transfer_canceled(app, id) {
+                    return Err("已取消".into());
+                }
+                let (file, merge_ios) = prepared.map_err(|error| {
+                    format!("准备上传文件失败：{error}。请检查原包和临时目录空间。")
+                })?;
                 cloud::transfer_stage(app, id, "上传中");
                 let handle = app.clone();
                 let transfer_id = id.to_owned();
@@ -701,6 +762,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     &upload_http,
                     ORIGIN,
                     source,
+                    file,
                     ios,
                     &token,
                     move |sent, total| {
@@ -711,6 +773,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     Ok(result) => {
                         session.verified(app, revision);
                         checkpoint.result_id = result;
+                        checkpoint.merge_ios = merge_ios;
                         save(&checkpoint)?;
                     }
                     Err(DecodeError::Authorization) => {
@@ -789,9 +852,17 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
     if !checkpoint.output.is_dir() {
         cloud::transfer_stage(app, id, "解压中");
         let archive = checkpoint.archive.clone();
+        let local = (ios && checkpoint.merge_ios).then(|| source.to_owned());
+        let identity = checkpoint.identity.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let mut job = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(source) = local {
+                if Some(paths::report_info(&source)?) != identity {
+                    return Err("原包已变化，请重新选择原包解密。".into());
+                }
+                return client_zip::merge_ios_logs(&archive, &source, &worker_cancel);
+            }
             client_zip::extract_decoded(&archive, &worker_cancel, ios)
         });
         let decoded = tokio::select! {
@@ -837,6 +908,47 @@ mod tests {
         io::{BufRead, BufReader, Cursor, Read},
         net::TcpListener,
     };
+
+    #[test]
+    fn mixed_ios_upload_keeps_only_app_logs_and_preserves_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let input = directory.path().join("ios.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+        for name in [
+            "Log/UgLogs/a.txt",
+            "Log/UGLogs/b.TXT",
+            "Log/UgWidgetLogs/UGWidgetExtension/c.txt",
+            "Log/PlayerLogs/c.txt",
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(name.as_bytes()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let original = std::fs::read(&input).unwrap();
+        let (file, merge_ios) = upload_file(&input, true, || false).unwrap();
+        assert!(merge_ios);
+        let mut filtered = zip::ZipArchive::new(file).unwrap();
+        assert_eq!(filtered.len(), 3);
+        for name in [
+            "Log/UgLogs/a.txt",
+            "Log/UGLogs/b.TXT",
+            "Log/UgWidgetLogs/UGWidgetExtension/c.txt",
+        ] {
+            let mut data = String::new();
+            filtered
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut data)
+                .unwrap();
+            assert_eq!(data, name);
+        }
+        assert_eq!(
+            upload_file(&input, true, || true).unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted
+        );
+        assert_eq!(std::fs::read(input).unwrap(), original);
+    }
 
     #[tokio::test]
     async fn mobile_service_receives_original_files_and_returns_extractable_zip() {
@@ -929,6 +1041,7 @@ mod tests {
                 &upload_http,
                 &origin,
                 &input,
+                upload_file(&input, ios, || false).unwrap().0,
                 ios,
                 "test",
                 move |sent, size| {
