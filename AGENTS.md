@@ -31,6 +31,7 @@
 
 ## CI 与发布
 
+- 正式版和 Beta 共用[更新说明模板](docs/RELEASING.md#更新说明模板)。按模板顺序省略空分类，分类独占一行，条目以 `• ` 开头，组间空一行。Beta 的 `notes` 直接传入多行纯文本，签名前核对换行、分类和条目，避免编号列表或版本标题。
 - 合并检查以 [Windows CI](.github/workflows/windows-ci.yml) 为准，不套用全局 pytest、Ruff 或 pnpm 检查；npm 只提供 Tauri CLI。仅面向 `main` 的 PR（纯 Markdown 除外）或手动运行触发该工作流，`scripts/ci_scope.py` 决定安装验收。构建和 CI 均不发布。
 - [Beta](desktop-tauri/DESKTOP.md#局域网-beta-推送)：优先使用 `main` 的「构建 Beta」工作流，私钥由 `NASDIAG_BETA_PRIVATE_KEY` 提供。后缀由脚本生成，勿写入基础版本。向商店 Beta 通道导入同次生成的安装包和 `latest.json`。
 - [正式版](docs/RELEASING.md)：同步 Cargo、Tauri、npm 版本及 `docs/releases/vX.Y.Z.md`。`main` 手动 Windows CI 选 `full_check`，成功后 `release.yml` 复用同一提交当前轮次候选（保留 7 天）；PR 检查不能替代。分别核验 GitHub 和商店，商店失败只重试同步，不覆盖附件、改旧标签、换密钥或关闭验签。

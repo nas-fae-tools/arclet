@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       notes:
-        description: 本版更新说明
+        description: '按 docs/RELEASING.md 共用模板填写，分类如【问题修复】独占一行，每条以「• 」开头，组间空一行'
         required: true
         type: string
 
