@@ -638,6 +638,11 @@ fn main() {
             appearance::serve(context.app_handle(), request)
         })
         .plugin(desktop::shortcut_plugin())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("window-icons")
+                .on_window_ready(|window| window_appearance::set_icons(&window))
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
@@ -848,6 +853,9 @@ fn main() {
         })
         .on_menu_event(|app, event| desktop::menu_event(app, event.id.as_ref()))
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                window_appearance::set_icons(window);
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window_appearance::forget(window.app_handle(), window.label());
             }

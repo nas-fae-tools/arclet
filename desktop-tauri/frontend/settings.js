@@ -763,8 +763,11 @@ async function cloudAccountAction(action, args) {
 $('#cloud-login').onclick = () => cloudAccountAction('login');
 function showDecodeAccount({ signed_in: signedIn, remember, restored, expired, error }) {
   $('#decode-remember').checked = remember;
-  if (error) $('#decode-error').textContent = error;
-  $('#decode-status').textContent = restored ? '已记住 · 待验证' : signedIn ? '已登录' : expired ? '授权已过期' : '未登录';
+  $('#decode-error').textContent = error || '';
+  const status = $('#decode-status');
+  if (!signedIn) status.textContent = expired ? '授权已过期' : '未登录';
+  else if (restored) status.textContent = remember ? '已记住登录' : '仅本次使用';
+  else status.textContent = '已登录';
   $('#decode-login').hidden = signedIn;
   $('#decode-logout').hidden = !signedIn;
 }

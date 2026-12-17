@@ -58,7 +58,9 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
   gap: 12px;
 }
 .ball-status .job > :first-child { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); }
-.ball-status .job > :nth-child(2) { font-weight: 600; }
+.ball-status .primary > :first-child,
+.ball-status .job > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.ball-status .job > :nth-child(2) { max-width: 50%; font-weight: 600; }
 .ball-status .job > :last-child { min-width: 44px; text-align: right; }
 .ball-status .detail { color: var(--muted); }
 .ball-status :is(.shift, .shift-online, .filename) { color: var(--muted); }

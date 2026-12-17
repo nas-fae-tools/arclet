@@ -168,8 +168,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 #pick-input strong { font-size: 16px; font-weight: 600; }
 #pick-input span { font-size: 13px; color: var(--accent); }
 #pick-input:hover span { text-decoration: underline; }
-.main-page #analyze { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
-.main-page #analyze:hover { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.main-page .commands .icon-button:not(:disabled):active { background: var(--control-pressed); }
 
 .main-page #task-list { min-height: 0; overflow: auto; }
 .main-page .task {

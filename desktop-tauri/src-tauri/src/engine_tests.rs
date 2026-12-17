@@ -767,6 +767,40 @@ fn changed_source_keeps_id_and_resets_budget_before_real_reanalysis() {
 }
 
 #[test]
+fn damaged_log_warning_never_replaces_scan_progress() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("capture");
+    fs::create_dir_all(source.join("log")).unwrap();
+    fs::write(source.join("log/kern.log"), "synthetic log").unwrap();
+    fs::write(source.join("log/kern.log.1.gz"), b"bad gzip").unwrap();
+    let (send, events) = std::sync::mpsc::channel();
+    let owner = Running(
+        Engine::start_with(
+            &fixture.path().join("data"),
+            move |event| send.send(event).unwrap(),
+            timing(),
+            analyzer::analyze_job,
+        )
+        .unwrap(),
+    );
+    owner.0.enqueue(&[text(&source)]).unwrap();
+    assert_eq!(finish(&owner.0, 1)["tasks"][0]["state"], "succeeded");
+    let mut scanned = false;
+    let mut warned = false;
+    for event in events.try_iter() {
+        let data = &event["data"];
+        if let Some(stage) = data["stage"].as_str() {
+            scanned |= stage == "正在扫描日志";
+            assert!(!stage.contains("已跳过损坏"), "警告覆盖了任务阶段：{stage}");
+        }
+        if let Some(message) = data["text"].as_str() {
+            warned |= message.contains("已跳过损坏");
+        }
+    }
+    assert!(scanned && warned);
+}
+
+#[test]
 fn corrupt_archive_is_terminal_without_automatic_retry() {
     let fixture = tempfile::tempdir().unwrap();
     let file = fixture.path().join("diag_crc.tgz");
