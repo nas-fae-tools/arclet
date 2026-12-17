@@ -126,7 +126,7 @@ WinUI 1.0.28 升到 1.1.0 后以 `--after-update 1.1.0` 启动 Rust 核心。安
 
 ## 局域网 Beta 推送
 
-把 Tauri 基础版本设为下一个正式版本。在 GitHub Actions 的「构建 Beta」选择 `main`，填写 Beta 序号和更新说明。下载验收通过的产物，将其中的安装包与 `latest.json` 一起导入工具商店的「Beta 更新」。重试导入时复用同一份产物。
+把 Tauri 基础版本设为下一个正式版本。在 GitHub Actions 的「构建 Beta」选择 `main`，填写 Beta 序号，按[正式版共用的更新说明模板](../docs/RELEASING.md#更新说明模板)传入多行正文。下载验收通过的产物，将其中的安装包与 `latest.json` 一起导入工具商店的「Beta 更新」。重试导入时复用同一份产物。
 
 管理员一次性将商店现用的独立 Beta 私钥存入仓库 Actions Secret `NASDIAG_BETA_PRIVATE_KEY`。正式版和 Beta 都从 `src-tauri/assets/release-beta.spki.b64` 读取 `nasdiag-beta` 的公钥。构建时私钥不匹配会立即停止。GitHub Secret 只供工作流使用，无法导出原文。
 
