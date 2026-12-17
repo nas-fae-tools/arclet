@@ -184,13 +184,52 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         WindowsAndMessaging::{
             GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, SWP_HIDEWINDOW,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
         },
     },
 };
+
+pub fn set_icons(window: &tauri::Window) {
+    use std::cell::RefCell;
+    use windows::Win32::UI::WindowsAndMessaging::HICON;
+    use windows_core::Owned;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWLP_HINSTANCE, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SendMessageW, WM_SETICON,
+    };
+
+    // WM_SETICON 只借用句柄。窗口创建和 DPI 变化都在主线程处理，同尺寸图标共享到线程退出。
+    thread_local! {
+        static ICONS: RefCell<HashMap<i32, Owned<HICON>>> = RefCell::default();
+    }
+    let Ok(handle) = window.hwnd() else { return };
+    let hwnd = handle.0 as HWND;
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+        let icon = ICONS.with_borrow_mut(|icons| {
+            if let Some(icon) = icons.get(&size) {
+                return icon.0;
+            }
+            // 直接加载内嵌 ICO，保留 Windows 的单色透明掩码，避免任务管理器显示黑色条纹。
+            let resource = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID;
+            let icon = unsafe {
+                let module = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
+                LoadImageW(module as _, resource as _, IMAGE_ICON, size, size, 0)
+            };
+            if !icon.is_null() {
+                icons.insert(size, unsafe { Owned::new(HICON(icon)) });
+            }
+            icon
+        });
+        if !icon.is_null() {
+            unsafe { SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize) };
+        }
+    }
+}
 
 pub fn size_and_center_window(window: &WebviewWindow, width: i32, height: i32) {
     let Ok(handle) = window.hwnd() else { return };

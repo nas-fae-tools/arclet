@@ -2370,11 +2370,13 @@ impl Engine {
                     }
                 });
                 let stage = |stage: &str| {
-                    let elapsed = started.elapsed().as_millis() as u64;
-                    // 损坏轮转日志的警告共用此回调，但不是分析阶段。
-                    if stage.starts_with("正在") {
-                        timings.borrow_mut().push((stage.to_owned(), elapsed));
+                    // 轮转日志的警告也走此回调。完整内容写入运行日志，任务和气泡继续显示当前阶段。
+                    if !stage.starts_with("正在") {
+                        self.log(stage);
+                        return;
                     }
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    timings.borrow_mut().push((stage.to_owned(), elapsed));
                     self.update(
                         &id,
                         |t| {

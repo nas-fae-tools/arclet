@@ -1493,9 +1493,14 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     } finally { choose = original; }
   })()`), [['mixed', true], ['mixed', true]]);
   await main.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:50 });
-  assert.equal(await main.evaluate("(() => { const analyze = document.querySelector('#analyze'); " +
-    "return [...document.querySelectorAll('.commands > button')].every(button => button.offsetWidth === analyze.offsetWidth && button.offsetHeight === analyze.offsetHeight) " +
-    "&& getComputedStyle(analyze).backgroundColor !== 'rgba(0, 0, 0, 0)' && analyze.getAttribute('aria-label') === '分析日志包或文件夹'; })()"), true);
+  assert.equal(await main.evaluate(`(() => {
+    const analyze = $('#analyze');
+    const style = getComputedStyle(analyze);
+    return [...document.querySelectorAll('.commands > button')].every(button =>
+      button.offsetWidth === analyze.offsetWidth && button.offsetHeight === analyze.offsetHeight &&
+      getComputedStyle(button).color === style.color && getComputedStyle(button).backgroundColor === style.backgroundColor)
+      && style.backgroundColor === 'rgba(0, 0, 0, 0)' && analyze.getAttribute('aria-label') === '分析日志包或文件夹';
+  })()`), true);
   const mainInsets = () => main.evaluate(`(() => {
     const workspace = document.querySelector('.workspace');
     const title = document.querySelector('.titlebar').getBoundingClientRect();
@@ -1969,6 +1974,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await waitBubble(false);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   await waitBubble(true, /排队 1/);
+  await ball.evaluate("updateTask({id:'bubble-running', state:'running', stage:'正在扫描日志'.repeat(16), source:'synthetic.tgz'}); reportStatus()");
+  await waitBubble(true, /正在扫描日志.*synthetic/);
+  assert.equal(await bubble.evaluate(`(() => {
+    const step = document.querySelector('.primary > span');
+    return step.scrollWidth > step.clientWidth && getComputedStyle(step).textOverflow === 'ellipsis'
+      && getComputedStyle(step.parentElement).transform === 'none';
+  })()`), true, '超长阶段应省略显示，避免横向压扁文字');
   await ball.evaluate("updateTask({id:'bubble-running', state:'running', stage:'正在解压', elapsed_ms:8000, source:'synthetic-' + '很长的文件名'.repeat(10) + '-NAS.tar.gz'}); reportStatus()");
   await waitBubble(true, /正在解压.*排队 1/);
   await waitBubble(true, /正在解压synthetic.*….*NAS\.tar\.gz已用/);
@@ -2240,6 +2252,21 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await verifyCloudDirectory(reopened);
   await verifySettingsAlignment(reopened);
   await reopened.evaluate("document.querySelector('[data-tab=cloud]').click()");
+  // 隔离运行禁止恢复正式解密授权，用不同会话快照验证设置页，结束后还原实时状态。
+  assert.deepEqual(await reopened.evaluate(`(async () => {
+    const current = await window.__TAURI__.core.invoke('decode_account', { action: 'state' });
+    const restored = { signed_in: true, remember: true, restored: true };
+    try {
+      return [restored, { ...restored, remember: false }, { ...restored, restored: false },
+        { signed_in: false, expired: true }, { signed_in: false }].map(state => {
+          showDecodeAccount(state);
+          return [$('#decode-status').textContent, $('#decode-login').hidden, $('#decode-logout').hidden];
+        });
+    } finally { showDecodeAccount(current); }
+  })()`), [
+    ['已记住登录', true, false], ['仅本次使用', true, false], ['已登录', true, false],
+    ['授权已过期', false, true], ['未登录', false, true]
+  ]);
   assert.equal(await reopened.evaluate("document.querySelector('#decode-remember').checked"), true);
   await reopened.evaluate("document.querySelector('#decode-remember').click()");
   const decodeState = "window.__TAURI__.core.invoke('decode_account', {action:'state'})";
