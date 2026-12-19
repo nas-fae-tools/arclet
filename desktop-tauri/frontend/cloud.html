@@ -35,6 +35,12 @@
         <input id="to" type="date" aria-label="结束日期">
         <select id="type" aria-label="日志类型"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select>
       </div>
+      <div id="date-presets" class="date-presets" role="group" aria-label="快捷日期范围" hidden>
+        <button type="button" data-range="today" aria-pressed="false">今天</button>
+        <button type="button" data-range="yesterday" aria-pressed="false">昨天</button>
+        <button type="button" data-range="3" aria-pressed="false">近3天</button>
+        <button type="button" data-range="7" aria-pressed="false">近7天</button>
+      </div>
     </form>
     <p id="cloud-login-row" hidden><span id="cloud-account-status" role="status"></span><button id="login" class="action-link" type="button">登录日志平台</button>后即可查询和下载日志。</p>
     <div id="cloud-message" role="status" hidden></div>

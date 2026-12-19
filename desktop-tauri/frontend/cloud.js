@@ -36,7 +36,7 @@ function flashingControls() {
   input.readOnly = locked;
   customer.readOnly = locked;
   directoryButton.disabled = locked || !platform;
-  for (const control of [from, to, type, $('#all')]) control.disabled = locked;
+  for (const control of [from, to, type, $('#all'), ...presetButtons]) control.disabled = locked;
   if ($('#cloud-rows').inert !== locked) $('#cloud-rows').inert = locked;
   $('#close').disabled = flashingBusy;
   $('#generate-flashing').textContent = flashingBusy ? '正在生成…' : flashingIntent?.pendingSave ? '重试保存' : '生成刷机包链接';
@@ -184,12 +184,34 @@ function fitPath() {
   }
   label.textContent = parts.slice(0, disk).join('') + '…';
 }
+const presetButtons = [...document.querySelectorAll('#date-presets button[data-range]')];
+function shiftDate(text, offset) {
+  const date = new Date(text + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+function presetRange(key) {
+  if (!platform?.today) return null;
+  if (key === 'today') return [platform.today, platform.today];
+  if (key === 'yesterday') {
+    const day = shiftDate(platform.today, -1);
+    return [day, day];
+  }
+  const days = Number(key);
+  if (!Number.isInteger(days) || days < 1 || days > 7) return null;
+  return [shiftDate(platform.today, -(days - 1)), platform.today];
+}
+function syncDatePresets() {
+  for (const button of presetButtons) {
+    const range = presetRange(button.dataset.range);
+    button.setAttribute('aria-pressed', String(Boolean(range && from.value === range[0] && to.value === range[1])));
+  }
+}
 function defaults() {
-  const date = new Date(platform.today + 'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate() - platform.days + 1);
-  from.value = date.toISOString().slice(0, 10);
+  from.value = shiftDate(platform.today, -(platform.days - 1));
   to.value = platform.today;
   type.value = platform.type;
+  syncDatePresets();
 }
 function updatePath() {
   const root = platform?.directory;
@@ -320,7 +342,9 @@ function filters() {
     renderRows();
   }
   $('#filters').hidden = !serial;
+  $('#date-presets').hidden = !serial;
   $('#refresh-query').hidden = !serial;
+  syncDatePresets();
   renderCloudAccount();
   return args;
 }
@@ -618,6 +642,15 @@ current.listen('tauri://blur', () => {
 }).catch(message);
 for (const control of [from, to, type]) control.onchange = () => {
   queuedEnter = null;
+  syncDatePresets();
+  queryLogs(filters());
+};
+for (const button of presetButtons) button.onclick = () => {
+  const range = presetRange(button.dataset.range);
+  if (!range || flashingBusy || flashingLogin || handingOff) return;
+  [from.value, to.value] = range;
+  queuedEnter = null;
+  syncDatePresets();
   queryLogs(filters());
 };
 $('#all').onchange = () => {
