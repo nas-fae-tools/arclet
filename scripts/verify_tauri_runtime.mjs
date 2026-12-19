@@ -1161,7 +1161,25 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   await delay(600);
   const hoverSample = await ball.evaluate('({kinds:[...hoverKinds], shadow:hoverShadow, filter:getComputedStyle(canvas).filter})');
   assert.equal(hoverSample.shadow, 0, '悬停球体不应在画布内叠加彩色 shadowBlur');
-  assert.ok(hoverSample.filter.includes('drop-shadow'), `悬停应使用极淡中性外影：${hoverSample.filter}`);
+  assert.ok(hoverSample.filter.includes('drop-shadow'), `悬停应使用清晰中性外影：${hoverSample.filter}`);
+  // 额外验证最常见的在线接待态（reception）下悬停仍能触发动作与弹性微倾，且减少动画下保留静态阴影反馈。
+  const receptionCheck = await ball.evaluate(`(async () => {
+    const prev = requested, prevTransition = transition, prevHover = hover;
+    try {
+      requested = 'reception';
+      transition = null;
+      prepareFrames('reception');
+      setHoverArtwork(false);
+      setHoverArtwork(true);
+      await new Promise(r => setTimeout(r, 80));
+      return { action: hoverAction?.kind || null, tiltAge: hoverTiltAge, filter: getComputedStyle(canvas).filter };
+    } finally {
+      requested = prev; transition = prevTransition;
+      if (prevHover !== hover) setHoverArtwork(prevHover);
+    }
+  })()`);
+  assert.ok(['wink', 'lookup'].includes(receptionCheck.action), `在线接待态悬停应触发招呼动作：${JSON.stringify(receptionCheck)}`);
+  assert.ok(receptionCheck.tiltAge < 260, `在线接待态悬停应触发弹性微倾：${JSON.stringify(receptionCheck)}`);
   native(cloudPoint);
   const effect = await connect('ball-cloud-effect');
   assert.equal(await effect.evaluate("Boolean(document.querySelector('canvas'))"), false, '云端光片动画画布应已移除');

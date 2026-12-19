@@ -21,11 +21,15 @@ button {
 button:active { cursor: grabbing; }
 button:focus { outline: none; }
 [data-keyboard-navigation] button:focus-visible { outline: 1px dashed currentColor; outline-offset: -3px; }
-canvas { width: 64px; height: 64px; pointer-events: none; transition: filter 160ms ease-out; }
-button:is([data-hover], [data-pressed]) canvas { filter: drop-shadow(0 1.5px 2px rgb(0 0 0 / 20%)); }
+canvas { width: 64px; height: 64px; pointer-events: none; transition: filter 140ms ease-out; }
+button:is([data-hover], [data-pressed]) canvas {
+  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 32%)) drop-shadow(0 1px 1.5px rgb(0 0 0 / 18%));
+}
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   canvas { transition: none; }
-  button:is([data-hover], [data-pressed]) canvas { filter: none; }
+  button:is([data-hover], [data-pressed]) canvas {
+    filter: drop-shadow(0 2px 3px rgb(0 0 0 / 28%)) brightness(1.04);
+  }
 }
 .ball-status main {
   position: absolute;
