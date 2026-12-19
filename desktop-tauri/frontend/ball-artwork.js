@@ -25,8 +25,9 @@ function loadFrame(key) {
   image.src = artworkSource(key);
   return image;
 }
-const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'update']);
-const IDLE_ACTION_STATES = new Set(['idle', 'reception']);
+const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'information', 'update']);
+const IDLE_ACTION_STATES = new Set(['idle', 'reception', 'information']);
+const VISOR_PROFILES = new Set(['default', 'christmas', 'spring-festival']);
 function prepareFrames(state) {
   for (const key of series[state]) loadFrame(key);
   if (HOVER_ACTION_STATES.has(state)) {
@@ -223,7 +224,7 @@ transferFrame.width = transferFrame.height = canvas.width;
 const transferContext = transferFrame.getContext('2d');
 
 function hoverPool(greet = false) {
-  if (requested === 'reception') {
+  if (requested === 'reception' || (requested === 'information' && !VISOR_PROFILES.has(currentProfile))) {
     return greet ? ['wink', 'lookup'] : ['wink', 'blink', 'lookup'];
   }
   return greet ? ['wink', 'reception'] : ['wink', 'blink', 'reception'];
@@ -295,7 +296,7 @@ function idleExpression() {
       return;
     }
     const r = Math.random();
-    const kind = requested === 'reception'
+    const kind = requested === 'reception' || (requested === 'information' && !VISOR_PROFILES.has(currentProfile))
       ? (r < 0.5 ? 'blink' : r < 0.75 ? 'wink' : 'lookup')
       : (r < 0.65 ? 'blink' : 'wink');
     startMicroAction(kind, 'idle');
@@ -478,19 +479,36 @@ function draw(now) {
   }
   ctx.restore();
   if (requested === 'information') {
-    ctx.save();
-    if (informationAge < 420 && !reduced.matches) {
-      ctx.shadowBlur = 6 * Math.sin(Math.PI * informationAge / 420);
-      ctx.shadowColor = '#fff6d3';
+    if (VISOR_PROFILES.has(currentProfile)) {
+      if (!hoverAction && !transition) {
+        ctx.save();
+        if (informationAge < 420 && !reduced.matches) {
+          ctx.shadowBlur = 6 * Math.sin(Math.PI * informationAge / 420);
+          ctx.shadowColor = '#fff6d3';
+        }
+        ctx.strokeStyle = 'rgb(78 46 6)';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(32, 28); ctx.lineTo(32, 28.2);
+        ctx.moveTo(32, 34); ctx.lineTo(32, 41);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      // 非面罩形象不往胸口硬画感叹号，改用右上角极小琥珀色圆点提示接待差值。
+      ctx.save();
+      if (informationAge < 420 && !reduced.matches) {
+        ctx.shadowBlur = 5 * Math.sin(Math.PI * informationAge / 420);
+        ctx.shadowColor = '#fcd34d';
+      }
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.arc(52, 13, 3.5, 0, 2 * Math.PI); ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.strokeStyle = 'rgb(78 46 6)';
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(32, 28); ctx.lineTo(32, 28.2);
-    ctx.moveTo(32, 34); ctx.lineTo(32, 41);
-    ctx.stroke();
-    ctx.restore();
   }
   if (!transition && (requested === 'work' || requested === 'drop')) drawLight();
   if (requested === 'authorization' || requested === 'complete') {
