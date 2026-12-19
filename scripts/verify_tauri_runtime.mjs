@@ -172,7 +172,7 @@ async function verifySettingsAppearance(settings, main) {
   ]);
   assert.ok(layout.previews.every(item => item.height === 54 && item.width >= item.cardWidth - 17 && item.selected === 1 && item.ballWidth === 256), JSON.stringify(layout.previews));
   for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
-    assert.ok(layout.previews.some(item => item.ballSrc.includes(`themes/${id}/idle.png`)), `缺少 ${id} 悬浮球缩略图`);
+    assert.ok(layout.previews.some(item => item.ballSrc.includes(`themes/${id}/idle.webp`)), `缺少 ${id} 悬浮球缩略图`);
   }
   assert.equal(await settings.evaluate(`getComputedStyle(
     document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
@@ -226,36 +226,41 @@ async function verifySettingsAppearance(settings, main) {
     };
     for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
       await settings.evaluate(`window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: ${JSON.stringify(id)} })`);
-      await waitBall(`images.idle?.src.includes('themes/${id}/idle.png') && images.idle.naturalWidth === 256`);
+      await waitBall(`images.idle?.src.includes('themes/${id}/idle.webp') && images.idle.naturalWidth === 256`);
     }
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
-    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png') && images.idle.naturalWidth === 256");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp') && images.idle.naturalWidth === 256");
 
     // 圣诞节：12-25 展示，12-24/12-26 回退默认
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
-    await waitBall("images.idle?.src.includes('holidays/christmas/idle.png') && images.idle.naturalWidth === 256");
+    await waitBall("images.idle?.src.includes('holidays/christmas/idle.webp') && images.idle.naturalWidth === 256");
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-24')");
-    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-26')");
-    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
 
     // 春节：2026 除夕(02-16)至元宵(03-03)与 2027 除夕(02-05，紫金山天文台 GB/T 33661-2017)展示，前后一天回退默认
     for (const date of ['2026-02-16', '2026-02-17', '2026-03-03', '2027-02-05']) {
       await ball.evaluate(`window.__nasdiagSetHolidayTestDate(${JSON.stringify(date)})`);
-      await waitBall("images.idle?.src.includes('holidays/spring-festival/idle.png') && images.idle.naturalWidth === 256");
+      await waitBall("images.idle?.src.includes('holidays/spring-festival/idle.webp') && images.idle.naturalWidth === 256");
     }
     for (const date of ['2026-02-15', '2026-03-04']) {
       await ball.evaluate(`window.__nasdiagSetHolidayTestDate(${JSON.stringify(date)})`);
-      await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+      await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     }
 
-    // 优先级：圣诞节期间切换到新主题 bamboo-shade 时优先展示专属「竹韵萌熊」
+    // 优先级与独立形象选择：圣诞节期间跟随新主题 bamboo-shade 时展示熊猫；手动选小弧则展示圣诞小弧；手动选熊猫切回 system 仍保持熊猫
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'bamboo-shade' })");
-    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.png')");
-    await ball.evaluate("window.__nasdiagSetHolidayTestDate(null)");
+    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.webp')");
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'default' })");
+    await waitBall("images.idle?.src.includes('holidays/christmas/idle.webp')");
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'bamboo-shade' })");
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
-    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.webp')");
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'follow' })");
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate(null)");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     ball.ws.close();
   }
 

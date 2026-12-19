@@ -18,6 +18,8 @@ def prepare(root):
     prototype = project / 'prototype'
     shutil.copytree(prototype / 'assets', web / 'assets', dirs_exist_ok=True)
     shutil.copy2(prototype / 'styles.css', web / 'styles.css')
+    # 内置悬浮球已切换为 WebP，复制前清理旧目录避免遗留 PNG 一并打入安装包。
+    shutil.rmtree(web / 'assets/floating-ball', ignore_errors=True)
     shutil.copytree(project / 'frontend/assets', web / 'assets', dirs_exist_ok=True)
     # 复用已确认的图标、列表尺寸和控件样式，产品页不载入原型脚本与示例状态。
     source = (prototype / 'index.html').read_text(encoding='utf-8')

@@ -14,6 +14,7 @@ function acceptsCloudMotion() {
 function receiveCloudMotion(payload) {
   if (payload.kind === 'start' && acceptsCloudMotion()) {
     cloudCue = payload;
+    if (activeProfile().chassis === 'spirit') prepareFrames('download');
   } else if (payload.kind === 'clear') {
     cloudCue = null;
   }
@@ -26,7 +27,7 @@ function frames(name, count) {
   return ['idle', ...Array.from({ length: count }, (_, i) => name + '-0' + (i + 1))];
 }
 let images = {};
-const builtinSource = key => 'assets/floating-ball/' + key + '.png';
+const builtinSource = key => 'assets/floating-ball/' + key + '.webp';
 let artworkSource = builtinSource;
 let requestedArtwork = builtinSource('idle');
 function loadFrame(key) {
@@ -325,9 +326,17 @@ function draw(now) {
   ctx.setTransform(canvas.width / 64, 0, 0, canvas.height / 64, 0, 0);
   ctx.clearRect(0, 0, 64, 64);
   ctx.save();
-  const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
-  const scale = pressed && !reduced.matches ? .96 : 1 + breathe;
   const profile = activeProfile();
+  const cloudState = cloudCue && acceptsCloudMotion()
+    ? cloudMotion.sample(cloudCue.start, performance.timeOrigin + now)
+    : null;
+  const spiritCloud = cloudState && profile.chassis === 'spirit';
+  const cloudLift = spiritCloud ? Math.min(1, cloudState.open * 0.9 + cloudState.finish * 0.55) : 0;
+  const cloudShiftX = spiritCloud ? -(cloudCue.direction?.[0] || 0) * 2.2 * cloudLift : 0;
+  const cloudShiftY = spiritCloud ? -(cloudCue.direction?.[1] || 0) * 2.8 * cloudLift : 0;
+  const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
+  const cloudScale = spiritCloud ? 1 + 0.045 * cloudState.open + 0.025 * cloudState.finish : 1;
+  const scale = (pressed && !reduced.matches ? .96 : 1 + breathe) * cloudScale;
   const highlight = pressed || hover || requested === 'drop';
   if (highlight && currentProfile === 'default') {
     ctx.strokeStyle = requested === 'warning' ? 'rgb(246 158 48 / 63%)' : profile.ring;
@@ -336,7 +345,7 @@ function draw(now) {
     ctx.ellipse(32, 32, 28, 27, 0, 0, 2 * Math.PI);
     ctx.stroke();
   }
-  ctx.translate(32, 32);
+  ctx.translate(32 + cloudShiftX, 32 + cloudShiftY);
   ctx.scale(scale, scale);
   ctx.translate(-32, -32);
   if (highlight && currentProfile !== 'default') {
@@ -350,6 +359,20 @@ function draw(now) {
     const bridge = transition?.bridge ? Math.min(1, Math.max(0, (progress - .46) / .22)) : 1;
     if (bridge < 1) drawImage(snapshot, 1 - bridge);
     drawTransfer(progress, bridge);
+  } else if (spiritCloud && !transition && ['idle', 'reception'].includes(requested) && (cloudState.open > 0 || cloudState.finish > 0)) {
+    // 非默认形象接收云端光片时不再叠画默认光圈，而是直接平滑切换到自身 receiving 仰头接包动作帧。
+    const rcvKeys = series.download;
+    const rcvPose = Math.max(cloudState.open, cloudState.finish * 0.45);
+    const frame = Math.min(1, rcvPose) * (rcvKeys.length - 1);
+    const floor = Math.floor(frame);
+    const fraction = frame - floor;
+    const baseKey = requested === 'idle' ? 'idle' : series.reception.at(-1);
+    const aKey = floor === 0 ? baseKey : rcvKeys[floor];
+    const bKey = rcvKeys[Math.min(rcvKeys.length - 1, floor + 1)];
+    const aImg = images[aKey]?.complete ? images[aKey] : images[baseKey];
+    const bImg = images[bKey]?.complete ? images[bKey] : aImg;
+    drawImage(aImg, 1 - fraction);
+    if (fraction > 0) drawImage(bImg, fraction);
   } else if (transition) {
     const keys = series[transition.shape];
     const frame = frameProgress * (keys.length - 1);
@@ -386,7 +409,7 @@ function draw(now) {
     drawVisorSymbol(requested === 'authorization' ? 'key' : 'done');
   }
   if (cloudCue && acceptsCloudMotion()) {
-    drawCloudReception(cloudMotion.sample(cloudCue.start, performance.timeOrigin + now), cloudCue.direction);
+    drawCloudReception(cloudState, cloudCue.direction);
   } else cloudCue = null;
   if (warning && ['drop', 'work', 'download'].includes(requested)) {
     ctx.fillStyle = '#ec791e';
@@ -409,38 +432,7 @@ function drawCloudReception(state, direction) {
   ctx.save();
   ctx.globalAlpha = pose;
   if (profile.chassis === 'spirit') {
-    // 差异化角色与自定义主题包使用贴弧侧翼光弧，不覆盖角色面罩表情。
-    for (const side of [-1, 1]) {
-      const start = side < 0 ? Math.PI * 0.72 : -Math.PI * 0.28;
-      const end = start + Math.PI * 0.56;
-      const radius = 23 + open * 3.8;
-      ctx.strokeStyle = profile.lightStroke;
-      ctx.shadowColor = profile.lightGlow;
-      ctx.shadowBlur = 4;
-      ctx.lineWidth = 1.9;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(32, 32, radius, start, end);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = pose * (.30 + .68 * charge);
-    ctx.fillStyle = profile.core;
-    ctx.beginPath();
-    ctx.arc(32, 32, 2.0 + charge * 1.8, 0, 2 * Math.PI);
-    ctx.fill();
-    if (finish > 0) {
-      ctx.globalAlpha = pose * finish;
-      for (let index = 0; index < 5; index++) {
-        ctx.fillStyle = index % 2 ? profile.dotB : profile.dotA;
-        ctx.fillRect(22 + index * 4.2, 46, 3.2, 1.7);
-      }
-      ctx.globalAlpha = pose * finish * .85;
-      ctx.strokeStyle = profile.aura;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.ellipse(32, 32, 27, 25, 0, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * cloudMotionProgress(state.time));
-      ctx.stroke();
-    }
+    // 非默认形象与自定义主题包由上方 draw() 驱动角色朝云朵轻抬并切换 receiving 动作帧，不叠画默认光圈/圆点/格点。
     ctx.restore();
     return;
   }

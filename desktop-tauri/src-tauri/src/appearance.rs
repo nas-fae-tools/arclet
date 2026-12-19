@@ -34,6 +34,17 @@ const BUILTINS: [&str; 8] = [
     "pine-ink",
     "obsidian-gold",
 ];
+const BALLS: [&str; 6] = [
+    "follow",
+    "default",
+    "bamboo-shade",
+    "iris-mist",
+    "pine-ink",
+    "obsidian-gold",
+];
+fn default_ball() -> String {
+    "follow".into()
+}
 fn renamed_theme(theme: &str) -> &str {
     match theme {
         "softlight" => "warm-paper",
@@ -111,6 +122,7 @@ static OPERATIONS: Mutex<()> = Mutex::new(());
 #[serde(default)]
 struct Preferences {
     theme: String,
+    ball: String,
     opacity: u8,
     custom: Option<String>,
 }
@@ -118,6 +130,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            ball: default_ball(),
             opacity: 100,
             custom: None,
         }
@@ -429,6 +442,9 @@ fn prefs(root: &Path) -> Result<Preferences, String> {
                 serde_json::from_slice(&read_small(&path, 64 * 1024)?)
                     .map_err(|err| format!("外观设置无法读取：{err}"))?;
             preferences.theme = renamed_theme(&preferences.theme).into();
+            if !BALLS.contains(&preferences.ball.as_str()) {
+                preferences.ball = default_ball();
+            }
             Ok(preferences)
         }
     }
@@ -774,6 +790,14 @@ pub async fn appearance_change(
                 preference.theme = selected;
                 store(&root, &preference)?;
             }
+            "ball" => {
+                let selected = value.ok_or("请选择悬浮球形象。")?;
+                if !BALLS.contains(&selected.as_str()) {
+                    return Err("未知悬浮球形象。".into());
+                }
+                preference.ball = selected;
+                store(&root, &preference)?;
+            }
             "opacity" => {
                 preference.opacity = opacity.filter(|n| *n <= 100).ok_or("透明度超出范围。")?;
                 store(&root, &preference)?;
@@ -964,6 +988,7 @@ mod tests {
                 root,
                 &Preferences {
                     theme: id.into(),
+                    ball: default_ball(),
                     opacity: 100,
                     custom: None,
                 },
@@ -971,17 +996,34 @@ mod tests {
             .unwrap();
             let current = status(root).unwrap();
             assert_eq!(current["preferences"]["theme"], id);
+            assert_eq!(current["preferences"]["ball"], "follow");
+        }
+        for ball in BALLS {
+            store(
+                root,
+                &Preferences {
+                    theme: "system".into(),
+                    ball: ball.into(),
+                    opacity: 100,
+                    custom: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(status(root).unwrap()["preferences"]["ball"], ball);
         }
         store(
             root,
             &Preferences {
                 theme: "unknown-theme".into(),
+                ball: "unknown-ball".into(),
                 opacity: 100,
                 custom: None,
             },
         )
         .unwrap();
-        assert_eq!(status(root).unwrap()["preferences"]["theme"], "system");
+        let fallback = status(root).unwrap();
+        assert_eq!(fallback["preferences"]["theme"], "system");
+        assert_eq!(fallback["preferences"]["ball"], "follow");
 
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/theme-kit/tide.ugtheme");
         let checked = inspect_theme(&example).unwrap();
