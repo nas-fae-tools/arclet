@@ -13,7 +13,7 @@
 | `rules/scan.rs` | 流式匹配、有限上下文、取消；SCSI 原因证据窗口独立于展示上限 |
 | `rules/device.rs` | 一次任务的文件清单、设备身份、SMART / NVMe、RAID 快照 |
 | `rules/memory.rs` | DMI 打印边界、内存条及完整兼容参数核对 |
-| `rules/hardware.rs` | MCU、完整 PCI 快照与 factory 空间证据 |
+| `rules/hardware.rs` | MCU（忽略上一条 `kernel:` 为 `rk3x-i2c ... timeout` 的伪版本）、`smbd.service`/`conf_tool` 与 MCU 状态附注、完整 PCI 快照与 factory 空间证据 |
 | `rules/boot.rs` | 开关机会话、关机终态、pstore 与通知的联合判断 |
 | `rules/apps.rs` | 现版服务白名单、版本横幅及应用中心事件 |
 | `rules/scsi.rs` | 同设备、H:C:T:L、tag 和相邻命令范围内的原因细分 |

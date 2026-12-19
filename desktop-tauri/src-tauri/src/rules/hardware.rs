@@ -150,35 +150,104 @@ fn add(scan: &mut Scan, rule: &DiagnosticInfo, term: String, hits: Vec<Evidence>
     scan.rules
         .push(analyzer::diagnostic_result(&rule.category, keyword, hits));
 }
-fn mcu(scan: &mut Scan, model: &str, rule: &McuRule) {
+enum McuStatus {
+    None,
+    Low { version: u64, latest: u64 },
+    Ok { version: u64, latest: u64 },
+    UnknownVersion,
+    ReadErrorOnly,
+}
+// 仅按上一条 kernel: 行识别 rk3x-i2c 超时伪版本（如 -ETIMEDOUT 截断为 0x92），
+// 兼容用户态日志插队，避免把前一命令的 i2c read CMD failed 误判为超时伪值。
+fn i2c_timeout_mcu_hits(
+    logs: &Logs<'_>,
+    scan: &Scan,
+    warnings: &mut Vec<String>,
+) -> Result<std::collections::BTreeSet<(String, usize)>, String> {
+    let mut targets = BTreeMap::<String, std::collections::BTreeSet<usize>>::new();
+    for r in scan
+        .rules
+        .iter()
+        .filter(|r| r.rule.keyword.term.to_lowercase().contains("mcu_ver"))
+    {
+        for hit in &r.matches {
+            targets
+                .entry(hit.file.to_string())
+                .or_default()
+                .insert(hit.line_no);
+        }
+    }
+    let mut invalid = std::collections::BTreeSet::new();
+    if targets.is_empty() {
+        return Ok(invalid);
+    }
+    let i2c_timeout_re = crate::parser_regex!(r"(?i)\brk3x-i2c\b.*\btimeout\b");
+    for path in logs.primary_paths() {
+        let rel = logs.relative(path);
+        let Some(lines) = targets.get(&rel) else {
+            continue;
+        };
+        let mut last_kern_timeout = false;
+        let mut found = Vec::new();
+        if let Err(e) = logs.lines(path, |n, line| {
+            if lines.contains(&n) && last_kern_timeout {
+                found.push(n);
+            }
+            if line.contains(" kernel:") {
+                last_kern_timeout = i2c_timeout_re.is_match(line);
+            }
+        }) {
+            warnings.push(e);
+            continue;
+        }
+        analyzer::check_cancel(logs.cancel)?;
+        for n in found {
+            invalid.insert((rel.clone(), n));
+        }
+    }
+    Ok(invalid)
+}
+fn hit_order(hit: &Evidence) -> (i128, std::cmp::Reverse<&str>, usize) {
+    (
+        time_key(&timestamp(&hit.line)),
+        std::cmp::Reverse(hit.file.as_ref()),
+        hit.line_no,
+    )
+}
+fn mcu(
+    logs: &Logs<'_>,
+    scan: &mut Scan,
+    model: &str,
+    rule: &McuRule,
+    warnings: &mut Vec<String>,
+) -> Result<McuStatus, String> {
     let version_re = crate::parser_regex!(r"(?i)\bmcu_ver\s*:\s*([0-9]+)\b");
+    let invalid_hits = i2c_timeout_mcu_hits(logs, scan, warnings)?;
+    let mut status = McuStatus::None;
     for r in scan
         .rules
         .iter_mut()
         .filter(|r| r.rule.keyword.term.to_lowercase().contains("mcu_ver"))
     {
-        let latest = r
+        if r.matches.is_empty() {
+            continue;
+        }
+        let (invalid, valid): (Vec<_>, Vec<_>) = r
             .matches
             .iter()
-            .max_by(|a, b| {
-                (
-                    time_key(&timestamp(&a.line)),
-                    std::cmp::Reverse(&a.file),
-                    a.line_no,
-                )
-                    .cmp(&(
-                        time_key(&timestamp(&b.line)),
-                        std::cmp::Reverse(&b.file),
-                        b.line_no,
-                    ))
-            })
-            .cloned();
-        if let Some(hit) = latest {
+            .partition(|hit| invalid_hits.contains(&(hit.file.to_string(), hit.line_no)));
+        let invalid_count = invalid.len();
+        if let Some(hit) = valid
+            .into_iter()
+            .max_by(|a, b| hit_order(a).cmp(&hit_order(b)))
+            .cloned()
+        {
             r.matches = vec![hit];
             r.count = 1;
             r.rule.keyword.result = "MCU版本".into();
             r.rule.keyword.major = false;
             r.rule.keyword.advice.clear();
+            status = McuStatus::UnknownVersion;
             if let Some(&latest) = rule.latest_versions.get(&model_key(model))
                 && let Some(m) = version_re.captures(&r.matches[0].line)
                 && let Ok(version) = m[1].parse::<u64>()
@@ -187,17 +256,68 @@ fn mcu(scan: &mut Scan, model: &str, rule: &McuRule) {
                     r.rule.keyword.major = true;
                     r.rule.keyword.result =
                         format!("MCU 版本过低（当前 {version}，建议升级至 {latest}）");
+                    status = McuStatus::Low { version, latest };
                     &rule.below_template
                 } else if version == latest {
+                    status = McuStatus::Ok { version, latest };
                     &rule.equal_template
                 } else {
+                    status = McuStatus::Ok { version, latest };
                     &rule.above_template
                 };
                 r.rule.keyword.advice = key
                     .replace("{version}", &version.to_string())
                     .replace("{latest}", &latest.to_string());
             }
+            if invalid_count > 0 {
+                let note = format!(
+                    "已忽略 {invalid_count} 条紧邻 rk3x-i2c 超时的无效 MCU 版本读取记录，避免误判。"
+                );
+                if r.rule.keyword.advice.is_empty() {
+                    r.rule.keyword.advice = note;
+                } else {
+                    r.rule.keyword.advice.push_str(&format!("（{note}）"));
+                }
+            }
+        } else if let Some(hit) = invalid
+            .into_iter()
+            .max_by(|a, b| hit_order(a).cmp(&hit_order(b)))
+            .cloned()
+        {
+            r.matches = vec![hit];
+            r.count = 1;
+            r.rule.keyword.major = false;
+            r.rule.keyword.result = "MCU 版本读取异常（I2C 超时，无法确认版本）".into();
+            r.rule.keyword.advice = format!(
+                "日志中 {invalid_count} 条 mcu_ver 记录均紧邻 rk3x-i2c 超时（疑似错误码而非真实版本号），无法确认当前 MCU 版本，请结合其他启动日志或现场核查。"
+            );
+            status = McuStatus::ReadErrorOnly;
         }
+    }
+    Ok(status)
+}
+// syslog 与 journal-5days 共用同一条 smbd.service/conf_tool 规则，归并时取 canonical，
+// 这里同步更新所有匹配规则，确保报告卡片附带的 MCU 结论不因来源顺序丢失。
+fn attach_smbd_mcu_note(scan: &mut Scan, status: McuStatus) {
+    let note = match status {
+        McuStatus::Low { version, latest } => format!(
+            "本次日志同时检出 MCU 版本过低（当前 {version}，建议升级至 {latest}），建议一并按报告中 MCU 提示处理。"
+        ),
+        McuStatus::Ok { version, latest } => format!(
+            "本次日志检出 MCU 版本为 {version}（不低于当前基准 {latest}），请优先按上述步骤排查/恢复 conf_tool。"
+        ),
+        McuStatus::ReadErrorOnly => {
+            "本次日志中的 MCU 版本记录均紧邻 rk3x-i2c 超时，无法确认真实版本，建议现场核查。".into()
+        }
+        McuStatus::None | McuStatus::UnknownVersion => {
+            "本次日志未确认 MCU 版本是否过低，建议结合现场核查。".into()
+        }
+    };
+    for r in scan.rules.iter_mut().filter(|r| {
+        let term = &r.rule.keyword.term;
+        term.contains(r"smbd\.service") && term.contains("/usr/sbin/conf_tool")
+    }) {
+        r.rule.keyword.advice.push_str(&format!(" {note}"));
     }
 }
 #[derive(Default)]
@@ -448,7 +568,8 @@ pub fn collect(
     scan: &mut Scan,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    mcu(scan, model, &rules.mcu);
+    let mcu_status = mcu(logs, scan, model, &rules.mcu, warnings)?;
+    attach_smbd_mcu_note(scan, mcu_status);
     sata(logs, &rules.sata_controller, model, scan, warnings)?;
     factory(logs, &rules.factory_space, scan, warnings)
 }

@@ -447,3 +447,178 @@ fn re2_word_boundary_preserves_mcu_diagnosis_next_to_chinese() {
         );
     }
 }
+
+#[test]
+fn smbd_conf_tool_exec_format_matches_and_dedups_with_mcu_low_note() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "kern.log", "DMI: UGREEN DH4300 Plus/Default\n");
+    write(
+        dir.path(),
+        "log/syslog",
+        concat!(
+            "2026-12-18T19:00:00.100000+08:00 DH4300PLUS-A772 kernel: [    3.412690] mcu_dhx300plus 4-0015: mcu_ver:13\n",
+            "2026-12-18T19:24:24.504408+08:00 DH4300PLUS-A772 kernel: [    4.635732] rk3x-i2c feac0000.i2c: timeout, ipd: 0x00, state: 3\n",
+            "2026-12-18T19:24:24.504408+08:00 DH4300PLUS-A772 systemd[1]: rockchip.service: Failed with result 'exit-code'.\n",
+            "2026-12-18T19:24:24.504409+08:00 DH4300PLUS-A772 kernel: [    4.635757] mcu_dhx300plus 4-0015: mcu_ver:92\n",
+            "2026-12-18T19:39:33.462461+08:00 DH4300PLUS-A772 (onf_tool)[2019]: smbd.service: Failed to execute /usr/sbin/conf_tool: Exec format error\n",
+            "2026-12-18T19:39:33.462679+08:00 DH4300PLUS-A772 (onf_tool)[2019]: smbd.service: Failed at step EXEC spawning /usr/sbin/conf_tool: Exec format error\n",
+        ),
+    );
+    write(
+        dir.path(),
+        "log/journal-5days.log",
+        concat!(
+            "Dec 18 19:39:33 DH4300PLUS-A772 (onf_tool)[2019]: smbd.service: Failed to execute /usr/sbin/conf_tool: Exec format error\n",
+            "Dec 18 19:39:33 DH4300PLUS-A772 (onf_tool)[2019]: smbd.service: Failed at step EXEC spawning /usr/sbin/conf_tool: Exec format error\n",
+        ),
+    );
+    let (_, scan) = collect(dir.path());
+    let mcu = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains("mcu_ver"))
+        .unwrap();
+    assert!(mcu.rule.keyword.major);
+    assert!(mcu.matches[0].line.contains("mcu_ver:13"));
+    assert!(mcu.rule.keyword.result.contains("当前 13，建议升级至 15"));
+    assert!(
+        mcu.rule
+            .keyword
+            .advice
+            .contains("已忽略 1 条紧邻 rk3x-i2c 超时的无效 MCU 版本读取记录")
+    );
+
+    let smbd_rules: Vec<_> = scan
+        .rules
+        .iter()
+        .filter(|r| r.rule.keyword.term.contains(r"smbd\.service"))
+        .collect();
+    assert_eq!(smbd_rules.len(), 1);
+    assert_eq!(smbd_rules[0].count, 2);
+    for rule in smbd_rules {
+        assert!(rule.rule.keyword.major);
+        assert!(
+            rule.rule
+                .keyword
+                .advice
+                .contains("cp /ugreen/@appstore/com.ugreen.ctlmgr/sbin/conf_tool /sbin")
+        );
+        assert!(rule.rule.keyword.advice.contains("控制面板 - 文件服务"));
+        assert!(
+            rule.rule
+                .keyword
+                .advice
+                .contains("不要直接执行 systemctl restart smbd.service")
+        );
+        assert!(rule.rule.keyword.advice.contains("当前 13，建议升级至 15"));
+    }
+
+    let report = analyzer::analyze(dir.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let (_, section) = html
+        .split_once("SMB 服务异常：smbd.service 调用 /usr/sbin/conf_tool 失败（Exec format error）")
+        .unwrap();
+    let summary = section.split_once("</summary>").unwrap().0;
+    assert!(
+        summary.contains("2 条"),
+        "跨 syslog 与 journal-5days 应去重为 2 条：{summary}"
+    );
+}
+
+#[test]
+fn mcu_i2c_timeout_only_and_sata_cmd_failed_and_ok_note() {
+    let dir = tempfile::tempdir().unwrap();
+    // 仅有 I2C 超时伪值：不可误判为高于最新版本
+    write(
+        dir.path(),
+        "timeout_only/kern.log",
+        "DMI: UGREEN DH4300 Plus/Default\n",
+    );
+    write(
+        dir.path(),
+        "timeout_only/syslog",
+        concat!(
+            "2026-12-18T19:24:24.504408+08:00 host kernel: [    4.635732] rk3x-i2c feac0000.i2c: timeout, ipd: 0x00, state: 3\n",
+            "2026-12-18T19:24:24.504409+08:00 host kernel: [    4.635757] mcu_dhx300plus 4-0015: mcu_ver:92\n",
+            "2026-12-18T19:39:33.462461+08:00 host (onf_tool)[2019]: smbd.service: Failed to execute /usr/sbin/conf_tool: Exec format error\n",
+        ),
+    );
+    let (_, scan) = collect(&dir.path().join("timeout_only"));
+    let mcu = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains("mcu_ver"))
+        .unwrap();
+    assert!(!mcu.rule.keyword.major);
+    assert!(mcu.rule.keyword.result.contains("读取异常"));
+    let smbd = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains(r"smbd\.service"))
+        .unwrap();
+    assert!(smbd.rule.keyword.advice.contains("无法确认真实版本"));
+
+    // 前一命令 i2c read CMD SATA ENABLE failed 不得误过滤正常 mcu_ver:13
+    write(
+        dir.path(),
+        "sata_fail/kern.log",
+        "DMI: UGREEN DH4300 Plus/Default\n",
+    );
+    write(
+        dir.path(),
+        "sata_fail/syslog",
+        concat!(
+            "2026-12-03T17:07:59.732834+08:00 host kernel: [    5.538308] mcu_dhx300plus 4-0015: i2c read CMD SATA ENABLE failed\n",
+            "2026-12-03T17:07:59.732839+08:00 host kernel: [    5.538797] mcu_dhx300plus 4-0015: mcu_ver:13\n",
+        ),
+    );
+    let (_, scan) = collect(&dir.path().join("sata_fail"));
+    let mcu = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains("mcu_ver"))
+        .unwrap();
+    assert!(mcu.rule.keyword.major);
+    assert!(mcu.rule.keyword.result.contains("当前 13"));
+
+    // MCU 正常版本时的 smbd 附注
+    write(
+        dir.path(),
+        "ok/kern.log",
+        "DMI: UGREEN DH4300 Plus/Default\n",
+    );
+    write(
+        dir.path(),
+        "ok/syslog",
+        concat!(
+            "2026-12-18T19:00:00.000000+08:00 host kernel: [    3.400000] mcu_dhx300plus 4-0015: mcu_ver:15\n",
+            "2026-12-18T19:39:33.462461+08:00 host (onf_tool)[2019]: smbd.service: Failed to execute /usr/sbin/conf_tool: Exec format error\n",
+        ),
+    );
+    let (_, scan) = collect(&dir.path().join("ok"));
+    let smbd = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains(r"smbd\.service"))
+        .unwrap();
+    assert!(smbd.rule.keyword.advice.contains("不低于当前基准 15"));
+
+    // 缺失 MCU 日志 / 无基准机型时的 smbd 附注
+    write(
+        dir.path(),
+        "no_mcu/kern.log",
+        "DMI: UGREEN DXP4800 Plus/Default\n",
+    );
+    write(
+        dir.path(),
+        "no_mcu/syslog",
+        "2026-12-18T19:39:33.462461+08:00 host (onf_tool)[2019]: smbd.service: Failed to execute /usr/sbin/conf_tool: Exec format error\n",
+    );
+    let (_, scan) = collect(&dir.path().join("no_mcu"));
+    let smbd = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.keyword.term.contains(r"smbd\.service"))
+        .unwrap();
+    assert!(smbd.rule.keyword.advice.contains("未确认 MCU 版本是否过低"));
+}
