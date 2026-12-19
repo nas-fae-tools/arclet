@@ -21,7 +21,12 @@ button {
 button:active { cursor: grabbing; }
 button:focus { outline: none; }
 [data-keyboard-navigation] button:focus-visible { outline: 1px dashed currentColor; outline-offset: -3px; }
-canvas { width: 64px; height: 64px; pointer-events: none; }
+canvas { width: 64px; height: 64px; pointer-events: none; transition: filter 160ms ease-out; }
+button:is([data-hover], [data-pressed]) canvas { filter: drop-shadow(0 1.5px 2px rgb(0 0 0 / 20%)); }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  canvas { transition: none; }
+  button:is([data-hover], [data-pressed]) canvas { filter: none; }
+}
 .ball-status main {
   position: absolute;
   inset: 4px 10px 4px 4px;
@@ -123,7 +128,6 @@ canvas { width: 64px; height: 64px; pointer-events: none; }
 }
 .ball-cloud button:hover .cloud-shape { filter: drop-shadow(0 1px 1px #36578183) brightness(1.08); }
 .ball-cloud button:active .cloud-shape { transform: scale(.94); }
-.ball-cloud-effect canvas { display: block; width: 100vw; height: 100vh; }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .cloud-shape { transition: none; }
   .ball-cloud.active .cloud-download { animation: none; }

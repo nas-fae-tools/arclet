@@ -24,8 +24,7 @@ function sendStatus(status) {
 }
 
 function setHover(entered) {
-  hover = entered;
-  idleExpression();
+  setHoverArtwork(entered);
   syncHover();
 }
 
@@ -86,6 +85,8 @@ ball.addEventListener('pointerdown', event => {
   pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, scale: devicePixelRatio };
   dragged = false;
   pressed = true;
+  ball.setAttribute('data-pressed', '');
+  stopHoverAction(true);
   ball.setPointerCapture(event.pointerId);
   syncHover();
 });
@@ -105,6 +106,7 @@ function finishDrag(event) {
   if (pointer?.id !== event.pointerId) return;
   pointer = null;
   pressed = false;
+  ball.removeAttribute('data-pressed');
   frozen = false;
   if (dragged) {
     cancelAnimationFrame(moveFrame); moveFrame = 0;
@@ -128,21 +130,6 @@ ball.addEventListener('contextmenu', async event => {
   await action('menu');
   menu = false;
   restoreHover();
-});
-listen('ball-cloud-motion', ({ payload }) => {
-  if (payload.kind === 'request') {
-    if (shortcutHover && acceptsCloudMotion() && !draggingInput && !menu) {
-      invoke('ball_cloud_action', { action: 'animate' }).catch(notify);
-    }
-  } else {
-    receiveCloudMotion(payload);
-  }
-}).catch(console.error);
-cloudStatic.addEventListener('change', () => {
-  if (cloudStatic.matches && cloudCue) {
-    receiveCloudMotion({ kind: 'clear' });
-    invoke('ball_cloud_action', { action: 'clear-motion' }).catch(notify);
-  }
 });
 function stopCompletion() {
   clearTimeout(completionTimer);
@@ -232,10 +219,6 @@ function reportStatus() {
     state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
   setArtwork(state, Boolean(working), hasWarning || Boolean(authorization), transfer);
-  if (cloudCue && !acceptsCloudMotion()) {
-    receiveCloudMotion({ kind: 'clear' });
-    invoke('ball_cloud_action', { action: 'clear-motion' }).catch(notify);
-  }
   const lines = [];
   // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
   if (authorization) lines.push(statusLine('warning', authorization.stage === '未登录'

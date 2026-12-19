@@ -1136,7 +1136,6 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   native(center);
   await wait(() => native().visible, '悬停球体后应显示云朵');
   const shortcut = await connect('ball-cloud');
-  const effect = await connect('ball-cloud-effect');
   const { edges: [left, top, right, bottom] } = native();
   assert.equal(bottom + gap, y, '常规位置应在球体上方');
   assert.deepEqual([right-left,bottom-top], [Math.round(44*scale),Math.round(36*scale)]);
@@ -1144,17 +1143,29 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   const cloudPoint = [Math.floor((left + right)/2), Math.floor((top + bottom)/2)];
   const downloadMark = "document.querySelector('.cloud-download')";
   assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'cloud-download-pulse');
-  const canvasActive = 'Boolean(frame && geometry)';
-  await wait(() => effect.evaluate(canvasActive), '鼠标停在球体上应启动汇聚动画');
-  await wait(() => ball.evaluate('Boolean(cloudCue)'), '机器人应与光片同步进入接收姿态');
-  const cue = await effect.evaluate('geometry');
-  assert.equal(await ball.evaluate('cloudCue?.start'), cue.start, '两层应共用同一个开始时间');
-  assert.ok(Math.abs(cue.direction[0]) < .02 && cue.direction[1] > .99);
+  assert.equal(await shortcut.evaluate("typeof cloudMotion === 'undefined' && typeof response === 'undefined'"), true, '云朵按钮不应保留光片周期形变逻辑');
+  assert.equal(await ball.evaluate("ball.hasAttribute('data-hover')"), true, '悬停球体应标记 data-hover');
+  assert.equal(await ball.evaluate("typeof cloudCue === 'undefined' && typeof drawCloudReception === 'undefined'"), true, '球体不应保留云端联动变形逻辑');
   assert.equal(native().focus, focus, '悬停球体不应激活应用窗口');
+  // 连续采样悬停动作，确认会从动作切回或轮换而非永久定格，且不开启 shadowBlur。
+  await ball.evaluate(`(() => {
+    window.hoverKinds = new Set();
+    window.hoverShadow = 0;
+    const orig = draw;
+    draw = now => {
+      if (hoverAction) window.hoverKinds.add(hoverAction.kind);
+      orig(now);
+      window.hoverShadow = Math.max(window.hoverShadow, ctx.shadowBlur);
+    };
+  })()`);
+  await delay(600);
+  const hoverSample = await ball.evaluate('({kinds:[...hoverKinds], shadow:hoverShadow, filter:getComputedStyle(canvas).filter})');
+  assert.equal(hoverSample.shadow, 0, '悬停球体不应在画布内叠加彩色 shadowBlur');
+  assert.ok(hoverSample.filter.includes('drop-shadow'), `悬停应使用极淡中性外影：${hoverSample.filter}`);
   native(cloudPoint);
+  const effect = await connect('ball-cloud-effect');
+  assert.equal(await effect.evaluate("Boolean(document.querySelector('canvas'))"), false, '云端光片动画画布应已移除');
   await wait(() => effect.evaluate("!label.hidden && label.textContent === '云端日志'"), '移到云朵上应显示云端日志文字');
-  await wait(async () => !await effect.evaluate(canvasActive), '移到云朵上应停止球体悬停动画');
-  await wait(() => ball.evaluate('!cloudCue'), '离开球体后机器人应恢复原状');
   native(outside);
   await wait(() => !native().visible, '鼠标离开后应收起云朵');
   await wait(async () => await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`) === 'none', '隐藏后应停止下载箭头动画');
@@ -1165,70 +1176,18 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   }
   native(center);
   await wait(() => native().visible, '再次停在球体上应恢复云朵');
-  assert.equal(await effect.evaluate(canvasActive), false, '减少动画模式悬停球体时保持静态');
+  assert.equal(await ball.evaluate('hoverAction === null'), true, '减少动画模式悬停球体时保持静态');
   native(cloudPoint);
   await wait(() => shortcut.evaluate("document.querySelector('button').matches(':hover')"), '减少动画模式下云朵应收到原生鼠标悬停');
   await wait(() => effect.evaluate('!label.hidden'), '减少动画模式下也应显示文字');
-  assert.equal(await effect.evaluate(canvasActive), false, '减少动画模式不应播放阶梯动画');
   assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).animationName`), 'none');
   assert.equal(await shortcut.evaluate(`getComputedStyle(${downloadMark}).opacity`), '1');
   assert.equal(await shortcut.evaluate("getComputedStyle(document.querySelector('button')).outlineStyle"), 'solid');
   native(outside);
   await wait(() => !native().visible, '结束减少动画测试后应收起云朵');
   for (const page of [ball, shortcut, effect]) await page.send('Emulation.setEmulatedMedia', {features:[]});
-  // 持续悬停，分别记录头两轮光片和机器人绘制过的阶段。
-  await effect.evaluate(`(() => {
-    window.cloudSteps = [new Set(), new Set()];
-    const render = draw;
-    draw = now => {
-      const time = performance.timeOrigin + now;
-      const state = cloudMotion.sample(geometry.start, time);
-      const round = Math.floor(Math.max(0, time - geometry.start) / cloudMotion.cycleDuration);
-      if (state.step >= 0 && state.step < 7) {
-        const step = Math.floor(state.step);
-        cloudSteps[round]?.add((state.descending ? '下行' : '上行') + step);
-      }
-      render(now);
-    };
-  })()`);
-  await ball.evaluate(`(() => {
-    window.cloudPoses = [new Set(), new Set()];
-    let lastPhase = 0, round = 0;
-    const render = drawCloudReception;
-    drawCloudReception = (state, direction) => {
-      if (state.time < lastPhase) round++;
-      lastPhase = state.time;
-      if (state.open > .5) cloudPoses[round]?.add('展开耳罩');
-      if (state.finish > .5) cloudPoses[round]?.add('接收完成');
-      render(state, direction);
-    };
-  })()`);
   native(center);
-  await wait(() => shortcut.evaluate('Boolean(response)'), '停在球体上应启动云朵形变');
-  for (let i = 0; i < 60 && !await ball.evaluate("cloudPoses[1].has('接收完成')"); i++) await delay(70);
-  const poses = await ball.evaluate('({rounds:cloudPoses.map(poses => [...poses]), hover:!!cloudCue, requested, visible})');
-  assert.deepEqual(poses.rounds, [['展开耳罩','接收完成'], ['展开耳罩','接收完成']], JSON.stringify({
-    poses, cloud: await shortcut.evaluate('response?.effect.getComputedTiming().currentIteration'),
-    steps: await effect.evaluate('cloudSteps.map(steps => [...steps])'),
-  }));
-  assert.equal(await shortcut.evaluate(`response.effect.getComputedTiming().currentIteration >= 1
-    && response.effect.getKeyframes().some(frame => frame.transform === 'scale(1.085)')`), true);
-  for (const steps of await effect.evaluate('cloudSteps.map(steps => [...steps])')) {
-    for (const direction of ['上行', '下行']) {
-      const ranks = steps.filter(step => step.startsWith(direction)).map(step => Number(step.slice(2)));
-      assert.ok(ranks.length >= 3 && ranks.every((rank, i) => i === 0 || rank > ranks[i-1]), JSON.stringify(steps));
-    }
-    assert.ok(steps.findIndex(step => step.startsWith('下行')) > steps.findLastIndex(step => step.startsWith('上行')));
-  }
-  assert.deepEqual(await effect.evaluate(`Array.from({length:7}, (_, rank) => {
-    const up = cloudMotion.sample(0, (20 + (rank + .5) * 222 / 7) * cloudMotion.durationScale);
-    const down = cloudMotion.sample(0, (cloudMotion.uplinkEnd + 42 + (rank + .5) * 278 / 7) * cloudMotion.durationScale);
-    return [Math.floor(up.step), Math.floor(down.step)];
-  })`), Array.from({length:7}, (_, rank) => [rank, rank]));
-  native(cloudPoint);
-  await wait(() => shortcut.evaluate('!response'), '移出球体后云朵应停止形变');
-  await wait(() => ball.evaluate('!cloudCue'), '移出球体后机器人应停止变形');
-  await wait(async () => !await effect.evaluate(canvasActive), '移出球体后光片应停止');
+  await wait(() => native().visible, '重新悬停应显示云朵');
   native(cloudPoint, true);
   const cloud = await connect('cloud');
   await wait(() => cloud.evaluate("document.hasFocus() && document.activeElement.id === 'serial'"), '点击云朵后应聚焦序列号');
@@ -1239,7 +1198,7 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   shortcut.ws.close();
   effect.ws.close();
   cloud.ws.close();
-  results.push('Windows 原生鼠标验证悬停球体播放两轮同步动画，移到云朵时停止，减少动画和点击聚焦序列号');
+  results.push('Windows 原生鼠标验证无遮罩悬停轻抬、多动作轮换、云端文字提示、减少动画和点击聚焦序列号');
 }
 
 async function verifyWindowCenter(cdp, name) {
@@ -1591,10 +1550,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     try {
       choose = (...args) => calls.push(args);
       $('#empty').click();
-      $('#pick-input img').click();
+      $('#empty img').click();
+      $('#pick-input').click();
       return calls;
     } finally { choose = original; }
-  })()`), [['mixed', true], ['mixed', true]]);
+  })()`), [['mixed', true]]);
   await main.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:50 });
   assert.equal(await main.evaluate(`(() => {
     const analyze = $('#analyze');

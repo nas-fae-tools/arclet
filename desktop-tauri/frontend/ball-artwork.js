@@ -4,24 +4,7 @@
 const ball = document.querySelector('#ball');
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
-const cloudStatic = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
-let cloudCue = null;
-
-function acceptsCloudMotion() {
-  return visible && !pressed && !frozen && !cloudStatic.matches
-    && ['idle', 'reception'].includes(requested);
-}
-function receiveCloudMotion(payload) {
-  if (payload.kind === 'start' && acceptsCloudMotion()) {
-    cloudCue = payload;
-    if (activeProfile().chassis === 'spirit') prepareFrames('download');
-  } else if (payload.kind === 'clear') {
-    cloudCue = null;
-  }
-  schedule();
-}
-
-const reduced = cloudStatic;
+const reduced = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
 const series = { idle: ['idle'], initializing: ['idle'], authorization: ['idle'], complete: ['idle'], update: ['idle', 'update-ready'], work: frames('working', 7), paused: frames('sleeping', 4), warning: frames('warning', 5), drop: frames('receiving', 3), download: frames('receiving', 3), offline: frames('offline', 4), reception: frames('reception', 4), information: frames('information', 4) };
 function frames(name, count) {
   return ['idle', ...Array.from({ length: count }, (_, i) => name + '-0' + (i + 1))];
@@ -47,6 +30,7 @@ function prepareFrames(state) {
   if (state === 'idle') {
     loadFrame('blink');
     loadFrame('wink');
+    for (const key of series.reception) loadFrame(key);
   }
 }
 prepareFrames('idle');
@@ -220,12 +204,65 @@ let requested = 'idle', running = false, transition = null, animation = 0, lastF
 let previous = 'idle', frameProgress = 1, light = 0, warningAge = Infinity, transfer = null;
 let informationAge = Infinity;
 let idleTimer = 0, expressionTimer = 0, expression = '';
+let hoverAmount = 0, hoverAction = null, hoverActionTimer = 0, lastHoverKind = '';
+const HOVER_ACTIONS = {
+  blink: { in: 65, hold: 115, out: 85, keys: ['idle', 'blink'] },
+  wink: { in: 110, hold: 290, out: 140, keys: ['idle', 'wink'] },
+  reception: { in: 220, hold: 620, out: 240, keys: series.reception },
+};
 const snapshot = document.createElement('canvas');
 snapshot.width = snapshot.height = canvas.width;
 const transferFrame = document.createElement('canvas');
 transferFrame.width = transferFrame.height = canvas.width;
 const transferContext = transferFrame.getContext('2d');
 
+function stopHoverAction(clearImmediately = false) {
+  clearTimeout(hoverActionTimer);
+  hoverActionTimer = 0;
+  if (clearImmediately) {
+    hoverAction = null;
+  } else if (hoverAction && hoverAction.phase !== 'out') {
+    hoverAction.phase = 'out';
+    hoverAction.age = 0;
+    hoverAction.from = hoverAction.progress;
+  }
+}
+function startHoverAction(greet = false) {
+  clearTimeout(hoverActionTimer);
+  hoverActionTimer = 0;
+  if (!visible || !hover || requested !== 'idle' || reduced.matches || pressed || frozen) return;
+  const pool = (greet ? ['wink', 'reception'] : ['wink', 'blink', 'reception'])
+    .filter(kind => kind !== lastHoverKind);
+  const candidates = pool.length ? pool : ['wink', 'blink', 'reception'];
+  const kind = candidates[Math.floor(Math.random() * candidates.length)];
+  lastHoverKind = kind;
+  hoverAction = { kind, phase: 'in', age: 0, progress: 0, from: 0 };
+  expression = '';
+  clearTimeout(expressionTimer);
+  schedule();
+}
+function scheduleNextHoverAction() {
+  clearTimeout(hoverActionTimer);
+  hoverActionTimer = 0;
+  if (!visible || !hover || requested !== 'idle' || reduced.matches || pressed || frozen) return;
+  hoverActionTimer = setTimeout(() => startHoverAction(false), 2200 + Math.random() * 1800);
+}
+function setHoverArtwork(entered) {
+  hover = entered;
+  ball.toggleAttribute('data-hover', entered);
+  if (entered) {
+    clearTimeout(idleTimer);
+    clearTimeout(expressionTimer);
+    expression = '';
+    if (requested === 'idle' && !reduced.matches && !pressed && !frozen) {
+      startHoverAction(true);
+    }
+  } else {
+    stopHoverAction(reduced.matches);
+    idleExpression();
+  }
+  schedule();
+}
 function idleExpression() {
   clearTimeout(idleTimer);
   if (!visible || requested !== 'idle' || reduced.matches || hover || pressed) return;
@@ -246,6 +283,7 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
     prepareFrames(state);
     expression = '';
     clearTimeout(expressionTimer);
+    stopHoverAction(true);
     if (state === 'warning') warningAge = 0;
     if (state === 'information') informationAge = 0;
     const reversed = transition && transition.shape === state && transition.to === 0;
@@ -266,7 +304,8 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
       transition = { shape: state, to: 1, bridge: !normal };
     }
     requested = state;
-    idleExpression();
+    if (state === 'idle' && hover) scheduleNextHoverAction();
+    else idleExpression();
   }
   ball.dataset.state = state;
   schedule();
@@ -280,7 +319,8 @@ function setArtworkVisible(show) {
     frameProgress = 1;
     lastFrame = 0;
     expression = '';
-    cloudCue = null;
+    hoverAmount = 0;
+    stopHoverAction(true);
     clearTimeout(expressionTimer);
   }
   idleExpression();
@@ -322,57 +362,56 @@ function draw(now) {
     if (requested === 'information') informationAge += dt;
     if (requested === 'work' && running) light += dt / 2200;
     if (requested === 'download' && transfer?.fraction === null && ['up', 'down'].includes(transfer.stage)) light += dt / 1400;
+    // 平滑推进悬停轻抬比例（进入 ~160ms，退出 ~180ms）。
+    const hoverTarget = hover ? 1 : 0;
+    const hoverRate = hover ? dt / 160 : dt / 180;
+    if (hoverAmount < hoverTarget) hoverAmount = Math.min(1, hoverAmount + hoverRate);
+    else if (hoverAmount > hoverTarget) hoverAmount = Math.max(0, hoverAmount - hoverRate);
+    // 推进悬停微动作状态机（in -> hold -> out），避免定格在单一帧。
+    if (hoverAction) {
+      const spec = HOVER_ACTIONS[hoverAction.kind];
+      hoverAction.age += dt;
+      if (hoverAction.phase === 'in') {
+        const t = Math.min(1, hoverAction.age / spec.in);
+        hoverAction.progress = t;
+        if (t >= 1) { hoverAction.phase = 'hold'; hoverAction.age = 0; }
+      } else if (hoverAction.phase === 'hold') {
+        hoverAction.progress = 1;
+        if (hoverAction.age >= spec.hold) {
+          hoverAction.phase = 'out';
+          hoverAction.age = 0;
+          hoverAction.from = 1;
+        }
+      } else if (hoverAction.phase === 'out') {
+        const t = Math.min(1, hoverAction.age / spec.out);
+        hoverAction.progress = (hoverAction.from ?? 1) * (1 - t);
+        if (t >= 1) {
+          hoverAction = null;
+          if (hover && requested === 'idle') scheduleNextHoverAction();
+        }
+      }
+    }
+  } else {
+    hoverAmount = reduced.matches ? 0 : (hover ? 1 : 0);
   }
   ctx.setTransform(canvas.width / 64, 0, 0, canvas.height / 64, 0, 0);
   ctx.clearRect(0, 0, 64, 64);
   ctx.save();
-  const profile = activeProfile();
-  const cloudState = cloudCue && acceptsCloudMotion()
-    ? cloudMotion.sample(cloudCue.start, performance.timeOrigin + now)
-    : null;
-  const spiritCloud = cloudState && profile.chassis === 'spirit';
-  const cloudLift = spiritCloud ? Math.min(1, cloudState.open * 0.9 + cloudState.finish * 0.55) : 0;
-  const cloudShiftX = spiritCloud ? -(cloudCue.direction?.[0] || 0) * 2.2 * cloudLift : 0;
-  const cloudShiftY = spiritCloud ? -(cloudCue.direction?.[1] || 0) * 2.8 * cloudLift : 0;
+  const hoverEased = hoverAmount * hoverAmount * (3 - 2 * hoverAmount);
   const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
-  const cloudScale = spiritCloud ? 1 + 0.045 * cloudState.open + 0.025 * cloudState.finish : 1;
-  const scale = (pressed && !reduced.matches ? .96 : 1 + breathe) * cloudScale;
-  const highlight = pressed || hover || requested === 'drop';
-  if (highlight && currentProfile === 'default') {
-    ctx.strokeStyle = requested === 'warning' ? 'rgb(246 158 48 / 63%)' : profile.ring;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.ellipse(32, 32, 28, 27, 0, 0, 2 * Math.PI);
-    ctx.stroke();
-  }
-  ctx.translate(32 + cloudShiftX, 32 + cloudShiftY);
+  const hoverScale = currentProfile === 'default' ? 0.04 : 0.032;
+  const hoverLiftY = currentProfile === 'default' ? -1.2 : -0.8;
+  const scale = pressed && !reduced.matches ? .95 : 1 + breathe + hoverScale * hoverEased;
+  const liftY = pressed && !reduced.matches ? 0 : hoverLiftY * hoverEased;
+  ctx.translate(32, 32 + liftY);
   ctx.scale(scale, scale);
   ctx.translate(-32, -32);
-  if (highlight && currentProfile !== 'default') {
-    // 非球体与节日造型使用贴合真实外轮廓的微光反馈，避免椭圆框横穿耳朵、帽子或尾巴。
-    ctx.shadowColor = requested === 'warning' ? 'rgb(246 158 48 / 90%)' : profile.ring;
-    ctx.shadowBlur = 4;
-  }
   ctx.globalCompositeOperation = 'lighter';
   if (requested === 'download' && transfer) {
     const progress = transition ? frameProgress : 1;
     const bridge = transition?.bridge ? Math.min(1, Math.max(0, (progress - .46) / .22)) : 1;
     if (bridge < 1) drawImage(snapshot, 1 - bridge);
     drawTransfer(progress, bridge);
-  } else if (spiritCloud && !transition && ['idle', 'reception'].includes(requested) && (cloudState.open > 0 || cloudState.finish > 0)) {
-    // 非默认形象接收云端光片时不再叠画默认光圈，而是直接平滑切换到自身 receiving 仰头接包动作帧。
-    const rcvKeys = series.download;
-    const rcvPose = Math.max(cloudState.open, cloudState.finish * 0.45);
-    const frame = Math.min(1, rcvPose) * (rcvKeys.length - 1);
-    const floor = Math.floor(frame);
-    const fraction = frame - floor;
-    const baseKey = requested === 'idle' ? 'idle' : series.reception.at(-1);
-    const aKey = floor === 0 ? baseKey : rcvKeys[floor];
-    const bKey = rcvKeys[Math.min(rcvKeys.length - 1, floor + 1)];
-    const aImg = images[aKey]?.complete ? images[aKey] : images[baseKey];
-    const bImg = images[bKey]?.complete ? images[bKey] : aImg;
-    drawImage(aImg, 1 - fraction);
-    if (fraction > 0) drawImage(bImg, fraction);
   } else if (transition) {
     const keys = series[transition.shape];
     const frame = frameProgress * (keys.length - 1);
@@ -382,12 +421,23 @@ function draw(now) {
     if (bridge < 1) drawImage(snapshot, 1 - bridge);
     drawImage(images[keys[floor]], (1 - fraction) * bridge);
     if (fraction) drawImage(images[keys[floor + 1]], fraction * bridge);
+  } else if (requested === 'idle' && hoverAction) {
+    const spec = HOVER_ACTIONS[hoverAction.kind];
+    const keys = spec.keys;
+    const eased = hoverAction.progress * hoverAction.progress * (3 - 2 * hoverAction.progress);
+    const frame = eased * (keys.length - 1);
+    const floor = Math.floor(frame);
+    const fraction = frame - floor;
+    const aImg = images[keys[floor]]?.complete ? images[keys[floor]] : images.idle;
+    const bImg = images[keys[Math.min(keys.length - 1, floor + 1)]]?.complete
+      ? images[keys[Math.min(keys.length - 1, floor + 1)]] : aImg;
+    drawImage(aImg, 1 - fraction);
+    if (fraction > 0) drawImage(bImg, fraction);
   } else {
     previous = requested;
-    const key = requested === 'idle' && (expression || (hover && !reduced.matches ? 'wink' : ''));
+    const key = requested === 'idle' && expression;
     drawImage(images[key || series[requested].at(-1)]);
   }
-  ctx.shadowBlur = 0;
   ctx.restore();
   if (requested === 'information') {
     ctx.save();
@@ -408,9 +458,6 @@ function draw(now) {
   if (requested === 'authorization' || requested === 'complete') {
     drawVisorSymbol(requested === 'authorization' ? 'key' : 'done');
   }
-  if (cloudCue && acceptsCloudMotion()) {
-    drawCloudReception(cloudState, cloudCue.direction);
-  } else cloudCue = null;
   if (warning && ['drop', 'work', 'download'].includes(requested)) {
     ctx.fillStyle = '#ec791e';
     ctx.beginPath(); ctx.arc(52, 13, 4, 0, 2 * Math.PI); ctx.fill();
@@ -418,87 +465,11 @@ function draw(now) {
     ctx.lineWidth = 1.25;
     ctx.stroke();
   }
-  const moving = cloudCue || transition || looping
+  const hoverMoving = Boolean(hoverAction) || (hoverAmount > 0 && hoverAmount < 1);
+  const moving = hoverMoving || transition || looping
     || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
   if (!frozen && !pressed && !reduced.matches && moving) schedule();
   else lastFrame = 0;
-}
-// 紧凑的接收姿态叠在当前机身上，实际下载的进度与告警仍由原画布状态驱动。
-// 保留顶层 function 声明以支持桌面验收脚本拦截采样。
-function drawCloudReception(state, direction) {
-  const { pose, open, finish, charge } = state;
-  const [dx, dy] = direction;
-  const profile = activeProfile();
-  ctx.save();
-  ctx.globalAlpha = pose;
-  if (profile.chassis === 'spirit') {
-    // 非默认形象与自定义主题包由上方 draw() 驱动角色朝云朵轻抬并切换 receiving 动作帧，不叠画默认光圈/圆点/格点。
-    ctx.restore();
-    return;
-  }
-  const shell = ctx.createLinearGradient(0, 22, 0, 41);
-  shell.addColorStop(0, profile.shellTop);
-  shell.addColorStop(.44, profile.shellMid);
-  shell.addColorStop(1, profile.shellBottom);
-  for (const side of [-1, 1]) {
-    const x = side < 0 ? 9 - open * 3.5 : 50 + open * 3.5;
-    ctx.fillStyle = shell;
-    ctx.beginPath();
-    ctx.roundRect(x, 24, 5, 15, 2.2);
-    ctx.fill();
-    ctx.fillStyle = profile.earLight;
-    ctx.fillRect(x + 1.7, 27, 1.6, 8);
-  }
-  const glass = ctx.createLinearGradient(0, 19, 0, 41);
-  glass.addColorStop(0, '#142b40');
-  glass.addColorStop(1, '#061723');
-  ctx.fillStyle = glass;
-  ctx.beginPath();
-  ctx.roundRect(13, 18, 38, 23, [7, 7, 11, 11]);
-  ctx.fill();
-
-  ctx.strokeStyle = profile.eye;
-  ctx.fillStyle = profile.eye;
-  ctx.shadowColor = profile.eyeGlow;
-  ctx.shadowBlur = 3;
-  ctx.lineWidth = 1.8;
-  ctx.lineCap = 'round';
-  for (const eye of [22, 42]) {
-    const x = eye - dx * 2.1 * (1 - finish);
-    const y = 28 - dy * 2.1 * (1 - finish);
-    ctx.beginPath();
-    if (state.time >= cloudMotion.downlinkEnd) {
-      ctx.moveTo(x - 3.3, y + 1);
-      ctx.quadraticCurveTo(x, y - 3.5, x + 3.3, y + 1);
-      ctx.stroke();
-    } else {
-      ctx.ellipse(x, y, 1.6, 2.3, 0, 0, 2 * Math.PI);
-      ctx.fill();
-    }
-  }
-  ctx.globalAlpha = pose * (.32 + .68 * charge);
-  ctx.fillStyle = profile.core;
-  ctx.beginPath();
-  ctx.arc(32, 32, 1.5 + charge * 1.1, 0, 2 * Math.PI);
-  ctx.fill();
-
-  if (finish > 0) {
-    ctx.globalAlpha = pose * finish;
-    for (let index = 0; index < 5; index++) {
-      ctx.fillStyle = index % 2 ? profile.dotB : profile.dotA;
-      ctx.fillRect(22 + index * 4.2, 36, 3.2, 1.65);
-    }
-    ctx.globalAlpha = pose * finish * .8;
-    ctx.strokeStyle = profile.aura;
-    ctx.lineWidth = 1.35;
-    ctx.beginPath();
-    ctx.ellipse(32, 32, 26.5, 24, 0, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * cloudMotionProgress(state.time));
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-function cloudMotionProgress(time) {
-  return Math.min(1, (time - cloudMotion.downlinkEnd) / 115);
 }
 function drawLight() {
   const phase = reduced.matches || !running || requested === 'drop' ? 0 : light % 1;
@@ -647,6 +618,8 @@ function drawVisorSymbol(symbol, y = 32, scale = 1) {
 reduced.addEventListener('change', () => {
   transition = null;
   frameProgress = 1;
+  stopHoverAction(true);
+  hoverAmount = 0;
   idleExpression();
   schedule();
 });
