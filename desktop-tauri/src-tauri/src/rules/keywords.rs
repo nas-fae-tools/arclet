@@ -671,6 +671,17 @@ pub(super) fn file_groups() -> Vec<FileGroup> {
                     label: "sata".into(),
                     ..Keyword::default()
                 },
+                Keyword {
+                    term: "smbd\\.service: Failed (?:to execute|at step EXEC spawning) /usr/sbin/conf_tool: Exec format error".into(),
+                    result: "SMB 服务异常：smbd.service 调用 /usr/sbin/conf_tool 失败（Exec format error）".into(),
+                    regex: true,
+                    context_lines: 0,
+                    context_direction: "down".into(),
+                    search_direction: "up".into(),
+                    major: true,
+                    advice: "smbd.service 无法执行 /usr/sbin/conf_tool，会导致 SMB 服务异常无法正常使用。恢复参考：可在 root 权限下执行 cp /ugreen/@appstore/com.ugreen.ctlmgr/sbin/conf_tool /sbin 替换，替换后在「控制面板 - 文件服务」重新开启 Samba（注：不要直接执行 systemctl restart smbd.service）。该问题通常伴随 MCU 版本过低，请同时核对报告中的 MCU 版本结论；若确认为低版本，请按官方流程处理 MCU 升级。".into(),
+                    ..Keyword::default()
+                },
             ],
         },
         FileGroup {
@@ -876,6 +887,17 @@ pub(super) fn file_groups() -> Vec<FileGroup> {
                     search_direction: "up".into(),
                     major: true,
                     label: "sata".into(),
+                    ..Keyword::default()
+                },
+                Keyword {
+                    term: "smbd\\.service: Failed (?:to execute|at step EXEC spawning) /usr/sbin/conf_tool: Exec format error".into(),
+                    result: "SMB 服务异常：smbd.service 调用 /usr/sbin/conf_tool 失败（Exec format error）".into(),
+                    regex: true,
+                    context_lines: 0,
+                    context_direction: "down".into(),
+                    search_direction: "up".into(),
+                    major: true,
+                    advice: "smbd.service 无法执行 /usr/sbin/conf_tool，会导致 SMB 服务异常无法正常使用。恢复参考：可在 root 权限下执行 cp /ugreen/@appstore/com.ugreen.ctlmgr/sbin/conf_tool /sbin 替换，替换后在「控制面板 - 文件服务」重新开启 Samba（注：不要直接执行 systemctl restart smbd.service）。该问题通常伴随 MCU 版本过低，请同时核对报告中的 MCU 版本结论；若确认为低版本，请按官方流程处理 MCU 升级。".into(),
                     ..Keyword::default()
                 },
             ],
