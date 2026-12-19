@@ -268,6 +268,7 @@ async fn official_window(app: &AppHandle) -> Result<String, String> {
     if state.isolated {
         return Err("隔离预览禁用正式解密授权。".into());
     }
+    let _sync_guard = crate::ball::defer_sync();
     let window = WebviewWindowBuilder::new(app, "mobile-auth", WebviewUrl::External(page))
         .title("移动端日志解密授权 · NAS诊断助手")
         .visible(false)

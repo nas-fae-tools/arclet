@@ -44,6 +44,64 @@ struct DutyOverlay {
     people: usize,
 }
 
+#[derive(Default)]
+struct SyncGateState {
+    depth: usize,
+    pending: Option<AppHandle>,
+}
+
+impl SyncGateState {
+    fn begin_defer(&mut self) {
+        self.depth += 1;
+    }
+
+    fn try_enter<T>(&mut self, pending: impl FnOnce() -> T) -> Result<(), T> {
+        if self.depth > 0 {
+            Err(pending())
+        } else {
+            self.depth = 1;
+            Ok(())
+        }
+    }
+
+    fn end_scope<T>(depth: &mut usize, pending: &mut Option<T>) -> Option<T> {
+        *depth = depth.saturating_sub(1);
+        if *depth == 0 { pending.take() } else { None }
+    }
+}
+
+// WebView2 创建窗口时会通过 GetMessageA 泵消息并同步派发 WinEvent/run_on_main_thread；
+// 此时 tauri-runtime-wry 仍持有 web_context 互斥锁，重入 build() 会在同线程死锁。
+// 仅在更新计数与待补跑句柄的瞬间持锁，严禁跨越任何窗口或 Tauri API。
+static SYNC_GATE: Mutex<SyncGateState> = Mutex::new(SyncGateState {
+    depth: 0,
+    pending: None,
+});
+
+pub(crate) struct SyncGuard;
+
+pub(crate) fn defer_sync() -> SyncGuard {
+    SYNC_GATE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .begin_defer();
+    SyncGuard
+}
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        let pending = {
+            let mut gate = SYNC_GATE.lock().unwrap_or_else(|error| error.into_inner());
+            let gate = &mut *gate;
+            SyncGateState::end_scope(&mut gate.depth, &mut gate.pending)
+        };
+        if let Some(app) = pending {
+            // 在最外层建窗/同步完全退出后再通过主线程队列补跑，避免持有外层锁时重入。
+            let _ = app.clone().run_on_main_thread(move || sync(&app));
+        }
+    }
+}
+
 thread_local! {
     // WinEvent 回调和注册／注销都在 Windows UI 线程。回调调用窗口 API 前先释放借用。
     static FOREGROUND: RefCell<Option<(AppHandle, Vec<HWINEVENTHOOK>)>> = const { RefCell::new(None) };
@@ -169,6 +227,7 @@ pub fn configure(app: &AppHandle) {
 }
 
 fn create_ball(app: &AppHandle) -> tauri::Result<()> {
+    let _sync_guard = defer_sync();
     let ball = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("ball.html".into()))
         .title("小弧 · NAS诊断助手悬浮球")
         .inner_size(SIZE, SIZE)
@@ -223,6 +282,7 @@ fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     if label != "ticket-badge" {
         builder = builder.disable_drag_drop_handler();
     }
+    let _sync_guard = defer_sync();
     let result = builder.build().and_then(|window| {
         if matches!(label, "ball-status" | "ball-cloud-effect")
             && let Err(error) = window.set_ignore_cursor_events(true)
@@ -302,6 +362,20 @@ fn hide_status(app: &AppHandle) {
 }
 
 pub fn sync(app: &AppHandle) {
+    let entered = {
+        let mut gate = SYNC_GATE.lock().unwrap_or_else(|error| error.into_inner());
+        match gate.try_enter(|| app.clone()) {
+            Ok(()) => true,
+            Err(handle) => {
+                gate.pending.get_or_insert(handle);
+                false
+            }
+        }
+    };
+    if !entered {
+        return;
+    }
+    let _sync_guard = SyncGuard;
     let Some(state) = app.try_state::<Desktop>() else {
         return;
     };
@@ -1067,5 +1141,48 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn sync_gate_defers_reentrant_calls_until_outermost_scope_ends() {
+        let mut gate = SyncGateState::default();
+        assert_eq!(gate.try_enter(|| "first"), Ok(()));
+        assert_eq!(gate.depth, 1);
+
+        // 模拟建窗期间 WinEvent 重入 ball::sync。
+        gate.begin_defer();
+        assert_eq!(gate.depth, 2);
+        assert_eq!(gate.try_enter(|| "nested"), Err("nested"));
+
+        let mut pending = Some("nested");
+        assert_eq!(
+            SyncGateState::end_scope(&mut gate.depth, &mut pending),
+            None
+        );
+        assert_eq!(gate.depth, 1);
+        assert_eq!(pending, Some("nested"));
+
+        assert_eq!(
+            SyncGateState::end_scope(&mut gate.depth, &mut pending),
+            Some("nested")
+        );
+        assert_eq!(gate.depth, 0);
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn defer_sync_guard_resets_depth_on_drop_and_panic() {
+        let _ = std::panic::catch_unwind(|| {
+            let _outer = defer_sync();
+            let _inner = defer_sync();
+            panic!("simulated panic inside webview creation");
+        });
+        assert_eq!(
+            SYNC_GATE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .depth,
+            0
+        );
     }
 }

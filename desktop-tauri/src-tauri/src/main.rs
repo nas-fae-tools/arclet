@@ -467,6 +467,7 @@ async fn open_auxiliary(
         window_appearance::show_themed(&window, false).map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {
         let settings = label == "settings";
+        let _sync_guard = ball::defer_sync();
         let window = tauri::WebviewWindowBuilder::new(
             &app,
             &label,

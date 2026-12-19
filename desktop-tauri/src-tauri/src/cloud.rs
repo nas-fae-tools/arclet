@@ -1607,6 +1607,7 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
     cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
+    let _sync_guard = crate::ball::defer_sync();
     let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
         .title("云端日志 · NAS诊断助手")
         .inner_size(480., initial_height)
@@ -1780,6 +1781,7 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
     }
     let origin = Url::parse(ORIGIN).unwrap();
     let owner = app.clone();
+    let _sync_guard = crate::ball::defer_sync();
     let window =
         WebviewWindowBuilder::new(&app, "cloud-auth", WebviewUrl::External(origin.clone()))
             .title("登录日志平台 · NAS诊断助手")
@@ -1911,6 +1913,7 @@ pub async fn cloud_request(
             // 首次展开才创建 WebView；连续点击共用同一个原生下拉窗口。
             let _guard = cloud.history_window.lock().await;
             if app.get_webview_window("cloud-history").is_none() {
+                let _sync_guard = crate::ball::defer_sync();
                 WebviewWindowBuilder::new(
                     &app,
                     "cloud-history",

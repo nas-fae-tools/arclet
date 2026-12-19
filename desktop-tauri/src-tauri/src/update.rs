@@ -692,6 +692,7 @@ fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("update") {
         window
     } else {
+        let _sync_guard = crate::ball::defer_sync();
         tauri::WebviewWindowBuilder::new(
             app,
             "update",

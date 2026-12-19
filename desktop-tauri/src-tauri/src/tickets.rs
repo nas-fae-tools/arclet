@@ -987,6 +987,7 @@ async fn authorize(app: AppHandle) -> Result<(), String> {
         state.epoch += 1;
         state.epoch
     };
+    let _sync_guard = crate::ball::defer_sync();
     let window =
         WebviewWindowBuilder::new(&app, "ticket-auth", WebviewUrl::External(origin.clone()))
             .title("工单网页授权 · NAS诊断助手")
