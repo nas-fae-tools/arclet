@@ -367,7 +367,7 @@ function renderMonitor() {
   const text = !monitor.enabled ? '自动监控已暂停' : !folders.length ? '未设置监控目录' : warning ? '监控目录需检查' : initializing ? '正在初始化监控' : '自动监控中';
   $('#monitor span').textContent = text;
   $('#check-monitor').hidden = !warning || !monitor.enabled;
-  $('#pick-input strong').textContent = warning && monitor.enabled ? '监控目录需要检查'
+  $('#empty strong').textContent = warning && monitor.enabled ? '监控目录需要检查'
     : monitor.enabled && folders.length ? '正在等待新日志' : '拖入日志包或已解压目录';
   $('#monitor .dot').classList.toggle('warning', monitor.enabled && warning);
   $('#monitor .dot').classList.toggle('paused', !monitor.enabled || !folders.length || warning || initializing);
@@ -1390,9 +1390,6 @@ async function event(message) {
 }
 $('#check-monitor').onclick = () => auxiliary('settings', 'folders');
 $('#pick-input').onclick = $('#analyze').onclick = () => choose('mixed', true);
-$('#empty').onclick = event => {
-  if (event.target === event.currentTarget) $('#pick-input').click();
-};
 $('#settings').onclick = () => auxiliary('settings');
 $('#cloud').onclick = () => attempt(() => openCloud());
 (async () => {

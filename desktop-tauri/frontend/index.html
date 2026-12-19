@@ -61,11 +61,9 @@
     <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
     <div class="task-area" id="drop-area" aria-busy="true" tabindex="-1" role="region" aria-label="任务列表">
       <div id="empty" class="empty" hidden>
-        <button id="pick-input" type="button" aria-label="选择日志包或文件夹">
-          <img src="assets/empty-analysis.png" width="80" height="80" alt="">
-          <strong>拖入日志包或已解压目录</strong>
-          <span>选择文件或文件夹</span>
-        </button>
+        <img src="assets/empty-analysis.png" width="80" height="80" alt="">
+        <strong>拖入日志包或已解压目录</strong>
+        <button id="pick-input" class="action-link" type="button" aria-label="选择日志包或文件夹">选择文件或文件夹</button>
         <button id="check-monitor" class="action-link" hidden>检查监控目录</button>
       </div>
       <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
