@@ -5,7 +5,7 @@ use crate::window_appearance;
 use serde_json::json;
 use std::{
     sync::{Mutex, atomic::Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows_sys::Win32::{
@@ -95,11 +95,7 @@ fn position(ball: Bounds, work: Bounds, scale: f64, occupied: &[Bounds]) -> Opti
 }
 
 fn show(app: &AppHandle) {
-    if show_button(app)
-        && let Some(ball) = app.get_webview_window("ball")
-    {
-        let _ = ball.emit("ball-cloud-motion", json!({"kind": "request"}));
-    }
+    show_button(app);
 }
 
 fn show_button(app: &AppHandle) -> bool {
@@ -154,7 +150,7 @@ fn show_button(app: &AppHandle) -> bool {
 
 pub(crate) fn ready(app: &AppHandle) {
     if visible_bounds(app, BUTTON).is_some_and(|bounds| cursor_inside(bounds, true)) {
-        show_effect(app, false);
+        show_effect(app);
     } else if app.state::<Mutex<Shortcut>>().lock().unwrap().requested {
         show(app);
     }
@@ -217,19 +213,9 @@ fn leave(app: &AppHandle) {
     });
 }
 
-fn clock_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-        * 1000.
-}
-
 fn motion_event(app: &AppHandle, payload: serde_json::Value) {
-    for label in ["ball", BUTTON, EFFECT] {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = window.emit("ball-cloud-motion", &payload);
-        }
+    if let Some(window) = app.get_webview_window(EFFECT) {
+        let _ = window.emit("ball-cloud-motion", &payload);
     }
 }
 
@@ -239,7 +225,7 @@ fn clear_motion(app: &AppHandle, dismiss: bool) {
     }
 }
 
-fn show_effect(app: &AppHandle, animate: bool) {
+fn show_effect(app: &AppHandle) {
     let (Some(ball), Some(button), Some(button_window)) = (
         visible_bounds(app, "ball"),
         visible_bounds(app, BUTTON),
@@ -247,8 +233,7 @@ fn show_effect(app: &AppHandle, animate: bool) {
     ) else {
         return;
     };
-    let hover_target = if animate { ball } else { button };
-    if !cursor_inside(hover_target, true) {
+    if !cursor_inside(button, true) {
         return;
     }
     let Some(effect) = super::overlay(app, EFFECT) else {
@@ -304,12 +289,6 @@ fn show_effect(app: &AppHandle, animate: bool) {
         bottom = bottom.max(r.y + r.height);
     }
     let (x, y, width, height) = (left, top, right - left, bottom - top);
-    let point = |rect: Bounds| {
-        [
-            f64::from(rect.x - x) + f64::from(rect.width) / 2.,
-            f64::from(rect.y - y) + f64::from(rect.height) / 2.,
-        ]
-    };
     place_overlay(
         &effect,
         Bounds {
@@ -319,7 +298,7 @@ fn show_effect(app: &AppHandle, animate: bool) {
             height,
         },
     );
-    // 阶梯光片盖在球面上，保持鼠标穿透。两层共用物理坐标与开始时间。
+    // 仅展示悬停云朵时的文字提示「云端日志」，保持鼠标穿透。
     unsafe {
         SetWindowPos(
             handle(&effect),
@@ -331,28 +310,10 @@ fn show_effect(app: &AppHandle, animate: bool) {
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
     }
-    let text = json!({"kind": "label", "position": label.filter(|_| !animate).map(|r| [
+    let text = json!({"kind": "label", "position": label.map(|r| [
         f64::from(r.x - x) / f64::from(width), f64::from(r.y - y) / f64::from(height),
     ])});
     let _ = effect.emit("ball-cloud-motion", &text);
-    if !animate {
-        return;
-    }
-    let cloud_center = point(button);
-    let ball_center = point(ball);
-    let dx = ball_center[0] - cloud_center[0];
-    let dy = ball_center[1] - cloud_center[1];
-    let distance = dx.hypot(dy);
-    motion_event(
-        app,
-        json!({
-            "kind": "start",
-            "start": clock_ms() + 16.,
-            "from": [cloud_center[0] / f64::from(width), cloud_center[1] / f64::from(height)],
-            "to": [ball_center[0] / f64::from(width), ball_center[1] / f64::from(height)],
-            "direction": [dx / distance, dy / distance],
-        }),
-    );
 }
 
 #[tauri::command]
@@ -385,10 +346,10 @@ pub(crate) async fn ball_cloud_action(window: WebviewWindow, action: String) -> 
             }
             "enter" => {
                 if visible_bounds(&ui, BUTTON).is_some_and(|bounds| cursor_inside(bounds, true)) {
-                    show_effect(&ui, false);
+                    show_effect(&ui);
                 }
             }
-            "animate" => show_effect(&ui, true),
+            "animate" => {}
             "clear-motion" => clear_motion(&ui, false),
             "open" => {
                 open = visible_bounds(&ui, BUTTON).is_some();
