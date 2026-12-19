@@ -396,7 +396,11 @@ async function run(action, args) {
       const present = new Set(rows.map(row => row.log.id));
       for (const key of picks) if (!present.has(key)) picks.delete(key);
       renderRows();
-      if (!rows.length) message('当前条件下没有日志。');
+      if (!rows.length) {
+        message(platform?.today && args.to < platform.today
+          ? `当前日期范围（${args.from} 至 ${args.to}）未包含今天，当前条件下没有日志。`
+          : '当前条件下没有日志。');
+      }
       return queryResult;
     } else {
       if (result.queued) {
@@ -644,8 +648,23 @@ listen('cloud-progress', ({payload}) => {
 }).catch(message);
 listen('cloud-flashing-blocked', event => message(event.payload)).catch(message);
 listen('cloud-flashing-discarded', () => { flashingIntent = null; flashingLogin = false; selection(); }).catch(message);
+function syncConfig(config) {
+  if (!platform) return;
+  const next = { ...platform };
+  let changed = false;
+  if (typeof config.cloud_query_days === 'number' && config.cloud_query_days !== platform.days) {
+    next.days = config.cloud_query_days;
+    changed = true;
+  }
+  if (typeof config.cloud_list_type === 'string' && config.cloud_list_type !== platform.type) {
+    next.type = config.cloud_list_type;
+    changed = true;
+  }
+  if (changed) platform = next;
+  syncDirectory(config);
+}
 listen('core-event', ({ payload }) => {
-  if (payload.event === 'config') syncDirectory(payload.data);
+  if (payload.event === 'config') syncConfig(payload.data);
 }).catch(message);
 function device(serial) {
   if (input.value.trim().toLowerCase() !== serial.toLowerCase()) {
@@ -666,7 +685,17 @@ window.addEventListener('resize', () => { repositionHistory(); resize(); });
 new MutationObserver(resize).observe(document.body, { attributes: true, attributeFilter: ['data-palette', 'style'] });
 current.listen('tauri://move', repositionHistory).catch(message);
 window.addEventListener('theme-artwork', resize);
-listen('cloud-opened', () => { lastLayout = ''; closeSuggestions(); directoryMenu.close(); input.focus(); resize(); }).catch(message);
+listen('cloud-opened', event => {
+  lastLayout = '';
+  closeSuggestions();
+  directoryMenu.close();
+  // 每次从隐藏态重开都回到最新默认日期与类型；窗口已可见时保留当前筛选。
+  if (platform && event?.payload?.reset !== false && !handingOff && !flashingBusy && !flashingLogin && !flashingIntent) {
+    defaults();
+  }
+  input.focus();
+  resize();
+}).catch(message);
 listen('cloud-closed', () => {
   flashingIntent = null;
   flashingLogin = false;

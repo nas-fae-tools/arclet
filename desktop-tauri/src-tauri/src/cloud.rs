@@ -411,6 +411,18 @@ pub fn http_client(seconds: u64) -> Result<Client, String> {
         .map_err(|_| "无法启动网络客户端。".into())
 }
 
+fn build_api_url(endpoint: &str, args: &[(&str, &str)]) -> Result<Url, String> {
+    let mut url = Url::parse(&format!("{ORIGIN}{endpoint}")).map_err(|_| "日志平台地址无效。")?;
+    if !args.is_empty() {
+        url.query_pairs_mut().extend_pairs(args.iter().copied());
+        // 网页端用 %20 编码查询参数中的空格，避免部分解析器按字面 '+' 处理时间参数；原值中的 '+' 仍保持 %2B。
+        if let Some(query) = url.query().map(|q| q.replace('+', "%20")) {
+            url.set_query(Some(&query));
+        }
+    }
+    Ok(url)
+}
+
 impl Cloud {
     pub(super) fn failed_count(&self) -> usize {
         self.state
@@ -495,9 +507,7 @@ impl Cloud {
         args: &[(&str, &str)],
         token: &str,
     ) -> Result<Value, String> {
-        let mut url =
-            Url::parse(&format!("{ORIGIN}{endpoint}")).map_err(|_| "日志平台地址无效。")?;
-        url.query_pairs_mut().extend_pairs(args.iter().copied());
+        let url = build_api_url(endpoint, args)?;
         let response = self
             .api
             .get(url)
@@ -730,7 +740,7 @@ async fn query(
                 return Err("日志记录缺少下载编号。".into());
             }
             added |= seen.insert(id.clone());
-            if !field(row, "sn").eq_ignore_ascii_case(serial) {
+            if !field(row, "sn").trim().eq_ignore_ascii_case(serial) {
                 continue;
             }
             let file_path = field(row, "filePath");
@@ -1576,13 +1586,23 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
         152.
     };
     if let Some(window) = app.get_webview_window("cloud") {
-        if !window.is_visible().unwrap_or(false) {
+        let was_hidden = !window.is_visible().unwrap_or(false);
+        if was_hidden {
             crate::window_appearance::fit_cloud_height(&window, initial_height);
         }
-        if let Some(serial) = serial.filter(|s| !s.is_empty()) {
+        let serial = serial.filter(|s| !s.is_empty());
+        let has_serial = serial.is_some();
+        // 复用已隐藏窗口或切换设备时先下发最新状态，避免跨天或改设置后仍沿用旧默认范围。
+        if was_hidden || has_serial {
+            let _ = window.emit("cloud-state", cloud.snapshot(app));
+        }
+        if let Some(serial) = serial {
             let _ = window.emit("cloud-device", serial);
         }
-        let _ = window.emit("cloud-opened", ());
+        let _ = window.emit(
+            "cloud-opened",
+            json!({ "reset": was_hidden && !has_serial }),
+        );
         return crate::window_appearance::show_themed(&window, true)
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
@@ -2328,6 +2348,29 @@ pub(crate) fn mobile_registration(
 mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener};
+
+    #[test]
+    fn api_url_encodes_spaces_as_percent_20_and_keeps_literal_plus() {
+        let info = build_api_url("prod-api/getInfo", &[]).unwrap();
+        assert_eq!(info.as_str(), "https://proadmin.ugnas.com/prod-api/getInfo");
+        let list = build_api_url(
+            "prod-api/oss/log/list",
+            &[
+                ("sn", "SYNTHETIC+01"),
+                ("pageNum", "1"),
+                ("pageSize", "30"),
+                ("params[createBeginTime]", "2026:12:19 00:00:00"),
+                ("params[createEndTime]", "2026:12:19 23:59:59"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            list.query(),
+            Some(
+                "sn=SYNTHETIC%2B01&pageNum=1&pageSize=30&params%5BcreateBeginTime%5D=2026%3A12%3A19%2000%3A00%3A00&params%5BcreateEndTime%5D=2026%3A12%3A19%2023%3A59%3A59"
+            )
+        );
+    }
 
     #[test]
     fn upload_completion_waits_for_decode_without_a_stale_percentage() {
