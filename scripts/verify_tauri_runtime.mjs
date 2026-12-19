@@ -1180,6 +1180,38 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
   })()`);
   assert.ok(['wink', 'lookup'].includes(receptionCheck.action), `在线接待态悬停应触发招呼动作：${JSON.stringify(receptionCheck)}`);
   assert.ok(receptionCheck.tiltAge < 260, `在线接待态悬停应触发弹性微倾：${JSON.stringify(receptionCheck)}`);
+  // 额外验证接待差值态（information）下动物形象不再画居中感叹号，而是右上角小圆点，且悬停动作正常生效。
+  const infoCheck = await ball.evaluate(`(async () => {
+    const prev = requested, prevTransition = transition, prevHover = hover, prevProfile = currentProfile;
+    let centerStroke = 0, badgeArc = 0;
+    const origStroke = ctx.stroke.bind(ctx);
+    const origArc = ctx.arc.bind(ctx);
+    try {
+      currentProfile = 'obsidian-gold';
+      requested = 'information';
+      transition = null;
+      informationAge = 500;
+      prepareFrames('information');
+      for (let i = 0; i < 20 && series.information.some(k => !images[k]?.complete); i++) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+      ctx.stroke = () => { if (ctx.lineWidth === 2.4) centerStroke++; return origStroke(); };
+      ctx.arc = (x, y, r, ...rest) => { if (x === 52 && y === 13 && r === 3.5) badgeArc++; return origArc(x, y, r, ...rest); };
+      setHoverArtwork(false);
+      setHoverArtwork(true);
+      await new Promise(r => setTimeout(r, 80));
+      draw(performance.now());
+      return { action: hoverAction?.kind || null, tiltAge: hoverTiltAge, centerStroke, badgeArc };
+    } finally {
+      ctx.stroke = origStroke; ctx.arc = origArc;
+      currentProfile = prevProfile; requested = prev; transition = prevTransition;
+      if (prevHover !== hover) setHoverArtwork(prevHover);
+    }
+  })()`);
+  assert.equal(infoCheck.centerStroke, 0, `动物形象 information 态不应画居中感叹号：${JSON.stringify(infoCheck)}`);
+  assert.ok(infoCheck.badgeArc >= 1, `动物形象 information 态应显示右上角琥珀圆点：${JSON.stringify(infoCheck)}`);
+  assert.ok(['wink', 'lookup'].includes(infoCheck.action), `information 态悬停应触发招呼动作：${JSON.stringify(infoCheck)}`);
+  assert.ok(infoCheck.tiltAge < 260, `information 态悬停应触发弹性微倾：${JSON.stringify(infoCheck)}`);
   native(cloudPoint);
   const effect = await connect('ball-cloud-effect');
   assert.equal(await effect.evaluate("Boolean(document.querySelector('canvas'))"), false, '云端光片动画画布应已移除');
