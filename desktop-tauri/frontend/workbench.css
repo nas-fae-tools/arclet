@@ -658,9 +658,9 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
-  min-height: 32px;
-  padding-block: 2px 5px;
+  gap: 4px 10px;
+  min-height: 28px;
+  padding-block: 1px 3px;
   background: var(--page);
 }
 html[data-theme-image] .appearance-header,
@@ -678,19 +678,35 @@ html[data-theme-image] .appearance-footer {
 }
 .appearance-header .theme-commands { gap: 10px; flex-wrap: nowrap; }
 .appearance-header .action-link { padding-inline: 0; font-size: 12px; white-space: nowrap; }
-.theme-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding-block: 1px 4px; }
+.theme-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px 6px; padding-block: 0 2px; }
 @media (max-width: 440px) {
   .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.settings-page #appearance .appearance-ball-row {
+  min-height: 24px;
+  padding-block: 2px;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+}
+.appearance-ball-row > span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#ball-options { flex-wrap: nowrap; justify-content: flex-end; gap: 3px; }
+.settings-page .settings-content #ball-options button {
+  min-height: 20px;
+  padding-inline: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 5px;
+  white-space: nowrap;
 }
 .settings-page #appearance .appearance-footer {
   position: sticky;
   bottom: 0;
   z-index: 2;
-  min-height: 36px;
-  margin-top: 4px;
-  padding: 4px 0 2px;
+  min-height: 28px;
+  margin-top: 0;
+  padding: 2px 0 1px;
   justify-content: space-between;
-  gap: 6px 12px;
+  gap: 4px 12px;
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
   background: var(--page);
@@ -714,10 +730,10 @@ html[data-theme-image] .appearance-footer {
   grid-template-columns: minmax(0, 1fr);
   justify-content: stretch;
   justify-items: stretch;
-  gap: 3px;
+  gap: 2px;
   width: 100%;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 2px 6px 4px;
   border-radius: 6px;
   text-align: start;
 }
@@ -834,7 +850,7 @@ html[data-theme-image] .appearance-footer {
 .theme-name { font-size: 12px; line-height: 20px; min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .theme-card:has(.theme-remove) .theme-name { padding-inline-end: 26px; }
 .settings-page .settings-content .theme-card .theme-remove {
-  position: absolute; inset: auto 2px 1px auto; padding: 0; min-height: 28px; width: 28px; height: 28px;
+  position: absolute; inset: auto 2px 0 auto; padding: 0; min-height: 26px; width: 26px; height: 26px;
   color: var(--muted); background: transparent; border: 0;
 }
 .theme-remove svg { width: 15px; height: 15px; }

@@ -32,8 +32,8 @@ function draw(now) {
   if (state.cloudLight > 0) {
     const glow = ctx.createRadialGradient(fromX, fromY, 0, fromX, fromY, 12);
     glow.addColorStop(0, '#ffffffd9');
-    glow.addColorStop(.47, '#82c9ff95');
-    glow.addColorStop(1, '#82c9ff00');
+    glow.addColorStop(.47, '#ffffff80');
+    glow.addColorStop(1, '#ffffff00');
     ctx.globalAlpha = state.cloudLight;
     ctx.fillStyle = glow;
     ctx.fillRect(fromX - 12, fromY - 12, 24, 24);
@@ -45,8 +45,8 @@ function draw(now) {
     ctx.translate(fromX - dirX * progress * 15, fromY - dirY * progress * 11);
     ctx.rotate(Math.atan2(dirY, dirX) + Math.PI / 2);
     ctx.globalAlpha = 1 - progress;
-    ctx.shadowColor = '#53aaff';
-    ctx.shadowBlur = 7;
+    ctx.shadowColor = '#20314c60';
+    ctx.shadowBlur = 4;
     ctx.fillStyle = '#fff';
     const half = 10 * (1 - progress) + 1;
     ctx.fillRect(-half, -1.7, half * 2, 3.4);

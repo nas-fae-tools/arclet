@@ -86,19 +86,46 @@
   const defaultBallUrl = name => {
     const holiday = forced.matches ? null : detectHoliday();
     return holiday
-      ? `assets/floating-ball/holidays/${holiday}/${name}.png`
-      : `assets/floating-ball/${name}.png`;
+      ? `assets/floating-ball/holidays/${holiday}/${name}.webp`
+      : `assets/floating-ball/${name}.webp`;
   };
+  const customBalls = ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold'];
 
-  // 优先级：高对比度默认回退 > 第三方主题包自带球 > 四套新内置主题专属球 > 默认球节日限定 > 默认日常「小弧」。
+  // 优先级：高对比度强制日常小弧 > 手动指定内置角色 > 手动指定小弧（含节日限定）> 跟随主题（包自带球 > 主题专属球 > 小弧含节日限定）。
   function resolveArtwork() {
     const assets = new Set(state?.assets);
     if (forced.matches) {
-      return { sources: name => 'assets/floating-ball/' + name + '.png', profile: 'default', accent: null, themed: false };
+      return { sources: name => 'assets/floating-ball/' + name + '.webp', profile: 'default', accent: null, themed: false };
+    }
+    const chosen = state?.preferences?.ball || 'follow';
+    if (chosen === 'default') {
+      const holiday = detectHoliday();
+      if (holiday) {
+        return {
+          sources: name => `assets/floating-ball/holidays/${holiday}/${name}.webp`,
+          profile: holiday,
+          accent: null,
+          themed: false,
+        };
+      }
+      return {
+        sources: name => 'assets/floating-ball/' + name + '.webp',
+        profile: 'default',
+        accent: null,
+        themed: false,
+      };
+    }
+    if (customBalls.includes(chosen)) {
+      return {
+        sources: name => `assets/floating-ball/themes/${chosen}/${name}.webp`,
+        profile: chosen,
+        accent: null,
+        themed: true,
+      };
     }
     if (assets.has('ball-idle')) {
       return {
-        sources: name => assets.has('ball-' + name) ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.png',
+        sources: name => assets.has('ball-' + name) ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.webp',
         profile: 'custom',
         accent: state?.manifest?.colors?.accent || null,
         themed: true,
@@ -107,7 +134,7 @@
     const ballId = builtin[state?.preferences?.theme]?.ball;
     if (ballId) {
       return {
-        sources: name => `assets/floating-ball/themes/${ballId}/${name}.png`,
+        sources: name => `assets/floating-ball/themes/${ballId}/${name}.webp`,
         profile: ballId,
         accent: null,
         themed: true,
@@ -116,14 +143,14 @@
     const holiday = detectHoliday();
     if (holiday) {
       return {
-        sources: name => `assets/floating-ball/holidays/${holiday}/${name}.png`,
+        sources: name => `assets/floating-ball/holidays/${holiday}/${name}.webp`,
         profile: holiday,
         accent: null,
         themed: false,
       };
     }
     return {
-      sources: name => 'assets/floating-ball/' + name + '.png',
+      sources: name => 'assets/floating-ball/' + name + '.webp',
       profile: 'default',
       accent: null,
       themed: false,
@@ -313,7 +340,7 @@
       const ballIcon = new Image();
       ballIcon.className = 'preview-ball';
       ballIcon.alt = '';
-      if (builtin[id]?.ball) ballIcon.src = `assets/floating-ball/themes/${builtin[id].ball}/idle.png`;
+      if (builtin[id]?.ball) ballIcon.src = `assets/floating-ball/themes/${builtin[id].ball}/idle.webp`;
       else if (!builtin[id] && theme.floating_ball && !forced.matches) {
         ballIcon.onerror = () => { ballIcon.onerror = null; ballIcon.src = fallbackBall; };
         ballIcon.src = localAsset('preview-ball-' + id);
@@ -353,6 +380,14 @@
     if (backdropBar) {
       if (isMidnight) backdropBar.dataset.hint = '暗夜模式使用纯黑底板，切换其他主题后恢复背景图片';
       else delete backdropBar.dataset.hint;
+    }
+    const ballBar = document.querySelector('#ball-options');
+    if (ballBar) {
+      const selectedBall = status.preferences.ball || 'follow';
+      for (const btn of ballBar.querySelectorAll('[data-ball]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.ball === selectedBall));
+        btn.disabled = forced.matches;
+      }
     }
     document.querySelector('#theme-default').disabled = status.preferences.theme === 'system';
   }
@@ -506,6 +541,23 @@
           activeFilter = target.dataset.themeFilter;
           target.focus();
           if (state) renderSettings(grid, state);
+        };
+      }
+    }
+    const ballOptions = document.querySelector('#ball-options');
+    if (ballOptions) {
+      const ballButtons = () => [...ballOptions.querySelectorAll('[data-ball]:not(:disabled)')];
+      for (const button of ballOptions.querySelectorAll('[data-ball]')) {
+        button.onclick = () => queue(async () => { setState(await execute('ball', { value: button.dataset.ball })); });
+        button.onkeydown = event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const list = ballButtons();
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1
+            : (list.indexOf(button) + (event.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length;
+          const target = list[next];
+          target.focus();
+          queue(async () => { setState(await execute('ball', { value: target.dataset.ball })); });
         };
       }
     }
