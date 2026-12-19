@@ -53,6 +53,30 @@
     --accent: #855021;
     --selection: #ebd9bc;
   }
+  [data-palette="bamboo-shade"] {
+    --builtin-page: #edf3ef;
+    --builtin-surface: #f8fbf9;
+    --ink: #1b2a25;
+    --muted: #475b54;
+    --accent: #0b6170;
+    --selection: #d3e4dc;
+    --theme-group: #e4efe9;
+    --wash: #e1ece6;
+    --control-border: #a8bdb4;
+    --on-accent: #fff;
+  }
+  [data-palette="iris-mist"] {
+    --builtin-page: #f2f0f7;
+    --builtin-surface: #faf9fd;
+    --ink: #241f31;
+    --muted: #564e68;
+    --accent: #5b43b2;
+    --selection: #ddd6ee;
+    --theme-group: #eae6f4;
+    --wash: #e7e3f1;
+    --control-border: #b8b0ca;
+    --on-accent: #fff;
+  }
   [data-palette="mist-blue"] {
     --builtin-page: #23303b;
     --builtin-surface: #2e3d49;
@@ -71,7 +95,40 @@
     --selection: #14243b;
     --on-accent: #071b37;
   }
-  :is(body, .theme-preview)[data-palette]:is([data-palette="system"], [data-palette="warm-paper"], [data-palette="mist-blue"], [data-palette="midnight"]) {
+  [data-palette="pine-ink"] {
+    --builtin-page: #16211d;
+    --builtin-surface: #1f2e28;
+    --ink: #eaf3ef;
+    --muted: #adc2b9;
+    --accent: #7ae0e8;
+    --selection: #294139;
+    --theme-group: #1d2c26;
+    --wash: #24352f;
+    --control-border: #486359;
+    --on-accent: #0a282c;
+  }
+  [data-palette="obsidian-gold"] {
+    --builtin-page: #1e1b18;
+    --builtin-surface: #292420;
+    --ink: #f3eee8;
+    --muted: #c4b8ac;
+    --accent: #f0b36a;
+    --selection: #3d3328;
+    --theme-group: #26211d;
+    --wash: #312b26;
+    --control-border: #63574c;
+    --on-accent: #2b1a06;
+  }
+  :is(body, .theme-preview)[data-palette]:is(
+    [data-palette="system"],
+    [data-palette="warm-paper"],
+    [data-palette="bamboo-shade"],
+    [data-palette="iris-mist"],
+    [data-palette="mist-blue"],
+    [data-palette="midnight"],
+    [data-palette="pine-ink"],
+    [data-palette="obsidian-gold"]
+  ) {
     --page: var(--builtin-page);
     --surface: var(--builtin-surface);
     --control-fill: var(--surface);

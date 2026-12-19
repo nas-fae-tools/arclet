@@ -50,15 +50,168 @@ function prepareFrames(state) {
 }
 prepareFrames('idle');
 
+const PROFILES = {
+  default: {
+    chassis: 'arclet',
+    ring: 'rgb(33 211 195 / 63%)',
+    lightStroke: '#7feaff',
+    lightGlow: '#57dbff',
+    waveTop: '#91e7ff9e',
+    waveBottom: '#35a5ed40',
+    waveEdge: '#b1f0ffe6',
+    pulse: '#83ddff',
+    ringTop: '#f2fcff',
+    ringBottom: '#65caff',
+    text: '#f1fbff',
+    shellTop: '#f2f8ff', shellMid: '#aac3dd', shellBottom: '#4d6987',
+    earLight: '#7bd9ff',
+    eye: '#acebff', eyeGlow: '#37baff',
+    core: '#dcfaff', dotA: '#e5faff', dotB: '#87d5ff', aura: '#a4e1ff',
+  },
+  christmas: {
+    chassis: 'spirit',
+    ring: 'rgb(245 208 118 / 82%)',
+    lightStroke: '#a9f3e8',
+    lightGlow: '#f6d27a',
+    waveTop: '#9cefd9a6',
+    waveBottom: '#e5616144',
+    waveEdge: '#ffe7a6ee',
+    pulse: '#96f0e0',
+    ringTop: '#fff7e0',
+    ringBottom: '#68dfbe',
+    text: '#fffaf0',
+    shellTop: '#fffaf5', shellMid: '#df9494', shellBottom: '#7e1f27',
+    earLight: '#ffd978',
+    eye: '#b2fff0', eyeGlow: '#59dfc5',
+    core: '#fff5cf', dotA: '#fff3ce', dotB: '#7ee6cb', aura: '#f8d886',
+  },
+  'spring-festival': {
+    chassis: 'spirit',
+    ring: 'rgb(248 188 86 / 86%)',
+    lightStroke: '#ffd36c',
+    lightGlow: '#ff9638',
+    waveTop: '#ffd978a6',
+    waveBottom: '#d9382e44',
+    waveEdge: '#fff0b2ee',
+    pulse: '#ffc95c',
+    ringTop: '#fff8dc',
+    ringBottom: '#f29f38',
+    text: '#fff8e8',
+    shellTop: '#ffece0', shellMid: '#dc5b4d', shellBottom: '#8c1919',
+    earLight: '#ffd670',
+    eye: '#ffe29c', eyeGlow: '#f2a134',
+    core: '#fff4c8', dotA: '#fff4cb', dotB: '#f2b14a', aura: '#ffc761',
+  },
+  'bamboo-shade': {
+    chassis: 'spirit',
+    ring: 'rgb(11 97 112 / 68%)',
+    lightStroke: '#38c7b6',
+    lightGlow: '#17a398',
+    waveTop: '#4fd1c59e',
+    waveBottom: '#0b617040',
+    waveEdge: '#b8f5ec',
+    pulse: '#45d4c2',
+    ringTop: '#edfffa',
+    ringBottom: '#26a69a',
+    text: '#edfffa',
+    core: '#a4f3e5', dotA: '#e2fff8', dotB: '#53cbb7', aura: '#2fb8a6',
+  },
+  'iris-mist': {
+    chassis: 'spirit',
+    ring: 'rgb(91 67 178 / 68%)',
+    lightStroke: '#b794ff',
+    lightGlow: '#7e5bef',
+    waveTop: '#b794ff9e',
+    waveBottom: '#5b43b240',
+    waveEdge: '#e6dbff',
+    pulse: '#a987ff',
+    ringTop: '#f6f2ff',
+    ringBottom: '#8c6df0',
+    text: '#f8f5ff',
+    core: '#dfd2ff', dotA: '#f4eeff', dotB: '#a484fa', aura: '#9070f2',
+  },
+  'pine-ink': {
+    chassis: 'spirit',
+    ring: 'rgb(122 224 232 / 66%)',
+    lightStroke: '#7ae0e8',
+    lightGlow: '#61e6b1',
+    waveTop: '#7ae0e8a0',
+    waveBottom: '#1c5a4f44',
+    waveEdge: '#c8fbff',
+    pulse: '#7ae0e8',
+    ringTop: '#ebffff',
+    ringBottom: '#5ad1be',
+    text: '#eafffc',
+    core: '#bffbf4', dotA: '#e9fffc', dotB: '#70e0c7', aura: '#6ad9cf',
+  },
+  'obsidian-gold': {
+    chassis: 'spirit',
+    ring: 'rgb(240 179 106 / 74%)',
+    lightStroke: '#f5cb86',
+    lightGlow: '#e59a38',
+    waveTop: '#f0b36aa2',
+    waveBottom: '#6b471444',
+    waveEdge: '#ffe7be',
+    pulse: '#f0b36a',
+    ringTop: '#fff4df',
+    ringBottom: '#e59c45',
+    text: '#fff6e8',
+    core: '#fde0aa', dotA: '#fff1d1', dotB: '#e8a852', aura: '#f0b36a',
+  },
+  custom: {
+    chassis: 'spirit',
+    ring: 'rgb(33 211 195 / 63%)',
+    lightStroke: '#7feaff',
+    lightGlow: '#57dbff',
+    waveTop: '#91e7ff9e',
+    waveBottom: '#35a5ed40',
+    waveEdge: '#b1f0ffe6',
+    pulse: '#83ddff',
+    ringTop: '#f2fcff',
+    ringBottom: '#65caff',
+    text: '#f1fbff',
+    core: '#dcfaff', dotA: '#e5faff', dotB: '#87d5ff', aura: '#a4e1ff',
+  },
+};
+let currentProfile = 'default';
+let customAccent = null;
+function activeProfile() {
+  const base = PROFILES[currentProfile] || PROFILES.default;
+  if (currentProfile === 'custom' && customAccent) {
+    return {
+      ...base,
+      ring: customAccent,
+      lightStroke: customAccent,
+      lightGlow: customAccent,
+      waveTop: customAccent + 'a0',
+      waveBottom: customAccent + '40',
+      waveEdge: customAccent,
+      pulse: customAccent,
+      ringBottom: customAccent,
+      core: customAccent,
+      dotB: customAccent,
+      aura: customAccent,
+    };
+  }
+  return base;
+}
+
 window.addEventListener('theme-artwork', ({detail}) => {
   const identity = detail.sources('idle');
-  if (requestedArtwork === identity) return;
+  const nextProfile = detail.profile || 'default';
+  const nextAccent = detail.accent || null;
+  if (requestedArtwork === identity && currentProfile === nextProfile && customAccent === nextAccent) return;
+  const sourceChanged = requestedArtwork !== identity;
   requestedArtwork = identity;
-  artworkSource = detail.sources;
-  images = {};
-  prepareFrames(requested);
-  transition = null;
-  frameProgress = 1;
+  currentProfile = nextProfile;
+  customAccent = nextAccent;
+  if (sourceChanged) {
+    artworkSource = detail.sources;
+    images = {};
+    prepareFrames(requested);
+    transition = null;
+    frameProgress = 1;
+  }
   schedule();
 });
 let visible = false, hover = false, pressed = false, frozen = false, warning = false;
@@ -136,7 +289,8 @@ function drawImage(image, opacity = 1) {
   if (image?.complete && image.naturalWidth || image === snapshot) {
     ctx.globalAlpha = opacity;
     if (image === snapshot) ctx.drawImage(image, 0, 0, 64, 64);
-    else ctx.drawImage(image, 3, 3, 58, 58);
+    else if (currentProfile === 'default') ctx.drawImage(image, 3, 3, 58, 58);
+    else ctx.drawImage(image, 1, 1, 62, 62);
   }
 }
 function draw(now) {
@@ -173,8 +327,10 @@ function draw(now) {
   ctx.save();
   const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
   const scale = pressed && !reduced.matches ? .96 : 1 + breathe;
-  if (pressed || hover || requested === 'drop') {
-    ctx.strokeStyle = requested === 'warning' ? 'rgb(246 158 48 / 63%)' : 'rgb(33 211 195 / 63%)';
+  const profile = activeProfile();
+  const highlight = pressed || hover || requested === 'drop';
+  if (highlight && currentProfile === 'default') {
+    ctx.strokeStyle = requested === 'warning' ? 'rgb(246 158 48 / 63%)' : profile.ring;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.ellipse(32, 32, 28, 27, 0, 0, 2 * Math.PI);
@@ -183,6 +339,11 @@ function draw(now) {
   ctx.translate(32, 32);
   ctx.scale(scale, scale);
   ctx.translate(-32, -32);
+  if (highlight && currentProfile !== 'default') {
+    // 非球体与节日造型使用贴合真实外轮廓的微光反馈，避免椭圆框横穿耳朵、帽子或尾巴。
+    ctx.shadowColor = requested === 'warning' ? 'rgb(246 158 48 / 90%)' : profile.ring;
+    ctx.shadowBlur = 4;
+  }
   ctx.globalCompositeOperation = 'lighter';
   if (requested === 'download' && transfer) {
     const progress = transition ? frameProgress : 1;
@@ -203,6 +364,7 @@ function draw(now) {
     const key = requested === 'idle' && (expression || (hover && !reduced.matches ? 'wink' : ''));
     drawImage(images[key || series[requested].at(-1)]);
   }
+  ctx.shadowBlur = 0;
   ctx.restore();
   if (requested === 'information') {
     ctx.save();
@@ -239,22 +401,60 @@ function draw(now) {
   else lastFrame = 0;
 }
 // 紧凑的接收姿态叠在当前机身上，实际下载的进度与告警仍由原画布状态驱动。
+// 保留顶层 function 声明以支持桌面验收脚本拦截采样。
 function drawCloudReception(state, direction) {
   const { pose, open, finish, charge } = state;
   const [dx, dy] = direction;
+  const profile = activeProfile();
   ctx.save();
   ctx.globalAlpha = pose;
+  if (profile.chassis === 'spirit') {
+    // 差异化角色与自定义主题包使用贴弧侧翼光弧，不覆盖角色面罩表情。
+    for (const side of [-1, 1]) {
+      const start = side < 0 ? Math.PI * 0.72 : -Math.PI * 0.28;
+      const end = start + Math.PI * 0.56;
+      const radius = 23 + open * 3.8;
+      ctx.strokeStyle = profile.lightStroke;
+      ctx.shadowColor = profile.lightGlow;
+      ctx.shadowBlur = 4;
+      ctx.lineWidth = 1.9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(32, 32, radius, start, end);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = pose * (.30 + .68 * charge);
+    ctx.fillStyle = profile.core;
+    ctx.beginPath();
+    ctx.arc(32, 32, 2.0 + charge * 1.8, 0, 2 * Math.PI);
+    ctx.fill();
+    if (finish > 0) {
+      ctx.globalAlpha = pose * finish;
+      for (let index = 0; index < 5; index++) {
+        ctx.fillStyle = index % 2 ? profile.dotB : profile.dotA;
+        ctx.fillRect(22 + index * 4.2, 46, 3.2, 1.7);
+      }
+      ctx.globalAlpha = pose * finish * .85;
+      ctx.strokeStyle = profile.aura;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(32, 32, 27, 25, 0, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * cloudMotionProgress(state.time));
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
   const shell = ctx.createLinearGradient(0, 22, 0, 41);
-  shell.addColorStop(0, '#f2f8ff');
-  shell.addColorStop(.44, '#aac3dd');
-  shell.addColorStop(1, '#4d6987');
+  shell.addColorStop(0, profile.shellTop);
+  shell.addColorStop(.44, profile.shellMid);
+  shell.addColorStop(1, profile.shellBottom);
   for (const side of [-1, 1]) {
     const x = side < 0 ? 9 - open * 3.5 : 50 + open * 3.5;
     ctx.fillStyle = shell;
     ctx.beginPath();
     ctx.roundRect(x, 24, 5, 15, 2.2);
     ctx.fill();
-    ctx.fillStyle = '#7bd9ff';
+    ctx.fillStyle = profile.earLight;
     ctx.fillRect(x + 1.7, 27, 1.6, 8);
   }
   const glass = ctx.createLinearGradient(0, 19, 0, 41);
@@ -265,9 +465,9 @@ function drawCloudReception(state, direction) {
   ctx.roundRect(13, 18, 38, 23, [7, 7, 11, 11]);
   ctx.fill();
 
-  ctx.strokeStyle = '#acebff';
-  ctx.fillStyle = '#acebff';
-  ctx.shadowColor = '#37baff';
+  ctx.strokeStyle = profile.eye;
+  ctx.fillStyle = profile.eye;
+  ctx.shadowColor = profile.eyeGlow;
   ctx.shadowBlur = 3;
   ctx.lineWidth = 1.8;
   ctx.lineCap = 'round';
@@ -285,7 +485,7 @@ function drawCloudReception(state, direction) {
     }
   }
   ctx.globalAlpha = pose * (.32 + .68 * charge);
-  ctx.fillStyle = '#dcfaff';
+  ctx.fillStyle = profile.core;
   ctx.beginPath();
   ctx.arc(32, 32, 1.5 + charge * 1.1, 0, 2 * Math.PI);
   ctx.fill();
@@ -293,11 +493,11 @@ function drawCloudReception(state, direction) {
   if (finish > 0) {
     ctx.globalAlpha = pose * finish;
     for (let index = 0; index < 5; index++) {
-      ctx.fillStyle = index % 2 ? '#87d5ff' : '#e5faff';
+      ctx.fillStyle = index % 2 ? profile.dotB : profile.dotA;
       ctx.fillRect(22 + index * 4.2, 36, 3.2, 1.65);
     }
     ctx.globalAlpha = pose * finish * .8;
-    ctx.strokeStyle = '#a4e1ff';
+    ctx.strokeStyle = profile.aura;
     ctx.lineWidth = 1.35;
     ctx.beginPath();
     ctx.ellipse(32, 32, 26.5, 24, 0, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * cloudMotionProgress(state.time));
@@ -310,11 +510,12 @@ function cloudMotionProgress(time) {
 }
 function drawLight() {
   const phase = reduced.matches || !running || requested === 'drop' ? 0 : light % 1;
+  const profile = activeProfile();
   ctx.save();
-  ctx.strokeStyle = '#7feaff';
+  ctx.strokeStyle = profile.lightStroke;
   ctx.lineWidth = 1.3;
   ctx.lineCap = ctx.lineJoin = 'round';
-  ctx.shadowColor = '#57dbff';
+  ctx.shadowColor = profile.lightGlow;
   ctx.shadowBlur = 3;
   ctx.beginPath();
   if (requested === 'work') {
@@ -331,6 +532,7 @@ function drawLight() {
 // 用同一进度驱动接收舱关键帧和整机遮罩。遮罩只覆盖当前姿态的实色像素。
 function drawTransfer(intro, opacity) {
   const {stage, fraction, percent, installer} = transfer;
+  const profile = activeProfile();
   const sending = stage === 'up' || stage === 'down';
   const pose = sending ? .18 + .82 * (fraction ?? .58) : 1;
   const keys = series.download;
@@ -345,7 +547,8 @@ function drawTransfer(intro, opacity) {
     const asset = images[key];
     if (alpha && asset?.naturalWidth) {
       layer.globalAlpha = alpha;
-      layer.drawImage(asset, 3, 3, 58, 58);
+      if (currentProfile === 'default') layer.drawImage(asset, 3, 3, 58, 58);
+      else layer.drawImage(asset, 1, 1, 62, 62);
     }
   }
 
@@ -357,18 +560,18 @@ function drawTransfer(intro, opacity) {
     layer.fillRect(0, 0, 64, edge);
     if (fraction > 0) {
       const glow = layer.createLinearGradient(0, edge, 0, edge + 12);
-      glow.addColorStop(0, '#91e7ff9e');
-      glow.addColorStop(1, '#35a5ed40');
+      glow.addColorStop(0, profile.waveTop);
+      glow.addColorStop(1, profile.waveBottom);
       layer.fillStyle = glow;
       layer.fillRect(0, edge, 64, 64 - edge);
       if (fraction < 1) {
-        layer.fillStyle = '#b1f0ffe6';
+        layer.fillStyle = profile.waveEdge;
         layer.fillRect(0, edge, 64, .8);
       }
     } else if (fraction === null) {
       const pulse = reduced.matches ? .45 : .28 + .26 * (1 - Math.cos(light * 2 * Math.PI));
       layer.globalAlpha = pulse;
-      layer.fillStyle = '#83ddff';
+      layer.fillStyle = profile.pulse;
       layer.fillRect(0, 48, 64, 1.3);
     }
   }
@@ -393,8 +596,8 @@ function drawTransfer(intro, opacity) {
     const start = top + (fraction === null && !reduced.matches ? (light % 1) * circle : 0);
     if (sweep > 0) {
       const ring = ctx.createLinearGradient(0, center - radius, 0, center + radius);
-      ring.addColorStop(0, '#f2fcff');
-      ring.addColorStop(1, '#65caff');
+      ring.addColorStop(0, profile.ringTop);
+      ring.addColorStop(1, profile.ringBottom);
       ctx.strokeStyle = ring;
       ctx.beginPath();
       ctx.arc(center, center, radius, start, start + sweep);
@@ -403,7 +606,7 @@ function drawTransfer(intro, opacity) {
 
     if (percent !== null) {
       ctx.font = '700 8.5px "Segoe UI", sans-serif';
-      ctx.fillStyle = '#f1fbff';
+      ctx.fillStyle = profile.text;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(percent + '%', center, center + .25, 18.5);

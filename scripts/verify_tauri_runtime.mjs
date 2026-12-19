@@ -127,28 +127,77 @@ async function waitSnapshot(cdp, condition) {
   while (Date.now() < until) { const snapshot = await cdp.evaluate(command('snapshot')); if (condition(snapshot)) return snapshot; await delay(50); }
   throw new Error('等待实际监控状态超时');
 }
-async function verifySettingsAppearance(settings) {
+async function verifySettingsAppearance(settings, main) {
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
-  for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 4; i++) await delay(50);
-  const previews = await settings.evaluate(`[...document.querySelectorAll('.theme-preview')].map(preview => ({
-    name: preview.nextElementSibling.textContent,
-    height: preview.offsetHeight,
-    width: preview.offsetWidth,
-    cardWidth: preview.parentElement.clientWidth,
-    base: getComputedStyle(preview.querySelector('.preview-window')).backgroundColor,
-    menu: getComputedStyle(preview.querySelector('.preview-menu')).backgroundColor,
-    selected: preview.querySelectorAll('.preview-selected').length
-  }))`);
-  assert.deepEqual(previews.map(item => [item.name, item.base, item.menu]), [
+  for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 8; i++) await delay(50);
+  const layout = await settings.evaluate(`(() => {
+    const content = document.querySelector('.settings-content');
+    const filters = document.querySelector('#theme-filters');
+    const backdrop = document.querySelector('#appearance-backdrop-bar');
+    const cards = [...document.querySelectorAll('.theme-preview')];
+    const importedBtn = document.querySelector('[data-theme-filter="imported"]');
+    const contentRect = content.getBoundingClientRect();
+    const lastRect = backdrop.getBoundingClientRect();
+    return {
+      overflowY: content.scrollHeight > content.clientHeight + 2,
+      filtersVisible: filters.getBoundingClientRect().top >= contentRect.top - 1,
+      backdropInView: lastRect.bottom <= contentRect.bottom + 2,
+      importedHidden: importedBtn.hidden,
+      previews: cards.map(preview => ({
+        name: preview.nextElementSibling.textContent,
+        height: preview.offsetHeight,
+        width: preview.offsetWidth,
+        cardWidth: preview.parentElement.clientWidth,
+        base: getComputedStyle(preview.querySelector('.preview-window')).backgroundColor,
+        menu: getComputedStyle(preview.querySelector('.preview-menu')).backgroundColor,
+        selected: preview.querySelectorAll('.preview-selected').length,
+        ballSrc: preview.querySelector('.preview-ball')?.getAttribute('src') || '',
+        ballWidth: preview.querySelector('.preview-ball')?.naturalWidth || 0,
+      })),
+    };
+  })()`);
+  assert.equal(layout.overflowY, false, '8 套内置主题在默认 580×350 设置窗口内应一屏展示无需滚动');
+  assert.equal(layout.filtersVisible, true);
+  assert.equal(layout.backdropInView, true);
+  assert.equal(layout.importedHidden, true, '无导入主题时应隐藏「已导入」筛选按钮');
+  assert.deepEqual(layout.previews.map(item => [item.name, item.base, item.menu]), [
     ['默认主题', 'rgb(255, 255, 255)', 'rgb(243, 246, 250)'],
     ['暖纸', 'rgb(244, 239, 229)', 'rgb(255, 249, 239)'],
+    ['竹影', 'rgb(237, 243, 239)', 'rgb(248, 251, 249)'],
+    ['烟紫', 'rgb(242, 240, 247)', 'rgb(250, 249, 253)'],
     ['雾蓝', 'rgb(35, 48, 59)', 'rgb(46, 61, 73)'],
     ['暗夜模式', 'rgb(0, 0, 0)', 'rgb(20, 20, 20)'],
+    ['松烟', 'rgb(22, 33, 29)', 'rgb(31, 46, 40)'],
+    ['玄金', 'rgb(30, 27, 24)', 'rgb(41, 36, 32)'],
   ]);
-  assert.ok(previews.every(item => item.height === 85 && item.width >= item.cardWidth - 17 && item.selected === 1), JSON.stringify(previews));
+  assert.ok(layout.previews.every(item => item.height === 54 && item.width >= item.cardWidth - 17 && item.selected === 1 && item.ballWidth === 256), JSON.stringify(layout.previews));
+  for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
+    assert.ok(layout.previews.some(item => item.ballSrc.includes(`themes/${id}/idle.png`)), `缺少 ${id} 悬浮球缩略图`);
+  }
   assert.equal(await settings.evaluate(`getComputedStyle(
     document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
   await settings.screenshot('17-appearance.png');
+
+  // 浅色/深色筛选按钮切换
+  await settings.evaluate("document.querySelector('[data-theme-filter=light]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"), 4);
+  await settings.evaluate("document.querySelector('[data-theme-filter=dark]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"), 4);
+  await settings.evaluate("document.querySelector('[data-theme-filter=all]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"), 8);
+
+  // 暗夜模式下禁用背景图片与不透明度控件并给出说明
+  await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
+  for (let i = 0; i < 30 && await settings.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
+  assert.deepEqual(await settings.evaluate(`({
+    pick: document.querySelector('#theme-pick').disabled,
+    opacity: document.querySelector('#theme-opacity').disabled,
+    hint: document.querySelector('#appearance-backdrop-bar').dataset.hint || '',
+  })`), { pick: true, opacity: true, hint: '暗夜模式使用纯黑底板，切换其他主题后恢复背景图片' });
+  await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
+  for (let i = 0; i < 30 && await settings.evaluate("document.body.dataset.palette") !== 'system'; i++) await delay(50);
+  assert.equal(await settings.evaluate("document.querySelector('#theme-opacity').disabled"), false);
+
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   assert.deepEqual(await settings.evaluate(`({
     swatch: getComputedStyle(document.querySelector('.theme-preview[data-palette="system"] .preview-window')).backgroundColor,
@@ -167,11 +216,54 @@ async function verifySettingsAppearance(settings) {
     return matchMedia('(forced-colors: active)').matches && bodyColor === systemColor;
   })()`), true);
   await settings.send('Emulation.setEmulatedMedia', { features: [] });
+
+  // 验证 4 套新主题专属悬浮球、圣诞节/春节完整周期与优先级规则
+  if (main) {
+    const ball = await connect('ball');
+    const waitBall = async expr => {
+      for (let i = 0; i < 60; i++) { if (await ball.evaluate(expr)) return; await delay(50); }
+      assert.fail('悬浮球切换超时: ' + expr + ' => ' + await ball.evaluate('images.idle?.src'));
+    };
+    for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
+      await settings.evaluate(`window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: ${JSON.stringify(id)} })`);
+      await waitBall(`images.idle?.src.includes('themes/${id}/idle.png') && images.idle.naturalWidth === 256`);
+    }
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png') && images.idle.naturalWidth === 256");
+
+    // 圣诞节：12-25 展示，12-24/12-26 回退默认
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
+    await waitBall("images.idle?.src.includes('holidays/christmas/idle.png') && images.idle.naturalWidth === 256");
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-24')");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-26')");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+
+    // 春节：2026 除夕(02-16)至元宵(03-03)与 2027 除夕(02-05，紫金山天文台 GB/T 33661-2017)展示，前后一天回退默认
+    for (const date of ['2026-02-16', '2026-02-17', '2026-03-03', '2027-02-05']) {
+      await ball.evaluate(`window.__nasdiagSetHolidayTestDate(${JSON.stringify(date)})`);
+      await waitBall("images.idle?.src.includes('holidays/spring-festival/idle.png') && images.idle.naturalWidth === 256");
+    }
+    for (const date of ['2026-02-15', '2026-03-04']) {
+      await ball.evaluate(`window.__nasdiagSetHolidayTestDate(${JSON.stringify(date)})`);
+      await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    }
+
+    // 优先级：圣诞节期间切换到新主题 bamboo-shade 时优先展示专属「竹韵萌熊」
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'bamboo-shade' })");
+    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.png')");
+    await ball.evaluate("window.__nasdiagSetHolidayTestDate(null)");
+    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
+    await waitBall("images.idle?.src.endsWith('/floating-ball/idle.png')");
+    ball.ws.close();
+  }
+
   await settings.evaluate("document.querySelector('[data-tab=general]').click()");
   assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
-  results.push('四套主题对照预览、默认主题在深色模拟下保持白底、高对比度系统色和设置下拉宽度');
+  results.push('八套内置主题 4×2 紧凑预览、筛选、暗夜模式禁用背景控件、专属悬浮球、圣诞/春节完整周期与高对比度回退');
 }
 async function verifyThemeKit(settings, main) {
   const wait = async (page, expression) => {
@@ -252,7 +344,12 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await settings.screenshot('61-theme-review.png');
     await settings.evaluate("$('#review-import').click()");
   } else await change('import',(await change('preview',sample)).token);
-  await wait(settings,"document.querySelectorAll('.theme-card').length === 5");
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 9");
+  assert.equal(await settings.evaluate("document.querySelector('[data-theme-filter=imported]').hidden"), false);
+  await settings.evaluate("document.querySelector('[data-theme-filter=imported]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"), 1);
+  await settings.evaluate("document.querySelector('[data-theme-filter=all]').click()");
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"), 9);
   assert.equal(await settings.evaluate('document.body.dataset.palette'),'system');
   const button = "document.querySelector('.theme-card:last-child button[data-theme]')";
   await settings.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:4,y:4});
@@ -298,18 +395,19 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   const duplicate = await change('preview',sample);
   assert.equal(duplicate.duplicate,'潮汐微光');
   await change('import',duplicate.token,true);
-  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"),5);
+  assert.equal(await settings.evaluate("document.querySelectorAll('.theme-card').length"),9);
   await settings.evaluate("$('#theme-default').click()");
   await wait(main,"document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
   await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
-  await wait(settings,"document.querySelectorAll('.theme-card').length === 4");
+  await wait(settings,"document.querySelectorAll('.theme-card').length === 8");
+  assert.equal(await settings.evaluate("document.querySelector('[data-theme-filter=imported]').hidden"), true);
   await wait(settings,"document.activeElement.matches('[data-theme]')");
   await change('import',(await change('preview',sample)).token);
   await wait(settings,"!!$('.theme-remove')");
   await settings.evaluate(`${button}.click()`);
   await wait(main,"!!document.querySelector('.task-search .theme-icon')");
   await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
-  await wait(settings, "document.querySelectorAll('.theme-card').length === 4 && document.activeElement.dataset.theme === 'system'");
+  await wait(settings, "document.querySelectorAll('.theme-card').length === 8 && document.activeElement.dataset.theme === 'system'");
   await wait(main, "document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
   assert.ok((await stat(sample)).size > 0);
   results.push('AI 主题制作入口、取消预览、导入、跨窗口应用、35 帧角色、同 ID 替换及恢复默认');
@@ -2250,7 +2348,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 99);
   results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
 
-  await verifySettingsAppearance(reopened);
+  await verifySettingsAppearance(reopened, main);
   await verifyThemeKit(reopened, main);
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
   await verifyTicketLogin(reopened);
