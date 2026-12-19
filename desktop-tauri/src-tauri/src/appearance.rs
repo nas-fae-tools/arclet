@@ -24,7 +24,16 @@ use zip::ZipArchive;
 mod kit;
 
 const MB: u64 = 1024 * 1024;
-const BUILTINS: [&str; 4] = ["system", "warm-paper", "mist-blue", "midnight"];
+const BUILTINS: [&str; 8] = [
+    "system",
+    "warm-paper",
+    "bamboo-shade",
+    "iris-mist",
+    "mist-blue",
+    "midnight",
+    "pine-ink",
+    "obsidian-gold",
+];
 fn renamed_theme(theme: &str) -> &str {
     match theme {
         "softlight" => "warm-paper",
@@ -608,8 +617,21 @@ fn inspect_theme(source: &Path) -> Result<CheckedTheme, String> {
 }
 
 fn asset(root: &Path, key: &str) -> Result<(Vec<u8>, &'static str), String> {
-    let state = prefs(root)?;
-    let file = if key == "custom" {
+    let file = if let Some(theme_key) = key.strip_prefix("preview-ball-") {
+        if !theme_key.starts_with("theme-")
+            || !theme_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err("主题不存在。".into());
+        }
+        let catalog = catalog(root)?;
+        let manifest = catalog.get(theme_key).ok_or("主题不存在。")?;
+        let members = manifest.members()?;
+        let member = members.get("ball-idle").ok_or("素材未登记。")?;
+        root.join(theme_key).join(member)
+    } else if key == "custom" {
+        let state = prefs(root)?;
         let name = state
             .custom
             .filter(|name| {
@@ -621,6 +643,7 @@ fn asset(root: &Path, key: &str) -> Result<(Vec<u8>, &'static str), String> {
             .ok_or("未选择背景图片。")?;
         root.join(name)
     } else {
+        let state = prefs(root)?;
         let catalog = catalog(root)?;
         let manifest = catalog.get(&state.theme).ok_or("主题不存在。")?;
         let members = manifest.members()?;
@@ -930,5 +953,45 @@ mod tests {
         zip.finish().unwrap();
         assert!(inspect_theme(&invalid).is_err());
         assert!(!temp.path().join("theme.json").exists());
+    }
+
+    #[test]
+    fn supports_all_eight_builtins_and_inactive_preview_ball() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for id in BUILTINS {
+            store(
+                root,
+                &Preferences {
+                    theme: id.into(),
+                    opacity: 100,
+                    custom: None,
+                },
+            )
+            .unwrap();
+            let current = status(root).unwrap();
+            assert_eq!(current["preferences"]["theme"], id);
+        }
+        store(
+            root,
+            &Preferences {
+                theme: "unknown-theme".into(),
+                opacity: 100,
+                custom: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(status(root).unwrap()["preferences"]["theme"], "system");
+
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/theme-kit/tide.ugtheme");
+        let checked = inspect_theme(&example).unwrap();
+        let installed = root.join("theme-previewtest");
+        fs::create_dir(&installed).unwrap();
+        checked.write_to(&installed).unwrap();
+        let (bytes, mime) = asset(root, "preview-ball-theme-previewtest").unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(image_bytes(&bytes, true, true).is_ok());
+        assert!(asset(root, "preview-ball-invalid").is_err());
+        assert!(asset(root, "preview-ball-theme-missing").is_err());
     }
 }

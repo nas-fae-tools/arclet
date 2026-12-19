@@ -37,10 +37,28 @@
     </section>
     <section id="appearance" hidden aria-labelledby="appearance-title">
       <h2 id="appearance-title" class="sr-only">外观</h2>
-      <div class="theme-commands"><button id="theme-import" class="action-link">导入主题…</button><button id="theme-ai" class="action-link">AI 制作主题…</button><button id="theme-default" class="action-link">恢复默认主题</button></div>
+      <div class="appearance-header">
+        <div id="theme-filters" class="setting-toggle-group theme-filters" role="group" aria-label="主题筛选">
+          <button type="button" data-theme-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-theme-filter="light" aria-pressed="false">浅色</button>
+          <button type="button" data-theme-filter="dark" aria-pressed="false">深色</button>
+          <button type="button" data-theme-filter="imported" aria-pressed="false" hidden>已导入</button>
+        </div>
+        <div class="theme-commands"><button id="theme-import" class="action-link" type="button">导入主题…</button><button id="theme-ai" class="action-link" type="button">AI 制作主题…</button><button id="theme-default" class="action-link" type="button">恢复默认主题</button></div>
+      </div>
       <div id="theme-options" class="theme-options"></div>
-      <div class="setting-row"><span>背景图片</span><div class="theme-commands"><button id="theme-pick" class="action-link">选择图片…</button><button id="theme-restore" class="action-link" disabled>恢复主题背景</button></div></div>
-      <div class="setting-row"><label for="theme-opacity">背景图片不透明度</label><div class="theme-commands"><input type="range" id="theme-opacity" min="0" max="100" value="100"><output id="theme-opacity-value" for="theme-opacity">100%</output></div></div>
+      <div id="appearance-backdrop-bar" class="setting-row appearance-footer">
+        <div class="appearance-background-actions">
+          <span>背景图片</span>
+          <button id="theme-pick" class="action-link" type="button">选择图片…</button>
+          <button id="theme-restore" class="action-link" type="button" disabled>恢复主题背景</button>
+        </div>
+        <div class="appearance-opacity-controls">
+          <label for="theme-opacity">不透明度</label>
+          <input type="range" id="theme-opacity" min="0" max="100" value="100">
+          <output id="theme-opacity-value" for="theme-opacity">100%</output>
+        </div>
+      </div>
       <p id="theme-error" class="sr-only settings-feedback" role="status"></p>
     </section>
     <section id="folders" hidden aria-labelledby="folders-title">

@@ -5,12 +5,67 @@
   const forced = matchMedia('(forced-colors: active)');
   const builtin = {
     // 沿用已保存的 system 标识，让旧默认主题直接切换到软件白底。
-    system: {name: '默认主题', mode: 'light'},
-    'warm-paper': {name: '暖纸', mode: 'light'},
-    'mist-blue': {name: '雾蓝', mode: 'dark'},
-    midnight: {name: '暗夜模式', mode: 'dark'},
+    // 保持 4 浅 + 4 深顺序，使 4 列画廊默认按两行整齐对齐。
+    system: { name: '默认主题', mode: 'light' },
+    'warm-paper': { name: '暖纸', mode: 'light' },
+    'bamboo-shade': { name: '竹影', mode: 'light', ball: 'bamboo-shade' },
+    'iris-mist': { name: '烟紫', mode: 'light', ball: 'iris-mist' },
+    'mist-blue': { name: '雾蓝', mode: 'dark' },
+    midnight: { name: '暗夜模式', mode: 'dark' },
+    'pine-ink': { name: '松烟', mode: 'dark', ball: 'pine-ink' },
+    'obsidian-gold': { name: '玄金', mode: 'dark', ball: 'obsidian-gold' },
+  };
+  // 紫金山天文台 GB/T 33661-2017 正月初一公历日期表（2025–2060），规避 2025–2029 无大年三十与 ICU 历法偏差。
+  const lunarNewYear = {
+    2025: '01-29', 2026: '02-17', 2027: '02-06', 2028: '01-26', 2029: '02-13', 2030: '02-03',
+    2031: '01-23', 2032: '02-11', 2033: '01-31', 2034: '02-19', 2035: '02-08', 2036: '01-28',
+    2037: '02-15', 2038: '02-04', 2039: '01-24', 2040: '02-12', 2041: '02-01', 2042: '01-22',
+    2043: '02-10', 2044: '01-30', 2045: '02-17', 2046: '02-06', 2047: '01-26', 2048: '02-14',
+    2049: '02-02', 2050: '01-23', 2051: '02-11', 2052: '02-01', 2053: '02-19', 2054: '02-08',
+    2055: '01-28', 2056: '02-15', 2057: '02-04', 2058: '01-24', 2059: '02-12', 2060: '02-02',
   };
   let state, access = 0, assetRevision = 0;
+  let activeFilter = 'all';
+  let holidayOverride = null, lastHoliday = null, midnightTimer = 0;
+  const currentDate = () => holidayOverride ? new Date(holidayOverride.getTime()) : new Date();
+  function detectHoliday(date = currentDate()) {
+    const y = date.getFullYear(), m = date.getMonth() + 1, d = date.getDate();
+    if (m === 12 && d === 25) return 'christmas';
+    const dayIndex = Date.UTC(y, m - 1, d) / 86400000;
+    const anchor = lunarNewYear[y];
+    if (anchor) {
+      const [am, ad] = anchor.split('-').map(Number);
+      const anchorIndex = Date.UTC(y, am - 1, ad) / 86400000;
+      // 除夕（正月初一前 1 天）至正月十五元宵节（正月初一后 14 天），共 16 天完整覆盖整个春节。
+      if (dayIndex >= anchorIndex - 1 && dayIndex <= anchorIndex + 14) return 'spring-festival';
+      return null;
+    }
+    try {
+      const fmt = new Intl.DateTimeFormat('en-u-ca-chinese', { month: 'numeric', day: 'numeric' });
+      const parts = Object.fromEntries(fmt.formatToParts(date).map(p => [p.type, p.value]));
+      if (parts.month === '1' && Number(parts.day) >= 1 && Number(parts.day) <= 15) return 'spring-festival';
+      const tomorrow = new Date(y, m - 1, d + 1, 12);
+      const nextParts = Object.fromEntries(fmt.formatToParts(tomorrow).map(p => [p.type, p.value]));
+      if (nextParts.month === '1' && Number(nextParts.day) === 1) return 'spring-festival';
+    } catch { /* 无农历区域数据时退回默认悬浮球 */ }
+    return null;
+  }
+  function scheduleMidnightCheck() {
+    clearTimeout(midnightTimer);
+    if (holidayOverride) return;
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+    const delay = Math.max(1000, next.getTime() - now.getTime());
+    midnightTimer = setTimeout(() => {
+      const nextHoliday = detectHoliday();
+      if (nextHoliday !== lastHoliday) apply();
+      else scheduleMidnightCheck();
+    }, delay);
+  }
+  window.__nasdiagSetHolidayTestDate = value => {
+    holidayOverride = value ? new Date(value + 'T12:00:00') : null;
+    apply();
+  };
   const solid = document.body.classList.contains('desktop-ui');
   const pixel = solid ? document.createElement('canvas').getContext('2d') : null;
   let painted = Promise.resolve();
@@ -28,12 +83,51 @@
     return painted;
   }
   const localAsset = key => `http://nasdiag-theme.localhost/${key}?r=${assetRevision}`;
+  const defaultBallUrl = name => {
+    const holiday = forced.matches ? null : detectHoliday();
+    return holiday
+      ? `assets/floating-ball/holidays/${holiday}/${name}.png`
+      : `assets/floating-ball/${name}.png`;
+  };
 
-  function artworkSources() {
+  // 优先级：高对比度默认回退 > 第三方主题包自带球 > 四套新内置主题专属球 > 默认球节日限定 > 默认日常「小弧」。
+  function resolveArtwork() {
     const assets = new Set(state?.assets);
-    if (!forced.matches && assets.has('ball-idle')) return name => assets.has('ball-' + name)
-      ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.png';
-    return name => 'assets/floating-ball/' + name + '.png';
+    if (forced.matches) {
+      return { sources: name => 'assets/floating-ball/' + name + '.png', profile: 'default', accent: null, themed: false };
+    }
+    if (assets.has('ball-idle')) {
+      return {
+        sources: name => assets.has('ball-' + name) ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.png',
+        profile: 'custom',
+        accent: state?.manifest?.colors?.accent || null,
+        themed: true,
+      };
+    }
+    const ballId = builtin[state?.preferences?.theme]?.ball;
+    if (ballId) {
+      return {
+        sources: name => `assets/floating-ball/themes/${ballId}/${name}.png`,
+        profile: ballId,
+        accent: null,
+        themed: true,
+      };
+    }
+    const holiday = detectHoliday();
+    if (holiday) {
+      return {
+        sources: name => `assets/floating-ball/holidays/${holiday}/${name}.png`,
+        profile: holiday,
+        accent: null,
+        themed: false,
+      };
+    }
+    return {
+      sources: name => 'assets/floating-ball/' + name + '.png',
+      profile: 'default',
+      accent: null,
+      themed: false,
+    };
   }
 
   // 仅映射固定色槽，不执行主题包中的样式、脚本或任意 URL。
@@ -69,9 +163,11 @@
     if (background) body.style.setProperty('--theme-image', `url("${background}")`);
     else body.style.removeProperty('--theme-image');
     body.style.setProperty('--theme-image-opacity', String(preferences.opacity / 100));
+    lastHoliday = detectHoliday();
+    scheduleMidnightCheck();
     syncBackground();
     root.toggleAttribute('data-theme-image', Boolean(background));
-    const frameSettings = { sources: artworkSources(), themed: !forced.matches && assets.includes('ball-idle') };
+    const frameSettings = resolveArtwork();
     window.dispatchEvent(new CustomEvent('theme-artwork', { detail: frameSettings }));
     const emptyMonitor = document.querySelector('#watch-art');
     if (emptyMonitor) {
@@ -173,7 +269,24 @@
   function renderSettings(grid, status) {
     const focus = document.activeElement;
     const focused = focus.closest('.theme-card')?.querySelector('[data-theme]')?.dataset.theme;
-    const list = [...Object.entries(builtin), ...Object.entries(status.catalog)];
+    const importedEntries = Object.entries(status.catalog);
+    const filters = document.querySelector('#theme-filters');
+    if (filters) {
+      const importedButton = filters.querySelector('[data-theme-filter="imported"]');
+      if (importedButton) importedButton.hidden = importedEntries.length === 0;
+      if (activeFilter === 'imported' && importedEntries.length === 0) activeFilter = 'all';
+      for (const btn of filters.querySelectorAll('[data-theme-filter]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.themeFilter === activeFilter));
+      }
+    }
+    const allThemes = [...Object.entries(builtin), ...importedEntries];
+    const list = allThemes.filter(([id, theme]) => {
+      if (activeFilter === 'light') return theme.mode === 'light';
+      if (activeFilter === 'dark') return theme.mode === 'dark';
+      if (activeFilter === 'imported') return !builtin[id];
+      return true;
+    });
+    const fallbackBall = defaultBallUrl('idle');
     grid.replaceChildren();
     for (const [id, theme] of list) {
       const card = document.createElement('div');
@@ -192,11 +305,22 @@
       swatch.setAttribute('aria-hidden', 'true');
       swatch.innerHTML = `
         <span class="preview-window">
-          <span class="preview-title"><img src="assets/normal.png" alt="">日志列表</span>
-          <span class="preview-task"><span class="preview-file" aria-hidden="true"></span>diag_1207.tgz</span>
-          <span class="preview-task preview-selected"><span class="preview-file" aria-hidden="true"></span>diag_1206.tgz</span>
-          <span class="preview-menu"><span>打开报告</span><span>打开目录</span></span>
+          <span class="preview-title"><span class="preview-dot"></span><span class="preview-bar"></span></span>
+          <span class="preview-task"><span class="preview-file"></span><span class="preview-line"></span></span>
+          <span class="preview-task preview-selected"><span class="preview-file"></span><span class="preview-line preview-line-short"></span></span>
+          <span class="preview-menu"><i></i><i></i></span>
         </span>`;
+      const ballIcon = new Image();
+      ballIcon.className = 'preview-ball';
+      ballIcon.alt = '';
+      if (builtin[id]?.ball) ballIcon.src = `assets/floating-ball/themes/${builtin[id].ball}/idle.png`;
+      else if (!builtin[id] && theme.floating_ball && !forced.matches) {
+        ballIcon.onerror = () => { ballIcon.onerror = null; ballIcon.src = fallbackBall; };
+        ballIcon.src = localAsset('preview-ball-' + id);
+      } else {
+        ballIcon.src = fallbackBall;
+      }
+      swatch.append(ballIcon);
       const name = document.createElement('span');
       name.className = 'theme-name';
       name.textContent = choose.dataset.hint = theme.name;
@@ -216,10 +340,20 @@
       grid.append(card);
       if (id === focused) (focus.matches('.theme-remove') ? card.lastElementChild : choose).focus({ preventScroll: true });
     }
+    const isMidnight = status.preferences.theme === 'midnight';
+    const pick = document.querySelector('#theme-pick');
+    const restore = document.querySelector('#theme-restore');
     const opacity = document.querySelector('#theme-opacity');
+    const backdropBar = document.querySelector('#appearance-backdrop-bar');
     if (document.activeElement !== opacity) opacity.value = status.preferences.opacity;
     document.querySelector('#theme-opacity-value').value = opacity.value + '%';
-    document.querySelector('#theme-restore').disabled = !status.preferences.custom;
+    if (pick) pick.disabled = isMidnight;
+    restore.disabled = isMidnight || !status.preferences.custom;
+    opacity.disabled = isMidnight;
+    if (backdropBar) {
+      if (isMidnight) backdropBar.dataset.hint = '暗夜模式使用纯黑底板，切换其他主题后恢复背景图片';
+      else delete backdropBar.dataset.hint;
+    }
     document.querySelector('#theme-default').disabled = status.preferences.theme === 'system';
   }
 
@@ -343,7 +477,9 @@
       pending = null;
       review.close();
       queue(async () => {
-        setState(await execute('import', {value:token, replace:Boolean(duplicate)}));
+        const nextState = await execute('import', {value:token, replace:Boolean(duplicate)});
+        if (activeFilter !== 'all' && activeFilter !== 'imported' && activeFilter !== nextState.manifest?.mode) activeFilter = 'all';
+        setState(nextState);
         notify(duplicate ? '已替换主题。' : '已导入，点击主题卡片应用。', 'success');
       });
     };
@@ -352,6 +488,27 @@
   const grid = document.querySelector('#theme-options');
   if (grid) {
     bindThemeTools();
+    const filters = document.querySelector('#theme-filters');
+    if (filters) {
+      const buttons = () => [...filters.querySelectorAll('[data-theme-filter]:not([hidden])')];
+      for (const button of filters.querySelectorAll('[data-theme-filter]')) {
+        button.onclick = () => {
+          activeFilter = button.dataset.themeFilter;
+          if (state) renderSettings(grid, state);
+        };
+        button.onkeydown = event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const list = buttons();
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1
+            : (list.indexOf(button) + (event.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length;
+          const target = list[next];
+          activeFilter = target.dataset.themeFilter;
+          target.focus();
+          if (state) renderSettings(grid, state);
+        };
+      }
+    }
     document.querySelector('#theme-pick').onclick = () => queue(async () => {
       const value = await execute('pick-background');
       if (value) setState(await execute('background', {value}));
@@ -388,6 +545,13 @@
   });
   if (document.body.classList.contains('desktop-ui')) observer.observe(document.body, {childList: true, subtree: true});
   forced.addEventListener('change', apply);
+  const recheckHoliday = () => {
+    if (state && detectHoliday() !== lastHoliday) apply();
+  };
+  window.addEventListener('focus', recheckHoliday);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) recheckHoliday();
+  });
   window.nasdiagThemeReady = listen('appearance-changed', ({payload}) => { access++; assetRevision++; setState(payload); }).then(async () => {
     const started = access;
     const current = await invoke('appearance_state');
