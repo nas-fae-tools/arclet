@@ -987,8 +987,8 @@ async fn authorize(app: AppHandle) -> Result<(), String> {
         state.epoch += 1;
         state.epoch
     };
-    let _sync_guard = crate::ball::defer_sync();
-    let window =
+    let window = {
+        let _sync_guard = crate::ball::defer_sync();
         WebviewWindowBuilder::new(&app, "ticket-auth", WebviewUrl::External(origin.clone()))
             .title("工单网页授权 · NAS诊断助手")
             .visible(false)
@@ -1003,7 +1003,8 @@ async fn authorize(app: AppHandle) -> Result<(), String> {
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
             .on_download(|_, _| false)
             .build()
-            .map_err(|_| "无法打开工单网页授权，请检查 WebView2。")?;
+            .map_err(|_| "无法打开工单网页授权，请检查 WebView2。")?
+    };
     crate::mobile::restrict(&window);
     crate::window_appearance::show_centered(&window)
         .map_err(|e| format!("显示工单网页授权失败：{e}"))?;

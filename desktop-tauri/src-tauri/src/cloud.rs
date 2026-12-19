@@ -1607,16 +1607,18 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
             .map_err(|e| format!("打开云端日志失败：{e}"));
     }
     cloud.state.lock().unwrap().initial_serial = serial.filter(|s| !s.is_empty());
-    let _sync_guard = crate::ball::defer_sync();
-    let window = WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
-        .title("云端日志 · NAS诊断助手")
-        .inner_size(480., initial_height)
-        .min_inner_size(480., 120.)
-        .max_inner_size(560., 600.)
-        .decorations(false)
-        .visible(false)
-        .build()
-        .map_err(|e| format!("打开云端日志失败：{e}"))?;
+    let window = {
+        let _sync_guard = crate::ball::defer_sync();
+        WebviewWindowBuilder::new(app, "cloud", WebviewUrl::App("cloud.html".into()))
+            .title("云端日志 · NAS诊断助手")
+            .inner_size(480., initial_height)
+            .min_inner_size(480., 120.)
+            .max_inner_size(560., 600.)
+            .decorations(false)
+            .visible(false)
+            .build()
+            .map_err(|e| format!("打开云端日志失败：{e}"))?
+    };
     let other = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -1781,8 +1783,8 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
     }
     let origin = Url::parse(ORIGIN).unwrap();
     let owner = app.clone();
-    let _sync_guard = crate::ball::defer_sync();
-    let window =
+    let window = {
+        let _sync_guard = crate::ball::defer_sync();
         WebviewWindowBuilder::new(&app, "cloud-auth", WebviewUrl::External(origin.clone()))
             .title("登录日志平台 · NAS诊断助手")
             .visible(false)
@@ -1805,7 +1807,8 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
             })
             .on_download(|_, _| false)
             .build()
-            .map_err(|_| "无法打开平台授权窗口，请检查 WebView2 Runtime。")?;
+            .map_err(|_| "无法打开平台授权窗口，请检查 WebView2 Runtime。")?
+    };
     crate::mobile::restrict(&window);
     crate::window_appearance::show_centered(&window)
         .map_err(|e| format!("显示日志平台授权失败：{e}"))?;

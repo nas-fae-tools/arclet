@@ -78,14 +78,15 @@ static SYNC_GATE: Mutex<SyncGateState> = Mutex::new(SyncGateState {
     pending: None,
 });
 
-pub(crate) struct SyncGuard;
+// 仅在同步建窗或 sync() 作用域内持有，通过 PhantomData<*const ()> 禁止跨 .await 持有以免长期冻结悬浮球同步。
+pub(crate) struct SyncGuard(std::marker::PhantomData<*const ()>);
 
 pub(crate) fn defer_sync() -> SyncGuard {
     SYNC_GATE
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .begin_defer();
-    SyncGuard
+    SyncGuard(std::marker::PhantomData)
 }
 
 impl Drop for SyncGuard {
@@ -375,7 +376,7 @@ pub fn sync(app: &AppHandle) {
     if !entered {
         return;
     }
-    let _sync_guard = SyncGuard;
+    let _sync_guard = SyncGuard(std::marker::PhantomData);
     let Some(state) = app.try_state::<Desktop>() else {
         return;
     };
