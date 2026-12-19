@@ -6,6 +6,19 @@
 #query-progress { position: absolute; left: 0; width: 100%; height: 3px; top: 29px; }
 #filters { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(108px, auto); gap: 8px; align-items: center; }
 #filters :is(input,select) { min-height: 30px; min-width: 0; }
+.date-presets { display: flex; align-items: center; gap: 6px; margin-top: -2px; }
+.date-presets button {
+  height: 24px; min-height: 0; padding: 0 9px; border-radius: 5px;
+  font-size: 12px; line-height: 22px; white-space: nowrap;
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+}
+.date-presets button:enabled:hover { background: var(--wash); color: var(--ink); }
+.date-presets button[aria-pressed="true"] {
+  border-color: var(--accent); background: var(--selection); color: var(--selection-text);
+}
+@media (forced-colors: active) {
+  .date-presets button[aria-pressed="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 .serial-actions { position: absolute; inset: 2px 2px auto auto; display: flex; }
 .serial-actions button { width: 28px; height: 28px; min-height: 0; padding: 0; border-color: transparent; background: transparent; color: var(--muted); }
 .serial-actions button:enabled:hover { background: var(--wash); }

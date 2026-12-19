@@ -158,16 +158,13 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .empty {
   flex: 1;
   min-height: 0;
-  gap: 13px;
+  gap: 6px;
   padding: 12px;
   overflow: auto;
 }
-.main-page #empty { cursor: pointer; }
 .main-page .empty img { width: 88px; height: 88px; object-fit: contain; }
-.main-page #pick-input { display: grid; justify-items: center; gap: 6px; padding: 6px 14px; background: transparent; border: 0; color: var(--ink); cursor: pointer; }
-#pick-input strong { font-size: 16px; font-weight: 600; }
-#pick-input span { font-size: 13px; color: var(--accent); }
-#pick-input:hover span { text-decoration: underline; }
+.main-page #empty strong { font-size: 16px; font-weight: 600; color: var(--ink); }
+.main-page #pick-input { font-size: 13px; padding: 2px 6px; }
 .main-page .commands .icon-button:not(:disabled):active { background: var(--control-pressed); }
 
 .main-page #task-list { min-height: 0; overflow: auto; }
