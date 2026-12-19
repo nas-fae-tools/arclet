@@ -467,32 +467,35 @@ async fn open_auxiliary(
         window_appearance::show_themed(&window, false).map_err(|e| format!("显示窗口失败：{e}"))?;
     } else {
         let settings = label == "settings";
-        let window = tauri::WebviewWindowBuilder::new(
-            &app,
-            &label,
-            tauri::WebviewUrl::App(
-                if let Some(section) = section.filter(|_| settings) {
-                    format!("{label}.html?tab={section}")
-                } else {
-                    format!("{label}.html")
-                }
-                .into(),
-            ),
-        )
-        .title(title)
-        .inner_size(width, height)
-        .min_inner_size(
-            if settings { 480.0 } else { 460.0 },
-            if settings { 340.0 } else { 300.0 },
-        )
-        .max_inner_size(
-            if settings { 840.0 } else { 1000.0 },
-            if settings { 720.0 } else { 800.0 },
-        )
-        .decorations(false)
-        .visible(false)
-        .build()
-        .map_err(|e| format!("打开窗口失败：{e}"))?;
+        let window = {
+            let _sync_guard = ball::defer_sync();
+            tauri::WebviewWindowBuilder::new(
+                &app,
+                &label,
+                tauri::WebviewUrl::App(
+                    if let Some(section) = section.filter(|_| settings) {
+                        format!("{label}.html?tab={section}")
+                    } else {
+                        format!("{label}.html")
+                    }
+                    .into(),
+                ),
+            )
+            .title(title)
+            .inner_size(width, height)
+            .min_inner_size(
+                if settings { 480.0 } else { 460.0 },
+                if settings { 340.0 } else { 300.0 },
+            )
+            .max_inner_size(
+                if settings { 840.0 } else { 1000.0 },
+                if settings { 720.0 } else { 800.0 },
+            )
+            .decorations(false)
+            .visible(false)
+            .build()
+            .map_err(|e| format!("打开窗口失败：{e}"))?
+        };
         if settings {
             let settings_window = window.clone();
             window

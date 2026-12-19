@@ -268,22 +268,25 @@ async fn official_window(app: &AppHandle) -> Result<String, String> {
     if state.isolated {
         return Err("隔离预览禁用正式解密授权。".into());
     }
-    let window = WebviewWindowBuilder::new(app, "mobile-auth", WebviewUrl::External(page))
-        .title("移动端日志解密授权 · NAS诊断助手")
-        .visible(false)
-        .inner_size(900., 680.)
-        .min_inner_size(720., 520.)
-        .max_inner_size(1280., 900.)
-        .incognito(true)
-        .data_directory(state.data.join("mobile-webview"))
-        .devtools(false)
-        .on_navigation(move |url| {
-            url.origin() == allowed && url.username().is_empty() && url.password().is_none()
-        })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .on_download(|_, _| false)
-        .build()
-        .map_err(|_| "无法打开官方解密授权窗口，请检查 WebView2。")?;
+    let window = {
+        let _sync_guard = crate::ball::defer_sync();
+        WebviewWindowBuilder::new(app, "mobile-auth", WebviewUrl::External(page))
+            .title("移动端日志解密授权 · NAS诊断助手")
+            .visible(false)
+            .inner_size(900., 680.)
+            .min_inner_size(720., 520.)
+            .max_inner_size(1280., 900.)
+            .incognito(true)
+            .data_directory(state.data.join("mobile-webview"))
+            .devtools(false)
+            .on_navigation(move |url| {
+                url.origin() == allowed && url.username().is_empty() && url.password().is_none()
+            })
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_download(|_, _| false)
+            .build()
+            .map_err(|_| "无法打开官方解密授权窗口，请检查 WebView2。")?
+    };
     restrict(&window);
     crate::window_appearance::show_centered(&window)
         .map_err(|e| format!("显示解密授权失败：{e}"))?;
