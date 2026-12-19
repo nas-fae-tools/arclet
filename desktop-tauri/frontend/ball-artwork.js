@@ -25,9 +25,12 @@ function loadFrame(key) {
   image.src = artworkSource(key);
   return image;
 }
+const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'update']);
+const IDLE_ACTION_STATES = new Set(['idle', 'reception']);
 function prepareFrames(state) {
   for (const key of series[state]) loadFrame(key);
-  if (state === 'idle') {
+  if (HOVER_ACTION_STATES.has(state)) {
+    loadFrame('idle');
     loadFrame('blink');
     loadFrame('wink');
     for (const key of series.reception) loadFrame(key);
@@ -196,6 +199,8 @@ window.addEventListener('theme-artwork', ({detail}) => {
     prepareFrames(requested);
     transition = null;
     frameProgress = 1;
+    if (hover && HOVER_ACTION_STATES.has(requested)) scheduleNextHoverAction(true);
+    else idleExpression();
   }
   schedule();
 });
@@ -204,11 +209,12 @@ let requested = 'idle', running = false, transition = null, animation = 0, lastF
 let previous = 'idle', frameProgress = 1, light = 0, warningAge = Infinity, transfer = null;
 let informationAge = Infinity;
 let idleTimer = 0, expressionTimer = 0, expression = '';
-let hoverAmount = 0, hoverAction = null, hoverActionTimer = 0, lastHoverKind = '';
+let hoverAmount = 0, hoverTiltAge = Infinity, hoverAction = null, hoverActionTimer = 0, lastHoverKind = '';
 const HOVER_ACTIONS = {
-  blink: { in: 65, hold: 115, out: 85, keys: ['idle', 'blink'] },
-  wink: { in: 110, hold: 290, out: 140, keys: ['idle', 'wink'] },
-  reception: { in: 220, hold: 620, out: 240, keys: series.reception },
+  blink: { in: 65, hold: 115, out: 85, keys: base => [base, 'blink'] },
+  wink: { in: 110, hold: 290, out: 140, keys: base => [base, 'wink'] },
+  reception: { in: 200, hold: 600, out: 220, keys: () => series.reception },
+  lookup: { in: 200, hold: 560, out: 220, keys: () => [...series.reception].reverse() },
 };
 const snapshot = document.createElement('canvas');
 snapshot.width = snapshot.height = canvas.width;
@@ -216,6 +222,12 @@ const transferFrame = document.createElement('canvas');
 transferFrame.width = transferFrame.height = canvas.width;
 const transferContext = transferFrame.getContext('2d');
 
+function hoverPool(greet = false) {
+  if (requested === 'reception') {
+    return greet ? ['wink', 'lookup'] : ['wink', 'blink', 'lookup'];
+  }
+  return greet ? ['wink', 'reception'] : ['wink', 'blink', 'reception'];
+}
 function stopHoverAction(clearImmediately = false) {
   clearTimeout(hoverActionTimer);
   hoverActionTimer = 0;
@@ -227,50 +239,67 @@ function stopHoverAction(clearImmediately = false) {
     hoverAction.from = hoverAction.progress;
   }
 }
-function startHoverAction(greet = false) {
-  clearTimeout(hoverActionTimer);
-  hoverActionTimer = 0;
-  if (!visible || !hover || requested !== 'idle' || reduced.matches || pressed || frozen) return;
-  const pool = (greet ? ['wink', 'reception'] : ['wink', 'blink', 'reception'])
-    .filter(kind => kind !== lastHoverKind);
-  const candidates = pool.length ? pool : ['wink', 'blink', 'reception'];
-  const kind = candidates[Math.floor(Math.random() * candidates.length)];
-  lastHoverKind = kind;
-  hoverAction = { kind, phase: 'in', age: 0, progress: 0, from: 0 };
+function startMicroAction(kind, source = 'hover') {
+  const base = series[requested]?.at(-1) || 'idle';
+  const keys = HOVER_ACTIONS[kind].keys(base);
+  hoverAction = { kind, source, keys, phase: 'in', age: 0, progress: 0, from: 0 };
   expression = '';
   clearTimeout(expressionTimer);
   schedule();
 }
-function scheduleNextHoverAction() {
+function startHoverAction(greet = false) {
   clearTimeout(hoverActionTimer);
   hoverActionTimer = 0;
-  if (!visible || !hover || requested !== 'idle' || reduced.matches || pressed || frozen) return;
-  hoverActionTimer = setTimeout(() => startHoverAction(false), 2200 + Math.random() * 1800);
+  if (!visible || !hover || !HOVER_ACTION_STATES.has(requested) || reduced.matches || pressed || frozen) return;
+  const pool = hoverPool(greet).filter(kind => kind !== lastHoverKind);
+  const candidates = pool.length ? pool : hoverPool(false);
+  const kind = candidates[Math.floor(Math.random() * candidates.length)];
+  lastHoverKind = kind;
+  startMicroAction(kind, 'hover');
+}
+function scheduleNextHoverAction(immediate = false) {
+  clearTimeout(hoverActionTimer);
+  hoverActionTimer = 0;
+  if (!visible || !hover || !HOVER_ACTION_STATES.has(requested) || reduced.matches || pressed || frozen) return;
+  if (immediate) {
+    startHoverAction(true);
+    return;
+  }
+  hoverActionTimer = setTimeout(() => startHoverAction(false), 1800 + Math.random() * 1400);
 }
 function setHoverArtwork(entered) {
   hover = entered;
   ball.toggleAttribute('data-hover', entered);
   if (entered) {
+    hoverTiltAge = reduced.matches ? Infinity : 0;
     clearTimeout(idleTimer);
     clearTimeout(expressionTimer);
     expression = '';
-    if (requested === 'idle' && !reduced.matches && !pressed && !frozen) {
+    if (HOVER_ACTION_STATES.has(requested) && !reduced.matches && !pressed && !frozen) {
       startHoverAction(true);
     }
   } else {
-    stopHoverAction(reduced.matches);
+    hoverTiltAge = Infinity;
+    if (hoverAction?.source === 'hover') stopHoverAction(reduced.matches);
+    else clearTimeout(hoverActionTimer);
     idleExpression();
   }
   schedule();
 }
 function idleExpression() {
   clearTimeout(idleTimer);
-  if (!visible || requested !== 'idle' || reduced.matches || hover || pressed) return;
+  if (!visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed) return;
   idleTimer = setTimeout(() => {
-    expression = Math.random() < .65 ? 'blink' : 'wink';
-    schedule();
-    expressionTimer = setTimeout(() => { expression = ''; schedule(); idleExpression(); }, 180);
-  }, 5000 + Math.random() * 7000);
+    if (!visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed || transition) {
+      idleExpression();
+      return;
+    }
+    const r = Math.random();
+    const kind = requested === 'reception'
+      ? (r < 0.5 ? 'blink' : r < 0.75 ? 'wink' : 'lookup')
+      : (r < 0.65 ? 'blink' : 'wink');
+    startMicroAction(kind, 'idle');
+  }, 3500 + Math.random() * 3000);
 }
 function schedule() {
   if (visible && !animation) animation = requestAnimationFrame(draw);
@@ -304,7 +333,7 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
       transition = { shape: state, to: 1, bridge: !normal };
     }
     requested = state;
-    if (state === 'idle' && hover) scheduleNextHoverAction();
+    if (HOVER_ACTION_STATES.has(state) && hover) scheduleNextHoverAction(false);
     else idleExpression();
   }
   ball.dataset.state = state;
@@ -320,6 +349,7 @@ function setArtworkVisible(show) {
     lastFrame = 0;
     expression = '';
     hoverAmount = 0;
+    hoverTiltAge = Infinity;
     stopHoverAction(true);
     clearTimeout(expressionTimer);
   }
@@ -330,16 +360,18 @@ function drawImage(image, opacity = 1) {
   if (image?.complete && image.naturalWidth || image === snapshot) {
     ctx.globalAlpha = opacity;
     if (image === snapshot) ctx.drawImage(image, 0, 0, 64, 64);
-    else if (currentProfile === 'default') ctx.drawImage(image, 3, 3, 58, 58);
-    else ctx.drawImage(image, 1, 1, 62, 62);
+    else ctx.drawImage(image, 3, 3, 58, 58);
   }
 }
 function draw(now) {
   animation = 0;
   if (!visible) return;
-  // 首次切换姿态时等新图就绪再清屏，避免主题图片加载期间出现透明空帧。
+  // 首次切换姿态时等新图就绪再清屏，并保留悬停/动作定时器避免断流。
   const shape = transition?.shape || requested;
-  if (series[shape].some(key => !images[key]?.complete)) return;
+  if (series[shape].some(key => !images[key]?.complete)) {
+    if (hover || hoverAction) schedule();
+    return;
+  }
   const looping = requested === 'work' && running || requested === 'download'
     && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage);
   if (looping && !transition && !pressed && !frozen && !reduced.matches && lastFrame && now - lastFrame < 32) {
@@ -362,12 +394,13 @@ function draw(now) {
     if (requested === 'information') informationAge += dt;
     if (requested === 'work' && running) light += dt / 2200;
     if (requested === 'download' && transfer?.fraction === null && ['up', 'down'].includes(transfer.stage)) light += dt / 1400;
-    // 平滑推进悬停轻抬比例（进入 ~160ms，退出 ~180ms）。
+    // 平滑推进悬停轻抬比例（进入 ~140ms，退出 ~180ms）与进入瞬间弹性微倾（~260ms）。
     const hoverTarget = hover ? 1 : 0;
-    const hoverRate = hover ? dt / 160 : dt / 180;
+    const hoverRate = hover ? dt / 140 : dt / 180;
     if (hoverAmount < hoverTarget) hoverAmount = Math.min(1, hoverAmount + hoverRate);
     else if (hoverAmount > hoverTarget) hoverAmount = Math.max(0, hoverAmount - hoverRate);
-    // 推进悬停微动作状态机（in -> hold -> out），避免定格在单一帧。
+    if (hoverTiltAge < 260) hoverTiltAge += dt;
+    // 推进悬停与待机微动作状态机（in -> hold -> out），避免定格在单一帧。
     if (hoverAction) {
       const spec = HOVER_ACTIONS[hoverAction.kind];
       hoverAction.age += dt;
@@ -386,24 +419,29 @@ function draw(now) {
         const t = Math.min(1, hoverAction.age / spec.out);
         hoverAction.progress = (hoverAction.from ?? 1) * (1 - t);
         if (t >= 1) {
+          const source = hoverAction.source;
           hoverAction = null;
-          if (hover && requested === 'idle') scheduleNextHoverAction();
+          if (source === 'hover' && hover && HOVER_ACTION_STATES.has(requested)) scheduleNextHoverAction(false);
+          else if (!hover && IDLE_ACTION_STATES.has(requested)) idleExpression();
         }
       }
     }
   } else {
-    hoverAmount = reduced.matches ? 0 : (hover ? 1 : 0);
+    hoverAmount = 0;
+    hoverTiltAge = Infinity;
   }
   ctx.setTransform(canvas.width / 64, 0, 0, canvas.height / 64, 0, 0);
   ctx.clearRect(0, 0, 64, 64);
   ctx.save();
   const hoverEased = hoverAmount * hoverAmount * (3 - 2 * hoverAmount);
   const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
-  const hoverScale = currentProfile === 'default' ? 0.04 : 0.032;
-  const hoverLiftY = currentProfile === 'default' ? -1.2 : -0.8;
-  const scale = pressed && !reduced.matches ? .95 : 1 + breathe + hoverScale * hoverEased;
-  const liftY = pressed && !reduced.matches ? 0 : hoverLiftY * hoverEased;
+  const tilt = !reduced.matches && !pressed && !frozen && hoverTiltAge < 260
+    ? (2.5 * Math.PI / 180) * Math.sin(hoverTiltAge / 260 * Math.PI * 2) * (1 - hoverTiltAge / 260)
+    : 0;
+  const scale = pressed && !reduced.matches ? .93 : 1 + breathe + 0.07 * hoverEased;
+  const liftY = pressed && !reduced.matches ? 0 : -2.0 * hoverEased;
   ctx.translate(32, 32 + liftY);
+  if (tilt) ctx.rotate(tilt);
   ctx.scale(scale, scale);
   ctx.translate(-32, -32);
   ctx.globalCompositeOperation = 'lighter';
@@ -421,14 +459,14 @@ function draw(now) {
     if (bridge < 1) drawImage(snapshot, 1 - bridge);
     drawImage(images[keys[floor]], (1 - fraction) * bridge);
     if (fraction) drawImage(images[keys[floor + 1]], fraction * bridge);
-  } else if (requested === 'idle' && hoverAction) {
-    const spec = HOVER_ACTIONS[hoverAction.kind];
-    const keys = spec.keys;
+  } else if (hoverAction && HOVER_ACTION_STATES.has(requested)) {
+    const keys = hoverAction.keys;
     const eased = hoverAction.progress * hoverAction.progress * (3 - 2 * hoverAction.progress);
     const frame = eased * (keys.length - 1);
     const floor = Math.floor(frame);
     const fraction = frame - floor;
-    const aImg = images[keys[floor]]?.complete ? images[keys[floor]] : images.idle;
+    const fallback = images[series[requested]?.at(-1)] || images.idle;
+    const aImg = images[keys[floor]]?.complete ? images[keys[floor]] : fallback;
     const bImg = images[keys[Math.min(keys.length - 1, floor + 1)]]?.complete
       ? images[keys[Math.min(keys.length - 1, floor + 1)]] : aImg;
     drawImage(aImg, 1 - fraction);
@@ -465,7 +503,7 @@ function draw(now) {
     ctx.lineWidth = 1.25;
     ctx.stroke();
   }
-  const hoverMoving = Boolean(hoverAction) || (hoverAmount > 0 && hoverAmount < 1);
+  const hoverMoving = Boolean(hoverAction) || hoverTiltAge < 260 || (hoverAmount > 0 && hoverAmount < 1);
   const moving = hoverMoving || transition || looping
     || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
   if (!frozen && !pressed && !reduced.matches && moving) schedule();
@@ -620,6 +658,7 @@ reduced.addEventListener('change', () => {
   frameProgress = 1;
   stopHoverAction(true);
   hoverAmount = 0;
+  hoverTiltAge = Infinity;
   idleExpression();
   schedule();
 });
