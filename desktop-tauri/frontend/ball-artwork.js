@@ -42,6 +42,7 @@ prepareFrames('idle');
 const PROFILES = {
   default: {
     visorY: 32.4,
+    eyeStroke: '#9bfff0',
     lightStroke: '#7feaff',
     lightGlow: '#57dbff',
     waveTop: '#91e7ff9e',
@@ -54,6 +55,7 @@ const PROFILES = {
   },
   christmas: {
     visorY: 36,
+    eyeStroke: '#fff1cb',
     lightStroke: '#a9f3e8',
     lightGlow: '#f6d27a',
     waveTop: '#9cefd9a6',
@@ -66,6 +68,7 @@ const PROFILES = {
   },
   'spring-festival': {
     visorY: 36,
+    eyeStroke: '#ffd36c',
     lightStroke: '#ffd36c',
     lightGlow: '#ff9638',
     waveTop: '#ffd978a6',
@@ -113,7 +116,10 @@ window.addEventListener('theme-artwork', ({detail}) => {
     transition = null;
     frameProgress = 1;
     if (hover && HOVER_ACTION_STATES.has(requested)) scheduleNextHoverAction(true);
-    else idleExpression();
+    else {
+      stopIdleArtwork();
+      idleExpression(true);
+    }
   }
   schedule();
 });
@@ -123,7 +129,27 @@ let previous = 'idle', frameProgress = 1, light = 0, warningAge = Infinity, tran
 let informationAge = Infinity;
 let nodAge = Infinity, lastGreeting = -Infinity, lastIdleKind = '';
 let dragPose = null, traceAge = 0;
-let idleTimer = 0;
+let idleTimer = 0, idleMotion = null;
+const REST_POSE = { x: 0, y: 0, scaleX: 1, scaleY: 1, tilt: 0, gaze: 0, yawn: 0 };
+const IDLE_MOTIONS = {
+  hop: [
+    { ms: 0 }, { ms: 165, y: .8, scaleX: 1.06, scaleY: .89 },
+    { ms: 340, y: -3.4, scaleX: .963, scaleY: 1.035 },
+    { ms: 530, y: .8, scaleX: 1.055, scaleY: .93 },
+    { ms: 665, y: -.9, scaleX: .99, scaleY: 1.015 }, { ms: 850 },
+  ],
+  lookAround: [
+    { ms: 0 }, { ms: 280, x: -1.1, tilt: -7, gaze: -1.6 },
+    { ms: 480, x: -1.1, tilt: -7, gaze: -1.6 },
+    { ms: 820, x: 1.1, tilt: 7, gaze: 1.6 },
+    { ms: 1020, x: 1.1, tilt: 7, gaze: 1.6 }, { ms: 1350 },
+  ],
+  yawn: [
+    { ms: 0 }, { ms: 430, y: 1.5, scaleX: 1.035, scaleY: .94, yawn: 1 },
+    { ms: 850, y: 1.5, scaleX: 1.035, scaleY: .94, yawn: 1 },
+    { ms: 1190, y: -1.6, scaleX: .972, scaleY: 1.047 }, { ms: 1540 },
+  ],
+};
 let hoverAmount = 0, hoverTiltAge = Infinity, hoverAction = null, hoverActionTimer = 0, lastHoverKind = '';
 const HOVER_ACTIONS = {
   blink: { in: 65, hold: 115, out: 85, keys: base => [base, 'blink'] },
@@ -198,7 +224,7 @@ function setHoverArtwork(entered) {
   ball.toggleAttribute('data-hover', entered);
   if (entered) {
     hoverTiltAge = reduced.matches ? Infinity : 0;
-    clearTimeout(idleTimer);
+    stopIdleArtwork();
     if (HOVER_ACTION_STATES.has(requested) && !reduced.matches && !pressed && !frozen) {
       startHoverAction(true);
     }
@@ -206,24 +232,57 @@ function setHoverArtwork(entered) {
     hoverTiltAge = Infinity;
     if (hoverAction?.source === 'hover') stopHoverAction(reduced.matches);
     else clearTimeout(hoverActionTimer);
-    idleExpression();
+    idleExpression(true);
   }
   schedule();
 }
-function idleExpression() {
+function stopIdleArtwork() {
   clearTimeout(idleTimer);
-  if (!visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed) return;
+  idleTimer = 0;
+  idleMotion = null;
+}
+
+function idleExpression(first = false) {
+  if (idleTimer || idleMotion || !visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed) return;
+  // 可见性通知和工单统计可能重复到达，已安排的动作继续按原定时间播放。
   idleTimer = setTimeout(() => {
-    if (!visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed || transition) {
-      idleExpression();
+    idleTimer = 0;
+    if (transition || dragPose || hoverAction) {
+      idleExpression(first);
       return;
     }
-    const pool = (currentProfile === 'custom' ? ['blink', 'blink', 'wink', 'lookup'] :
-      ['blink', 'blink', 'blink', 'doubleBlink', 'look', 'look', 'wink']).filter(kind => kind !== lastIdleKind);
-    const kind = pool[Math.floor(Math.random() * pool.length)];
+    const custom = currentProfile === 'custom';
+    const pool = (custom ? ['blink', 'blink', 'wink', 'lookup'] :
+      ['hop', 'hop', 'lookAround', 'lookAround', 'yawn']).filter(kind => kind !== lastIdleKind);
+    const kind = first && !custom ? 'hop' : pool[Math.floor(Math.random() * pool.length)];
     lastIdleKind = kind;
-    startMicroAction(kind, 'idle');
-  }, 3800 + Math.random() * 3600);
+    if (custom) startMicroAction(kind, 'idle');
+    else {
+      idleMotion = { kind, age: 0 };
+      schedule();
+    }
+  }, first && currentProfile !== 'custom' ? 2000 : 4000 + Math.random() * 3000);
+}
+
+function sampleIdlePose(dt) {
+  if (!idleMotion) return REST_POSE;
+  idleMotion.age += dt;
+  const frames = IDLE_MOTIONS[idleMotion.kind];
+  const next = frames.findIndex(frame => frame.ms > idleMotion.age);
+  if (next < 0) {
+    idleMotion = null;
+    idleExpression();
+    return REST_POSE;
+  }
+  const before = frames[next - 1], after = frames[next];
+  const progress = (idleMotion.age - before.ms) / (after.ms - before.ms);
+  const eased = progress * progress * (3 - 2 * progress);
+  const pose = {};
+  for (const key of Object.keys(REST_POSE)) {
+    const start = before[key] ?? REST_POSE[key], end = after[key] ?? REST_POSE[key];
+    pose[key] = start + (end - start) * eased;
+  }
+  return pose;
 }
 function nodArtwork() {
   if (!visible || reduced.matches || currentProfile === 'custom') return;
@@ -254,6 +313,8 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
   running = isRunning;
   warning = hasWarning;
   if (state !== requested) {
+    const entersIdle = !IDLE_ACTION_STATES.has(requested) && IDLE_ACTION_STATES.has(state);
+    if (!IDLE_ACTION_STATES.has(state)) stopIdleArtwork();
     prepareFrames(state);
     stopHoverAction(true);
     if (state === 'warning') warningAge = 0;
@@ -278,12 +339,13 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
     requested = state;
     if (state === 'complete') nodArtwork();
     if (HOVER_ACTION_STATES.has(state) && hover) scheduleNextHoverAction(false);
-    else idleExpression();
+    else idleExpression(entersIdle);
   }
   ball.dataset.state = state;
   schedule();
 }
 function setArtworkVisible(show) {
+  if (visible === show) return;
   visible = show;
   if (!show) {
     cancelAnimationFrame(animation);
@@ -295,9 +357,10 @@ function setArtworkVisible(show) {
     hoverTiltAge = Infinity;
     nodAge = Infinity;
     dragPose = null;
+    stopIdleArtwork();
     stopHoverAction(true);
   }
-  idleExpression();
+  idleExpression(true);
   schedule();
 }
 function drawImage(image, opacity = 1) {
@@ -396,6 +459,7 @@ function draw(now) {
     ? (2.5 * Math.PI / 180) * Math.sin(hoverTiltAge / 260 * Math.PI * 2) * (1 - hoverTiltAge / 260)
     : 0;
   const pose = reduced.matches ? null : dragPose;
+  const idlePose = sampleIdlePose(dt);
   const pickup = pose?.active ? Math.min(1, pose.age / 100) : 0;
   const release = pose && !pose.active ? pose.age / 260 : 0;
   const settle = pose && !pose.active ? 1 - release : 0;
@@ -404,10 +468,10 @@ function draw(now) {
   const scale = pose ? 1 - .05 * dragLift + .065 * bounce : 1 + breathe + .07 * hoverEased;
   const liftY = pose ? -2 * dragLift + 4 * bounce : -2 * hoverEased;
   const dragTilt = pose ? pose.tilt * (pose.active ? 1 : settle) : 0;
-  ctx.translate(32, 32 + liftY + (pose ? 0 : 1.4 * nod));
-  const rotation = pose ? dragTilt * Math.PI / 180 : tilt + (3.6 * glance - 2.2 * nod) * Math.PI / 180;
+  ctx.translate(32 + idlePose.x, 32 + liftY + idlePose.y + (pose ? 0 : 1.4 * nod));
+  const rotation = pose ? dragTilt * Math.PI / 180 : tilt + (3.6 * glance - 2.2 * nod + idlePose.tilt) * Math.PI / 180;
   if (rotation) ctx.rotate(rotation);
-  ctx.scale(scale, scale * (1 - (pose ? .08 * bounce : .04 * nod)));
+  ctx.scale(scale * idlePose.scaleX, scale * idlePose.scaleY * (1 - (pose ? .08 * bounce : .04 * nod)));
   ctx.translate(-32, -32);
   ctx.globalCompositeOperation = 'lighter';
   if (requested === 'download' && transfer) {
@@ -445,6 +509,8 @@ function draw(now) {
     drawArcletVisor(true);
   } else if (dragPose?.active && arclet && !['download', 'authorization', 'complete', 'initializing'].includes(requested)) {
     drawArcletVisor(false);
+  } else if (arclet && !transition && !hoverAction && IDLE_ACTION_STATES.has(requested)) {
+    drawIdleFace(idlePose);
   }
   ctx.restore();
   if (requested === 'information') {
@@ -472,15 +538,13 @@ function draw(now) {
     ctx.stroke();
   }
   const hoverMoving = Boolean(hoverAction) || hoverTiltAge < 260 || (hoverAmount > 0 && hoverAmount < 1);
-  const moving = hoverMoving || nodAge < 440 || transition || looping
+  const moving = hoverMoving || idleMotion || nodAge < 440 || transition || looping
     || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
   if (!reduced.matches && (dragPose || requested === 'work' && running || !frozen && !pressed && moving)) schedule();
   else lastFrame = 0;
 }
 
-function drawArcletVisor(diagnostic) {
-  const profile = activeProfile();
-  const y = profile.visorY + 2;
+function shadeArcletFace(y) {
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
@@ -494,6 +558,45 @@ function drawArcletVisor(diagnostic) {
   ctx.fillStyle = shade;
   ctx.fillRect(-20, -20, 40, 40);
   ctx.restore();
+}
+
+function drawIdleFace({ gaze, yawn }) {
+  const profile = activeProfile();
+  const y = profile.visorY + 2;
+  shadeArcletFace(y);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = profile.eyeStroke;
+  ctx.shadowColor = profile.lightGlow;
+  ctx.shadowBlur = 1.6;
+  ctx.lineWidth = 1.65;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  const eyeY = y - 2.4;
+  for (const center of [23 + gaze, 41 + gaze]) {
+    ctx.moveTo(center - 4.5, eyeY);
+    ctx.quadraticCurveTo(center, eyeY - (8 - 6.5 * yawn), center + 4.5, eyeY);
+  }
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#ffedce';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  if (yawn > .18) {
+    ctx.ellipse(32, y + 5.1, 1.55 + yawn * .6, yawn * 2.5, 0, 0, Math.PI * 2);
+  } else {
+    ctx.moveTo(29.9, y + 4.7);
+    ctx.quadraticCurveTo(32, y + 6.4, 34.1, y + 4.7);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawArcletVisor(diagnostic) {
+  const profile = activeProfile();
+  const y = profile.visorY + 2;
+  shadeArcletFace(y);
 
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
@@ -698,6 +801,7 @@ reduced.addEventListener('change', () => {
   hoverAmount = 0;
   hoverTiltAge = Infinity;
   nodAge = Infinity;
-  idleExpression();
+  stopIdleArtwork();
+  idleExpression(true);
   schedule();
 });

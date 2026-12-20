@@ -103,13 +103,13 @@ pub struct BuiltinRules {
     pub rules: Vec<Rule>,
     pub ignores: Vec<Regex>,
     pub diagnostics: Diagnostics,
-    pub file_categories: Vec<(String, String)>,
     pub(crate) matchers: Vec<FileMatcher>,
 }
 // 同一文件组的字面词一次扫描，正则由 RegexSet 共享搜索；一行同规则多次出现仍只计一次。
 // 纯 ASCII 行直接匹配；非 ASCII 仍按 Unicode 小写转换，不改用正则大小写折叠。
 pub(crate) struct FileMatcher {
-    pub file: String,
+    file: String,
+    service_alias: Option<&'static Regex>,
     pub indices: Vec<usize>,
     literals: Option<AhoCorasick>,
     literal_indices: Vec<usize>,
@@ -117,6 +117,17 @@ pub(crate) struct FileMatcher {
     pattern_indices: Vec<usize>,
 }
 impl FileMatcher {
+    fn matches_file(&self, path: &str, basename: &str) -> bool {
+        if self.file.contains('/') {
+            path.contains(&self.file)
+        } else {
+            basename.starts_with(&self.file)
+                || self
+                    .service_alias
+                    .is_some_and(|alias| alias.is_match(basename))
+        }
+    }
+
     pub(crate) fn matches(&self, line: &str, hits: &mut Vec<usize>) {
         if let Some(literals) = &self.literals {
             // 纯正则组无需逐行转换大小写。单个字面词每行只计一次，命中即可停止。
@@ -145,6 +156,20 @@ impl FileMatcher {
                 .iter()
                 .map(|i| self.pattern_indices[i]),
         );
+    }
+}
+
+impl BuiltinRules {
+    fn app_category(&self, service: &str) -> &str {
+        if service.is_empty() {
+            return "-";
+        }
+        let basename = format!("{service}.slog");
+        self.matchers
+            .iter()
+            .find(|matcher| matcher.matches_file("", &basename))
+            .and_then(|matcher| matcher.indices.first())
+            .map_or("-", |index| self.rules[*index].category.as_str())
     }
 }
 fn literal_text(line: &str) -> std::borrow::Cow<'_, str> {
@@ -286,10 +311,8 @@ fn load() -> Result<BuiltinRules, String> {
         return Err("内置 SATA/factory 诊断参数不完整，请修正后重新构建。".into());
     }
     let mut rules = Vec::new();
-    let mut file_categories = Vec::new();
     let mut matchers = Vec::new();
     for group in keywords::file_groups() {
-        file_categories.push((group.name.clone(), group.category.clone()));
         let (mut literals, mut patterns) = (Vec::new(), Vec::new());
         let (mut literal_indices, mut pattern_indices) = (Vec::new(), Vec::new());
         let start = rules.len();
@@ -308,6 +331,7 @@ fn load() -> Result<BuiltinRules, String> {
             });
         }
         matchers.push(FileMatcher {
+            service_alias: keywords::service_alias(&group.name),
             file: group.name,
             indices: (start..rules.len()).collect(),
             literals: if literals.is_empty() {
@@ -336,7 +360,6 @@ fn load() -> Result<BuiltinRules, String> {
         rules,
         ignores,
         diagnostics,
-        file_categories,
         matchers,
     })
 }
@@ -366,7 +389,7 @@ pub(crate) fn evaluate(
         scan,
         &mut data.warnings,
     )?;
-    data.apps = apps::collect(logs, &rules.file_categories, &mut data.warnings)?;
+    data.apps = apps::collect(logs, rules, &mut data.warnings)?;
     // 开关机只追加专项结论（无关键词来源文件），存储归并只处理普通关键词。
     // 两者共享只读日志，独立收集结果，按原顺序合并。取消也要等任务内线程退出。
     let has_syslog = logs.primary_paths().any(|path| {

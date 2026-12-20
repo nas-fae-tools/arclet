@@ -92,6 +92,7 @@ ball.addEventListener('pointerdown', event => {
   dragged = false;
   pressed = true;
   ball.setAttribute('data-pressed', '');
+  stopIdleArtwork();
   stopHoverAction(true);
   ball.setPointerCapture(event.pointerId);
   syncHover();

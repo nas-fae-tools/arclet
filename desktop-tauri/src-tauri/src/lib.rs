@@ -4,6 +4,7 @@ pub mod engine;
 pub mod flashing;
 pub mod paths;
 mod report;
+mod report_apps;
 mod report_sections;
 mod report_storage;
 mod rules;

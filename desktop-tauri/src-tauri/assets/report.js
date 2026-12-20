@@ -311,12 +311,12 @@ function fallbackCopy(text){
   layout();
 })();
 
-// 关注入口和章节菜单仍使用原生锚点；先展开目标，确保折叠证据与当前搜索不会挡住跳转。
+// 关注入口、章节菜单和应用分类共用原生锚点，先恢复被搜索隐藏的跳转目标。
 (function(){
   var previous = null, timer = 0;
   document.addEventListener('click', function(event){
     var link = event.target.closest('a[href^="#"]');
-    if (!link || !link.closest('.report-attention, .report-tools')) return;
+    if (!link || !link.closest('.report-attention, .report-tools, .app-category-link')) return;
     var target = document.getElementById(link.hash.slice(1));
     if (!target) return;
     var input = document.getElementById('q');
