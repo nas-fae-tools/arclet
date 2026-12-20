@@ -2,7 +2,7 @@
 use crate::{Desktop, ball, desktop};
 use serde_json::Value;
 use std::{cell::RefCell, path::Path, ptr::null_mut, time::Duration};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     UI::{
@@ -200,10 +200,6 @@ fn tray_menu(hwnd: HWND, app: &AppHandle) {
     desktop::menu_event(app, action);
 }
 
-pub fn alerting() -> bool {
-    TRAY.with(|state| state.borrow().as_ref().is_some_and(|tray| tray.alerting))
-}
-
 pub fn clear_alert(app: &AppHandle) {
     let hwnd = main_hwnd(app);
     TRAY.with(|state| {
@@ -220,7 +216,6 @@ pub fn clear_alert(app: &AppHandle) {
                 FlashWindowEx(&flash);
             }
             apply_icon(hwnd, tray, NIM_MODIFY);
-            let _ = app.emit("desktop-alert", false);
         }
     });
 }
@@ -249,7 +244,6 @@ fn notify(app: &AppHandle, title: String, text: String, alert: bool) {
                 unsafe {
                     FlashWindowEx(&flash);
                 }
-                let _ = handle.emit("desktop-alert", true);
             }
             let mut data = tray_data(hwnd);
             data.uFlags = NIF_INFO;

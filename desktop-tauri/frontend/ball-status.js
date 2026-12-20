@@ -5,6 +5,11 @@ const { invoke } = window.__TAURI__.core;
 const { emitTo, listen } = window.__TAURI__.event;
 let operationKey = '';
 
+function ignoreNotice({ keys }) {
+  emitTo('ball', 'ball-notices-ignored', keys)
+    .catch(error => invoke('ball_operation_error', { message: String(error) }).catch(console.error));
+}
+
 function renderOperation(action) {
   if (operationKey === action.key) return;
   operationKey = action.key;
@@ -22,8 +27,8 @@ function renderOperation(action) {
   title.textContent = action.title;
   const close = document.createElement('button');
   close.type = 'button';
-  close.textContent = '×';
-  close.setAttribute('aria-label', '关闭操作气泡');
+  close.textContent = action.dismiss?.label || '×';
+  close.setAttribute('aria-label', action.dismiss ? '忽略本次提醒' : '关闭操作气泡');
   titleRow.append(icon, title, close);
   const detailRow = document.createElement('div');
   detailRow.className = 'operation-line operation-detail';
@@ -35,7 +40,7 @@ function renderOperation(action) {
   detailRow.append(detail, primary);
   bubble.replaceChildren(titleRow, detailRow);
   const dismiss = () => emitTo('ball', 'ball-operation-dismissed', action.key);
-  close.onclick = () => dismiss().catch(console.error);
+  close.onclick = () => action.dismiss ? ignoreNotice(action.dismiss) : dismiss().catch(console.error);
   primary.onclick = async () => {
     primary.disabled = close.disabled = true;
     const args = { id: action.id };
@@ -75,13 +80,14 @@ listen('ball-status', ({ payload }) => {
   bubble.classList.toggle('tail-left', !tailOnRight);
   bubble.style.setProperty('--tail-y', tailY + 'px');
   bubble.dataset.reminder = status.reminder || '';
+  bubble.toggleAttribute('data-clickable', Boolean(status.action || status.lines.some(line => line.dismiss)));
   if (status.action) {
     renderOperation(status.action);
     return;
   }
   operationKey = '';
   delete bubble.dataset.operation;
-  const lines = status.lines.map(({ kind, parts }) => {
+  const lines = status.lines.map(({ kind, parts, dismiss }) => {
     const line = document.createElement('div');
     line.className = kind;
     line.setAttribute('aria-label', parts.join('，'));
@@ -99,6 +105,15 @@ listen('ball-status', ({ payload }) => {
       }
       line.append(column);
     }
+    if (dismiss) {
+      line.classList.add('operation-line');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = dismiss.label;
+      if (dismiss.keys.length === 1) button.setAttribute('aria-label', '忽略本次提醒');
+      button.onclick = () => ignoreNotice(dismiss);
+      line.append(button);
+    }
     return line;
   });
   bubble.replaceChildren(...lines);
@@ -109,7 +124,7 @@ listen('ball-status', ({ payload }) => {
         fit(line, line.textContent);
       } else if (line.className === 'job') {
         fit(line.firstElementChild, line.firstElementChild.textContent);
-      } else if (line.scrollWidth > line.clientWidth) {
+      } else if (!line.classList.contains('operation-line') && line.scrollWidth > line.clientWidth) {
         // 多位计数和并行进度可能超过窗口宽度上限，保留末尾的差值与排队数。
         const width = line.scrollWidth;
         line.style.transformOrigin = 'left';
@@ -119,3 +134,5 @@ listen('ball-status', ({ payload }) => {
     }
   });
 });
+bubble.addEventListener('pointerenter', () => emitTo('ball', 'ball-status-hover', true).catch(console.error));
+bubble.addEventListener('pointerleave', () => emitTo('ball', 'ball-status-hover', false).catch(console.error));

@@ -685,7 +685,11 @@ impl Engine {
     }
     pub fn ball_snapshot(&self) -> Value {
         let state = self.state.lock().unwrap();
-        let tasks: Vec<_> = state.tasks.iter().filter(|task| task.active()).collect();
+        let tasks: Vec<_> = state
+            .tasks
+            .iter()
+            .filter(|task| task.active() || !task.historical && task.state == "failed")
+            .collect();
         json!({"config":state.config,"monitor":state.monitor,"tasks":tasks})
     }
     pub fn configure(&self, mut patch: ConfigPatch) -> Result<Value, String> {

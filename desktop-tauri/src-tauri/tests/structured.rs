@@ -251,12 +251,13 @@ fn app_versions_read_compressed_rotation_when_current_log_has_no_banner() {
     )
     .unwrap();
     let (data, _) = collect(root.path());
-    assert_eq!(data.apps[0].version, "1.2.3");
-    assert_eq!(data.apps[0].source, "video_serv.slog.2.gz");
+    let build = data.apps.apps[0].build.as_ref().unwrap();
+    assert_eq!(build.value, "1.2.3");
+    assert!(build.source.file.ends_with("video_serv.slog.2.gz"));
 }
 
 #[test]
-fn application_version_preserves_existing_same_second_banner_priority() {
+fn application_versions_keep_both_sources_in_the_same_second() {
     let root = tempfile::tempdir().unwrap();
     write(
         root.path(),
@@ -266,13 +267,12 @@ fn application_version_preserves_existing_same_second_banner_priority() {
     write(
         root.path(),
         "appLog/app_serv.slog",
-        "2026-10-01 10:00:00.974519 System_appcenter_enable map[app_name:com.ugreen.netdisk app_version:9.9.9]\n",
+        "2026-10-01T10:00:00.974519+08:00 System_appcenter_enable_success map[app_name:com.ugreen.netdisk app_version:9.9.9]\n",
     );
     let (data, _) = collect(root.path());
-    assert_eq!(
-        data.apps[0].version, "1.2.3",
-        "沿用现版 diagFindTS 到秒的来源比较，不因小数秒改用同秒内的应用中心事件"
-    );
+    let app = &data.apps.apps[0];
+    assert_eq!(app.build.as_ref().unwrap().value, "1.2.3");
+    assert_eq!(app.package_version.as_ref().unwrap().value, "9.9.9");
 }
 fn factory_df(time: &str, avail: &str) -> String {
     format!(
@@ -337,7 +337,7 @@ fn factory_latest_valid_snapshot_no_cross_device_inference_and_error_counts() {
     );
 }
 #[test]
-fn application_version_ignores_versionlog_and_competes_with_appcenter_event() {
+fn application_version_ignores_versionlog_and_keeps_evidence_independent() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -356,15 +356,181 @@ fn application_version_ignores_versionlog_and_competes_with_appcenter_event() {
         "2026-10-07 10:00:00 System_appcenter_install_success map[app_name:com.ugreen.netdisk app_version:2.0.0 date:x]\n",
     );
     let (data, _) = collect(root);
-    assert_eq!(data.apps.len(), 1);
-    assert_eq!(data.apps[0].version, "2.0.0");
-    assert!(data.apps[0].source.contains("应用中心事件"));
+    assert_eq!(data.apps.apps.len(), 1);
+    let app = &data.apps.apps[0];
+    let package = app.package_version.as_ref().unwrap();
+    assert_eq!(package.value, "2.0.0");
+    assert!(package.source.file.ends_with("app_serv.slog"));
+    assert_eq!(app.build.as_ref().unwrap().value, "1.0.0");
     write(
         root,
         "bundle/appLog/cloud_serv.slog",
         "2026-10-08 10:00:00 starting version: 3.0.0\n",
     );
-    assert_eq!(collect(root).0.apps[0].version, "3.0.0");
+    assert_eq!(
+        collect(root).0.apps.apps[0].build.as_ref().unwrap().value,
+        "3.0.0"
+    );
+}
+
+#[test]
+fn application_log_groups_link_the_report_and_keep_source_specific_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let disk_full = "2026-12-20 09:00:00 ERROR no space left on device\n";
+    write(root, "bundle/appLog/sync.log", disk_full);
+    write(root, "bundle/appLog/syncbackup_serv.slog.1", disk_full);
+    write(root, "bundle/appLog/syncbackup_serv_other.slog", disk_full);
+    write(root, "bundle/appLog/syncbackup_serv.state", disk_full);
+    write(
+        root,
+        "bundle/appLog/xunlei_serv.slog",
+        "2026-12-20 09:00:00 ERROR dial tcp: lookup api.example: i/o timeout\n\
+         2026-12-20 09:00:01 ERROR read tcp: i/o timeout\n",
+    );
+    write(
+        root,
+        "bundle/xunlei/etm.xlog",
+        "2026-12-20 09:01:00 i/o timeout\n",
+    );
+    let (data, scan) = collect(root);
+    let sync = scan
+        .rules
+        .iter()
+        .find(|r| r.rule.category == "同步与备份服务")
+        .unwrap();
+    assert_eq!(sync.count, 2);
+    assert!(
+        sync.matches
+            .iter()
+            .any(|hit| hit.file.ends_with("syncbackup_serv.slog.1"))
+    );
+    let xunlei: Vec<_> = scan
+        .rules
+        .iter()
+        .filter(|r| r.rule.category == "迅雷下载")
+        .collect();
+    assert_eq!(xunlei.len(), 2);
+    for (selector, source) in [
+        ("xunlei_serv.", "xunlei_serv.slog"),
+        ("xunlei/etm", "etm.xlog"),
+    ] {
+        let rule = xunlei.iter().find(|r| r.rule.file == selector).unwrap();
+        assert_eq!(rule.count, 1);
+        assert!(rule.matches[0].file.ends_with(source));
+    }
+    assert_eq!(
+        data.apps
+            .apps
+            .iter()
+            .find(|app| app.service == "xunlei_serv")
+            .unwrap()
+            .category,
+        "迅雷下载"
+    );
+    assert_eq!(
+        data.apps
+            .apps
+            .iter()
+            .find(|app| app.service == "syncbackup_serv")
+            .unwrap()
+            .category,
+        "同步与备份服务"
+    );
+
+    let result = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(result.report).unwrap();
+    for category in ["同步与备份服务", "迅雷下载"] {
+        let (before, _) = html.split_once(&format!(">{category}</h2>")).unwrap();
+        let id = before
+            .rsplit_once("<h2 id=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(html.contains(&format!(
+            r##"<td><a class="app-category-link" href="#{id}">{category}</a></td>"##
+        )));
+    }
+}
+
+#[test]
+fn app_center_shows_compact_versions_and_only_unresolved_application_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let video = "2026-12-17T09:00:08.498+08:00 System_appcenter_update_success map[app_name:com.ugreen.videomgr app_version:1.22.1.0064]\n";
+    write(
+        root,
+        "appLog/video_serv.slog",
+        "2026-12-17 09:00:06 Build version = [1.22.1.0063]\n",
+    );
+    write(
+        root,
+        "appLog/photo_serv.slog",
+        "2026-12-18 12:00:00 Build version = [2.7.0]\n",
+    );
+    write(root, "appLog/app_serv.slog.1", video);
+    write(
+        root,
+        "appLog/app_serv.slog",
+        &format!(
+            "{video}2026-12-17T09:00:08.563+08:00 System_appcenter_update_time map[app_name:com.ugreen.videomgr app_version:1.22.1.0064 operation_time:40947]\n\
+         2026-12-20T17:19:53+08:00 System_appcenter_install_success map[app_name:com.ugreen.community app_version:1.0.0.0032]\n\
+         2026-12-16T10:00:00+08:00 System_appcenter_enable_fail map[app_name:com.ugreen.docker.openclaw app_version:1.5.0.0030]\n\
+         2026-12-20T10:00:00+08:00 System_appcenter_uninstall_success map[app_name:com.ugreen.docker.openclaw app_version:1.5.0.0030]\n\
+         2026-12-03T15:20:40+08:00 boot_startup_begin boot_id=fake candidates=2\n\
+         2026-12-03T15:23:03+08:00 boot_startup_item app_id=com.ugreen.docker.siyuan state=failed error=wait docker app manager: context deadline exceeded\n\
+         2026-12-03T15:23:03+08:00 boot_startup_ready boot_id=fake success=1 failed=1 blocked=0 skipped=0\n\
+         2026-12-20T10:05:00+08:00 boot_startup_begin boot_id=latest candidates=2\n\
+         2026-12-20T10:05:01+08:00 boot_startup_item app_id=com.ugreen.docker.halo state=failed error=wait docker app manager: context deadline exceeded\n\
+         2026-12-20T10:05:02+08:00 boot_startup_ready boot_id=latest success=1 failed=1 blocked=0 skipped=0\n\
+         2026-12-20T10:06:00+08:00 System_appcenter_update_fail map[app_name:com.ugreen.videomgr]\n\
+         2026-12-20T10:07:00+08:00 System_appcenter_enable_success map[app_name:com.ugreen.videomgr app_version:1.22.1.0064]\n\
+         2026-12-20T10:08:00+08:00 System_appcenter_enable_fail map[app_name:com.ugreen.office]\n\
+         2026-12-20T10:09:00+08:00 System_appcenter_enable_success map[app_name:com.ugreen.office]\n"
+        ),
+    );
+    let (data, _) = collect(root);
+    assert_eq!(data.apps.apps.len(), 3);
+    assert_eq!(data.apps.failures.len(), 2);
+    let video = data
+        .apps
+        .apps
+        .iter()
+        .find(|app| app.service == "video_serv")
+        .unwrap();
+    assert_eq!(video.package_version.as_ref().unwrap().value, "1.22.1.0064");
+
+    let result = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(result.report).unwrap();
+    for text in [
+        "服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th>",
+        "共 3 个应用服务，点击展开",
+        "<td>社区</td>",
+        "查看版本来源\">1.22.1.0063</summary>",
+        "</details></td><td>2026-12-17 09:00:06</td><td>video_serv.slog</td>",
+        "1.22.1.0064",
+        "查看版本来源\">2.7.0</summary>",
+        "<td>相册</td><td>相册</td>",
+        "</details></td><td>2026-12-20 17:19:53</td><td>app_serv.slog（应用中心事件）</td>",
+        "应用失败",
+        "影视中心 · 更新失败",
+        "Halo · 启动失败",
+        "等待 Docker 应用管理器超时",
+    ] {
+        assert!(html.contains(text), "缺少报告内容：{text}");
+    }
+    for text in [
+        "应用操作记录",
+        "开机启动",
+        "Docker 应用历史",
+        "OpenClaw",
+        "思源 · 启动失败",
+        "在线文档 · 启动失败",
+    ] {
+        assert!(!html.contains(text), "页面意外显示：{text}");
+    }
 }
 #[test]
 fn memory_source_ambiguity_is_reported_and_exact_source_wins() {

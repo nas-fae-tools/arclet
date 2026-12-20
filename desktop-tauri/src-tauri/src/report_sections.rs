@@ -308,33 +308,6 @@ pub fn disks(html: &mut crate::report::Html<'_>, data: &Structured) {
         html.push_str("</section>");
     }
 }
-pub fn apps(html: &mut crate::report::Html<'_>, data: &Structured) {
-    if data.apps.is_empty() {
-        return;
-    }
-    let _ = write!(
-        html,
-        r#"<details class="fold-disk" data-report-search data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 {} 个应用服务，点击展开</span><span class="cnt">{} 条</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh;margin-top:6px"><table class="smart-table"><thead><tr><th style="min-width:150px">服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th></tr></thead><tbody>"#,
-        data.apps.len(),
-        data.apps.len()
-    );
-    for app in &data.apps {
-        html.push_str("<tr>");
-        for value in [&app.service, &app.name, &app.category] {
-            cell(html, value);
-        }
-        if app.version.is_empty() {
-            html.push_str(r#"<td class="no-build">— 未输出 Build 行</td><td colspan="2" class="no-build" style="font-size:12px">该应用日志内未发现 Build version 横幅（日志保留期内可能未重启过，或本身不打版本横幅）</td>"#);
-        } else {
-            let clock = crate::rules::storage::database::human_time(&app.time);
-            for value in [&app.version, &clock, &app.source] {
-                cell(html, value);
-            }
-        }
-        html.push_str("</tr>");
-    }
-    html.push_str("</tbody></table></div></div></details>");
-}
 fn fill(template: &str, values: &[&str]) -> String {
     let mut out = String::new();
     for (i, part) in template.split("%s").enumerate() {

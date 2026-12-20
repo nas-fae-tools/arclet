@@ -848,14 +848,8 @@ pub async fn ball_action(
     match action.as_str() {
         "sync-status" => {
             let handle = app.clone();
-            app.run_on_main_thread(move || {
-                sync(&handle);
-                // 关闭期间球体没有订阅通知，重建后从托盘补回仍有效的坏包提醒。
-                if super::notifications::alerting() {
-                    let _ = handle.emit_to("ball", "desktop-alert", true);
-                }
-            })
-            .map_err(|e| e.to_string())?;
+            app.run_on_main_thread(move || sync(&handle))
+                .map_err(|e| e.to_string())?;
         }
         "show" => {
             cloud_shortcut::hide(&app);
@@ -950,6 +944,13 @@ pub async fn ball_action(
 struct StatusLine {
     kind: String,
     parts: Vec<String>,
+    dismiss: Option<StatusDismiss>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct StatusDismiss {
+    label: String,
+    keys: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -969,6 +970,37 @@ struct StatusAction {
     detail: String,
     label: String,
     key: String,
+    dismiss: Option<StatusDismiss>,
+}
+
+#[tauri::command]
+pub async fn ball_ignored_failures(
+    app: AppHandle,
+    window: WebviewWindow,
+    keys: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    if window.label() != "ball" {
+        return Err("仅悬浮球可管理异常提醒。".into());
+    }
+    // 提醒偏好属于当前数据目录，独立启动的实例各自保存。
+    let path = app
+        .state::<Desktop>()
+        .data
+        .join("ball-ignored-failures.json");
+    if let Some(keys) = keys {
+        let bytes = serde_json::to_vec(&keys).map_err(|e| format!("无法保存忽略记录：{e}"))?;
+        super::session_store::write(&path, &bytes)?;
+        return Ok(keys);
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            paths::without_links(&path)?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("无法读取忽略记录：{e}"))?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("忽略记录格式无效：{e}"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("无法读取忽略记录：{e}")),
+    }
 }
 
 #[tauri::command]
@@ -1051,9 +1083,11 @@ pub async fn ball_status(
     let tail_y = (f64::from(pos.y - bounds.y) / scale + SIZE / 2.)
         .clamp(22., f64::from(height) / scale - 22.);
     place_overlay(&bubble, bounds);
-    // 普通状态气泡保持鼠标穿透，只有操作卡片接收点击。
+    // 普通状态和进度保持鼠标穿透，有按钮的气泡接收点击。
+    let interactive =
+        status.action.is_some() || status.lines.iter().any(|line| line.dismiss.is_some());
     bubble
-        .set_ignore_cursor_events(status.action.is_none())
+        .set_ignore_cursor_events(!interactive)
         .map_err(|error| format!("无法切换小弧气泡的点击状态：{error}"))?;
     bubble
         .emit(

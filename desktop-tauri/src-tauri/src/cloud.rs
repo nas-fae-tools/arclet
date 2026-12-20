@@ -70,6 +70,8 @@ struct Transfer {
     source: PathBuf,
     stage: String,
     error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_revision: Option<String>,
     received: u64,
     total: Option<u64>,
     core: bool,
@@ -85,6 +87,13 @@ struct Transfer {
 
 impl Transfer {
     fn set_stage(&mut self, stage: &str) {
+        // 云端重试会复用日志 ID，每次进入失败都需要区分成一条新的提醒。
+        if stage == "失败" && self.stage != stage {
+            self.failure_revision =
+                Some(OffsetDateTime::now_utc().unix_timestamp_nanos().to_string());
+        } else if stage != "失败" {
+            self.failure_revision = None;
+        }
         self.stage = stage.into();
         self.received = 0;
         self.total = None;
@@ -270,6 +279,7 @@ fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, 
             source,
             stage: "已下载".into(),
             error: String::new(),
+            failure_revision: None,
             received: identity.size,
             total: Some(identity.size),
             core: false,
@@ -590,6 +600,7 @@ impl Cloud {
             "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
+                "failure_revision":row.failure_revision,
                 "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
                 "source_incomplete":row.source_incomplete,
                 "drag_ready":row.identity.is_some() && !row.source_incomplete && !matches!(row.stage.as_str(), "等待下载" | "下载中"),
@@ -1249,6 +1260,7 @@ fn plan_batch(
             }
             .into(),
             error: String::new(),
+            failure_revision: None,
             received: 0,
             total: None,
             core: false,
@@ -1377,6 +1389,7 @@ pub fn enqueue_inputs(
                 source,
                 stage: "等待解密".into(),
                 error: String::new(),
+                failure_revision: None,
                 received: 0,
                 total: None,
                 core: false,

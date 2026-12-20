@@ -9,14 +9,6 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-fn file_matches(group: &str, path: &str, base: &str) -> bool {
-    if group.contains('/') {
-        path.contains(group)
-    } else {
-        base.starts_with(group)
-    }
-}
-
 struct FileRules<'a> {
     relative: &'a str,
     indices: &'a [usize],
@@ -242,7 +234,7 @@ pub(crate) fn scan_logs(logs: &mut crate::structured::Logs<'_>) -> Result<Scan, 
         let matchers: Vec<_> = builtin
             .matchers
             .iter()
-            .filter(|m| file_matches(&m.file, &match_path, &name))
+            .filter(|m| m.matches_file(&match_path, &name))
             .collect();
         let indices: Vec<_> = matchers
             .iter()
@@ -283,7 +275,6 @@ pub(crate) fn scan_logs(logs: &mut crate::structured::Logs<'_>) -> Result<Scan, 
             ("kern", "DMI:"),
             ("ctl_serv", r#""uglink":"#),
             ("entry_serv.", "abnormal_shutdown"),
-            ("app_serv.", "app_name:com.ugreen."),
         ]
         .into_iter()
         .find_map(|(prefix, marker)| name.starts_with(prefix).then_some(marker));

@@ -1,6 +1,16 @@
 //! 由现版逐项迁入的关键词定义；新版直接维护 Rust 源码，不读取旧规则文件。
 use super::{FileGroup, Keyword};
 
+pub(super) fn service_alias(group: &str) -> Option<&'static regex::Regex> {
+    match group {
+        // 旧 sync 日志和新版服务日志运行同一份同步与备份规则。
+        "sync." => Some(crate::parser_regex!(
+            r"^syncbackup_serv(?:-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d+)?)?\.(?:slog|log)(?:\.\d+)?(?:\.gz)?$"
+        )),
+        _ => None,
+    }
+}
+
 pub(super) fn file_groups() -> Vec<FileGroup> {
     vec![
         FileGroup {
@@ -1372,6 +1382,18 @@ pub(super) fn file_groups() -> Vec<FileGroup> {
                     ..Keyword::default()
                 },
             ],
+        },
+        FileGroup {
+            name: "xunlei_serv.".into(),
+            category: "迅雷下载".into(),
+            keywords: vec![Keyword {
+                term: r"dial tcp: lookup [^:\s]+: i/o timeout\b".into(),
+                result: "迅雷服务 DNS 查询超时，可能无法连接应用接口".into(),
+                regex: true,
+                context_lines: 0,
+                search_direction: "up".into(),
+                ..Keyword::default()
+            }],
         },
         FileGroup {
             name: "xunlei/etm".into(),
