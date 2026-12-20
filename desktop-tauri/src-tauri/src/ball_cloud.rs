@@ -105,6 +105,7 @@ fn show_button(app: &AppHandle) -> bool {
     };
     let state = app.state::<Desktop>();
     if !cursor_inside(bounds, true)
+        || super::assistant::is_open(app)
         || state.exiting.load(Ordering::SeqCst)
         || state.ball_menu.load(Ordering::SeqCst)
         || state.ball_origin.lock().unwrap().is_some()

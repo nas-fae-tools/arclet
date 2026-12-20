@@ -137,7 +137,13 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
                 if let Some([r, g, b]) = color.filter(|_| {
                     matches!(
                         target.label(),
-                        "main" | "settings" | "logs" | "update" | "cloud" | "cloud-history"
+                        "main"
+                            | "settings"
+                            | "logs"
+                            | "update"
+                            | "cloud"
+                            | "cloud-history"
+                            | "ball-assistant"
                     )
                 }) {
                     target.set_background_color(Some(tauri::webview::Color(r, g, b, 255)))?;
@@ -161,6 +167,9 @@ pub async fn appearance_ready(window: WebviewWindow, color: Option<[u8; 3]>) -> 
                 }
                 if first && matches!(target.label(), "ball" | "ticket-badge" | "ticket-roster") {
                     crate::ball::sync(target.app_handle());
+                }
+                if first && target.label() == crate::ball::assistant::LABEL {
+                    crate::ball::assistant::ready(target.app_handle(), true);
                 }
                 if first && matches!(target.label(), "ball-cloud" | "ball-cloud-effect") {
                     crate::ball::cloud_shortcut::ready(target.app_handle());

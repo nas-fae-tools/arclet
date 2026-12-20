@@ -171,9 +171,10 @@ async function verifySettingsAppearance(settings, main) {
     ['玄金', 'rgb(30, 27, 24)', 'rgb(41, 36, 32)'],
   ]);
   assert.ok(layout.previews.every(item => item.height === 54 && item.width >= item.cardWidth - 17 && item.selected === 1 && item.ballWidth === 256), JSON.stringify(layout.previews));
-  for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
-    assert.ok(layout.previews.some(item => item.ballSrc.includes(`themes/${id}/idle.webp`)), `缺少 ${id} 悬浮球缩略图`);
-  }
+  assert.ok(layout.previews.every(item => !item.ballSrc.includes('/floating-ball/themes/')));
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('[data-ball]')].map(button => button.dataset.ball)"), ['follow','default']);
+  assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('[data-ball]')].map(button => button.dataset.hint)"),
+    ['优先使用导入主题的悬浮球，内置主题使用小弧', '始终使用内置小弧形象']);
   assert.equal(await settings.evaluate(`getComputedStyle(
     document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
   await settings.screenshot('17-appearance.png');
@@ -217,7 +218,7 @@ async function verifySettingsAppearance(settings, main) {
   })()`), true);
   await settings.send('Emulation.setEmulatedMedia', { features: [] });
 
-  // 验证 4 套新主题专属悬浮球、圣诞节/春节完整周期与优先级规则
+  // 验证四套内置配色共用小弧、圣诞节/春节完整周期与优先级规则
   if (main) {
     const ball = await connect('ball');
     const waitBall = async expr => {
@@ -226,7 +227,7 @@ async function verifySettingsAppearance(settings, main) {
     };
     for (const id of ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold']) {
       await settings.evaluate(`window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: ${JSON.stringify(id)} })`);
-      await waitBall(`images.idle?.src.includes('themes/${id}/idle.webp') && images.idle.naturalWidth === 256`);
+      await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp') && images.idle.naturalWidth === 256");
     }
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
     await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp') && images.idle.naturalWidth === 256");
@@ -249,16 +250,12 @@ async function verifySettingsAppearance(settings, main) {
       await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     }
 
-    // 优先级与独立形象选择：圣诞节期间跟随新主题 bamboo-shade 时展示熊猫；手动选小弧则展示圣诞小弧；手动选熊猫切回 system 仍保持熊猫
+    // 旧主题仍可选，节日仍切换皮肤，旧动物形象不再作为独立选项。
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'bamboo-shade' })");
-    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.webp')");
-    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'default' })");
     await waitBall("images.idle?.src.includes('holidays/christmas/idle.webp')");
-    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'bamboo-shade' })");
+    await assert.rejects(settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'bamboo-shade' })"));
     await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'system' })");
-    await waitBall("images.idle?.src.includes('themes/bamboo-shade/idle.webp')");
-    await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'ball', value: 'follow' })");
     await ball.evaluate("window.__nasdiagSetHolidayTestDate(null)");
     await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     ball.ws.close();
@@ -969,6 +966,54 @@ async function verifyCloudTitlebarDrag(cloud) {
   results.push('Windows 原生鼠标验证云端日志标题和空白处可拖动，目录和关闭按钮仍可点击');
 }
 
+async function verifyBallWorkArtwork(ball) {
+  const checkTrace = `(async () => {
+    prepareFrames('work');
+    await Promise.all(series.work.map(key => images[key].decode()));
+    const savedTrace = traceAge;
+    try {
+      setArtwork('work', true, false, null);
+      transition = null;
+      // 按线段覆盖的位置采样，确认线头往右走，已经绘制的左半段保留。
+      const sample = phase => {
+        cancelAnimationFrame(animation);
+        lastFrame = 0;
+        traceAge = phase * 1700;
+        draw(performance.now());
+        const bright = (x, y) => {
+          const pixels = ctx.getImageData(x * 4, y * 4, 12, 12).data;
+          return pixels.some((channel, i) => i % 4 === 1 && channel > 160);
+        };
+        return [bright(13, 33), bright(49, 33), bright(28, 22), bright(33, 43)];
+      };
+      const frames = [sample(.17), sample(.8)];
+      moveDragArtwork(12);
+      pressed = frozen = true;
+      try { frames.push(sample(.17), sample(.8)); }
+      finally { pressed = frozen = false; finishDragArtwork(false); }
+      return frames;
+    } finally {
+      traceAge = savedTrace;
+      reportStatus();
+    }
+  })()`;
+  await ball.send('Emulation.setEmulatedMedia', {features: [
+    {name:'prefers-reduced-motion', value:'no-preference'}, {name:'forced-colors', value:'none'},
+  ]});
+  try {
+    assert.deepEqual(await ball.evaluate(checkTrace), [
+      [true,false,false,false], [true,true,true,true], [true,false,false,false], [true,true,true,true],
+    ]);
+    await ball.send('Emulation.setEmulatedMedia', {features: [
+      {name:'prefers-reduced-motion', value:'reduce'}, {name:'forced-colors', value:'none'},
+    ]});
+    assert.deepEqual(await ball.evaluate(checkTrace), Array.from({length:4}, () => [true,true,true,true]));
+  } finally {
+    await ball.send('Emulation.setEmulatedMedia', {features:[]});
+  }
+  results.push('Windows WebView2 验证工作态诊断线从左到右绘制、拖动中继续绘制、减少动画时静止');
+}
+
 async function verifyBallTransferArtwork(ball) {
   const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
   const cases = [
@@ -1170,6 +1215,7 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
       transition = null;
       prepareFrames('reception');
       setHoverArtwork(false);
+      lastGreeting = -Infinity;
       setHoverArtwork(true);
       await new Promise(r => setTimeout(r, 80));
       return { action: hoverAction?.kind || null, tiltAge: hoverTiltAge, filter: getComputedStyle(canvas).filter };
@@ -1178,16 +1224,16 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
       if (prevHover !== hover) setHoverArtwork(prevHover);
     }
   })()`);
-  assert.ok(['wink', 'lookup'].includes(receptionCheck.action), `在线接待态悬停应触发招呼动作：${JSON.stringify(receptionCheck)}`);
+  assert.ok(['wink', 'lookup', 'look'].includes(receptionCheck.action), `在线接待态悬停应触发招呼动作：${JSON.stringify(receptionCheck)}`);
   assert.ok(receptionCheck.tiltAge < 260, `在线接待态悬停应触发弹性微倾：${JSON.stringify(receptionCheck)}`);
-  // 额外验证接待差值态（information）下动物形象不再画居中感叹号，而是右上角小圆点，且悬停动作正常生效。
+  // 额外验证接待差值态（information）下小弧不再画居中感叹号，而是右上角小圆点，且悬停动作正常生效。
   const infoCheck = await ball.evaluate(`(async () => {
     const prev = requested, prevTransition = transition, prevHover = hover, prevProfile = currentProfile;
     let centerStroke = 0, badgeArc = 0;
     const origStroke = ctx.stroke.bind(ctx);
     const origArc = ctx.arc.bind(ctx);
     try {
-      currentProfile = 'obsidian-gold';
+      currentProfile = 'default';
       requested = 'information';
       transition = null;
       informationAge = 500;
@@ -1198,6 +1244,7 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
       ctx.stroke = () => { if (ctx.lineWidth === 2.4) centerStroke++; return origStroke(); };
       ctx.arc = (x, y, r, ...rest) => { if (x === 52 && y === 13 && r === 3.5) badgeArc++; return origArc(x, y, r, ...rest); };
       setHoverArtwork(false);
+      lastGreeting = -Infinity;
       setHoverArtwork(true);
       await new Promise(r => setTimeout(r, 80));
       draw(performance.now());
@@ -1208,9 +1255,9 @@ print(json.dumps(dict(focus=u.GetForegroundWindow(), visible=bool(u.IsWindowVisi
       if (prevHover !== hover) setHoverArtwork(prevHover);
     }
   })()`);
-  assert.equal(infoCheck.centerStroke, 0, `动物形象 information 态不应画居中感叹号：${JSON.stringify(infoCheck)}`);
-  assert.ok(infoCheck.badgeArc >= 1, `动物形象 information 态应显示右上角琥珀圆点：${JSON.stringify(infoCheck)}`);
-  assert.ok(['wink', 'lookup'].includes(infoCheck.action), `information 态悬停应触发招呼动作：${JSON.stringify(infoCheck)}`);
+  assert.equal(infoCheck.centerStroke, 0, `小弧 information 态不应画居中感叹号：${JSON.stringify(infoCheck)}`);
+  assert.ok(infoCheck.badgeArc >= 1, `小弧 information 态应显示右上角琥珀圆点：${JSON.stringify(infoCheck)}`);
+  assert.ok(['wink', 'lookup', 'look'].includes(infoCheck.action), `information 态悬停应触发招呼动作：${JSON.stringify(infoCheck)}`);
   assert.ok(infoCheck.tiltAge < 260, `information 态悬停应触发弹性微倾：${JSON.stringify(infoCheck)}`);
   native(cloudPoint);
   const effect = await connect('ball-cloud-effect');
@@ -2055,7 +2102,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return { width: Math.round(width / scale), height: Math.round(height / scale) };
   })()`), { width: 64, height: 64 });
   // 隔离前面坏包测试的提醒，逐个验证本地失败、云端失败和授权状态。
-  await ball.evaluate('recentFailures.clear(); desktopAlert = false; reportStatus()');
+  await ball.evaluate('recentFailures.clear(); failedTasks.clear(); completedReport = null; desktopAlert = false; reportStatus()');
   assert.deepEqual(await ball.evaluate(`(() => {
     updateTask({id:'local-failure',state:'failed'});
     reportStatus();
@@ -2068,6 +2115,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return [local, cloud, warning];
   })()`), ['warning', 'warning', false]);
   await verifyBallTransferArtwork(ball);
+  await verifyBallWorkArtwork(ball);
   if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   const bubble = await connect('ball-status');
@@ -2130,6 +2178,30 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await waitBubble(true, /正在下载.*50%/);
   await ball.evaluate('downloads = []; reportStatus()');
   await waitBubble(false);
+  await ball.evaluate("downloads = [{stage:'授权已过期',log:{id:'bubble-auth-fixture',name:'手机日志.xlog'}}]; reportStatus()");
+  await waitBubble(true, /解密授权已过期.*手机日志\.xlog.*登录并继续/);
+  assert.deepEqual(await bubble.evaluate(`({
+    rows: document.querySelector('main').childElementCount,
+    height: document.querySelector('main').offsetHeight,
+    action: document.querySelector('main').dataset.operation,
+    clipPath: getComputedStyle(document.querySelector('.operation-detail button')).clipPath,
+  })`), {rows:2,height:54,action:'login',clipPath:'none'});
+  await bubble.screenshot('ball-action-login.png');
+  await bubble.evaluate("document.querySelector('.operation-title button').click()");
+  await waitBubble(false);
+  await ball.evaluate(`downloads = []; updateTask({id:'bubble-action-retry', state:'failed', source:'retry.tgz', time:1}); reportStatus()`);
+  await waitBubble(true, /处理失败.*retry\.tgz.*重试分析/);
+  await bubble.screenshot('ball-action-retry.png');
+  await ball.evaluate(`failedTasks.delete('bubble-action-retry'); recentFailures.delete('bubble-action-retry');
+    updateTask({id:'bubble-action-report', state:'running', source:'finished.tgz'});
+    updateTask({id:'bubble-action-report', state:'succeeded', source:'finished.tgz', serial:'NAS-008', report:'fixture.html', completion_feedback:true});
+    reportStatus()`);
+  await waitBubble(true, /分析完成.*NAS-008.*打开报告/);
+  await bubble.screenshot('ball-action-report.png');
+  await bubble.evaluate("document.querySelector('.operation-title button').click()");
+  await waitBubble(false);
+  results.push('54 DIP 双行操作气泡验证登录、重试、报告和关闭');
+
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   await waitBubble(true, /排队 1/);
@@ -2186,8 +2258,11 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   for (let i = 0; i < 30 && await bubble.evaluate(bubbleVisible); i++) await delay(100);
   assert.equal(await bubble.evaluate(bubbleVisible), false);
   assert.equal(await ball.evaluate("getComputedStyle(document.querySelector('#ball')).outlineStyle"), 'none');
+  assert.equal(await ball.evaluate('dragPose === null'), true, '按下但未移动时不应触发拖动动效');
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 23, button: 'left', buttons: 1 });
+  assert.equal(await ball.evaluate('dragPose?.active && dragPose.direction < 0'), true);
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 20, y: 23, button: 'left', clickCount: 1 });
+  assert.equal(await ball.evaluate('!dragPose || !dragPose.active'), true);
   let moved;
   for (let i = 0; i < 30; i++) {
     moved = await ball.evaluate(placement);
@@ -2213,6 +2288,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok(savedPlacement.monitor && [savedPlacement.x, savedPlacement.y].every(value => value >= 0 && value <= 1));
   await ball.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 30, y: 30, button: 'left', clickCount: 1 });
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 30, y: 30, button: 'left', clickCount: 1 });
+  results.push('Windows WebView2 验证单击小弧直接恢复主窗口');
   for (let i = 0; i < 30 && (await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
   await main.evaluate("document.querySelector('#settings').click()");
@@ -2470,12 +2546,15 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return {
       groupRows: rows.length, persistent: rows.every(row => getComputedStyle(row).boxShadow !== 'none'),
       otherActions: other.classList.contains('task-actions-visible'),
-      iconHeight: rows[0].querySelector('.task-kind-icon').offsetHeight
+      iconHeight: rows[0].querySelector('.task-kind-icon').offsetHeight,
+      aligned: ['.task-kind-icon', '.task-name'].every(selector =>
+        rows[0].querySelector(selector).getBoundingClientRect().left ===
+        rows[1].querySelector(selector).getBoundingClientRect().left)
     };
   })()`.replace('PLACE_NEW', duplicateId).replace('PLACE_OTHER', ids[0]));
-  assert.deepEqual(groupState, { groupRows: 2, persistent: true, otherActions: true, iconHeight: 32 });
+  assert.deepEqual(groupState, { groupRows: 2, persistent: true, otherActions: true, iconHeight: 32, aligned: true });
   await main.screenshot('35-expanded-history.png');
-  results.push('展开的同设备历史在鼠标悬停其他包时仍有两行组标记，图标覆盖两行文字高度');
+  results.push('展开的同设备历史父行和子行图标、文件名左对齐，悬停其他任务时组标记仍可见');
 
   const copiedPaths = await main.evaluate(`(async () => {
     const id = ${JSON.stringify(archivedTask.id)};

@@ -30,6 +30,8 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "ball_assistant.rs"]
+pub(super) mod assistant;
 #[path = "ball_cloud.rs"]
 pub(super) mod cloud_shortcut;
 
@@ -37,7 +39,6 @@ const SIZE: f64 = 64.0;
 
 #[derive(Default)]
 struct DutyOverlay {
-    expanded: bool,
     hovered: bool,
     drop_inside: bool,
     width: f64,
@@ -178,6 +179,7 @@ pub fn unwatch_foreground() {
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Mutex::new(DutyOverlay::default()));
+    assistant::init(app);
     cloud_shortcut::init(app);
     watch_foreground(app);
     if app.state::<Desktop>().ball_enabled.load(Ordering::SeqCst) {
@@ -204,6 +206,7 @@ pub fn configure(app: &AppHandle) {
         super::ball_drop_target::unregister("ball");
         state.ball_origin.lock().unwrap().take();
         *app.state::<Mutex<DutyOverlay>>().lock().unwrap() = DutyOverlay::default();
+        assistant::close(app);
         cloud_shortcut::hide(app);
         for label in [
             "ball-status",
@@ -211,6 +214,7 @@ pub fn configure(app: &AppHandle) {
             "ball-cloud",
             "ticket-roster",
             "ticket-badge",
+            assistant::LABEL,
             "ball",
         ] {
             if let Some(window) = app.get_webview_window(label) {
@@ -261,6 +265,7 @@ fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     }
     let (title, width, height) = match label {
         "ball-status" => ("小弧状态", 288., 64.),
+        assistant::LABEL => ("小弧助手", 324., 190.),
         "ticket-badge" => ("工单值班", 132., 23.),
         "ticket-roster" => ("当前值班 · NAS诊断助手", 192., 38.),
         "ball-cloud" => ("云端日志", 44., 36.),
@@ -277,7 +282,7 @@ fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
-            .focusable(false)
+            .focusable(label == assistant::LABEL)
             .focused(false)
             .visible(false);
     if label != "ticket-badge" {
@@ -319,6 +324,12 @@ pub(crate) fn foreground(app: &AppHandle) -> bool {
             return false;
         }
         let front = GetForegroundWindow();
+        if app
+            .get_webview_window(assistant::LABEL)
+            .is_some_and(|window| handle(&window) == front)
+        {
+            return false;
+        }
         let root = GetAncestor(front, GA_ROOTOWNER);
         [front, root].into_iter().any(|hwnd| {
             let mut pid = 0;
@@ -393,13 +404,13 @@ pub fn sync(app: &AppHandle) {
     let duty = app.state::<crate::tickets::Tickets>().panel_available();
     let show = state.ball_enabled.load(Ordering::SeqCst)
         && !state.exiting.load(Ordering::SeqCst)
-        && (!front || duty);
-    if !show || !duty {
-        app.state::<Mutex<DutyOverlay>>().lock().unwrap().expanded = false;
-    }
+        && (!front || duty || assistant::is_open(app));
     // 创建 WebView 时可能重入窗口事件，避免在此期间持有拖动锁。
     let show_duty = show && duty && state.ball_origin.lock().unwrap().is_none();
     sync_badge(app, &ball, show_duty);
+    if !show {
+        assistant::close(app);
+    }
     if !show {
         hide_status(app);
         cloud_shortcut::hide(app);
@@ -409,6 +420,7 @@ pub fn sync(app: &AppHandle) {
     }
     if show && super::window_appearance::ready(&ball) {
         cloud_shortcut::avoid_duty(app);
+        assistant::ready(app, false);
     }
     let _ = ball.emit("ball-visibility", serde_json::json!({ "visible": show }));
 }
@@ -431,6 +443,7 @@ fn status_layout(
 ) -> Option<(Bounds, bool)> {
     let margin = (8. * scale).ceil() as i32;
     let gap = (3. * scale).ceil() as i32;
+    let ball_gap = scale.ceil() as i32;
     let top = work.y + margin;
     let bottom = work.y + work.height - margin;
     if height > bottom - top {
@@ -447,9 +460,9 @@ fn status_layout(
     for y in rows.filter(|y| *y >= top && *y <= bottom - height) {
         for on_left in [true, false] {
             let ball_edge = if on_left {
-                ball.x - gap
+                ball.x - ball_gap
             } else {
-                ball.x + ball.width + gap
+                ball.x + ball.width + ball_gap
             };
             let mut edge = ball_edge;
             for r in occupied {
@@ -578,11 +591,11 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
     let (expanded, drop_inside, width, people) = {
         let overlay = app.state::<Mutex<DutyOverlay>>();
         let mut overlay = overlay.lock().unwrap();
-        if !show || overlay.drop_inside {
+        if !show || overlay.drop_inside || assistant::is_open(app) {
             overlay.hovered = false;
         }
         (
-            overlay.expanded || overlay.hovered,
+            overlay.hovered && !assistant::is_open(app),
             overlay.drop_inside,
             overlay.width,
             overlay.people,
@@ -627,7 +640,7 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
         }
         let _ = badge.emit(
             "ticket-badge-layout",
-            serde_json::json!({"expanded":show_panel,"above":above}),
+            serde_json::json!({"expanded":show_panel || assistant::is_duty(app),"above":above}),
         );
     }
     for (window, show) in [(badge, show_badge), (roster, show_panel)] {
@@ -648,6 +661,9 @@ pub(super) fn roster_action(
     let badge = caller.label() == "ticket-badge";
     if !badge && !(action == "roster_leave" && caller.label() == "ticket-roster") {
         return Err("请从悬浮球的工单标记查看名单。".into());
+    }
+    if action == "roster" {
+        return assistant::toggle_on_ui(app);
     }
     let handle = app.clone();
     if action == "roster_leave" {
@@ -686,10 +702,7 @@ pub(super) fn roster_action(
             "roster_hover" => {
                 overlay.hovered = true;
             }
-            _ => {
-                overlay.expanded = !overlay.expanded;
-                overlay.hovered = false;
-            }
+            _ => return Err("未知的工单名单操作。".into()),
         }
     }
     app.run_on_main_thread(move || sync(&handle))
@@ -702,6 +715,7 @@ pub(super) fn drop_presence(app: &AppHandle, inside: bool) {
     };
     overlay.lock().unwrap().drop_inside = inside;
     if inside {
+        assistant::interrupt(app);
         hide_status(app);
         cloud_shortcut::hide(app);
     }
@@ -851,6 +865,7 @@ pub async fn ball_action(
             show_main(&app);
         }
         "drag-start" => {
+            assistant::interrupt(&app);
             cloud_shortcut::hide(&app);
             sync_badge(&app, &window, false);
             hide_status(&app);
@@ -882,6 +897,7 @@ pub async fn ball_action(
                 return Ok(());
             }
             hide_status(&app);
+            assistant::interrupt(&app);
             cloud_shortcut::hide(&app);
             sync_badge(&app, &window, false);
             let result = (|| {
@@ -942,6 +958,17 @@ pub struct Status {
     lines: Vec<StatusLine>,
     text_width: f64,
     reminder: String,
+    action: Option<StatusAction>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct StatusAction {
+    kind: String,
+    id: String,
+    title: String,
+    detail: String,
+    label: String,
+    key: String,
 }
 
 #[tauri::command]
@@ -959,6 +986,7 @@ pub async fn ball_status(
     let state = app.state::<Desktop>();
     let Some(status) = status.filter(|_| {
         !state.ball_menu.load(Ordering::SeqCst)
+            && !assistant::is_open(&app)
             && state.ball_origin.lock().unwrap().is_none()
             && !app
                 .state::<Mutex<DutyOverlay>>()
@@ -986,7 +1014,12 @@ pub async fn ball_status(
     let work = monitor.work_area();
     let size = (SIZE * scale).round() as i32;
     // 与 ball.css 同步：上下各 4 DIP 外缘、9 DIP 内边距，正文每行 20 DIP。
-    let height = ((26. + 20. * status.lines.len().clamp(1, 4) as f64) * scale).ceil() as i32;
+    let height_dip = if status.action.is_some() {
+        62.
+    } else {
+        26. + 20. * status.lines.len().clamp(1, 4) as f64
+    };
+    let height = (height_dip * scale).ceil() as i32;
     let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]
         .into_iter()
         .filter_map(|label| app.get_webview_window(label))
@@ -1018,6 +1051,10 @@ pub async fn ball_status(
     let tail_y = (f64::from(pos.y - bounds.y) / scale + SIZE / 2.)
         .clamp(22., f64::from(height) / scale - 22.);
     place_overlay(&bubble, bounds);
+    // 普通状态气泡保持鼠标穿透，只有操作卡片接收点击。
+    bubble
+        .set_ignore_cursor_events(status.action.is_none())
+        .map_err(|error| format!("无法切换小弧气泡的点击状态：{error}"))?;
     bubble
         .emit(
             "ball-status",
@@ -1103,7 +1140,7 @@ mod tests {
                 status_layout(ball, work, scale, px(288.), px(72.), &[badge]).unwrap();
             assert!(on_left);
             assert_eq!(bubble.width, px(288.));
-            assert_eq!(ball.x - (bubble.x + bubble.width), px(3.));
+            assert_eq!(ball.x - (bubble.x + bubble.width), px(1.));
             assert_eq!(badge.y - (bubble.y + bubble.height), px(3.));
         }
     }

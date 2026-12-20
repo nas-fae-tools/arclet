@@ -21,7 +21,7 @@
 - `background` 和 `settings_background` 是主窗口、设置页图片路径。可分别省略，后者缺省时沿用前者。建议 1920×1080 PNG/JPEG。背景会居中裁切，顶部和中央保持低细节，不包含界面文字。
 - `illustrations` 是名称到透明 PNG 路径的对象，可包含 `empty-analysis`、`empty-monitor`。
 - `icons` 是名称到透明 PNG 路径的对象。可选键为 `window-logo`、`settings`、`analyze`、`select`、`archive`、`archived`、`open-report`、`retry`、`delete`、`remove`、`folder`、`open-folder`、`add-folder`、`change-folder`、`scan-folder`、`info`、`close`、`search`、`cloud`、`more`。部分旧槽位仅为兼容保留，窗口系统按钮和诊断状态由应用绘制。
-- `floating_ball` 是目录路径，例如 `assets/ball`。版本 2 要求 35 张 256×256 的真实透明 PNG：`idle`、`blink`、`wink`、`update-ready`，以及 `working-01..07`、`sleeping-01..04`、`warning-01..05`、`receiving-01..03`、`offline-01..04`、`reception-01..04`、`information-01..04`。文件名追加 `.png`。四角 alpha=0，中心 (128,128) alpha≥250。不能用一张拼图替代；无法完成时省略整组。详见 03 和“完整主题示例”。
+- `floating_ball` 是目录路径，例如 `assets/ball`。版本 2 要求 35 张 256×256 的真实透明 PNG：`idle`、`blink`、`wink`、`update-ready`，以及 `working-01..07`、`sleeping-01..04`、`warning-01..05`、`receiving-01..03`、`offline-01..04`、`reception-01..04`、`information-01..04`。文件名追加 `.png`。四角 alpha=0，中心 (128,128) alpha≥250。不能用一张拼图替代；无法完成时省略整组。状态光轨、进度圆环与右上角提醒/告警圆点由程序统一叠加，素材勿绘制箭头、感叹号或胸口圆贴片，右上角尽量留白。详见 03 和“完整主题示例”。
 
 ## 交付前检查
 

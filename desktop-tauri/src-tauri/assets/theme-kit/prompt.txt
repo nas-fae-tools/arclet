@@ -32,7 +32,7 @@ colors 内可加 text、muted、surface、hover、selection、group、control、
 - 插画：透明 PNG，empty-analysis 建议 512×512，empty-monitor 建议 256×256；实际显示 88/56 逻辑像素，无诊断成功、健康勾号或故障结论。两张可分别省略。
 - 操作图标：透明 PNG，建议 128×128；window-logo 建议 256×256。保持一致的线条、留白和重心，16px 仍能识别。可逐个省略。
 - icons 仅支持以下键：window-logo、settings、analyze、select、archive、archived、open-report、retry、delete、remove、folder、open-folder、add-folder、change-folder、scan-folder、info、close、search、cloud、more。不要替换系统窗口按钮、诊断状态符号、进度和告警反馈。
-- 悬浮球：严格 256×256 透明 PNG，35 张整套提供或整套省略。统一正面机位、光照、角色大小和重心；四角透明，中心像素 alpha 至少 250/255，避免点击与拖放穿透。状态符号由程序叠加，图片不要画箭头、暂停符号或感叹号。
+- 悬浮球：严格 256×256 透明 PNG，35 张整套提供或整套省略。统一正面机位、光照、角色大小和重心；四角透明，中心像素 alpha 至少 250/255，避免点击与拖放穿透。状态光轨、下载箭头、进度圆环与右上角提示/告警圆点由程序统一叠加，图片不要画箭头、暂停符号、感叹号或胸口圆贴片，右上角尽量留白。
 - 悬浮球文件：idle.png、blink.png、wink.png；working-01.png 至 working-07.png；sleeping-01.png 至 sleeping-04.png；warning-01.png 至 warning-05.png；receiving-01.png 至 receiving-03.png；offline-01.png 至 offline-04.png；reception-01.png 至 reception-04.png；information-01.png 至 information-04.png；update-ready.png。
 - 各序列由 idle 逐步展开到工作、休眠、警戒、接收形态。共用 idle 参考图，逐帧生成和检查；不要一次生成拼图、雪碧图或 GIF。保留已有播放顺序和节奏。
 

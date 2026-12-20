@@ -34,14 +34,7 @@ const BUILTINS: [&str; 8] = [
     "pine-ink",
     "obsidian-gold",
 ];
-const BALLS: [&str; 6] = [
-    "follow",
-    "default",
-    "bamboo-shade",
-    "iris-mist",
-    "pine-ink",
-    "obsidian-gold",
-];
+const BALLS: [&str; 2] = ["follow", "default"];
 fn default_ball() -> String {
     "follow".into()
 }
@@ -443,7 +436,10 @@ fn prefs(root: &Path) -> Result<Preferences, String> {
                     .map_err(|err| format!("外观设置无法读取：{err}"))?;
             preferences.theme = renamed_theme(&preferences.theme).into();
             if !BALLS.contains(&preferences.ball.as_str()) {
-                preferences.ball = default_ball();
+                preferences.ball = match preferences.ball.as_str() {
+                    "bamboo-shade" | "iris-mist" | "pine-ink" | "obsidian-gold" => "default".into(),
+                    _ => default_ball(),
+                };
             }
             Ok(preferences)
         }
@@ -1010,6 +1006,21 @@ mod tests {
             )
             .unwrap();
             assert_eq!(status(root).unwrap()["preferences"]["ball"], ball);
+        }
+        for ball in ["bamboo-shade", "iris-mist", "pine-ink", "obsidian-gold"] {
+            store(
+                root,
+                &Preferences {
+                    theme: ball.into(),
+                    ball: ball.into(),
+                    opacity: 100,
+                    custom: None,
+                },
+            )
+            .unwrap();
+            let restored = status(root).unwrap();
+            assert_eq!(restored["preferences"]["theme"], ball);
+            assert_eq!(restored["preferences"]["ball"], "default");
         }
         store(
             root,

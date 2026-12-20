@@ -8,12 +8,12 @@
     // 保持 4 浅 + 4 深顺序，使 4 列画廊默认按两行整齐对齐。
     system: { name: '默认主题', mode: 'light' },
     'warm-paper': { name: '暖纸', mode: 'light' },
-    'bamboo-shade': { name: '竹影', mode: 'light', ball: 'bamboo-shade' },
-    'iris-mist': { name: '烟紫', mode: 'light', ball: 'iris-mist' },
+    'bamboo-shade': { name: '竹影', mode: 'light' },
+    'iris-mist': { name: '烟紫', mode: 'light' },
     'mist-blue': { name: '雾蓝', mode: 'dark' },
     midnight: { name: '暗夜模式', mode: 'dark' },
-    'pine-ink': { name: '松烟', mode: 'dark', ball: 'pine-ink' },
-    'obsidian-gold': { name: '玄金', mode: 'dark', ball: 'obsidian-gold' },
+    'pine-ink': { name: '松烟', mode: 'dark' },
+    'obsidian-gold': { name: '玄金', mode: 'dark' },
   };
   // 紫金山天文台 GB/T 33661-2017 正月初一公历日期表（2025–2060），规避 2025–2029 无大年三十与 ICU 历法偏差。
   const lunarNewYear = {
@@ -89,72 +89,16 @@
       ? `assets/floating-ball/holidays/${holiday}/${name}.webp`
       : `assets/floating-ball/${name}.webp`;
   };
-  const customBalls = ['bamboo-shade', 'iris-mist', 'pine-ink', 'obsidian-gold'];
-
-  // 优先级：高对比度强制日常小弧 > 手动指定内置角色 > 手动指定小弧（含节日限定）> 跟随主题（包自带球 > 主题专属球 > 小弧含节日限定）。
+  // 高对比度使用日常小弧。跟随导入主题时使用该主题提供的整套素材，其余情况按日期显示小弧。
   function resolveArtwork() {
     const assets = new Set(state?.assets);
-    if (forced.matches) {
-      return { sources: name => 'assets/floating-ball/' + name + '.webp', profile: 'default', accent: null, themed: false };
-    }
-    const chosen = state?.preferences?.ball || 'follow';
-    if (chosen === 'default') {
-      const holiday = detectHoliday();
-      if (holiday) {
-        return {
-          sources: name => `assets/floating-ball/holidays/${holiday}/${name}.webp`,
-          profile: holiday,
-          accent: null,
-          themed: false,
-        };
-      }
-      return {
-        sources: name => 'assets/floating-ball/' + name + '.webp',
-        profile: 'default',
-        accent: null,
-        themed: false,
-      };
-    }
-    if (customBalls.includes(chosen)) {
-      return {
-        sources: name => `assets/floating-ball/themes/${chosen}/${name}.webp`,
-        profile: chosen,
-        accent: null,
-        themed: true,
-      };
-    }
-    if (assets.has('ball-idle')) {
+    if (!forced.matches && state?.preferences?.ball !== 'default' && assets.has('ball-idle')) {
       return {
         sources: name => assets.has('ball-' + name) ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.webp',
-        profile: 'custom',
-        accent: state?.manifest?.colors?.accent || null,
-        themed: true,
+        profile: 'custom', accent: state?.manifest?.colors?.accent || null,
       };
     }
-    const ballId = builtin[state?.preferences?.theme]?.ball;
-    if (ballId) {
-      return {
-        sources: name => `assets/floating-ball/themes/${ballId}/${name}.webp`,
-        profile: ballId,
-        accent: null,
-        themed: true,
-      };
-    }
-    const holiday = detectHoliday();
-    if (holiday) {
-      return {
-        sources: name => `assets/floating-ball/holidays/${holiday}/${name}.webp`,
-        profile: holiday,
-        accent: null,
-        themed: false,
-      };
-    }
-    return {
-      sources: name => 'assets/floating-ball/' + name + '.webp',
-      profile: 'default',
-      accent: null,
-      themed: false,
-    };
+    return { sources: defaultBallUrl, profile: forced.matches ? 'default' : detectHoliday() || 'default', accent: null };
   }
 
   // 仅映射固定色槽，不执行主题包中的样式、脚本或任意 URL。
@@ -340,8 +284,7 @@
       const ballIcon = new Image();
       ballIcon.className = 'preview-ball';
       ballIcon.alt = '';
-      if (builtin[id]?.ball) ballIcon.src = `assets/floating-ball/themes/${builtin[id].ball}/idle.webp`;
-      else if (!builtin[id] && theme.floating_ball && !forced.matches) {
+      if (!builtin[id] && theme.floating_ball && !forced.matches) {
         ballIcon.onerror = () => { ballIcon.onerror = null; ballIcon.src = fallbackBall; };
         ballIcon.src = localAsset('preview-ball-' + id);
       } else {
