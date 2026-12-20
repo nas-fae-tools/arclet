@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>小弧助手</title>
+  <link rel="stylesheet" href="palette.css">
+  <link rel="stylesheet" href="ticket.css">
+  <link rel="stylesheet" href="ball-assistant.css">
+</head>
+<body class="desktop-ui">
+  <main class="assistant" aria-label="小弧助手">
+    <header>
+      <strong class="duty-heading">工单值班</strong>
+      <div class="assistant-actions">
+        <button type="button" data-command="close" title="关闭小弧助手" aria-label="关闭小弧助手">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7"/></svg>
+        </button>
+      </div>
+    </header>
+    <p id="feedback" role="status" hidden></p>
+    <section id="duty-view" aria-label="工单" hidden>
+      <div id="duty-toolbar">
+        <p id="duty-summary"></p>
+        <button type="button" class="link" id="pin" aria-pressed="false" title="切换到其他窗口时保留工单页">固定</button>
+      </div>
+      <p id="duty-fact" hidden></p>
+      <div class="list" id="duty-list">
+        <div id="duty-people" role="list" aria-label="当前值班"></div>
+        <div id="duty-upcoming" hidden><small>即将开班</small><div id="duty-next" role="list"></div></div>
+      </div>
+      <footer id="duty-login-row" hidden><button type="button" class="link" id="duty-login">登录工单</button></footer>
+    </section>
+  </main>
+  <script src="theme.js"></script>
+  <script src="ticket-person.js"></script>
+  <script src="ball-assistant.js"></script>
+</body>
+</html>

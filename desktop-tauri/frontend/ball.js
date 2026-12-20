@@ -2,9 +2,13 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const tasks = new Map();
 const recentFailures = new Set();
+const failedTasks = new Map();
+const dismissedActions = new Set();
+let completedReport = null, reportTimer = 0;
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
 let initialized = false, update = {}, desktopAlert = false;
+let assistantOpen = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
   '下载中': 'down', '下载结果': 'down', '上传中': 'up', '解密中': 'waiting', '获取结果': 'waiting',
@@ -29,13 +33,14 @@ function setHover(entered) {
 }
 
 function syncShortcut(overTarget) {
+  overTarget &&= !assistantOpen;
   if (overTarget === shortcutHover && visible && !pointer && !draggingInput && !menu) return;
   shortcutHover = overTarget;
   clearTimeout(shortcutTimer);
   const send = action => {
     shortcutWrite = shortcutWrite.then(() => invoke('ball_cloud_action', { action })).catch(notify);
   };
-  if (!visible || pointer || draggingInput || menu) send('hide');
+  if (!visible || pointer || draggingInput || menu || assistantOpen) send('hide');
   else if (overTarget) shortcutTimer = setTimeout(() => send('show'), 120);
   else send('leave');
 }
@@ -82,7 +87,8 @@ function flush() {
 }
 ball.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
-  pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, scale: devicePixelRatio };
+  pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, lastX: event.screenX, scale: devicePixelRatio };
+  dragPose = null;
   dragged = false;
   pressed = true;
   ball.setAttribute('data-pressed', '');
@@ -99,6 +105,8 @@ ball.addEventListener('pointermove', event => {
     frozen = true;
     queue('drag-start');
   }
+  moveDragArtwork(event.screenX - pointer.lastX);
+  pointer.lastX = event.screenX;
   nextPosition = [Math.round(x * pointer.scale), Math.round(y * pointer.scale)];
   if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; flush(); });
 });
@@ -112,6 +120,7 @@ function finishDrag(event) {
     cancelAnimationFrame(moveFrame); moveFrame = 0;
     if (event.type === 'pointerup') flush(); else nextPosition = null;
     queue(event.type === 'pointerup' ? 'drag-end' : 'drag-cancel');
+    finishDragArtwork(event.type === 'pointerup');
   }
   operation.finally(restoreHover);
 }
@@ -158,6 +167,8 @@ function updateTransfers(transfers) {
 }
 
 function updateTask(task) {
+  if (!task.historical && task.state === 'failed' && !task.waiting_retry) failedTasks.set(task.id, task);
+  else failedTasks.delete(task.id);
   if (!task.historical && task.state === 'failed' && !task.waiting_retry) recentFailures.add(task.id);
   else recentFailures.delete(task.id);
   const previousTask = tasks.get(task.id);
@@ -167,7 +178,36 @@ function updateTask(task) {
   } else tasks.delete(task.id);
   if (task.completion_feedback && task.state === 'succeeded' && !task.error && previousTask?.state === 'running') {
     acknowledgeCompletion();
+    if (task.report) {
+      completedReport = task;
+      clearTimeout(reportTimer);
+      reportTimer = setTimeout(() => { completedReport = null; reportStatus(); }, 12000);
+    }
   }
+}
+
+function nextOperation(authorizations) {
+  const name = task => task.serial || task.name || task.source?.split(/[\\/]/).pop() || '日志';
+  const operation = (kind, id, title, detail, label, revision = '') => ({
+    kind, id, title, detail, label, key: `${kind}:${id}:${revision}`,
+  });
+  const options = [];
+  for (const row of authorizations) {
+    if (row.log?.id) options.push(operation('login', row.log.id,
+      row.stage === '未登录' ? '解密未登录' : '解密授权已过期', name(row.log), '登录并继续', row.stage));
+  }
+  for (const row of downloads) {
+    if (!row.hidden && ((!row.core && !row.covered && row.stage === '失败') || row.stage === '已解密 · 待登记')) {
+      options.push(operation('cloud-retry', row.log.id, row.stage === '失败' ? '处理失败' : '已解密 · 待登记', name(row.log), '重试', row.error));
+    }
+  }
+  for (const task of [...failedTasks.values()].reverse()) {
+    if (!task.directory && !task.source_incomplete) options.push(operation('retry', task.id,
+      '处理失败', name(task), /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', task.time));
+  }
+  if (completedReport) options.push(operation('report', completedReport.id, '分析完成', name(completedReport), '打开报告', completedReport.time));
+  for (const key of dismissedActions) if (!options.some(item => item.key === key)) dismissedActions.delete(key);
+  return options.find(item => !dismissedActions.has(item.key));
 }
 function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
@@ -178,7 +218,8 @@ function reportStatus() {
     || downloads.find(item => Object.hasOwn(transferStages, item.stage));
   const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
   const pendingDecryptions = downloads.filter(item => item.stage === '等待解密').length;
-  const authorization = downloads.find(item => ['未登录', '授权已过期'].includes(item.stage));
+  const authorizations = downloads.filter(item => !item.hidden && ['未登录', '授权已过期'].includes(item.stage));
+  const authorization = authorizations[0];
   const deferred = active.filter(task => task.state === 'deferred').length;
   const retrying = active.find(task => task.waiting_retry);
   const installer = ['downloading', 'verifying'].includes(update.state);
@@ -297,14 +338,18 @@ function reportStatus() {
   if (!lines.length) lines.push(statusLine('detail', config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控'));
   ball.setAttribute('aria-description', lines.flatMap(line => line.parts).join('，'));
   // 有任务时持续显示进度；空闲提示才等待鼠标悬停。
-  const allowed = visible && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
+  const allowed = visible && !assistantOpen && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
   if (!busy && !transfer) progressWidth = 0;
   let textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
   if (allowed && (busy || transfer)) {
     progressWidth = Math.max(progressWidth, Math.ceil(textWidth / 16) * 16);
     textWidth = progressWidth;
   }
-  sendStatus(allowed ? { lines, textWidth, reminder } : null);
+  const candidate = nextOperation(authorizations);
+  const operation = visible && !assistantOpen && !pointer && !draggingInput && !menu && !preparingUpdate
+    && !(busy || transfer) ? candidate : null;
+  sendStatus(operation ? { action: operation, lines: [], textWidth: 218, reminder: '' }
+    : allowed ? { lines, textWidth, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
@@ -324,13 +369,21 @@ listen('ball-file-drop', async ({ payload }) => {
     inputSequence++;
     draggingInput = acceptedInput = false;
     if (payload.type === 'drop') {
-      try { await invoke('ball_drop', { inputs: payload.paths, commit: true }); }
+      try {
+        const ids = await invoke('ball_drop', { inputs: payload.paths, commit: true });
+        if (ids.length) nodArtwork();
+      }
       catch (error) { notify(error); }
     }
     restoreHover();
   }
 });
 (async () => {
+  await listen('ball-operation-dismissed', ({ payload }) => { dismissedActions.add(payload); reportStatus(); });
+  await listen('assistant-visibility', ({ payload }) => {
+    assistantOpen = payload;
+    syncHover();
+  });
   await listen('ball-status-ready', () => {
     // 静默启动时，排队气泡可能先于气泡窗口准备好，首帧就绪后补发当前状态。
     lastStatus = '';
@@ -362,6 +415,8 @@ listen('ball-file-drop', async ({ payload }) => {
     } else if (event.event === 'removed') {
       if (!initialized) touched.add(event.data);
       const removedFailure = recentFailures.delete(event.data);
+      failedTasks.delete(event.data);
+      if (completedReport?.id === event.data) completedReport = null;
       if (!tasks.delete(event.data) && !removedFailure) return;
     } else if (event.event === 'config') config = event.data;
     else if (event.event === 'monitor_status') monitor = event.data;

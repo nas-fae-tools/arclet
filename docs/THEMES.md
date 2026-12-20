@@ -50,11 +50,11 @@ assets/
 | empty-analysis | 透明PNG，建议512×512，显示88逻辑像素 |
 | empty-monitor | 透明PNG，建议256×256，显示56逻辑像素 |
 | 操作图标 | 透明PNG，建议128×128，16px可辨认；window-logo建议256×256 |
-| 悬浮球 | 严格256×256透明PNG，版本 2 为 35 张，版本 1 为 22 张，整套提供或整套省略 |
+| 悬浮球 | 严格256×256透明PNG，版本 2 为 35 张，版本 1 为 22 张，整套提供或整套省略（内置小弧按 `256×256` WebP 打包，其他形象可通过 `.ugtheme` 扩展） |
 
 图标键包括 `search`、`cloud`、`more` 和原有的 17 个键，详见[制作规范](../desktop-tauri/src-tauri/assets/theme-kit/spec.md)。位图只替换图标本身，原生按钮命中、快捷键、工具提示、选中/禁用/按下反馈继续保留。系统窗口按钮、进度、诊断状态和告警符号不可覆盖。
 
-悬浮球文件名（版本 2 共 35 张）：`idle.png`、`blink.png`、`wink.png`，`working-01.png`～`working-07.png`、`sleeping-01.png`～`sleeping-04.png`、`warning-01.png`～`warning-05.png`、`receiving-01.png`～`receiving-03.png`、`offline-01.png`～`offline-04.png`、`reception-01.png`～`reception-04.png`、`information-01.png`～`information-04.png`、`update-ready.png`。四角透明、中心alpha至少250/255；统一画布、机位、角色大小和重心，保留实色中心用于点击和Explorer拖放。每组从共用idle开始展开，工作560ms、休眠320ms、警戒400ms、接收240ms，沿用原有反向播放、打断、随机表情及减少动画行为。程序叠加箭头、暂停和告警标记，素材不要包含这些符号。
+悬浮球文件名（版本 2 共 35 张）：`idle.png`、`blink.png`、`wink.png`，`working-01.png`～`working-07.png`、`sleeping-01.png`～`sleeping-04.png`、`warning-01.png`～`warning-05.png`、`receiving-01.png`～`receiving-03.png`、`offline-01.png`～`offline-04.png`、`reception-01.png`～`reception-04.png`、`information-01.png`～`information-04.png`、`update-ready.png`。四角透明、中心alpha至少250/255；统一画布、机位、角色大小和重心，保留实色中心用于点击和Explorer拖放。每组从共用idle开始展开，工作560ms、休眠320ms、警戒400ms、接收240ms，沿用原有反向播放、打断、随机表情及减少动画行为。程序统一叠加工作光轨、下落箭头、传输进度圆环/状态徽章以及右上角提醒/告警圆点；素材请保持右上角尽量留白，不要绘制箭头、感叹号、角标或胸口黄圆贴片，`information` 态也无需预留面罩框。
 
 单张图片最多6400万像素，导入实际解码，不能用扩展名冒充格式。推荐尺寸不作为固定接口限制，悬浮球尺寸与命中透明度例外。
 

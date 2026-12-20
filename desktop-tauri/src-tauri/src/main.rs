@@ -811,6 +811,7 @@ fn main() {
                 winui_recovery,
                 shell_requests,
                 ball::ball_action,
+                ball::assistant::assistant_action,
                 ball::ball_status,
                 ball::cloud_shortcut::ball_cloud_action,
                 ball::ball_drop,

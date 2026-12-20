@@ -27,7 +27,6 @@ function loadFrame(key) {
 }
 const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'information', 'update']);
 const IDLE_ACTION_STATES = new Set(['idle', 'reception', 'information']);
-const VISOR_PROFILES = new Set(['default', 'christmas', 'spring-festival']);
 function prepareFrames(state) {
   for (const key of series[state]) loadFrame(key);
   if (HOVER_ACTION_STATES.has(state)) {
@@ -39,10 +38,10 @@ function prepareFrames(state) {
 }
 prepareFrames('idle');
 
+// 节日头饰抬高整张素材的轮廓，面罩坐标稍向下调整。
 const PROFILES = {
   default: {
-    chassis: 'arclet',
-    ring: 'rgb(33 211 195 / 63%)',
+    visorY: 32.4,
     lightStroke: '#7feaff',
     lightGlow: '#57dbff',
     waveTop: '#91e7ff9e',
@@ -52,14 +51,9 @@ const PROFILES = {
     ringTop: '#f2fcff',
     ringBottom: '#65caff',
     text: '#f1fbff',
-    shellTop: '#f2f8ff', shellMid: '#aac3dd', shellBottom: '#4d6987',
-    earLight: '#7bd9ff',
-    eye: '#acebff', eyeGlow: '#37baff',
-    core: '#dcfaff', dotA: '#e5faff', dotB: '#87d5ff', aura: '#a4e1ff',
   },
   christmas: {
-    chassis: 'spirit',
-    ring: 'rgb(245 208 118 / 82%)',
+    visorY: 36,
     lightStroke: '#a9f3e8',
     lightGlow: '#f6d27a',
     waveTop: '#9cefd9a6',
@@ -69,14 +63,9 @@ const PROFILES = {
     ringTop: '#fff7e0',
     ringBottom: '#68dfbe',
     text: '#fffaf0',
-    shellTop: '#fffaf5', shellMid: '#df9494', shellBottom: '#7e1f27',
-    earLight: '#ffd978',
-    eye: '#b2fff0', eyeGlow: '#59dfc5',
-    core: '#fff5cf', dotA: '#fff3ce', dotB: '#7ee6cb', aura: '#f8d886',
   },
   'spring-festival': {
-    chassis: 'spirit',
-    ring: 'rgb(248 188 86 / 86%)',
+    visorY: 36,
     lightStroke: '#ffd36c',
     lightGlow: '#ff9638',
     waveTop: '#ffd978a6',
@@ -86,81 +75,8 @@ const PROFILES = {
     ringTop: '#fff8dc',
     ringBottom: '#f29f38',
     text: '#fff8e8',
-    shellTop: '#ffece0', shellMid: '#dc5b4d', shellBottom: '#8c1919',
-    earLight: '#ffd670',
-    eye: '#ffe29c', eyeGlow: '#f2a134',
-    core: '#fff4c8', dotA: '#fff4cb', dotB: '#f2b14a', aura: '#ffc761',
   },
-  'bamboo-shade': {
-    chassis: 'spirit',
-    ring: 'rgb(11 97 112 / 68%)',
-    lightStroke: '#38c7b6',
-    lightGlow: '#17a398',
-    waveTop: '#4fd1c59e',
-    waveBottom: '#0b617040',
-    waveEdge: '#b8f5ec',
-    pulse: '#45d4c2',
-    ringTop: '#edfffa',
-    ringBottom: '#26a69a',
-    text: '#edfffa',
-    core: '#a4f3e5', dotA: '#e2fff8', dotB: '#53cbb7', aura: '#2fb8a6',
-  },
-  'iris-mist': {
-    chassis: 'spirit',
-    ring: 'rgb(91 67 178 / 68%)',
-    lightStroke: '#b794ff',
-    lightGlow: '#7e5bef',
-    waveTop: '#b794ff9e',
-    waveBottom: '#5b43b240',
-    waveEdge: '#e6dbff',
-    pulse: '#a987ff',
-    ringTop: '#f6f2ff',
-    ringBottom: '#8c6df0',
-    text: '#f8f5ff',
-    core: '#dfd2ff', dotA: '#f4eeff', dotB: '#a484fa', aura: '#9070f2',
-  },
-  'pine-ink': {
-    chassis: 'spirit',
-    ring: 'rgb(122 224 232 / 66%)',
-    lightStroke: '#7ae0e8',
-    lightGlow: '#61e6b1',
-    waveTop: '#7ae0e8a0',
-    waveBottom: '#1c5a4f44',
-    waveEdge: '#c8fbff',
-    pulse: '#7ae0e8',
-    ringTop: '#ebffff',
-    ringBottom: '#5ad1be',
-    text: '#eafffc',
-    core: '#bffbf4', dotA: '#e9fffc', dotB: '#70e0c7', aura: '#6ad9cf',
-  },
-  'obsidian-gold': {
-    chassis: 'spirit',
-    ring: 'rgb(240 179 106 / 74%)',
-    lightStroke: '#f5cb86',
-    lightGlow: '#e59a38',
-    waveTop: '#f0b36aa2',
-    waveBottom: '#6b471444',
-    waveEdge: '#ffe7be',
-    pulse: '#f0b36a',
-    ringTop: '#fff4df',
-    ringBottom: '#e59c45',
-    text: '#fff6e8',
-    core: '#fde0aa', dotA: '#fff1d1', dotB: '#e8a852', aura: '#f0b36a',
-  },
-  custom: {
-    chassis: 'spirit',
-    ring: 'rgb(33 211 195 / 63%)',
-    lightStroke: '#7feaff',
-    lightGlow: '#57dbff',
-    waveTop: '#91e7ff9e',
-    waveBottom: '#35a5ed40',
-    waveEdge: '#b1f0ffe6',
-    pulse: '#83ddff',
-    ringTop: '#f2fcff',
-    ringBottom: '#65caff',
-    text: '#f1fbff',
-    core: '#dcfaff', dotA: '#e5faff', dotB: '#87d5ff', aura: '#a4e1ff',
-  },
+
 };
 let currentProfile = 'default';
 let customAccent = null;
@@ -169,7 +85,6 @@ function activeProfile() {
   if (currentProfile === 'custom' && customAccent) {
     return {
       ...base,
-      ring: customAccent,
       lightStroke: customAccent,
       lightGlow: customAccent,
       waveTop: customAccent + 'a0',
@@ -177,9 +92,6 @@ function activeProfile() {
       waveEdge: customAccent,
       pulse: customAccent,
       ringBottom: customAccent,
-      core: customAccent,
-      dotB: customAccent,
-      aura: customAccent,
     };
   }
   return base;
@@ -209,13 +121,17 @@ let visible = false, hover = false, pressed = false, frozen = false, warning = f
 let requested = 'idle', running = false, transition = null, animation = 0, lastFrame = 0;
 let previous = 'idle', frameProgress = 1, light = 0, warningAge = Infinity, transfer = null;
 let informationAge = Infinity;
-let idleTimer = 0, expressionTimer = 0, expression = '';
+let nodAge = Infinity, lastGreeting = -Infinity, lastIdleKind = '';
+let dragPose = null, traceAge = 0;
+let idleTimer = 0;
 let hoverAmount = 0, hoverTiltAge = Infinity, hoverAction = null, hoverActionTimer = 0, lastHoverKind = '';
 const HOVER_ACTIONS = {
   blink: { in: 65, hold: 115, out: 85, keys: base => [base, 'blink'] },
+  doubleBlink: { in: 420, hold: 0, out: 1, keys: base => [base, 'blink', base, 'blink', base] },
   wink: { in: 110, hold: 290, out: 140, keys: base => [base, 'wink'] },
-  reception: { in: 200, hold: 600, out: 220, keys: () => series.reception },
-  lookup: { in: 200, hold: 560, out: 220, keys: () => [...series.reception].reverse() },
+  reception: { in: 200, hold: 600, out: 220, keys: base => [base, ...series.reception.slice(1)] },
+  lookup: { in: 200, hold: 560, out: 220, keys: base => base === 'reception-04' ? [...series.reception].reverse() : [base, 'idle'] },
+  look: { in: 230, hold: 125, out: 285, keys: base => [base, ...(base === 'reception-04' ? series.information : series.reception).slice(1)] },
 };
 const snapshot = document.createElement('canvas');
 snapshot.width = snapshot.height = canvas.width;
@@ -224,7 +140,8 @@ transferFrame.width = transferFrame.height = canvas.width;
 const transferContext = transferFrame.getContext('2d');
 
 function hoverPool(greet = false) {
-  if (requested === 'reception' || (requested === 'information' && !VISOR_PROFILES.has(currentProfile))) {
+  if (requested === 'update') return ['wink', 'blink'];
+  if (requested === 'reception' || requested === 'information') {
     return greet ? ['wink', 'lookup'] : ['wink', 'blink', 'lookup'];
   }
   return greet ? ['wink', 'reception'] : ['wink', 'blink', 'reception'];
@@ -244,14 +161,22 @@ function startMicroAction(kind, source = 'hover') {
   const base = series[requested]?.at(-1) || 'idle';
   const keys = HOVER_ACTIONS[kind].keys(base);
   hoverAction = { kind, source, keys, phase: 'in', age: 0, progress: 0, from: 0 };
-  expression = '';
-  clearTimeout(expressionTimer);
   schedule();
 }
 function startHoverAction(greet = false) {
   clearTimeout(hoverActionTimer);
   hoverActionTimer = 0;
   if (!visible || !hover || !HOVER_ACTION_STATES.has(requested) || reduced.matches || pressed || frozen) return;
+  if (greet && requested !== 'update' && currentProfile !== 'custom') {
+    if (performance.now() - lastGreeting < 2500) {
+      scheduleNextHoverAction(false);
+      return;
+    }
+    lastGreeting = performance.now();
+    lastHoverKind = 'look';
+    startMicroAction('look');
+    return;
+  }
   const pool = hoverPool(greet).filter(kind => kind !== lastHoverKind);
   const candidates = pool.length ? pool : hoverPool(false);
   const kind = candidates[Math.floor(Math.random() * candidates.length)];
@@ -274,8 +199,6 @@ function setHoverArtwork(entered) {
   if (entered) {
     hoverTiltAge = reduced.matches ? Infinity : 0;
     clearTimeout(idleTimer);
-    clearTimeout(expressionTimer);
-    expression = '';
     if (HOVER_ACTION_STATES.has(requested) && !reduced.matches && !pressed && !frozen) {
       startHoverAction(true);
     }
@@ -295,24 +218,43 @@ function idleExpression() {
       idleExpression();
       return;
     }
-    const r = Math.random();
-    const kind = requested === 'reception' || (requested === 'information' && !VISOR_PROFILES.has(currentProfile))
-      ? (r < 0.5 ? 'blink' : r < 0.75 ? 'wink' : 'lookup')
-      : (r < 0.65 ? 'blink' : 'wink');
+    const pool = (currentProfile === 'custom' ? ['blink', 'blink', 'wink', 'lookup'] :
+      ['blink', 'blink', 'blink', 'doubleBlink', 'look', 'look', 'wink']).filter(kind => kind !== lastIdleKind);
+    const kind = pool[Math.floor(Math.random() * pool.length)];
+    lastIdleKind = kind;
     startMicroAction(kind, 'idle');
-  }, 3500 + Math.random() * 3000);
+  }, 3800 + Math.random() * 3600);
+}
+function nodArtwork() {
+  if (!visible || reduced.matches || currentProfile === 'custom') return;
+  nodAge = 0;
+  schedule();
 }
 function schedule() {
   if (visible && !animation) animation = requestAnimationFrame(draw);
 }
+
+function moveDragArtwork(deltaX) {
+  dragPose ??= { active: true, age: 0, tilt: 0 };
+  dragPose.direction = Math.max(-8, Math.min(8, deltaX * 1.1));
+  dragPose.lastMove = performance.now();
+  schedule();
+}
+
+function finishDragArtwork(dropped) {
+  if (dropped && dragPose && !reduced.matches) {
+    dragPose = { active: false, age: 0, tilt: dragPose.tilt, lift: Math.min(1, dragPose.age / 100) };
+  } else dragPose = null;
+  schedule();
+}
+
 function setArtwork(state, isRunning, hasWarning, currentTransfer) {
   transfer = currentTransfer;
+  if (state === 'work' && isRunning && (requested !== state || !running)) traceAge = 0;
   running = isRunning;
   warning = hasWarning;
   if (state !== requested) {
     prepareFrames(state);
-    expression = '';
-    clearTimeout(expressionTimer);
     stopHoverAction(true);
     if (state === 'warning') warningAge = 0;
     if (state === 'information') informationAge = 0;
@@ -334,6 +276,7 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
       transition = { shape: state, to: 1, bridge: !normal };
     }
     requested = state;
+    if (state === 'complete') nodArtwork();
     if (HOVER_ACTION_STATES.has(state) && hover) scheduleNextHoverAction(false);
     else idleExpression();
   }
@@ -348,11 +291,11 @@ function setArtworkVisible(show) {
     transition = null;
     frameProgress = 1;
     lastFrame = 0;
-    expression = '';
     hoverAmount = 0;
     hoverTiltAge = Infinity;
+    nodAge = Infinity;
+    dragPose = null;
     stopHoverAction(true);
-    clearTimeout(expressionTimer);
   }
   idleExpression();
   schedule();
@@ -375,12 +318,20 @@ function draw(now) {
   }
   const looping = requested === 'work' && running || requested === 'download'
     && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage);
-  if (looping && !transition && !pressed && !frozen && !reduced.matches && lastFrame && now - lastFrame < 32) {
+  if ((looping || dragPose) && !reduced.matches && lastFrame && now - lastFrame < 32) {
     schedule();
     return;
   }
   const dt = lastFrame ? Math.min(now - lastFrame, 50) : 0;
   lastFrame = now;
+  if (requested === 'work' && running && !reduced.matches) traceAge += dt;
+  if (dragPose && !reduced.matches) {
+    dragPose.age += dt;
+    if (dragPose.active) {
+      const target = now - dragPose.lastMove < 90 ? dragPose.direction : 0;
+      dragPose.tilt += (target - dragPose.tilt) * Math.min(1, dt / 85);
+    } else if (dragPose.age >= 260) dragPose = null;
+  }
   if (transition && !frozen && !pressed) {
     const duration = Math.max(1, series[transition.shape].length - 1) * 80;
     const sign = transition.to === 1 ? 1 : -1;
@@ -393,6 +344,7 @@ function draw(now) {
   if (!frozen && !pressed && !reduced.matches) {
     if (requested === 'warning') warningAge += dt;
     if (requested === 'information') informationAge += dt;
+    if (nodAge < 440) nodAge += dt;
     if (requested === 'work' && running) light += dt / 2200;
     if (requested === 'download' && transfer?.fraction === null && ['up', 'down'].includes(transfer.stage)) light += dt / 1400;
     // 平滑推进悬停轻抬比例（进入 ~140ms，退出 ~180ms）与进入瞬间弹性微倾（~260ms）。
@@ -434,16 +386,28 @@ function draw(now) {
   ctx.setTransform(canvas.width / 64, 0, 0, canvas.height / 64, 0, 0);
   ctx.clearRect(0, 0, 64, 64);
   ctx.save();
+  const arclet = currentProfile !== 'custom';
   const hoverEased = hoverAmount * hoverAmount * (3 - 2 * hoverAmount);
+  const nod = !reduced.matches && !pressed && !frozen && nodAge < 440
+    ? Math.sin(Math.PI * nodAge / 440) : 0;
+  const glance = hoverAction?.kind === 'look' && !pressed && !frozen ? hoverAction.progress : 0;
   const breathe = requested === 'warning' && warningAge < 900 && !reduced.matches ? .035 * Math.sin(warningAge / 900 * 4 * Math.PI) : 0;
   const tilt = !reduced.matches && !pressed && !frozen && hoverTiltAge < 260
     ? (2.5 * Math.PI / 180) * Math.sin(hoverTiltAge / 260 * Math.PI * 2) * (1 - hoverTiltAge / 260)
     : 0;
-  const scale = pressed && !reduced.matches ? .93 : 1 + breathe + 0.07 * hoverEased;
-  const liftY = pressed && !reduced.matches ? 0 : -2.0 * hoverEased;
-  ctx.translate(32, 32 + liftY);
-  if (tilt) ctx.rotate(tilt);
-  ctx.scale(scale, scale);
+  const pose = reduced.matches ? null : dragPose;
+  const pickup = pose?.active ? Math.min(1, pose.age / 100) : 0;
+  const release = pose && !pose.active ? pose.age / 260 : 0;
+  const settle = pose && !pose.active ? 1 - release : 0;
+  const bounce = settle * Math.sin(release * Math.PI);
+  const dragLift = pickup + settle * (pose?.lift ?? 0);
+  const scale = pose ? 1 - .05 * dragLift + .065 * bounce : 1 + breathe + .07 * hoverEased;
+  const liftY = pose ? -2 * dragLift + 4 * bounce : -2 * hoverEased;
+  const dragTilt = pose ? pose.tilt * (pose.active ? 1 : settle) : 0;
+  ctx.translate(32, 32 + liftY + (pose ? 0 : 1.4 * nod));
+  const rotation = pose ? dragTilt * Math.PI / 180 : tilt + (3.6 * glance - 2.2 * nod) * Math.PI / 180;
+  if (rotation) ctx.rotate(rotation);
+  ctx.scale(scale, scale * (1 - (pose ? .08 * bounce : .04 * nod)));
   ctx.translate(-32, -32);
   ctx.globalCompositeOperation = 'lighter';
   if (requested === 'download' && transfer) {
@@ -456,7 +420,7 @@ function draw(now) {
     const frame = frameProgress * (keys.length - 1);
     const floor = Math.floor(frame);
     const fraction = frame - floor;
-    const bridge = transition.bridge ? Math.min(1, Math.max(0, (frameProgress - .46) / .22)) : 1;
+    const bridge = transition?.bridge ? Math.min(1, Math.max(0, (frameProgress - .46) / .22)) : 1;
     if (bridge < 1) drawImage(snapshot, 1 - bridge);
     drawImage(images[keys[floor]], (1 - fraction) * bridge);
     if (fraction) drawImage(images[keys[floor + 1]], fraction * bridge);
@@ -474,47 +438,33 @@ function draw(now) {
     if (fraction > 0) drawImage(bImg, fraction);
   } else {
     previous = requested;
-    const key = requested === 'idle' && expression;
-    drawImage(images[key || series[requested].at(-1)]);
+    drawImage(images[series[requested].at(-1)]);
+  }
+  if (requested === 'work' && arclet) {
+    drawArcletEars();
+    drawArcletVisor(true);
+  } else if (dragPose?.active && arclet && !['download', 'authorization', 'complete', 'initializing'].includes(requested)) {
+    drawArcletVisor(false);
   }
   ctx.restore();
   if (requested === 'information') {
-    if (VISOR_PROFILES.has(currentProfile)) {
-      if (!hoverAction && !transition) {
-        ctx.save();
-        if (informationAge < 420 && !reduced.matches) {
-          ctx.shadowBlur = 6 * Math.sin(Math.PI * informationAge / 420);
-          ctx.shadowColor = '#fff6d3';
-        }
-        ctx.strokeStyle = 'rgb(78 46 6)';
-        ctx.lineWidth = 2.4;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(32, 28); ctx.lineTo(32, 28.2);
-        ctx.moveTo(32, 34); ctx.lineTo(32, 41);
-        ctx.stroke();
-        ctx.restore();
-      }
-    } else {
-      // 非面罩形象不往胸口硬画感叹号，改用右上角极小琥珀色圆点提示接待差值。
-      ctx.save();
-      if (informationAge < 420 && !reduced.matches) {
-        ctx.shadowBlur = 5 * Math.sin(Math.PI * informationAge / 420);
-        ctx.shadowColor = '#fcd34d';
-      }
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath(); ctx.arc(52, 13, 3.5, 0, 2 * Math.PI); ctx.fill();
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-      ctx.restore();
+    ctx.save();
+    if (informationAge < 420 && !reduced.matches) {
+      ctx.shadowBlur = 5 * Math.sin(Math.PI * informationAge / 420);
+      ctx.shadowColor = '#fcd34d';
     }
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath(); ctx.arc(52, 13, 3.5, 0, 2 * Math.PI); ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
   }
-  if (!transition && (requested === 'work' || requested === 'drop')) drawLight();
+  if (!transition && (requested === 'drop' || requested === 'work' && !arclet)) drawLight();
   if (requested === 'authorization' || requested === 'complete') {
-    drawVisorSymbol(requested === 'authorization' ? 'key' : 'done');
+    drawVisorSymbol(requested === 'authorization' ? 'key' : 'done', activeProfile().visorY || 32);
   }
-  if (warning && ['drop', 'work', 'download'].includes(requested)) {
+  if (arclet && requested === 'warning' || warning && ['drop', 'work', 'download'].includes(requested)) {
     ctx.fillStyle = '#ec791e';
     ctx.beginPath(); ctx.arc(52, 13, 4, 0, 2 * Math.PI); ctx.fill();
     ctx.strokeStyle = '#fff';
@@ -522,10 +472,80 @@ function draw(now) {
     ctx.stroke();
   }
   const hoverMoving = Boolean(hoverAction) || hoverTiltAge < 260 || (hoverAmount > 0 && hoverAmount < 1);
-  const moving = hoverMoving || transition || looping
+  const moving = hoverMoving || nodAge < 440 || transition || looping
     || requested === 'warning' && warningAge < 900 || requested === 'information' && informationAge < 420;
-  if (!frozen && !pressed && !reduced.matches && moving) schedule();
+  if (!reduced.matches && (dragPose || requested === 'work' && running || !frozen && !pressed && moving)) schedule();
   else lastFrame = 0;
+}
+
+function drawArcletVisor(diagnostic) {
+  const profile = activeProfile();
+  const y = profile.visorY + 2;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  // 只覆盖眼睛和嘴的位置，保留面罩边缘的高光以及节日头饰。
+  ctx.translate(32, y);
+  ctx.scale(1, .61);
+  const shade = ctx.createRadialGradient(0, 0, 0, 0, 0, 20);
+  shade.addColorStop(0, '#101722');
+  shade.addColorStop(.79, '#101722');
+  shade.addColorStop(1, '#10172200');
+  ctx.fillStyle = shade;
+  ctx.fillRect(-20, -20, 40, 40);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = ctx.fillStyle = profile.lightStroke;
+  ctx.shadowColor = profile.lightGlow;
+  ctx.shadowBlur = 2;
+  ctx.beginPath();
+  if (diagnostic) {
+    const phase = running && !reduced.matches ? traceAge % 1700 / 1700 : .8;
+    const points = [[-19, 0], [-13, 0], [-10, -3], [-6, 2], [-2.5, -10.8], [2.7, 10.2], [7.2, -5.4], [11.4, 0], [19, 0]];
+    const start = points[0][0], end = points.at(-1)[0];
+    const head = start + (end - start) * Math.min(1, phase / .76);
+    if (phase > .91) ctx.globalAlpha = (1 - phase) / .09;
+    ctx.lineWidth = 1.4;
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.moveTo(32 + start, y);
+    for (let i = 1; i < points.length; i++) {
+      const [x, dy] = points[i];
+      const [prevX, prevY] = points[i - 1];
+      if (head <= x) {
+        ctx.lineTo(32 + head, y + prevY + (dy - prevY) * (head - prevX) / (x - prevX));
+        break;
+      }
+      ctx.lineTo(32 + x, y + dy);
+    }
+    ctx.stroke();
+  } else {
+    for (const x of [23, 41]) {
+      ctx.moveTo(x + 1.6, y - 2);
+      ctx.ellipse(x, y - 2, 1.6, 2.1, 0, 0, 2 * Math.PI);
+    }
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function drawArcletEars() {
+  const profile = activeProfile();
+  const pulse = running && !reduced.matches ? (1 - Math.cos(light * 2 * Math.PI)) / 2 : .35;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = .12 + .68 * pulse;
+  ctx.strokeStyle = profile.lightStroke;
+  ctx.lineWidth = 1.25;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  const inset = currentProfile === 'default' ? 22.4 : 21.1;
+  for (const side of [-1, 1]) {
+    const x = 32 + side * inset;
+    ctx.moveTo(x, profile.visorY - 1.5);
+    ctx.lineTo(x + side * .07, profile.visorY + 1.8);
+  }
+  ctx.stroke();
 }
 function drawLight() {
   const phase = reduced.matches || !running || requested === 'drop' ? 0 : light % 1;
@@ -566,12 +586,11 @@ function drawTransfer(intro, opacity) {
     const asset = images[key];
     if (alpha && asset?.naturalWidth) {
       layer.globalAlpha = alpha;
-      if (currentProfile === 'default') layer.drawImage(asset, 3, 3, 58, 58);
-      else layer.drawImage(asset, 1, 1, 62, 62);
+      layer.drawImage(asset, 3, 3, 58, 58);
     }
   }
 
-  if (sending) {
+  if (sending && currentProfile === 'custom') {
     const edge = 61 - (fraction ?? 0) * 58;
     layer.globalAlpha = 1;
     layer.globalCompositeOperation = 'source-atop';
@@ -601,7 +620,8 @@ function drawTransfer(intro, opacity) {
   ctx.globalAlpha = opacity * Math.min(1, intro * 2);
   if (sending) {
     const center = 32;
-    const radius = 11;
+    const arclet = currentProfile !== 'custom';
+    const radius = arclet ? 27 : 11;
     const circle = 2 * Math.PI;
     const top = -Math.PI / 2;
     ctx.lineWidth = 1.5;
@@ -615,8 +635,8 @@ function drawTransfer(intro, opacity) {
     const start = top + (fraction === null && !reduced.matches ? (light % 1) * circle : 0);
     if (sweep > 0) {
       const ring = ctx.createLinearGradient(0, center - radius, 0, center + radius);
-      ring.addColorStop(0, profile.ringTop);
-      ring.addColorStop(1, profile.ringBottom);
+      ring.addColorStop(0, arclet ? '#63e4df' : profile.ringTop);
+      ring.addColorStop(1, arclet ? '#2eb9b2' : profile.ringBottom);
       ctx.strokeStyle = ring;
       ctx.beginPath();
       ctx.arc(center, center, radius, start, start + sweep);
@@ -624,15 +644,15 @@ function drawTransfer(intro, opacity) {
     }
 
     if (percent !== null) {
-      ctx.font = '700 8.5px "Segoe UI", sans-serif';
+      ctx.font = (arclet ? '600 7px' : '700 8.5px') + ' "Segoe UI", sans-serif';
       ctx.fillStyle = profile.text;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(percent + '%', center, center + .25, 18.5);
+      ctx.fillText(percent + '%', center, arclet ? profile.visorY + 7.3 : center + .25, 18.5);
     }
-    if (installer) drawVisorSymbol('update', 15, .55);
+    if (installer) drawVisorSymbol('update', arclet ? profile.visorY - 9 : 15, .55);
   } else {
-    drawVisorSymbol(stage);
+    drawVisorSymbol(stage, profile.visorY || 32);
   }
 }
 
@@ -677,6 +697,7 @@ reduced.addEventListener('change', () => {
   stopHoverAction(true);
   hoverAmount = 0;
   hoverTiltAge = Infinity;
+  nodAge = Infinity;
   idleExpression();
   schedule();
 });

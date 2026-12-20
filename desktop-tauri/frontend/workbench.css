@@ -193,7 +193,6 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   outline-offset: -1px;
 }
 .main-page .task[data-group].task-history-child .task-name { color: var(--muted); }
-.main-page .task.task-history-child { padding-inline-start: calc(var(--row-inset) + 16px); }
 .main-page .task:hover, [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
 .main-page .task.selected { background: var(--selection); color: var(--selection-text); }
