@@ -813,6 +813,7 @@ fn main() {
                 ball::ball_action,
                 ball::assistant::assistant_action,
                 ball::ball_status,
+                ball::ball_ignored_failures,
                 ball::cloud_shortcut::ball_cloud_action,
                 ball::ball_drop,
                 ball::ball_operation_error,

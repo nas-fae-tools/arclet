@@ -160,8 +160,7 @@ mod browser {
                 Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW},
                 WindowsAndMessaging::{
                     EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-                    IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOWMINNOACTIVE,
-                    SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindowAsync, WM_KEYDOWN, WM_KEYUP,
+                    IsWindowVisible, PostMessageW, SetForegroundWindow, WM_KEYDOWN, WM_KEYUP,
                 },
             },
         },
@@ -406,6 +405,11 @@ mod browser {
         },
     }
 
+    fn can_inspect_window(hwnd: HWND) -> bool {
+        // 读取地址栏前先排除最小化窗口，避免恢复窗口时露出用户正在浏览的其他页面。
+        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+    }
+
     fn probe_window(
         automation: &IUIAutomation,
         hwnd: HWND,
@@ -415,7 +419,10 @@ mod browser {
         deadline: Instant,
         verify: &impl Fn() -> Result<(), String>,
     ) -> Result<bool, String> {
-        let Ok(mut root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
+        if !can_inspect_window(hwnd) {
+            return Ok(false);
+        }
+        let Ok(root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
             return Ok(false);
         };
         let previous = match mode {
@@ -427,114 +434,55 @@ mod browser {
                 || title_matches(name, LEGACY_TITLE)
                 || previous.is_some_and(|entry| title_matches(name, &entry.title))
         };
-        let minimized = unsafe { IsIconic(hwnd).as_bool() };
-        if minimized {
-            // 最小化时标题栏可能是另一页，恢复窗口后才能核对其后台标签。
-            unsafe {
-                let _ = ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
-            }
-            let until = deadline.min(Instant::now() + Duration::from_millis(500));
-            while unsafe { IsIconic(hwnd).as_bool() } && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            if let Ok(restored) = unsafe { automation.ElementFromHandle(hwnd) } {
-                root = restored;
-            }
-        }
-
-        let mut matched = false;
-        let result = (|| {
-            let tabs =
-                elements(automation, &root, UIA_TabItemControlTypeId, deadline).unwrap_or_default();
-            let mut selected = None;
-            let mut candidates = Vec::new();
-            for tab in tabs {
-                let Ok(selection) = (unsafe {
-                    tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+        // 地址栏属于当前选中的标签，后台标签的标题只能提示候选，不能证明路径相同。
+        let selection = elements(automation, &root, UIA_TabItemControlTypeId, deadline)
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|tab| unsafe {
+                if !matches_title(&tab.CurrentName().ok()?.to_string()) {
+                    return None;
+                }
+                let selection = tab
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                         UIA_SelectionItemPatternId,
                     )
-                }) else {
-                    continue;
-                };
-                let name_matches =
-                    unsafe { tab.CurrentName() }.is_ok_and(|name| matches_title(&name.to_string()));
-                if unsafe { selection.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool()) {
-                    selected = Some(selection.clone());
-                    if name_matches {
-                        candidates.insert(0, (selection, true));
-                    }
-                } else if name_matches && matches!(mode, Probe::Activate { .. }) {
-                    candidates.push((selection, false));
-                }
-            }
-            let Some(selected) = selected else {
-                return Ok(false);
-            };
-            for (tab, active) in candidates {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                if !active && unsafe { tab.Select() }.is_err() {
-                    continue;
-                }
-                let until = deadline.min(Instant::now() + Duration::from_millis(500));
-                loop {
-                    if unsafe { tab.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool())
-                        && address_matches(automation, &root, path, until)
-                    {
-                        if let Err(error) = verify() {
-                            if !active {
-                                unsafe {
-                                    let _ = selected.Select();
-                                }
-                            }
-                            return Err(error);
-                        }
-                        matched = true;
-                        break;
-                    }
-                    if active || matches!(mode, Probe::Confirm) || Instant::now() >= until {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(40));
-                }
-                if matched {
-                    break;
-                }
-                // 仅在候选仍为当前标签时还原，避免覆盖使用者刚做的切换。
-                if !active && unsafe { tab.CurrentIsSelected() }.is_ok_and(|yes| yes.as_bool()) {
-                    unsafe {
-                        let _ = selected.Select();
-                    }
-                }
-            }
-            if !matched || matches!(mode, Probe::Confirm) {
-                return Ok(matched);
-            }
-            unsafe {
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-                }
-                if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
-                    return Err(ACTIVATE_ERROR.into());
-                }
-            }
-            if matches!(mode, Probe::Activate { refresh: true, .. }) {
-                verify()?;
-                if !address_matches(automation, &root, path, deadline)
-                    || !(reload(automation, &root, deadline) || reload_with_key(hwnd))
-                {
-                    return Err(ACTIVATE_ERROR.into());
-                }
-            }
-            Ok(true)
-        })();
-        if minimized && !matched {
-            unsafe {
-                let _ = ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE);
+                    .ok()?;
+                selection
+                    .CurrentIsSelected()
+                    .ok()?
+                    .as_bool()
+                    .then_some(selection)
+            });
+        let Some(selection) = selection else {
+            return Ok(false);
+        };
+        let still_matches = || {
+            address_matches(automation, &root, path, deadline)
+                && unsafe { selection.CurrentIsSelected() }.is_ok_and(|selected| selected.as_bool())
+                && can_inspect_window(hwnd)
+        };
+        if !still_matches() {
+            return Ok(false);
+        }
+        verify()?;
+        let Probe::Activate { refresh, .. } = mode else {
+            return Ok(true);
+        };
+        if !can_inspect_window(hwnd)
+            || !unsafe { selection.CurrentIsSelected() }.is_ok_and(|selected| selected.as_bool())
+        {
+            return Ok(false);
+        }
+        if unsafe { GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() } {
+            return Err(ACTIVATE_ERROR.into());
+        }
+        if refresh {
+            verify()?;
+            if !still_matches() || !(reload(automation, &root, deadline) || reload_with_key(hwnd)) {
+                return Err(ACTIVATE_ERROR.into());
             }
         }
-        result
+        Ok(true)
     }
 
     fn find_tab(
@@ -570,7 +518,7 @@ mod browser {
         }
         let mut windows = Vec::<HWND>::new();
         unsafe extern "system" fn visible(window: HWND, param: LPARAM) -> BOOL {
-            if unsafe { IsWindowVisible(window).as_bool() } {
+            if can_inspect_window(window) {
                 unsafe { &mut *(param.0 as *mut Vec<HWND>) }.push(window);
             }
             BOOL(1)
@@ -592,9 +540,7 @@ mod browser {
             if Instant::now() >= deadline {
                 break;
             }
-            if !process_path(hwnd).is_some_and(|path| path.eq_ignore_ascii_case(&exe))
-                || matches!(mode, Probe::Confirm) && unsafe { IsIconic(hwnd).as_bool() }
-            {
+            if !process_path(hwnd).is_some_and(|path| path.eq_ignore_ascii_case(&exe)) {
                 continue;
             }
             if probe_window(&automation, hwnd, path, title, mode, deadline, verify)? {
@@ -630,7 +576,7 @@ mod browser {
             request
         };
         let result = (|| {
-            // 不同文件也需串行选标签，避免两个报告请求互相切换浏览器的地址栏。
+            // 串行激活或交给系统打开，避免多个请求同时改变浏览器前台内容。
             let mut shown = SHOWN.lock().unwrap();
             verify()?;
             let title = read_title(path)?;
@@ -680,6 +626,52 @@ mod browser {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, ShowWindow,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+
+        struct TestWindow(HWND);
+
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        #[test]
+        fn skips_hidden_and_minimized_windows() {
+            // 工具窗口保持在屏幕外，且不会抢走交互桌面的焦点。
+            let window = TestWindow(unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    w!("STATIC"),
+                    w!("报告窗口状态测试"),
+                    WS_OVERLAPPEDWINDOW,
+                    -20_000,
+                    -20_000,
+                    320,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            });
+            assert!(!can_inspect_window(window.0));
+            unsafe {
+                let _ = ShowWindow(window.0, SW_SHOWNOACTIVATE);
+            }
+            assert!(can_inspect_window(window.0));
+            unsafe {
+                let _ = ShowWindow(window.0, SW_SHOWMINNOACTIVE);
+            }
+            assert!(unsafe { IsIconic(window.0).as_bool() });
+            assert!(!can_inspect_window(window.0));
+            assert!(unsafe { IsIconic(window.0).as_bool() });
+        }
+
         #[test]
         fn checks_complete_file_address() {
             let path = Path::new(r"C:\Review/report #1.html");

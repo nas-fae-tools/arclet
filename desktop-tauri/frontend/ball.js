@@ -1,13 +1,13 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const tasks = new Map();
-const recentFailures = new Set();
 const failedTasks = new Map();
 const dismissedActions = new Set();
+let ignoredFailures = new Set(), ignoreWrite = Promise.resolve();
 let completedReport = null, reportTimer = 0;
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
-let initialized = false, update = {}, desktopAlert = false;
+let initialized = false, update = {};
 let assistantOpen = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
@@ -15,12 +15,20 @@ const transferStages = {
   '核验中': 'verify', '解压中': 'extract',
 };
 let hoverReady = false, hoverTimer = 0, clock = 0;
+let statusInteractive = false, statusHovered = false, statusLeaveTimer = 0;
 let shortcutTimer = 0, shortcutHover = false, shortcutWrite = Promise.resolve();
 let statusWrite = Promise.resolve(), lastStatus = '';
 const statusMeasure = document.createElement('canvas').getContext('2d');
 const statusFont = '13px ' + getComputedStyle(document.documentElement).getPropertyValue('--status-font').trim();
 
 function sendStatus(status) {
+  statusInteractive = Boolean(status?.action || status?.lines.some(line => line.dismiss));
+  if (!statusInteractive) {
+    statusHovered = false;
+    hoverReady &&= hover;
+    clearTimeout(statusLeaveTimer);
+    statusLeaveTimer = 0;
+  }
   const next = JSON.stringify(status);
   if (next === lastStatus) return;
   lastStatus = next;
@@ -49,22 +57,40 @@ function syncHover() {
   clearTimeout(hoverTimer);
   const overTarget = visible && hover && !pointer && !draggingInput && !menu;
   syncShortcut(overTarget);
-  hoverReady = overTarget && hoverReady;
+  if (overTarget || !visible || pointer || draggingInput || menu || assistantOpen) {
+    clearTimeout(statusLeaveTimer);
+    statusLeaveTimer = 0;
+    if (!overTarget) statusHovered = false;
+  } else if (hoverReady && statusInteractive) {
+    // 球体和气泡是两个原生窗口，留出跨过间隙点击按钮的时间。
+    waitForStatusPointer();
+  }
+  hoverReady &&= overTarget || statusHovered || Boolean(statusLeaveTimer);
   if (overTarget && !hoverReady) {
     hoverTimer = setTimeout(() => { hoverReady = true; reportStatus(); }, 300);
   }
   reportStatus();
 }
 
+function waitForStatusPointer() {
+  clearTimeout(statusLeaveTimer);
+  statusLeaveTimer = statusHovered ? 0 : setTimeout(() => {
+    statusLeaveTimer = 0;
+    if (!hover) hoverReady = false;
+    reportStatus();
+  }, 420);
+}
+
 function statusLine(kind, ...parts) {
   return { kind, parts };
 }
 
-function lineWidth({ kind, parts }) {
+function lineWidth({ kind, parts, dismiss }) {
   // 跟随气泡的列间距和在线圆点测宽，给加粗的数值预留空间。
   statusMeasure.font = ['primary', 'metrics', 'reminder'].includes(kind) ? '600 ' + statusFont : statusFont;
   const spacing = (parts.length - 1) * 12 + (kind.startsWith('shift') ? 11 : 0);
-  return parts.reduce((width, text) => width + statusMeasure.measureText(text).width, spacing);
+  return parts.reduce((width, text) => width + statusMeasure.measureText(text).width, spacing)
+    + (dismiss ? statusMeasure.measureText(dismiss.label).width + 16 : 0);
 }
 ball.onpointerenter = event => { if (event.pointerType === 'mouse') setHover(true); };
 ball.onpointerleave = () => setHover(false);
@@ -170,8 +196,6 @@ function updateTransfers(transfers) {
 function updateTask(task) {
   if (!task.historical && task.state === 'failed' && !task.waiting_retry) failedTasks.set(task.id, task);
   else failedTasks.delete(task.id);
-  if (!task.historical && task.state === 'failed' && !task.waiting_retry) recentFailures.add(task.id);
-  else recentFailures.delete(task.id);
   const previousTask = tasks.get(task.id);
   const elapsedChanged = previousTask?.elapsed_ms !== task.elapsed_ms || previousTask?.state !== task.state;
   if (['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry) {
@@ -187,29 +211,26 @@ function updateTask(task) {
   }
 }
 
-function nextOperation(authorizations) {
-  const name = task => task.serial || task.name || task.source?.split(/[\\/]/).pop() || '日志';
-  const operation = (kind, id, title, detail, label, revision = '') => ({
-    kind, id, title, detail, label, key: `${kind}:${id}:${revision}`,
+const noticeKey = (kind, id, revision) => JSON.stringify([kind, id, revision ?? '']);
+const noticeName = task => task.serial || task.name || task.source?.split(/[\\/]/).pop() || '日志';
+const ignore = keys => ({ keys, label: keys.length === 1 ? '忽略' : `忽略当前 ${keys.length} 条` });
+const operationCard = (kind, id, title, detail, label, revision) => ({
+  kind, id, title, detail, label, key: noticeKey(kind, id, revision),
+});
+
+function failureNotices() {
+  const cloud = downloads.filter(row => !row.hidden && !row.core && !row.covered && row.stage === '失败').map(row => {
+    const card = operationCard('cloud-retry', row.log.id, '处理失败', noticeName(row.log), '重试', row.failure_revision);
+    return { key: card.key, card: { ...card, dismiss: ignore([card.key]) } };
   });
-  const options = [];
-  for (const row of authorizations) {
-    if (row.log?.id) options.push(operation('login', row.log.id,
-      row.stage === '未登录' ? '解密未登录' : '解密授权已过期', name(row.log), '登录并继续', row.stage));
-  }
-  for (const row of downloads) {
-    if (!row.hidden && ((!row.core && !row.covered && row.stage === '失败') || row.stage === '已解密 · 待登记')) {
-      options.push(operation('cloud-retry', row.log.id, row.stage === '失败' ? '处理失败' : '已解密 · 待登记', name(row.log), '重试', row.error));
-    }
-  }
-  for (const task of [...failedTasks.values()].reverse()) {
-    if (!task.directory && !task.source_incomplete) options.push(operation('retry', task.id,
-      '处理失败', name(task), /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', task.time));
-  }
-  if (completedReport) options.push(operation('report', completedReport.id, '分析完成', name(completedReport), '打开报告', completedReport.time));
-  for (const key of dismissedActions) if (!options.some(item => item.key === key)) dismissedActions.delete(key);
-  return options.find(item => !dismissedActions.has(item.key));
+  const local = [...failedTasks.values()].reverse().map(task => {
+    const card = operationCard('retry', task.id, '处理失败', noticeName(task),
+      /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', `${task.time}:${task.runs}`);
+    return { key: card.key, card: task.directory || task.source_incomplete ? null : { ...card, dismiss: ignore([card.key]) } };
+  });
+  return [...cloud, ...local];
 }
+
 function reportStatus() {
   const active = [...tasks.values()].filter(task => ['waiting', 'running', 'deferred'].includes(task.state) || task.waiting_retry);
   const runningTasks = active.filter(task => task.state === 'running' && !task.waiting_retry);
@@ -219,20 +240,24 @@ function reportStatus() {
     || downloads.find(item => Object.hasOwn(transferStages, item.stage));
   const pendingDownloads = downloads.filter(item => item.stage === '等待下载').length;
   const pendingDecryptions = downloads.filter(item => item.stage === '等待解密').length;
-  const authorizations = downloads.filter(item => !item.hidden && ['未登录', '授权已过期'].includes(item.stage));
-  const authorization = authorizations[0];
+  const authorizations = downloads.filter(item => !item.hidden && ['未登录', '授权已过期'].includes(item.stage)).map(row =>
+    operationCard('login', row.log.id, row.stage === '未登录' ? '解密未登录' : '解密授权已过期',
+      noticeName(row.log), '登录并继续', row.stage));
+  const authorization = authorizations.find(card => !dismissedActions.has(card.key));
   const deferred = active.filter(task => task.state === 'deferred').length;
   const retrying = active.find(task => task.waiting_retry);
   const installer = ['downloading', 'verifying'].includes(update.state);
   const preparingUpdate = update.state === 'waiting';
   const availableUpdate = update.state === 'available' && update.candidate?.version;
   const queued = active.filter(task => task.state === 'waiting' && !task.waiting_retry).length;
-  const unavailable = (monitor.folders || []).some(folder => ['partial', 'unavailable'].includes(folder.state));
-  // 桌面通知只覆盖部分坏包，普通分析和传输失败也需要在小弧上提示。
-  const failureCount = recentFailures.size + downloads.filter(row => !row.core && !row.covered && row.stage === '失败').length;
-  const failed = desktopAlert || failureCount > 0;
+  const unavailable = (monitor.folders || []).filter(folder => ['partial', 'unavailable'].includes(folder.state))
+    .map(folder => noticeKey('monitor', folder.path, folder.state));
+  const visibleMonitor = unavailable.filter(key => !dismissedActions.has(key));
+  // 气泡、计数和橙点使用同一份失败列表，关闭 Windows 通知不会更改任务提醒。
+  const failures = initialized ? failureNotices().filter(item => !ignoredFailures.has(item.key)) : [];
+  const failureCount = failures.length;
   const paused = config.monitor_enabled === false;
-  const hasWarning = unavailable || failed;
+  const hasWarning = Boolean(unavailable.length || failureCount);
   const total = downloading ? downloading.total : update.candidate?.size;
   const bytes = downloading ? downloading.received : update.bytes;
   const stage = downloading ? transferStages[downloading.stage] : update.state === 'verifying' ? 'verify' : 'down';
@@ -241,7 +266,7 @@ function reportStatus() {
   const percent = fraction === null ? null : Math.min(100, Math.floor((bytes || 0) * 100 / total));
   const transfer = downloading || installer ? { stage, fraction, percent, installer: !downloading } : null;
   const busy = active.length || pendingDownloads || pendingDecryptions;
-  if (!initialized || preparingUpdate || draggingInput || hasWarning || transfer || busy || authorization) stopCompletion();
+  if (!initialized || preparingUpdate || draggingInput || hasWarning || transfer || busy || authorizations.length) stopCompletion();
 
   let state = 'idle';
   if (!initialized) state = 'initializing';
@@ -250,7 +275,7 @@ function reportStatus() {
   else if (transfer) state = 'download';
   else if (busy) state = 'work';
   else if (hasWarning) state = 'warning';
-  else if (authorization) state = 'authorization';
+  else if (authorizations.length) state = 'authorization';
   else if (completionTimer) state = 'complete';
   // 持平仍可触发上线通知，机器人按正常在线或离线状态显示。
   else if (duty.available && (duty.reason === 'smart_gap' || (duty.reason === 'resume' && !duty.resume_tied))) state = 'information';
@@ -260,13 +285,21 @@ function reportStatus() {
   else if (duty.available && duty.self_online === true) {
     state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
-  setArtwork(state, Boolean(working), hasWarning || Boolean(authorization), transfer);
+  setArtwork(state, Boolean(working), hasWarning || Boolean(authorizations.length), transfer);
   const lines = [];
   // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
-  if (authorization) lines.push(statusLine('warning', authorization.stage === '未登录'
-    ? '解密未登录，请在任务列表登录' : '解密授权已过期，请重新登录'));
-  const warnings = [unavailable && '监控文件夹不可用', failed && (failureCount ? `处理失败 ${failureCount} 份` : '日志包处理异常')].filter(Boolean);
-  if (warnings.length) lines.push(statusLine('warning', warnings.join(' · ')));
+  if (authorization) lines.push({
+    ...statusLine('warning', authorization.title),
+    dismiss: ignore([authorization.key]),
+  });
+  if (failureCount) lines.push({
+    ...statusLine('warning', `处理失败 ${failureCount} 份`),
+    dismiss: ignore(failures.map(item => item.key)),
+  });
+  if (visibleMonitor.length) lines.push({
+    ...statusLine('warning', '监控文件夹不可用'),
+    dismiss: { keys: visibleMonitor, label: '忽略' },
+  });
   const queuedTransfers = [
     pendingDownloads && '待下载 ' + pendingDownloads + ' 份',
     pendingDecryptions && '待解密 ' + pendingDecryptions + ' 份',
@@ -288,7 +321,7 @@ function reportStatus() {
       if (downloading?.log.name) lines.push(statusLine('filename', downloading.log.name));
       if (queuedTransfers) lines.push(statusLine('detail', queuedTransfers));
     }
-  } else if (queuedTransfers.length) {
+  } else if (queuedTransfers.length && (!active.length || lines.length < 3)) {
     lines.push(statusLine('detail', queuedTransfers));
   }
   const waiting = [
@@ -324,7 +357,8 @@ function reportStatus() {
   if (!lines.length && state === 'complete') lines.push(statusLine('primary', '任务已完成'));
   if (!lines.length && state === 'update') lines.push(statusLine('primary', '发现新版本 ' + availableUpdate), statusLine('detail', '右键悬浮球查看更新'));
   let reminder = '';
-  if (!lines.length && duty.available && !preparingUpdate && ['idle', 'offline', 'information', 'reception'].includes(state)) {
+  if (!lines.length && duty.available && !preparingUpdate
+      && ['idle', 'offline', 'information', 'reception', 'warning', 'authorization'].includes(state)) {
     const status = duty.self_online === true ? '在线' : duty.self_online === false ? '离线' : '状态未知';
     lines.push(statusLine(duty.self_online ? 'shift-online' : 'shift', duty.shift, status));
     if (duty.countdown) lines.push(statusLine('primary', duty.countdown));
@@ -339,18 +373,31 @@ function reportStatus() {
   if (!lines.length) lines.push(statusLine('detail', config.watch_dirs?.length ? '就绪 · 监控中' : '就绪 · 未配置监控'));
   ball.setAttribute('aria-description', lines.flatMap(line => line.parts).join('，'));
   // 有任务时持续显示进度；空闲提示才等待鼠标悬停。
-  const allowed = visible && !assistantOpen && Boolean(busy || transfer || hoverReady) && !pointer && !draggingInput && !menu;
+  const allowed = visible && !assistantOpen
+    && Boolean(busy || transfer || hoverReady && (hover || lines.some(line => line.dismiss)))
+    && !pointer && !draggingInput && !menu;
   if (!busy && !transfer) progressWidth = 0;
   let textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
   if (allowed && (busy || transfer)) {
     progressWidth = Math.max(progressWidth, Math.ceil(textWidth / 16) * 16);
     textWidth = progressWidth;
   }
-  const candidate = nextOperation(authorizations);
+  const failureCards = failures.flatMap(item => item.card ? [item.card] : []);
+  const pendingCards = downloads.filter(row => !row.hidden && row.stage === '已解密 · 待登记').map(row =>
+    operationCard('cloud-retry', row.log.id, row.stage, noticeName(row.log), '重试', row.error));
+  const reportCard = completedReport && operationCard('report', completedReport.id, '分析完成',
+    noticeName(completedReport), '打开报告', completedReport.time);
+  const activeKeys = new Set([...authorizations, ...failureCards, ...pendingCards, reportCard]
+    .filter(Boolean).map(card => card.key).concat(unavailable));
+  for (const key of dismissedActions) if (!activeKeys.has(key)) dismissedActions.delete(key);
+  // 多份失败时悬停显示汇总；平时保留一张可逐项重试、忽略的操作卡。
+  const showSummary = hoverReady && (failureCount > 1 || failureCount && !failureCards.length || visibleMonitor.length);
+  const candidate = !showSummary && (authorization ? { ...authorization, dismiss: ignore([authorization.key]) }
+    : [...failureCards, ...pendingCards, reportCard].find(card => card && !dismissedActions.has(card.key)));
   const operation = visible && !assistantOpen && !pointer && !draggingInput && !menu && !preparingUpdate
     && !(busy || transfer) ? candidate : null;
   sendStatus(operation ? { action: operation, lines: [], textWidth: 218, reminder: '' }
-    : allowed ? { lines, textWidth, reminder } : null);
+    : allowed ? { lines: lines.slice(0, 4), textWidth, reminder } : null);
   const tick = allowed && working;
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
@@ -381,6 +428,23 @@ listen('ball-file-drop', async ({ payload }) => {
 });
 (async () => {
   await listen('ball-operation-dismissed', ({ payload }) => { dismissedActions.add(payload); reportStatus(); });
+  await listen('ball-notices-ignored', ({ payload }) => {
+    ignoreWrite = ignoreWrite.then(async () => {
+      const current = new Set(failureNotices().map(item => item.key));
+      const ignored = payload.filter(key => current.has(key));
+      if (ignored.some(key => !ignoredFailures.has(key))) {
+        const keys = [...new Set([...ignoredFailures, ...ignored])].filter(key => current.has(key));
+        ignoredFailures = new Set(await invoke('ball_ignored_failures', { keys }));
+      }
+      // 监控和授权只收起本轮提示，恢复后再次发生仍会显示。
+      for (const key of payload) if (!current.has(key)) dismissedActions.add(key);
+      reportStatus();
+    }).catch(notify);
+  });
+  await listen('ball-status-hover', ({ payload }) => {
+    statusHovered = payload && statusInteractive;
+    if (hoverReady && !hover) waitForStatusPointer();
+  });
   await listen('assistant-visibility', ({ payload }) => {
     assistantOpen = payload;
     syncHover();
@@ -415,8 +479,7 @@ listen('ball-file-drop', async ({ payload }) => {
       updateTask(event.data);
     } else if (event.event === 'removed') {
       if (!initialized) touched.add(event.data);
-      const removedFailure = recentFailures.delete(event.data);
-      failedTasks.delete(event.data);
+      const removedFailure = failedTasks.delete(event.data);
       if (completedReport?.id === event.data) completedReport = null;
       if (!tasks.delete(event.data) && !removedFailure) return;
     } else if (event.event === 'config') config = event.data;
@@ -433,16 +496,16 @@ listen('ball-file-drop', async ({ payload }) => {
     reportStatus();
   });
   await listen('ticket-state', ({ payload }) => { receivedDuty = true; duty = payload.view; reportStatus(); });
-  await listen('desktop-alert', ({ payload }) => {
-    desktopAlert = payload;
-    if (!payload) recentFailures.clear();
-    reportStatus();
-  });
-  const [tickets, cloud, snapshot] = await Promise.all([
+  const [tickets, cloud, snapshot, savedIgnores] = await Promise.all([
     invoke('ticket_request', { action: 'state', args: {} }),
     invoke('cloud_request', { action: 'state', args: {} }),
     invoke('core_request', { method: 'ball_snapshot', args: {} }),
+    invoke('ball_ignored_failures', { keys: null }).catch(error => {
+      console.error(error);
+      return [];
+    }),
   ]);
+  ignoredFailures = new Set(savedIgnores);
   if (!receivedDuty) duty = tickets.view;
   if (!receivedCloud) updateTransfers(cloud.transfers);
   for (const task of snapshot.tasks) if (!touched.has(task.id)) updateTask(task);

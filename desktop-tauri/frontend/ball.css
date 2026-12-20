@@ -47,6 +47,7 @@ button:is([data-hover], [data-pressed]) canvas {
 .status-bubble main { inset-inline-end: 6px; }
 .status-bubble main.tail-left { inset-inline: 6px 4px; }
 .status-bubble main[data-operation] { padding: 7px 9px; pointer-events: auto; }
+.status-bubble main[data-clickable] { pointer-events: auto; }
 .status-bubble .operation-line { display: flex; align-items: center; gap: 6px; }
 .status-bubble .operation-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-bubble .operation-detail > span { color: var(--muted); font-size: 11px; }
@@ -59,6 +60,7 @@ button:is([data-hover], [data-pressed]) canvas {
 .status-bubble .operation-line button:focus-visible { outline: 2px solid var(--focus); }
 .status-bubble .operation-line button:disabled { opacity: .65; cursor: default; }
 .status-bubble .operation-title button { color: var(--muted); min-width: 20px; }
+.status-bubble .warning button { color: var(--muted); }
 .status-bubble .operation-detail button { font-size: 12px; }
 .status-bubble .operation-title svg {
   flex: none; width: 14px; height: 14px; fill: none; stroke: var(--warning);
