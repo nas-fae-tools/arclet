@@ -622,7 +622,7 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
             width: area.size.width as i32,
             height: area.size.height as i32,
         };
-        let (header, panel, above) = duty_layout(
+        let (header, panel, _) = duty_layout(
             ball_bounds,
             work,
             monitor.scale_factor(),
@@ -638,10 +638,6 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
                 show_panel = true;
             }
         }
-        let _ = badge.emit(
-            "ticket-badge-layout",
-            serde_json::json!({"expanded":show_panel || assistant::is_duty(app),"above":above}),
-        );
     }
     for (window, show) in [(badge, show_badge), (roster, show_panel)] {
         if let Some(window) = window
@@ -661,9 +657,6 @@ pub(super) fn roster_action(
     let badge = caller.label() == "ticket-badge";
     if !badge && !(action == "roster_leave" && caller.label() == "ticket-roster") {
         return Err("请从悬浮球的工单标记查看名单。".into());
-    }
-    if action == "roster" {
-        return assistant::toggle_on_ui(app);
     }
     let handle = app.clone();
     if action == "roster_leave" {

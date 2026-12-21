@@ -17,11 +17,9 @@ function refresh({ view }) {
   badge.setAttribute('aria-label', label);
   measure.selectNodeContents(caption);
   const style = getComputedStyle(badge);
-  const arrow = badge.querySelector('i');
-  const insets = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth', 'columnGap']
+  const insets = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
     .reduce((total, property) => total + parseFloat(style[property]), 0);
-  const width = Math.ceil(measure.getBoundingClientRect().width + insets
-    + arrow.offsetWidth + parseFloat(getComputedStyle(arrow).marginRight)) + 2;
+  const width = Math.ceil(measure.getBoundingClientRect().width + insets) + 2;
   const upcoming = view.upcoming?.length || 0;
   const people = view.people.length + (upcoming ? upcoming + 1 : 0);
   const key = JSON.stringify([width, people]);
@@ -35,10 +33,5 @@ badge.addEventListener('pointerenter', event => {
 badge.addEventListener('pointerleave', event => {
   if (event.pointerType === 'mouse') request('roster_leave').catch(console.error);
 });
-badge.onclick = () => request('roster').catch(console.error);
-listen('ticket-badge-layout', ({ payload }) => {
-  badge.setAttribute('aria-expanded', String(payload.expanded));
-  badge.classList.toggle('above', payload.above);
-}).catch(console.error);
 listen('ticket-state', ({ payload }) => refresh(payload)).catch(console.error);
 request('state').then(refresh).catch(console.error);

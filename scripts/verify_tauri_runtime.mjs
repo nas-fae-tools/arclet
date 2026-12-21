@@ -583,6 +583,30 @@ async function verifyTicketPanels(ball) {
   assert.equal(await badge.evaluate("document.querySelector('#badge').hasAttribute('title')"), false);
   assert.match(await badge.evaluate("document.querySelector('#badge').getAttribute('aria-label')"), /接待 7 · 均值 4.1 · 多 2.9\n建议挂起/);
   assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
+  assert.deepEqual(await badge.evaluate(`(() => {
+    const marker = document.querySelector('#badge');
+    marker.focus();
+    marker.click();
+    marker.click();
+    return [marker.getAttribute('role'), marker.tabIndex, document.activeElement === marker,
+      marker.onclick, marker.querySelector('i') === null];
+  })()`), ['status', -1, false, null, true]);
+  assert.equal(await badge.evaluate(`invoke('ticket_request', {action:'roster', args:{}})
+    .then(() => false, error => String(error).includes('未知工单操作'))`), true);
+  assert.deepEqual(await badge.evaluate(`(() => {
+    const marker = document.querySelector('#badge');
+    const original = request;
+    const actions = [];
+    request = async action => actions.push(action);
+    try {
+      marker.dispatchEvent(new PointerEvent('pointerenter', {pointerType:'mouse'}));
+      marker.dispatchEvent(new PointerEvent('pointerleave', {pointerType:'mouse'}));
+      marker.dispatchEvent(new PointerEvent('pointerenter', {pointerType:'touch'}));
+    } finally {
+      request = original;
+    }
+    return actions;
+  })()`), ['roster_hover', 'roster_leave']);
   await badge.send('Page.navigate', {url: `${origin}/ticket-roster.html`});
   badge.ws.close();
   const roster = await connect('ticket-roster');
@@ -593,7 +617,7 @@ async function verifyTicketPanels(ball) {
   assert.equal(await roster.evaluate("document.querySelector('#next-duty').hidden"), true);
   assert.equal(await roster.evaluate("document.querySelectorAll('#roster [role=listitem]').length"), 2);
   roster.ws.close();
-  results.push('工单标记保留无障碍详情并移除原生提示，接班预告独立展示并随工单状态移入当班名单');
+  results.push('工单标记仅展示状态，保留鼠标悬停及无障碍详情，接班预告独立展示');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
