@@ -1,4 +1,4 @@
-use crate::{Desktop, desktop, session_store};
+use crate::{Desktop, desktop, mobile::ProcessError, session_store};
 use nasdiag_tauri::{analyzer, client_zip, engine::Engine, paths};
 use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,8 @@ struct Transfer {
     source: PathBuf,
     stage: String,
     error: String,
+    #[serde(default)]
+    decode_service_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure_revision: Option<String>,
     received: u64,
@@ -93,6 +95,7 @@ impl Transfer {
                 Some(OffsetDateTime::now_utc().unix_timestamp_nanos().to_string());
         } else if stage != "失败" {
             self.failure_revision = None;
+            self.decode_service_error = false;
         }
         self.stage = stage.into();
         self.received = 0;
@@ -279,6 +282,7 @@ fn legacy_downloads(legacy: &Path) -> Result<Option<HashMap<String, Transfer>>, 
             source,
             stage: "已下载".into(),
             error: String::new(),
+            decode_service_error: false,
             failure_revision: None,
             received: identity.size,
             total: Some(identity.size),
@@ -601,6 +605,7 @@ impl Cloud {
             "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
                 "failure_revision":row.failure_revision,
+                "decode_service_error":row.decode_service_error,
                 "received":row.received, "total":row.total, "core":row.core, "local":row.local, "task_id":row.task_id,
                 "source_incomplete":row.source_incomplete,
                 "drag_ready":row.identity.is_some() && !row.source_incomplete && !matches!(row.stage.as_str(), "等待下载" | "下载中"),
@@ -1136,15 +1141,16 @@ async fn download_batch(
             Ok(None) => Ok(()),
             Err(error) => Err(error),
         };
-        finish_transfer(app, &id, result);
+        finish_transfer(app, &id, result.map_err(ProcessError::from));
     }
 }
 
-fn finish_transfer(app: &AppHandle, id: &str, result: Result<(), String>) {
+fn finish_transfer(app: &AppHandle, id: &str, result: Result<(), ProcessError>) {
     let cloud = app.state::<Cloud>();
     let mut state = cloud.state.lock().unwrap();
     let row = state.transfers.get_mut(id).unwrap();
     if let Err(error) = result {
+        let (decode_service_error, error) = error.into_feedback();
         if row.stage != "已解密 · 待登记" && !crate::mobile::needs_login(&row.stage) {
             row.set_stage(if error == "已取消" {
                 "已取消"
@@ -1152,6 +1158,7 @@ fn finish_transfer(app: &AppHandle, id: &str, result: Result<(), String>) {
                 "失败"
             });
         }
+        row.decode_service_error = decode_service_error;
         row.error = error;
     }
     if let Err(error) = cloud.save(&state) {
@@ -1169,6 +1176,7 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
     // 一个批次内下载和解密各自串行。只传递原包记录，两边都结束后才释放目录和原包保护。
     let (send, mut pending) = tokio::sync::mpsc::unbounded_channel();
     tokio::join!(download_batch(&app, batch, send), async {
+        let mut service_unavailable = false;
         while let Some(row) = pending.recv().await {
             let id = &row.log.id;
             let result = if canceled(&app, id) {
@@ -1176,8 +1184,22 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
             } else if !row.reusable_source() {
                 Err("排队期间原包已移除或被替换，请重新选择原包。".into())
             } else {
-                crate::mobile::process(&app, id, &row.source, row.log.label == "iOS").await
+                crate::mobile::process(
+                    &app,
+                    id,
+                    &row.source,
+                    row.log.label == "iOS",
+                    service_unavailable,
+                )
+                .await
             };
+            // 明确的 5xx 才跳过本批次后续网络解密。单个慢任务不会阻止其他原包尝试。
+            service_unavailable |= matches!(
+                result,
+                Err(ProcessError::Service(crate::mobile::ServiceFailure::Http(
+                    _
+                )))
+            );
             finish_transfer(&app, id, result);
         }
     });
@@ -1260,6 +1282,7 @@ fn plan_batch(
             }
             .into(),
             error: String::new(),
+            decode_service_error: false,
             failure_revision: None,
             received: 0,
             total: None,
@@ -1389,6 +1412,7 @@ pub fn enqueue_inputs(
                 source,
                 stage: "等待解密".into(),
                 error: String::new(),
+                decode_service_error: false,
                 failure_revision: None,
                 received: 0,
                 total: None,
@@ -2238,6 +2262,7 @@ pub async fn cloud_request(
                             | "下载中"
                             | "上传中"
                             | "解密中"
+                            | "解密响应较慢"
                             | "获取结果"
                             | "下载结果"
                             | "核验中"

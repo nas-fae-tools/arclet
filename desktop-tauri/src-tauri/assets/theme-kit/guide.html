@@ -4,7 +4,7 @@
 <style>body{font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;max-width:820px;margin:40px auto;padding:0 24px;color:#243034;background:#f7faf9}h1{font-size:28px}h2{font-size:22px;margin-top:32px}h3{font-size:18px}a{color:#126e65}pre{background:#eaf0ed;padding:16px;overflow:auto;border-radius:8px;font-size:14px}code{font-family:Consolas,monospace}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #cedbd5;padding:8px;text-align:left}li{margin:8px 0}@media(prefers-color-scheme:dark){body{background:#181c24;color:#e0e9e6}pre{background:#242c33}a{color:#86d4c1}td,th{border-color:#3d4c4c}}</style>
 <h1>AI 制作主题</h1>
 <p>把制作包发给能输出文件的 AI，描述想要的风格。你也可以先导入 <a href="潮汐微光.ugtheme" download>潮汐微光.ugtheme</a> 体验示例。制作包本身不是主题，不能直接导入。</p>
-<p><a href="01-发给AI的提示词.txt">总提示词</a> · <a href="02-主题制作规范.md">制作规范</a> · <a href="03-素材生成提示词.txt">素材提示词</a> · <a href="04-主题配置说明.md">配色说明</a></p>
+<p><a href="01-发给AI的提示词.txt">总提示词</a> · <a href="02-主题制作规范.md">制作规范</a> · <a href="03-素材生成提示词.txt">素材提示词</a> · <a href="04-主题配置说明.md">配色说明</a> · <a href="08-悬浮球全状态制作表.md">悬浮球全状态制作表</a></p>
 <p>参考图：<a href="05-主窗口参考图.png">主窗口</a> · <a href="06-设置窗口参考图.png">外观设置</a> · <a href="07-悬浮球状态参考图.png">水母悬浮球</a>。演示数据为虚构内容。</p>
 <pre>请阅读制作包，给我做一套深蓝海底主题。
 文字区留白，角色是一只发光的小水母。
@@ -47,6 +47,7 @@ assets/
 "floating_ball": "assets/floating-ball"</pre>
 <p>把这些字段合并到同一个清单对象，前一字段后加逗号；不要直接追加第二个JSON对象。</p>
 <h3>35 帧的生成顺序</h3>
+<p>按<a href="08-悬浮球全状态制作表.md">全状态制作表</a>对应每组文件、进入状态和应用叠加的提示。初始化、等待授权、处理完成共用待机图，拖入、上传和下载共用接收帧。</p>
 <ol><li>生成 <code>idle.png</code>，确定唯一角色参考图、机位、材质、重心和光照。</li>
 <li>以 idle 为参考，分别生成 <code>blink.png</code>、<code>wink.png</code>。只改变眼睛。</li>
 <li>生成每组终态，再使用同一 idle 和该终态作参考，逐帧生成中间状态。每次输出一张，不生成拼图或GIF。</li>
@@ -70,5 +71,5 @@ assets/
 <li>“缺少根目录theme.json”：打开ZIP，应直接看到清单。重新选择清单和assets压缩。</li>
 <li>“素材缺失/图片无效”：点击“复制检查结果”，交给 AI 修复；原主题不受影响。</li>
 <li>对比度提示针对纯色，应用图片后还需检查文字是否清晰。可在外观页降低背景图片不透明度。</li></ul>
-<p>旧版 22 帧主题可继续使用。新制作的主题请参考“完整主题示例”文件夹。</p>
+<p>旧版 22 帧主题可继续使用。在导入预览点击“复制检查结果”，或在外观页点击“复制升级说明”，可取得要补的 13 个文件路径。沿用原主题 ID，补齐后以版本 2 打包并导入替换。新制作的主题请参考“完整主题示例”文件夹。</p>
 </html>

@@ -5,11 +5,13 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 pub(super) const PROMPT: &str = include_str!("../assets/theme-kit/prompt.txt");
 const EXAMPLE: &[u8] = include_bytes!("../assets/theme-kit/tide.ugtheme");
 const TEMPLATE: &[u8] = include_bytes!("../assets/theme-kit/template.zip");
+const BALL_GUIDE_NAME: &str = "08-悬浮球全状态制作表.md";
+const BALL_GUIDE: &[u8] = include_bytes!("../assets/theme-kit/ball-states.md");
 
 fn write_kit(file: &mut fs::File) -> Result<(), Box<dyn std::error::Error>> {
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default();
-    let docs: [(&str, &[u8]); 9] = [
+    let docs: [(&str, &[u8]); 10] = [
         (
             "00-使用说明.html",
             include_bytes!("../assets/theme-kit/guide.html"),
@@ -39,6 +41,7 @@ fn write_kit(file: &mut fs::File) -> Result<(), Box<dyn std::error::Error>> {
             "07-悬浮球状态参考图.png",
             include_bytes!("../assets/theme-kit/ball.png"),
         ),
+        (BALL_GUIDE_NAME, BALL_GUIDE),
         ("潮汐微光.ugtheme", EXAMPLE),
     ];
     for (name, bytes) in docs {
@@ -49,13 +52,15 @@ fn write_kit(file: &mut fs::File) -> Result<(), Box<dyn std::error::Error>> {
         let mut source = ZipArchive::new(Cursor::new(bytes))?;
         for index in 0..source.len() {
             let mut entry = source.by_index(index)?;
-            if entry.is_dir() || entry.name()? == "README.txt" {
+            if entry.is_dir() {
                 continue;
             }
             zip.start_file(format!("{directory}/{}", entry.name()?), options)?;
             std::io::copy(&mut entry, &mut zip)?;
         }
     }
+    zip.start_file(format!("基础主题模板/{BALL_GUIDE_NAME}"), options)?;
+    zip.write_all(BALL_GUIDE)?;
     zip.finish()?;
     Ok(())
 }
@@ -70,7 +75,14 @@ fn save(target: &Path, action: &str) -> Result<(), String> {
     match action {
         "kit" => write_kit(temp.as_file_mut()).map_err(|e| format!("主题制作包生成失败：{e}"))?,
         "example" => temp.write_all(EXAMPLE).map_err(|e| e.to_string())?,
-        "template" => temp.write_all(TEMPLATE).map_err(|e| e.to_string())?,
+        "template" => {
+            temp.write_all(TEMPLATE).map_err(|e| e.to_string())?;
+            let mut zip = ZipWriter::new_append(temp.as_file_mut()).map_err(|e| e.to_string())?;
+            zip.start_file(BALL_GUIDE_NAME, SimpleFileOptions::default())
+                .map_err(|e| e.to_string())?;
+            zip.write_all(BALL_GUIDE).map_err(|e| e.to_string())?;
+            zip.finish().map_err(|e| e.to_string())?;
+        }
         _ => return Err("未知主题资料。".into()),
     }
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
@@ -135,6 +147,7 @@ mod tests {
             35
         );
         assert!(theme.warnings.is_empty());
+        assert!(theme.manifest.ball_upgrade().is_none());
         for (name, bytes) in &theme.files {
             let mut actual = Vec::new();
             kit.by_name(&format!("完整主题示例/{name}"))
@@ -150,7 +163,26 @@ mod tests {
             .unwrap();
         assert!(catalog(dir.path()).unwrap().contains_key("theme-checked"));
         assert!(kit.by_name("基础主题模板/theme.json").is_ok());
+        for name in [
+            BALL_GUIDE_NAME.to_owned(),
+            format!("基础主题模板/{BALL_GUIDE_NAME}"),
+        ] {
+            let mut contents = Vec::new();
+            kit.by_name(&name)
+                .unwrap()
+                .read_to_end(&mut contents)
+                .unwrap();
+            assert_eq!(contents, BALL_GUIDE);
+        }
         save(&source, "template").unwrap();
-        assert!(inspect_theme(&source).is_ok());
+        assert_eq!(inspect_theme(&source).unwrap().manifest.schema_version, 2);
+        let mut template = ZipArchive::new(fs::File::open(&source).unwrap()).unwrap();
+        let mut contents = Vec::new();
+        template
+            .by_name(BALL_GUIDE_NAME)
+            .unwrap()
+            .read_to_end(&mut contents)
+            .unwrap();
+        assert_eq!(contents, BALL_GUIDE);
     }
 }

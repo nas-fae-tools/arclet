@@ -174,7 +174,7 @@ async function verifySettingsAppearance(settings, main) {
   assert.ok(layout.previews.every(item => !item.ballSrc.includes('/floating-ball/themes/')));
   assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('[data-ball]')].map(button => button.dataset.ball)"), ['follow','default']);
   assert.deepEqual(await settings.evaluate("[...document.querySelectorAll('[data-ball]')].map(button => button.dataset.hint)"),
-    ['优先使用导入主题的悬浮球，内置主题使用小弧', '始终使用内置小弧形象']);
+    ['悬浮球使用内置小弧。', '始终使用内置小弧形象']);
   assert.equal(await settings.evaluate(`getComputedStyle(
     document.querySelector('[data-tab=appearance]'), '::after').backgroundColor`), 'rgb(36, 137, 232)');
   await settings.screenshot('17-appearance.png');
@@ -326,17 +326,23 @@ u.PostMessageW(found[0],273,1,0)
   }
   if (native) {
     const kit = join(output,'NAS诊断助手-AI主题制作包.zip');
+    const template = join(output,'NASDiag-主题模板.zip');
     await choose('kit-save',kit,'保存 AI 主题制作包');
-    await wait(settings,"$('#kit-message').textContent.includes('已保存')");
+    await wait(settings,"!$('#kit-save').disabled && $('#kit-message').textContent.includes('已保存')");
+    await choose('theme-template',template,'保存基础主题模板');
+    await wait(settings,"!$('#theme-template').disabled && $('#kit-message').textContent.includes('已保存')");
     execFileSync('python',['-c', `import zipfile,sys,pathlib
-with zipfile.ZipFile(sys.argv[1]) as z:
+with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template:
  assert z.testzip() is None and '完整主题示例/theme.json' in z.namelist()
- pathlib.Path(sys.argv[2]).write_bytes(z.read('潮汐微光.ugtheme'))`,kit,sample]);
+ assert template.testzip() is None and 'theme.json' in template.namelist()
+ assert z.read('08-悬浮球全状态制作表.md') == z.read('基础主题模板/08-悬浮球全状态制作表.md') == template.read('08-悬浮球全状态制作表.md')
+ pathlib.Path(sys.argv[2]).write_bytes(z.read('潮汐微光.ugtheme'))`,kit,sample,template]);
   } else await copyFile(resolve('desktop-tauri/src-tauri/assets/theme-kit/tide.ugtheme'), sample);
   await settings.evaluate("$('#kit-close').click()");
   const change = (action,value,replace=false) => settings.evaluate(`invoke('appearance_change',${JSON.stringify({action,value,replace})})`);
   const checked = await change('preview',sample);
   assert.equal(checked.manifest.name,'潮汐微光');
+  assert.equal(checked.ball_upgrade, null);
   assert.ok(checked.images['ball-offline-04'] && checked.images['icon-search'] && checked.images['settings-background']);
   await change('discard',checked.token);
   await assert.rejects(change('import',checked.token));
@@ -411,10 +417,93 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
   await wait(settings, "document.querySelectorAll('.theme-card').length === 8 && document.activeElement.dataset.theme === 'system'");
   await wait(main, "document.body.dataset.palette === 'system' && !document.querySelector('.task-search .theme-icon')");
+  const legacySample = resolve('desktop-tauri/src-tauri/assets/theme-kit/full-example.ugtheme');
+  const legacy = await change('preview', legacySample);
+  assert.equal(legacy.manifest.schema_version, 1);
+  assert.deepEqual([legacy.ball_upgrade.old_frames, legacy.ball_upgrade.new_frames, legacy.ball_upgrade.files.length], [22, 35, 13]);
+  const readCopied = id => settings.evaluate(`(async () => {
+    let copied;
+    Object.defineProperty(navigator.clipboard, 'write', { configurable: true, value: async ([item]) => {
+      copied = await (await item.getType('text/plain')).text();
+    } });
+    try { await document.getElementById(${JSON.stringify(id)}).onclick(); }
+    finally { delete navigator.clipboard.write; }
+    return copied;
+  })()`);
+  const verifyUpgradeText = text => {
+    for (const file of legacy.ball_upgrade.files) assert.ok(text.includes(file), file);
+    assert.ok(text.includes(JSON.stringify(legacy.manifest.id)) && text.includes('schema_version 改为 2'));
+  };
+  if (native) {
+    await change('discard', legacy.token);
+    await choose('theme-import', legacySample, '导入主题');
+    await wait(settings, "$('#theme-review').open && !$('#review-import').hidden && $('#review-result').textContent.includes('悬浮球需要升级到最新版')");
+    verifyUpgradeText(await readCopied('review-copy'));
+    await settings.evaluate("$('#review-import').click()");
+  } else await change('import', legacy.token);
+  await wait(settings, "document.querySelectorAll('.theme-card').length === 9");
+  await settings.evaluate(`${button}.click()`);
+  await wait(settings, "!$('#ball-upgrade').hidden && $('[data-ball=follow]').dataset.hint.includes('沿用主题待机图')");
+  assert.equal(await settings.evaluate(`(() => {
+    const hint = $('#ball-upgrade').getBoundingClientRect();
+    const choices = $('#ball-options').getBoundingClientRect();
+    const copy = $('#ball-upgrade-copy').getBoundingClientRect();
+    const hit = document.elementFromPoint(copy.left + copy.width / 2, copy.top + copy.height / 2);
+    return hint.width > 0 && hint.right <= choices.left && hint.top < choices.bottom && hit?.id === 'ball-upgrade-copy';
+  })()`), true);
+  verifyUpgradeText(await readCopied('ball-upgrade-copy'));
+  await settings.screenshot('65-legacy-theme-upgrade.png');
+  const legacyBall = await connect('ball');
+  await wait(legacyBall, "images.idle?.src.includes('nasdiag-theme.localhost/ball-idle')");
+  await legacyBall.evaluate("['offline','reception','information','update','work'].forEach(prepareFrames)");
+  await wait(legacyBall, `images.idle?.src.includes('nasdiag-theme.localhost/ball-idle') && images.idle.naturalWidth === 256
+    && ['offline-04','reception-04','information-04','update-ready'].every(key => images[key] === images.idle)
+    && images['working-07']?.src.includes('nasdiag-theme.localhost/ball-working-07')`);
+  await settings.evaluate("document.querySelector('[data-ball=default]').click()");
+  await wait(legacyBall, "images.idle?.src.endsWith('/idle.webp') && images.idle.naturalWidth === 256");
+  await settings.evaluate("document.querySelector('[data-ball=follow]').click()");
+  await wait(legacyBall, "images.idle?.src.includes('nasdiag-theme.localhost/ball-idle')");
+  const upgradedFile = join(output, 'legacy-upgraded.ugtheme');
+  const incompleteFile = join(output, 'legacy-incomplete.ugtheme');
+  const colorFile = join(output, 'legacy-color-only.ugtheme');
+  execFileSync('python', ['-X','utf8','-c', `
+import json, sys, zipfile
+legacy, latest, upgraded, incomplete, color_only, files = sys.argv[1:]
+with zipfile.ZipFile(legacy) as old, zipfile.ZipFile(latest) as new:
+    original = json.loads(old.read('theme.json'))
+    directory = json.loads(new.read('theme.json'))['floating_ball']
+    for path, extra in ((upgraded, json.loads(files)), (incomplete, json.loads(files)[:-1])):
+        with zipfile.ZipFile(path, 'w') as out:
+            out.writestr('theme.json', json.dumps({**original, 'schema_version': 2}))
+            for name in old.namelist():
+                if name != 'theme.json' and name not in extra:
+                    out.writestr(name, old.read(name))
+            for name in extra:
+                out.writestr(name, new.read(directory + '/' + name.rsplit('/', 1)[1]))
+    with zipfile.ZipFile(color_only, 'w') as out:
+        out.writestr('theme.json', json.dumps({key: original[key] for key in ('schema_version', 'id', 'name', 'mode', 'colors')}))
+`, legacySample, sample, upgradedFile, incompleteFile, colorFile, JSON.stringify(legacy.ball_upgrade.files)]);
+  const colorOnly = await change('preview', colorFile);
+  assert.equal(colorOnly.ball_upgrade, null);
+  await change('discard', colorOnly.token);
+  const lastFrame = legacy.ball_upgrade.files.at(-1);
+  await assert.rejects(change('preview', incompleteFile), error => String(error).includes(lastFrame));
+  const upgrade = await change('preview', upgradedFile);
+  assert.equal(upgrade.duplicate, legacy.manifest.name);
+  assert.equal(upgrade.ball_upgrade, null);
+  await change('import', upgrade.token, true);
+  await wait(settings, "$('#ball-upgrade').hidden && $('[data-ball=follow]').dataset.hint.includes('完整的主题状态动画')");
+  await wait(legacyBall, "artworkSource('update-ready').includes('nasdiag-theme.localhost/ball-update-ready')");
+  await legacyBall.evaluate("['offline','reception','information','update'].forEach(prepareFrames)");
+  await wait(legacyBall, "['offline-04','reception-04','information-04','update-ready'].every(key => images[key]?.src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
+  legacyBall.ws.close();
+  await settings.evaluate("$('.theme-remove').click(); $('#theme-confirm [value=confirm]').click()");
+  await wait(settings, "document.querySelectorAll('.theme-card').length === 8");
   assert.ok((await stat(sample)).size > 0);
-  results.push('AI 主题制作入口、取消预览、导入、跨窗口应用、35 帧角色、同 ID 替换及恢复默认');
+  results.push('AI 主题制作入口、导入、跨窗口应用、35 帧角色、旧包状态沿用主题待机图、形象切换及恢复默认');
+  results.push('旧版悬浮球复制 13 个升级文件、同 ID 替换后提示自动消失、纯配色包无需升级、缺帧可定位');
   results.push('移除图标位于主题名称旁，确认默认取消，Esc 和移除后焦点正确，保留原始包');
-  if (native) results.push('原生保存制作包、提取成品、原生打开并确认主题预览');
+  if (native) results.push('原生保存制作包与基础模板，核对全状态制作表一致，提取成品并原生导入');
 }
 async function verifyTicketLogin(settings) {
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");

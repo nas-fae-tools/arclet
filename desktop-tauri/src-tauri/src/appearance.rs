@@ -69,6 +69,7 @@ const ICONS: [&str; 20] = [
     "cloud",
     "more",
 ];
+const LATEST_THEME_SCHEMA: u32 = 2;
 // 旧包的 22 帧维持原约定。新版的接待、离线、提醒和更新与基础帧共用同一角色。
 const EXTRA_BALL: [&str; 13] = [
     "offline-01",
@@ -168,6 +169,21 @@ struct Colors {
 }
 
 impl Manifest {
+    fn ball_upgrade(&self) -> Option<Value> {
+        let directory = self.floating_ball.as_deref()?;
+        if self.schema_version == LATEST_THEME_SCHEMA {
+            return None;
+        }
+        // 使用导入校验的帧名单，复制说明可直接指出旧包目录下需要补的文件。
+        let files: Vec<_> = EXTRA_BALL
+            .iter()
+            .map(|name| format!("{directory}/{name}.png"))
+            .collect();
+        Some(
+            json!({"schema_version":LATEST_THEME_SCHEMA, "old_frames":BALL.len(), "new_frames":BALL.len() + files.len(), "files":files}),
+        )
+    }
+
     fn members(&self) -> Result<BTreeMap<String, String>, String> {
         let color = |value: &str| {
             value.len() == 7
@@ -175,7 +191,7 @@ impl Manifest {
                 && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         };
         let name = |value: &str| !value.trim().is_empty() && value.chars().count() <= 128;
-        if !matches!(self.schema_version, 1 | 2)
+        if !matches!(self.schema_version, 1 | LATEST_THEME_SCHEMA)
             || !name(&self.id)
             || !name(&self.name)
             || !matches!(self.mode.as_str(), "light" | "dark")
@@ -210,7 +226,7 @@ impl Manifest {
             assets.insert(key.clone(), value.clone());
         }
         if let Some(ball) = &self.floating_ball {
-            let extra = if self.schema_version == 2 {
+            let extra = if self.schema_version == LATEST_THEME_SCHEMA {
                 EXTRA_BALL.as_slice()
             } else {
                 &[]
@@ -469,7 +485,10 @@ fn status(root: &Path) -> Result<Value, String> {
         .unwrap_or_default()
         .into_keys()
         .collect();
-    Ok(json!({"preferences":state, "catalog":catalog, "manifest":manifest, "assets":assets}))
+    let ball_upgrade = manifest.and_then(Manifest::ball_upgrade);
+    Ok(
+        json!({"preferences":state, "catalog":catalog, "manifest":manifest, "assets":assets, "ball_upgrade":ball_upgrade}),
+    )
 }
 
 // 导入确认只接受最近一次检查的内容。外部 ZIP 在预览后变化不会改变实际导入的文件。
@@ -761,7 +780,8 @@ pub async fn appearance_change(
             let _guard = OPERATIONS.lock().unwrap();
             let themes = catalog(&checked_root(&app)?)?;
             let duplicate = themes.values().find(|old| old.id == theme.manifest.id).map(|old| &old.name);
-            let result = json!({"token":token,"manifest":theme.manifest,"images":theme.previews,"warnings":theme.warnings,"duplicate":duplicate});
+            let ball_upgrade = theme.manifest.ball_upgrade();
+            let result = json!({"token":token,"manifest":theme.manifest,"images":theme.previews,"warnings":theme.warnings,"duplicate":duplicate,"ball_upgrade":ball_upgrade});
             *pending = Some((token, theme));
             return Ok(result);
         }
@@ -935,7 +955,10 @@ mod tests {
             inspect_theme(&path)
         };
         let mut manifest = json!({"schema_version":2,"id":"sample","name":"云杉","mode":"dark","colors":{"background":"#112233","accent":"#7FEFAA"}});
-        assert!(check(&manifest).is_ok());
+        assert!(check(&manifest).unwrap().manifest.ball_upgrade().is_none());
+        manifest["schema_version"] = json!(1);
+        assert!(check(&manifest).unwrap().manifest.ball_upgrade().is_none());
+        manifest["schema_version"] = json!(LATEST_THEME_SCHEMA);
         manifest["colors"]["text"] = json!("url(remote)");
         assert!(check(&manifest).err().unwrap().contains("colors.text"));
         manifest["colors"]["text"] = json!("#FFFFFF");
@@ -965,6 +988,15 @@ mod tests {
         let theme = inspect_theme(&example).unwrap();
         theme.write_to(&out).unwrap();
         assert!(theme.manifest.members().unwrap().contains_key("ball-idle"));
+        let upgrade = theme.manifest.ball_upgrade().unwrap();
+        assert_eq!(upgrade["schema_version"], 2);
+        assert_eq!(upgrade["old_frames"], 22);
+        assert_eq!(upgrade["new_frames"], 35);
+        let files = upgrade["files"].as_array().unwrap();
+        let directory = theme.manifest.floating_ball.as_deref().unwrap();
+        assert_eq!(files.len(), 13);
+        assert_eq!(files[0], format!("{directory}/offline-01.png"));
+        assert_eq!(files[12], format!("{directory}/update-ready.png"));
         let invalid = temp.path().join("invalid.zip");
         let mut zip = ZipWriter::new(fs::File::create(&invalid).unwrap());
         zip.start_file("../theme.json", SimpleFileOptions::default())

@@ -34,7 +34,8 @@ colors 内可加 text、muted、surface、hover、selection、group、control、
 - icons 仅支持以下键：window-logo、settings、analyze、select、archive、archived、open-report、retry、delete、remove、folder、open-folder、add-folder、change-folder、scan-folder、info、close、search、cloud、more。不要替换系统窗口按钮、诊断状态符号、进度和告警反馈。
 - 悬浮球：严格 256×256 透明 PNG，35 张整套提供或整套省略。统一正面机位、光照、角色大小和重心；四角透明，中心像素 alpha 至少 250/255，避免点击与拖放穿透。状态光轨、下载箭头、进度圆环与右上角提示/告警圆点由程序统一叠加，图片不要画箭头、暂停符号、感叹号或胸口圆贴片，右上角尽量留白。
 - 悬浮球文件：idle.png、blink.png、wink.png；working-01.png 至 working-07.png；sleeping-01.png 至 sleeping-04.png；warning-01.png 至 warning-05.png；receiving-01.png 至 receiving-03.png；offline-01.png 至 offline-04.png；reception-01.png 至 reception-04.png；information-01.png 至 information-04.png；update-ready.png。
-- 各序列由 idle 逐步展开到工作、休眠、警戒、接收形态。共用 idle 参考图，逐帧生成和检查；不要一次生成拼图、雪碧图或 GIF。保留已有播放顺序和节奏。
+- 参照随附《悬浮球全状态制作表》，以同一个 idle 生成分析工作、暂停休眠、警戒、接收与传输、离线、在线接待、值班提醒、更新就绪的终态和过渡帧；先画终态，再按编号逐帧补齐。初始化、等待授权、处理完成共用 idle；拖入、上传和下载共用接收帧。程序叠加状态符号。单张输出 PNG。
+- 升级旧版 22 帧主题时保留原 ID、素材目录和原有帧，将 schema_version 改为 2。补齐离线 4 张、在线接待 4 张、值班提醒 4 张和更新就绪 1 张，合计 35 张。
 
 目录示例（只保留实际生成的文件）：
 theme.json
