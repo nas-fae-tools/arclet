@@ -11,7 +11,7 @@ let initialized = false, update = {};
 let assistantOpen = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
-  '下载中': 'down', '下载结果': 'down', '上传中': 'up', '解密中': 'waiting', '获取结果': 'waiting',
+  '下载中': 'down', '下载结果': 'down', '上传中': 'up', '解密中': 'waiting', '解密响应较慢': 'waiting', '获取结果': 'waiting',
   '核验中': 'verify', '解压中': 'extract',
 };
 let hoverReady = false, hoverTimer = 0, clock = 0;
@@ -220,7 +220,9 @@ const operationCard = (kind, id, title, detail, label, revision) => ({
 
 function failureNotices() {
   const cloud = downloads.filter(row => !row.hidden && !row.core && !row.covered && row.stage === '失败').map(row => {
-    const card = operationCard('cloud-retry', row.log.id, '处理失败', noticeName(row.log), '重试', row.failure_revision);
+    const title = row.decode_service_error ? '解密服务异常' : '处理失败';
+    const detail = row.decode_service_error ? row.error : noticeName(row.log);
+    const card = operationCard('cloud-retry', row.log.id, title, detail, '重试', row.failure_revision);
     return { key: card.key, card: { ...card, dismiss: ignore([card.key]) } };
   });
   const local = [...failedTasks.values()].reverse().map(task => {
@@ -311,7 +313,7 @@ function reportStatus() {
   }
   if (transfer) {
     const progress = percent === null ? '' : percent + '%';
-    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: downloading.stage === '解密中' ? '正在解密' : '正在获取结果', verify: '正在核验', extract: '正在解压' })[stage]
+    const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: downloading.stage === '解密响应较慢' ? downloading.stage : '正在' + downloading.stage.replace(/中$/, ''), verify: '正在核验', extract: '正在解压' })[stage]
       : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
     if (parallel || lines.length >= 2) {
       lines.push(statusLine('primary', step, [progress, queuedTransfers].filter(Boolean).join(' · ')));

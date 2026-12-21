@@ -29,6 +29,8 @@
 
 新包请用 `schema_version: 2`；旧包版本 1 继续可用。`id`、`name` 为非空字符串，各最多128字符；`mode` 为 `light` 或 `dark`；颜色为 `#RRGGBB`。同一主题更新沿用作者 ID，ID 区分大小写；程序另行生成安装目录名。两套背景分别用 `background`、`settings_background`，未设置后者时沿用前者。完整色槽见[配色说明](../desktop-tauri/src-tauri/assets/theme-kit/colors.md)。
 
+开启「跟随主题」后，旧包的接待、离线、提醒和更新状态沿用主题待机图，状态提示仍由应用绘制。导入旧包时可「复制检查结果」，已应用旧包可在悬浮球形象旁「复制升级说明」，两处都列出需要补齐的文件。升级后沿用原 ID 导入替换，提示自动消失。主动选择「小弧」可始终使用内置形象。
+
 可选字段只填写实际存在的文件；清单中的路径使用正斜杠，大小写与ZIP文件名一致。省略插画或图标时使用内置资源；省略悬浮球时使用内置整组，省略背景时显示所选底色。
 
 ```text
@@ -64,7 +66,7 @@ Rust 的 `appearance.rs` 负责 ZIP、清单、图片及资源路径检查，Tau
 
 ## AI 制作与离线示例
 
-总提示词见 [`prompt.txt`](../desktop-tauri/src-tauri/assets/theme-kit/prompt.txt)，各类素材提示词见 [`asset-prompts.txt`](../desktop-tauri/src-tauri/assets/theme-kit/asset-prompts.txt)。填写名称、风格、明暗模式 → 生成背景与配色 → 生成清单 → 打包 → 导入。AI能输出ZIP时要求清单在根目录；不能输出ZIP时在Windows同时选择 `theme.json` 与 `assets` 压缩，勿压父目录。没有图片生成能力时先省略背景，生成有效配色包。
+制作包与导出的基础模板都附有[悬浮球全状态制作表](../desktop-tauri/src-tauri/assets/theme-kit/ball-states.md)。总提示词见 [`prompt.txt`](../desktop-tauri/src-tauri/assets/theme-kit/prompt.txt)，各类素材提示词见 [`asset-prompts.txt`](../desktop-tauri/src-tauri/assets/theme-kit/asset-prompts.txt)。填写名称、风格、明暗模式 → 生成背景与配色 → 生成清单 → 打包 → 导入。AI能输出ZIP时要求清单在根目录；不能输出ZIP时在Windows同时选择 `theme.json` 与 `assets` 压缩，勿压父目录。没有图片生成能力时先省略背景，生成有效配色包。
 
 进阶插画、图标分别生成；悬浮球先确定 idle 参考图和每组终态，再以同一参考逐帧生成。版本 2 另含 `offline-01…04`、`reception-01…04`、`information-01…04` 和 `update-ready` 共 13 张 PNG。检查透明通道、实色中心、重心和 64px 正反向播放。不能用拼图或 GIF 替代独立帧。
 

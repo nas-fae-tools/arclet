@@ -137,6 +137,7 @@ function listTasks() {
     state: 'succeeded', historical: true, log_type: '刷机包链接文档', error: document.unavailable || '' }))];
 }
 function transferText(row) {
+  if (row.stage === '失败' && row.decode_service_error) return '解密服务异常';
   if (!cloudActive(row)) return row.stage;
   return row.stage + (!row.received ? '' : ' · ' + (row.total
     ? Math.min(100, Math.floor(row.received / row.total * 100)) + '%'

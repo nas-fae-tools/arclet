@@ -24,6 +24,8 @@ use webview2_com::{
 const ORIGIN: &str = "http://192.168.74.30:8900";
 const LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const TRANSFER_TIMEOUT_SECS: u64 = 1800;
+const SLOW_DECODE: Duration = Duration::from_secs(30);
+const DECODE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Checkpoint {
@@ -353,8 +355,76 @@ pub(crate) async fn web_session<T: serde::de::DeserializeOwned + Send + 'static>
 enum DecodeError {
     Authorization,
     Expired,
+    Service(ServiceFailure),
     Message(String),
     InvalidZip(ZipStats, ZipIssue),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ServiceFailure {
+    Http(u16),
+    NoResponse,
+}
+
+pub(super) enum ProcessError {
+    Message(String),
+    Service(ServiceFailure),
+    ServiceDeferred,
+}
+
+impl ProcessError {
+    pub(super) fn into_feedback(self) -> (bool, String) {
+        let message = match self {
+            Self::Message(message) => return (false, message),
+            Self::Service(ServiceFailure::NoResponse) => "解密服务未响应，原包已保留，可稍后重试。",
+            Self::Service(ServiceFailure::Http(_)) => "解密服务暂不可用，原包已保留，可稍后重试。",
+            Self::ServiceDeferred => "解密服务暂不可用，本份原包已保留，等待重试。",
+        };
+        (true, message.into())
+    }
+}
+
+impl From<String> for ProcessError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for ProcessError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.into())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UploadProgress {
+    Bytes(u64, u64),
+    SlowResponse,
+}
+
+async fn wait_for_decode_response<T>(
+    response: impl Future<Output = Result<T, DecodeError>>,
+    body_sent: tokio::sync::oneshot::Receiver<()>,
+    slow_after: Duration,
+    timeout: Duration,
+    notify_slow: impl FnOnce(),
+) -> Result<T, DecodeError> {
+    tokio::pin!(response);
+    // 阶段时限从客户端读完请求体开始，大文件的上传时间不计入服务等待。
+    tokio::select! {
+        biased;
+        result = &mut response => return result,
+        Ok(()) = body_sent => {}
+    }
+    tokio::select! {
+        result = &mut response => result,
+        () = tokio::time::sleep(slow_after) => {
+            notify_slow();
+            tokio::time::timeout(timeout.saturating_sub(slow_after), response)
+                .await
+                .unwrap_or(Err(DecodeError::Service(ServiceFailure::NoResponse)))
+        }
+    }
 }
 
 fn upload_client() -> Result<Client, String> {
@@ -413,7 +483,7 @@ async fn upload(
     file: std::fs::File,
     ios: bool,
     token: &str,
-    mut progress: impl FnMut(u64, u64) + Send + 'static,
+    progress: impl Fn(UploadProgress) + Clone + Send + 'static,
 ) -> Result<String, DecodeError> {
     let file = tokio::fs::File::from_std(file);
     let size = file
@@ -428,14 +498,22 @@ async fn upload(
     }
     let mut sent = 0;
     let mut last = std::time::Instant::now();
-    progress(0, size);
+    progress(UploadProgress::Bytes(0, size));
+    let report_bytes = progress.clone();
+    let (signal, body_sent) = tokio::sync::oneshot::channel();
+    let mut signal = Some(signal);
     // 统计 HTTP 正文实际读取的字节，避免将整个上传文件载入内存。
     let stream =
         tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024).map_ok(move |chunk| {
             sent += chunk.len() as u64;
             if sent == size || last.elapsed() >= Duration::from_millis(150) {
-                progress(sent, size);
+                report_bytes(UploadProgress::Bytes(sent, size));
                 last = std::time::Instant::now();
+            }
+            if sent == size
+                && let Some(signal) = signal.take()
+            {
+                let _ = signal.send(());
             }
             chunk
         });
@@ -459,15 +537,33 @@ async fn upload(
     if !token.is_empty() {
         request = request.header("token", token);
     }
-    let response = request.send().await.map_err(|error| {
-        DecodeError::Message(if error.is_timeout() && !error.is_connect() {
-            "上传原包或等待解密响应超时，原包已保留，请重试。".into()
-        } else {
-            "上传原包失败，请检查解密服务连接。".into()
-        })
-    })?;
+    wait_for_decode_response(
+        async {
+            let response = request.send().await.map_err(|error| {
+                DecodeError::Message(if error.is_timeout() && !error.is_connect() {
+                    "上传原包或等待解密响应超时，原包已保留，请重试。".into()
+                } else {
+                    "上传原包失败，请检查解密服务连接。".into()
+                })
+            })?;
+            upload_response(response).await
+        },
+        body_sent,
+        SLOW_DECODE,
+        DECODE_RESPONSE_TIMEOUT,
+        || progress(UploadProgress::SlowResponse),
+    )
+    .await
+}
+
+async fn upload_response(response: reqwest::Response) -> Result<String, DecodeError> {
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(DecodeError::Authorization);
+    }
+    if response.status().is_server_error() {
+        return Err(DecodeError::Service(ServiceFailure::Http(
+            response.status().as_u16(),
+        )));
     }
     if !response.status().is_success() {
         return Err(DecodeError::Message(
@@ -476,7 +572,7 @@ async fn upload(
     }
     let body = cloud::json_body(response)
         .await
-        .map_err(DecodeError::Message)?;
+        .map_err(|_| DecodeError::Message("无法读取解密服务的响应，请稍后重试。".into()))?;
     match cloud::field(&body, "code").as_str() {
         "1001" | "401" | "403" => Err(DecodeError::Authorization),
         "0" => {
@@ -525,11 +621,18 @@ async fn result(
         )
         .send()
         .await
-        .map_err(|_| DecodeError::Message("无法获取解密结果，请重试。".into()))?;
+        .map_err(|error| {
+            if error.is_timeout() && !error.is_connect() {
+                DecodeError::Service(ServiceFailure::NoResponse)
+            } else {
+                DecodeError::Message("无法获取解密结果，请重试。".into())
+            }
+        })?;
     match response.status().as_u16() {
         401 | 403 => return Err(DecodeError::Authorization),
         404 | 410 => return Err(DecodeError::Expired),
         200 => (),
+        code @ 500..=599 => return Err(DecodeError::Service(ServiceFailure::Http(code))),
         _ => {
             return Err(DecodeError::Message(
                 "无法获取解密结果，请稍后重试。".into(),
@@ -544,7 +647,7 @@ async fn result(
     {
         let body = cloud::json_body(response)
             .await
-            .map_err(DecodeError::Message)?;
+            .map_err(|_| DecodeError::Message("无法读取解密服务的结果响应，请稍后重试。".into()))?;
         return Err(match cloud::field(&body, "code").as_str() {
             "1001" | "401" | "403" => DecodeError::Authorization,
             "404" | "410" => DecodeError::Expired,
@@ -640,6 +743,17 @@ fn log_failure(app: &AppHandle, stage: &str, stats: &ZipStats, reason: &str) {
         .log_message(&format!("移动端解密 · {stage}失败（{stats}）：{reason}"));
 }
 
+fn service_error(app: &AppHandle, stage: &str, failure: ServiceFailure) -> ProcessError {
+    let reason = match failure {
+        ServiceFailure::Http(code) => format!("服务端返回 HTTP {code}"),
+        ServiceFailure::NoResponse => "等待服务响应超时".into(),
+    };
+    app.state::<Desktop>()
+        .engine
+        .log_message(&format!("移动端解密 · {stage}失败：{reason}"));
+    ProcessError::Service(failure)
+}
+
 pub(crate) async fn check_source(app: &AppHandle, id: &str, source: &Path) -> Result<(), String> {
     if !client_zip::is_zip(source) {
         return Ok(());
@@ -666,7 +780,13 @@ pub(crate) async fn check_source(app: &AppHandle, id: &str, source: &Path) -> Re
     Ok(())
 }
 
-pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Result<(), String> {
+pub(super) async fn process(
+    app: &AppHandle,
+    id: &str,
+    source: &Path,
+    ios: bool,
+    service_unavailable: bool,
+) -> Result<(), ProcessError> {
     if !(client_zip::is_zip(source) || !ios && client_zip::is_xlog(source)) {
         return Err("iOS 支持 ZIP，安卓和鸿蒙支持 ZIP 或 XLOG。".into());
     }
@@ -697,7 +817,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
             Err(issue) => {
                 log_failure(app, "结果接收", &stats, issue.message());
                 if issue != ZipIssue::Empty {
-                    return Err(format!("已保存的解密结果无法使用：{}。", issue.message()));
+                    return Err(format!("已保存的解密结果无法使用：{}。", issue.message()).into());
                 }
                 // 旧版本曾登记空 ZIP。保留旧文件，沿用结果编号重新下载。
                 None
@@ -707,6 +827,9 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         None
     };
     if archive_stats.is_none() {
+        if service_unavailable {
+            return Err(ProcessError::ServiceDeferred);
+        }
         if checkpoint.result_id.is_empty() {
             check_source(app, id, source).await?;
         }
@@ -768,8 +891,13 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     file,
                     ios,
                     &token,
-                    move |sent, total| {
-                        cloud::transfer_progress(&handle, &transfer_id, sent, Some(total));
+                    move |progress| match progress {
+                        UploadProgress::Bytes(sent, total) => {
+                            cloud::transfer_progress(&handle, &transfer_id, sent, Some(total));
+                        }
+                        UploadProgress::SlowResponse => {
+                            cloud::transfer_stage(&handle, &transfer_id, "解密响应较慢");
+                        }
                     },
                 );
                 match while_active(app, id, upload).await? {
@@ -785,7 +913,10 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                         saved?;
                         return Ok(());
                     }
-                    Err(DecodeError::Message(error)) => return Err(error),
+                    Err(DecodeError::Service(failure)) => {
+                        return Err(service_error(app, "提交解密", failure));
+                    }
+                    Err(DecodeError::Message(error)) => return Err(error.into()),
                     Err(_) => return Err("解密服务未接受本次授权，请重新登录后重试。".into()),
                 }
             }
@@ -832,6 +963,9 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                     save(&checkpoint)?;
                     reupload = true;
                 }
+                Err(DecodeError::Service(failure)) => {
+                    return Err(service_error(app, "获取结果", failure));
+                }
                 Err(DecodeError::InvalidZip(stats, issue)) => {
                     let error = if issue == ZipIssue::Empty {
                         "解密服务返回空 ZIP，请重试。".into()
@@ -839,7 +973,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                         format!("解密结果核验失败：{}，请重试。", issue.message())
                     };
                     log_failure(app, "结果接收", &stats, issue.message());
-                    return Err(error);
+                    return Err(error.into());
                 }
                 Err(error) => {
                     let message = match error {
@@ -847,7 +981,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
                         _ => "解密结果已失效或授权不可用，请重试。".into(),
                     };
                     log_failure(app, "结果接收", &ZipStats::default(), &message);
-                    return Err(message);
+                    return Err(message.into());
                 }
             }
         }
@@ -898,7 +1032,7 @@ pub async fn process(app: &AppHandle, id: &str, source: &Path, ios: bool) -> Res
         checkpoint.output_identity.as_deref().unwrap_or_default(),
     )?) {
         cloud::transfer_stage(app, id, "已解密 · 待登记");
-        return Err(error);
+        return Err(error.into());
     }
     cloud::transfer_stage(app, id, "已解密");
     Ok(())
@@ -911,6 +1045,105 @@ mod tests {
         io::{BufRead, BufReader, Cursor, Read},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn decode_response_deadline_starts_after_body_and_notifies_before_failure() {
+        let (sent, body) = tokio::sync::oneshot::channel();
+        let notified = AtomicBool::new(false);
+        let wait = wait_for_decode_response(
+            std::future::pending::<Result<(), DecodeError>>(),
+            body,
+            Duration::from_millis(10),
+            Duration::from_millis(30),
+            || notified.store(true, Ordering::Relaxed),
+        );
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut wait)
+                .await
+                .is_err()
+        );
+        assert!(!notified.load(Ordering::Relaxed));
+        sent.send(()).unwrap();
+        assert!(matches!(
+            wait.await,
+            Err(DecodeError::Service(ServiceFailure::NoResponse))
+        ));
+        assert!(notified.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn decode_service_reports_server_errors_on_submit_and_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("original.xlog");
+        std::fs::write(&input, b"synthetic log").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (method, status) in [
+                ("POST /api/decodeFile ", "500 Internal Server Error"),
+                ("GET /api/downloadFileById?", "503 Service Unavailable"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut request = BufReader::new(&mut stream);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert!(line.starts_with(method));
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let client = cloud::http_client(4).unwrap();
+        let submit = upload(
+            &client,
+            &origin,
+            &input,
+            std::fs::File::open(&input).unwrap(),
+            false,
+            "test",
+            |_| {},
+        )
+        .await;
+        assert!(matches!(
+            submit,
+            Err(DecodeError::Service(ServiceFailure::Http(500)))
+        ));
+        let fetch = result(
+            &client,
+            &origin,
+            dir.path(),
+            "decoded.zip",
+            "saved-id",
+            "test",
+            |_, _| {},
+        )
+        .await;
+        assert!(matches!(
+            fetch,
+            Err(DecodeError::Service(ServiceFailure::Http(503)))
+        ));
+        assert_eq!(std::fs::read(&input).unwrap(), b"synthetic log");
+        assert!(!dir.path().join("decoded.zip").exists());
+        server.join().unwrap();
+    }
 
     #[test]
     fn mixed_ios_upload_keeps_only_app_logs_and_preserves_source() {
@@ -1047,8 +1280,8 @@ mod tests {
                 upload_file(&input, ios, || false).unwrap().0,
                 ios,
                 "test",
-                move |sent, size| {
-                    progress.send((sent, size)).unwrap();
+                move |update| {
+                    progress.send(update).unwrap();
                 },
             )
             .await
@@ -1057,7 +1290,10 @@ mod tests {
             let size = original.len() as u64;
             assert_eq!(
                 uploaded.try_iter().collect::<Vec<_>>(),
-                [(0, size), (size, size)]
+                [
+                    UploadProgress::Bytes(0, size),
+                    UploadProgress::Bytes(size, size)
+                ]
             );
             let output_name = format!("{name}-decoded.zip");
             let legacy = directory.path().join(&output_name);

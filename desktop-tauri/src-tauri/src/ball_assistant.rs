@@ -1,6 +1,5 @@
 use super::{
-    Bounds, DutyOverlay, handle, hide_status, overlay, place_overlay, set_visible_no_activate,
-    sync, window_bounds,
+    Bounds, DutyOverlay, handle, place_overlay, set_visible_no_activate, sync, window_bounds,
 };
 use crate::{Desktop, window_appearance};
 use serde_json::json;
@@ -28,10 +27,6 @@ pub(super) fn is_open(app: &AppHandle) -> bool {
     app.state::<Mutex<Panel>>().lock().unwrap().page.is_some()
 }
 
-pub(super) fn is_duty(app: &AppHandle) -> bool {
-    app.state::<Mutex<Panel>>().lock().unwrap().page == Some("duty")
-}
-
 fn tell_ball(app: &AppHandle, open: bool) {
     let _ = app.emit_to("ball", "assistant-visibility", open);
 }
@@ -50,40 +45,6 @@ pub(super) fn close(app: &AppHandle) {
     if changed {
         tell_ball(app, false);
     }
-}
-
-pub(super) fn toggle_on_ui(app: &AppHandle) -> Result<(), String> {
-    let ui = app.clone();
-    app.run_on_main_thread(move || {
-        if !ui
-            .get_webview_window("ball")
-            .is_some_and(|ball| ball.is_visible().unwrap_or(false))
-        {
-            return;
-        }
-        let state = ui.state::<Mutex<Panel>>();
-        let same = {
-            let mut state = state.lock().unwrap();
-            if state.page.is_some() {
-                true
-            } else {
-                state.page = Some("duty");
-                false
-            }
-        };
-        if same {
-            close(&ui);
-        } else if overlay(&ui, LABEL).is_some() {
-            hide_status(&ui);
-            super::cloud_shortcut::hide(&ui);
-            tell_ball(&ui, true);
-            ready(&ui, true);
-        } else {
-            close(&ui);
-        }
-        sync(&ui);
-    })
-    .map_err(|error| format!("无法打开小弧助手：{error}"))
 }
 
 pub(crate) fn ready(app: &AppHandle, focus: bool) {

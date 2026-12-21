@@ -663,7 +663,8 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
   background: var(--page);
 }
 html[data-theme-image] .appearance-header,
-html[data-theme-image] .appearance-footer {
+html[data-theme-image] .appearance-footer,
+html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
   background: color-mix(in srgb, var(--page) 92%, transparent);
 }
 .theme-filters { flex-wrap: nowrap; justify-content: flex-start; gap: 4px; }
@@ -681,6 +682,14 @@ html[data-theme-image] .appearance-footer {
 @media (max-width: 440px) {
   .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.appearance-controls { display: contents; }
+.appearance-controls:has(#ball-upgrade:not([hidden])) {
+  display: block;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--page);
+}
 .settings-page #appearance .appearance-ball-row {
   min-height: 24px;
   padding-block: 2px;
@@ -688,6 +697,8 @@ html[data-theme-image] .appearance-footer {
   border-top: 1px solid var(--line);
 }
 .appearance-ball-row > span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#ball-upgrade:not([hidden]) { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; }
+#ball-upgrade-copy { font-size: inherit; }
 #ball-options { flex-wrap: nowrap; justify-content: flex-end; gap: 3px; }
 .settings-page .settings-content #ball-options button {
   min-height: 20px;
@@ -709,6 +720,10 @@ html[data-theme-image] .appearance-footer {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
   background: var(--page);
+}
+.settings-page #appearance .appearance-controls:has(#ball-upgrade:not([hidden])) .appearance-footer {
+  position: static;
+  background: transparent;
 }
 .appearance-background-actions,
 .appearance-opacity-controls {

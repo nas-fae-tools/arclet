@@ -93,8 +93,9 @@
   function resolveArtwork() {
     const assets = new Set(state?.assets);
     if (!forced.matches && state?.preferences?.ball !== 'default' && assets.has('ball-idle')) {
+      // 旧主题没有新增状态帧，继续用同一角色的待机图，由应用绘制状态反馈。
       return {
-        sources: name => assets.has('ball-' + name) ? localAsset('ball-' + name) : 'assets/floating-ball/' + name + '.webp',
+        sources: name => localAsset(assets.has('ball-' + name) ? 'ball-' + name : 'ball-idle'),
         profile: 'custom', accent: state?.manifest?.colors?.accent || null,
       };
     }
@@ -326,10 +327,12 @@
     }
     const ballBar = document.querySelector('#ball-options');
     if (ballBar) {
+      document.querySelector('#ball-upgrade').hidden = !status.ball_upgrade;
       const selectedBall = status.preferences.ball || 'follow';
       for (const btn of ballBar.querySelectorAll('[data-ball]')) {
         btn.setAttribute('aria-pressed', String(btn.dataset.ball === selectedBall));
         btn.disabled = forced.matches;
+        if (btn.dataset.ball === 'follow') btn.dataset.hint = ballSummary(status.manifest, status.ball_upgrade);
       }
     }
     document.querySelector('#theme-default').disabled = status.preferences.theme === 'system';
@@ -344,7 +347,24 @@
     return (Math.max(x,y) + .05) / (Math.min(x,y) + .05);
   }
 
-  function previewSamples({manifest, images, warnings}) {
+  function ballSummary(manifest, upgrade) {
+    if (!manifest?.floating_ball) return '悬浮球使用内置小弧。';
+    return upgrade
+      ? `悬浮球需要升级到最新版（${upgrade.old_frames} → ${upgrade.new_frames} 帧）。离线、在线接待、值班提醒和更新就绪暂时沿用主题待机图。`
+      : '悬浮球提供完整的主题状态动画。';
+  }
+
+  function ballUpgradeInstructions(manifest, upgrade) {
+    return [
+      `请以原主题包「${manifest.name}」为基础升级悬浮球，保留主题 ID ${JSON.stringify(manifest.id)}、配色、背景、其他素材及原 ${upgrade.old_frames} 帧。`,
+      `将 theme.json 中的 schema_version 改为 ${upgrade.schema_version}，沿用原 floating_ball 路径，并补齐下列 ${upgrade.files.length} 张 256×256 透明 PNG。`,
+      ...upgrade.files,
+      '沿用 idle.png 的角色、机位、尺寸和重心。四角透明，中心 alpha 至少 250/255。每帧单独保存，右上角为程序提醒留白。',
+      `确认 ${upgrade.new_frames} 帧齐全后，将 theme.json 与素材打包为 .ugtheme 或 .zip，保持 theme.json 位于根目录。重新导入并确认替换同 ID 主题。`,
+    ].join('\n');
+  }
+
+  function previewSamples({manifest, images, warnings, ball_upgrade}) {
     const target = document.querySelector('#review-samples');
     const dark = manifest.mode === 'dark';
     const c = manifest.colors;
@@ -387,7 +407,8 @@
       if (row.childElementCount) target.append(row);
     }
     return `${dark ? '深色' : '浅色'} · 底色 ${c.background} · 强调色 ${c.accent}` +
-      (warnings.length ? '\n' + warnings.join('\n') : '\n检查通过。') +
+      '\n' + ballSummary(manifest, ball_upgrade) +
+      (warnings.length ? '\n' + warnings.join('\n') : ball_upgrade ? '' : '\n检查通过。') +
       (state.preferences.custom && (images.background || images['settings-background']) ? '\n当前自定义背景会覆盖包内背景，可在外观页恢复。' : '');
   }
 
@@ -411,16 +432,26 @@
       };
     }
     async function copy(value, message) {
+      let error = false;
       try {
         await navigator.clipboard.write([new ClipboardItem({'text/plain': Promise.resolve(value).then(text => new Blob([text], {type:'text/plain'}))})]);
-        message.textContent = '已复制。';
-      } catch { message.textContent = '复制失败，请重试或手动复制。'; }
+      } catch { error = true; }
+      const feedback = error ? '复制失败，请重试。' : '已复制。';
+      if (message) message.textContent = feedback;
+      else notify(feedback, error ? 'error' : 'success');
     }
     $('#kit-copy').onclick = () => copy(execute('prompt'), $('#kit-message'));
+    $('#ball-upgrade-copy').onclick = () => {
+      if (state?.ball_upgrade) return copy(ballUpgradeInstructions(state.manifest, state.ball_upgrade));
+    };
     $('#theme-default').onclick = () => queue(async () => setState(await execute('select', {value:'system'})));
     let pending;
     const result = $('#review-result');
-    $('#review-copy').onclick = () => copy('请根据以下检查结果修复 NAS 诊断助手主题包，并重新提供可导入的文件。\n' + result.textContent, $('#review-message'));
+    $('#review-copy').onclick = () => {
+      const upgrade = pending?.ball_upgrade;
+      const instructions = upgrade ? '\n\n' + ballUpgradeInstructions(pending.manifest, upgrade) : '';
+      return copy('请根据以下检查结果修复 NAS 诊断助手主题包，并重新提供可导入的文件。\n' + result.textContent + instructions, $('#review-message'));
+    };
     cancel.onclick = () => review.close();
     review.onclose = () => {
       if (pending) execute('discard', {value:pending.token}).catch(console.error);

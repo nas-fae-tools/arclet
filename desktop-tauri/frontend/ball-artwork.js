@@ -15,14 +15,27 @@ let artworkSource = builtinSource;
 let requestedArtwork = builtinSource('idle');
 function loadFrame(key) {
   if (images[key]) return images[key];
+  const source = artworkSource(key);
+  if (key !== 'idle' && source === artworkSource('idle')) return images[key] = loadFrame('idle');
   const image = new Image();
   images[key] = image;
   image.onload = () => { if (images[key] === image) schedule(); };
   image.onerror = () => {
+    if (images[key] !== image) return;
     image.onerror = null;
-    image.src = builtinSource(key);
+    if (currentProfile === 'custom' && key !== 'idle') {
+      images[key] = loadFrame('idle');
+      schedule();
+    } else if (currentProfile === 'custom') {
+      // 待机图也不可用时整组回退，避免同一套动画混入两种角色。
+      artworkSource = builtinSource;
+      currentProfile = 'default';
+      customAccent = null;
+      images = {};
+      prepareFrames(requested);
+    } else if (source !== builtinSource(key)) image.src = builtinSource(key);
   };
-  image.src = artworkSource(key);
+  image.src = source;
   return image;
 }
 const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'information', 'update']);
@@ -105,7 +118,7 @@ window.addEventListener('theme-artwork', ({detail}) => {
   const nextProfile = detail.profile || 'default';
   const nextAccent = detail.accent || null;
   if (requestedArtwork === identity && currentProfile === nextProfile && customAccent === nextAccent) return;
-  const sourceChanged = requestedArtwork !== identity;
+  const sourceChanged = requestedArtwork !== identity || currentProfile !== nextProfile;
   requestedArtwork = identity;
   currentProfile = nextProfile;
   customAccent = nextAccent;
@@ -364,15 +377,16 @@ function setArtworkVisible(show) {
   schedule();
 }
 function drawImage(image, opacity = 1) {
-  if (image?.complete && image.naturalWidth || image === snapshot) {
+  const frame = image === snapshot || image?.naturalWidth ? image : images.idle;
+  if (frame?.naturalWidth || frame === snapshot) {
     ctx.globalAlpha = opacity;
-    if (image === snapshot) ctx.drawImage(image, 0, 0, 64, 64);
-    else ctx.drawImage(image, 3, 3, 58, 58);
+    if (frame === snapshot) ctx.drawImage(frame, 0, 0, 64, 64);
+    else ctx.drawImage(frame, 3, 3, 58, 58);
   }
 }
 function draw(now) {
   animation = 0;
-  if (!visible) return;
+  if (!visible || !images.idle?.naturalWidth) return;
   // 首次切换姿态时等新图就绪再清屏，并保留悬停/动作定时器避免断流。
   const shape = transition?.shape || requested;
   if (series[shape].some(key => !images[key]?.complete)) {
@@ -686,7 +700,7 @@ function drawTransfer(intro, opacity) {
   layer.clearRect(0, 0, 64, 64);
   layer.globalCompositeOperation = 'lighter';
   for (const [key, alpha] of [[keys[index], 1 - mix], [keys[index + 1], mix]]) {
-    const asset = images[key];
+    const asset = images[key]?.naturalWidth ? images[key] : images.idle;
     if (alpha && asset?.naturalWidth) {
       layer.globalAlpha = alpha;
       layer.drawImage(asset, 3, 3, 58, 58);
