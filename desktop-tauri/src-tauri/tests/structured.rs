@@ -49,6 +49,51 @@ fn device_model_priority_top_level_sn_conflict_and_escaped_id() {
     assert!(collect(root).0.device.sn.is_empty());
 }
 #[test]
+fn disk_report_localizes_external_storage_pool_usage() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+            {"disk_info":{"name":"sda","slot":"ata1","label":"Hard Drive 1","used_for":"Storage Pool 1"}},
+            {"disk_info":{"name":"sdb","slot":"ata2","label":"Hard Drive 2","used_for":"External storage pool 1"}},
+            {"disk_info":{"name":"sdc","slot":"ata3","label":"Hard Drive 3","used_for":"  EXTERNAL STORAGE POOL   2  "}}
+        ]}}"#,
+    );
+
+    let result = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(result.report).unwrap();
+    for cells in [
+        "<td>硬盘1</td><td>存储池1</td>",
+        "<td>硬盘2</td><td>外部存储池1</td>",
+        "<td>硬盘3</td><td>外部存储池2</td>",
+    ] {
+        assert!(html.contains(cells), "报告缺少 {cells}");
+    }
+    let (_, disk) = html.split_once("onclick=\"copyText('dkH1')\"").unwrap();
+    let (_, copy) = disk.split_once(r#"<span hidden id="dkH1">"#).unwrap();
+    assert_eq!(
+        copy.split_once("</span>").unwrap().0,
+        concat!(
+            "&quot;model&quot;: &quot;&quot;,\n",
+            "&quot;serial&quot;: &quot;&quot;,\n",
+            "&quot;size&quot;: 0,\n",
+            "&quot;name&quot;: &quot;sdb&quot;,\n",
+            "&quot;dev_name&quot;: &quot;&quot;,\n",
+            "&quot;slot&quot;: &quot;ata2&quot;,"
+        )
+    );
+    assert_eq!(
+        structured::disk_usage("External storage pool 01"),
+        "外部存储池01"
+    );
+    assert_eq!(
+        structured::disk_usage("External storage pool 1 backup"),
+        "External storage pool 1 backup"
+    );
+}
+
+#[test]
 fn smart_raw_priority_nvme_array_and_thresholds_match_existing_core() {
     let attrs: Vec<SmartAttr> = serde_json::from_str(
         r#"[{"id":5,"raw":393216,"raw_string":"0 (0 6)"},{"id":197,"raw":null,"raw_string":"12"}]"#,

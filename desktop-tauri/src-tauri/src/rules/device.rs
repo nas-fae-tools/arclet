@@ -850,11 +850,14 @@ pub fn disk_usage(value: &str) -> String {
         return "外部存储".into();
     }
     if let Some(m) =
-        crate::parser_regex!(r"(?i)^(Storage Pool|SSD Cache)\s+([0-9]+)$").captures(value)
+        crate::parser_regex!(r"(?i)^(External Storage Pool|Storage Pool|SSD Cache)\s+([0-9]+)$")
+            .captures(value)
     {
         return format!(
             "{}{}",
-            if m[1].eq_ignore_ascii_case("Storage Pool") {
+            if m[1].eq_ignore_ascii_case("External Storage Pool") {
+                "外部存储池"
+            } else if m[1].eq_ignore_ascii_case("Storage Pool") {
                 "存储池"
             } else {
                 "SSD缓存"
