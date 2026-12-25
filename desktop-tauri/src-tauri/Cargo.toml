@@ -1,6 +1,6 @@
 [package]
 name = "nasdiag-tauri"
-version = "1.2.2"
+version = "1.2.3"
 description = "NAS诊断助手"
 default-run = "nasdiag-tauri"
 autobins = false
@@ -41,6 +41,7 @@ regex = "1.13.2"
 aho-corasick = "1.1.5"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
+rust_xlsxwriter = { version = "0.99.1", features = ["constant_memory"] }
 flate2 = "1.1.11"
 tar = "0.4.46"
 zip = { version = "9.0.2", default-features = false, features = ["deflate"] }

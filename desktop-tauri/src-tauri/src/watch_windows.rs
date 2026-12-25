@@ -1,10 +1,15 @@
 use std::{
     fs,
     io::Read,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -36,22 +41,33 @@ pub(crate) struct Listener {
     state: Arc<Mutex<HandleState>>,
     thread: Option<JoinHandle<()>>,
 }
+// 仅传入专用的只读线程，绝不取消共享线程池中其他任务的写入。
+pub(crate) fn cancel_read<T>(thread: &JoinHandle<T>) {
+    unsafe {
+        CancelSynchronousIo(thread.as_raw_handle());
+    }
+}
 impl Listener {
     pub(crate) fn start(
         path: &Path,
+        stopping: &AtomicBool,
         notice: impl Fn(PathBuf, u32) + Send + 'static,
         overflow: impl Fn() + Send + 'static,
         failure: impl Fn(String) + Send + 'static,
     ) -> Result<Self, String> {
-        crate::paths::without_links(path)?;
-        if !path.is_dir() {
-            return Err("请选择实际监控文件夹。".into());
-        }
         let root = path.to_path_buf();
         let state = Arc::new(Mutex::new(HandleState::default()));
         let owner = state.clone();
         let (ready, initialized) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || unsafe {
+            if let Err(error) = crate::paths::without_links(&root) {
+                let _ = ready.send(Err(error));
+                return;
+            }
+            if !root.is_dir() || owner.lock().unwrap().closing {
+                let _ = ready.send(Err("请选择实际监控文件夹。".into()));
+                return;
+            }
             let name: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
             let handle = CreateFileW(
                 name.as_ptr(),
@@ -141,23 +157,29 @@ impl Listener {
             CloseHandle(event);
             CloseHandle(handle);
         });
-        match initialized.recv() {
-            Ok(Ok(())) => Ok(Self {
-                state,
-                thread: Some(thread),
-            }),
-            other => {
-                let _ = thread.join();
-                Err(match other {
-                    Ok(Err(error)) => error,
-                    _ => "原生监控线程未能启动".into(),
-                })
+        let listener = Self {
+            state,
+            thread: Some(thread),
+        };
+        loop {
+            match initialized.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return result.map(|()| listener),
+                Err(mpsc::RecvTimeoutError::Timeout) if !stopping.load(Ordering::Acquire) => {
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err("正在退出，已取消目录监听。".into());
+                }
+                Err(_) => return Err("原生监控线程未能启动".into()),
             }
         }
     }
 }
 impl Drop for Listener {
     fn drop(&mut self) {
+        if let Some(thread) = &self.thread {
+            cancel_read(thread);
+        }
         {
             let mut state = self.state.lock().unwrap();
             state.closing = true;

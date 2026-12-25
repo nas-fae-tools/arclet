@@ -266,6 +266,9 @@ struct Root {
 impl Drop for Root {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(thread) = &self.scanning {
+            watch_windows::cancel_read(thread);
+        }
         self.listener.take();
         if let Some(scanning) = self.scanning.take() {
             let _ = scanning.join();
@@ -445,6 +448,9 @@ impl Watcher {
                 }
             }
             for (_, notice) in inbox.notices {
+                if self.engine.stopping.load(Ordering::Relaxed) {
+                    return;
+                }
                 if let Some(mut root) = self.roots.remove(&notice.root) {
                     if root.generation == notice.generation {
                         self.notice(&mut root, notice, false);
@@ -457,6 +463,9 @@ impl Watcher {
             }
             let keys: Vec<_> = self.roots.keys().cloned().collect();
             for name in keys {
+                if self.engine.stopping.load(Ordering::Relaxed) {
+                    return;
+                }
                 let mut root = self.roots.remove(&name).unwrap();
                 if root.listener.is_none()
                     && root.last_listen.elapsed() >= self.engine.timings.reconcile
@@ -537,6 +546,9 @@ impl Watcher {
             self.pending.retain(|name| self.observed.contains_key(name));
         }
         for path in config.watch_dirs {
+            if self.engine.stopping.load(Ordering::Relaxed) {
+                return;
+            }
             let name = key(Path::new(&path));
             if self.roots.contains_key(&name) {
                 continue;
@@ -582,6 +594,7 @@ impl Watcher {
         let (root_name, lost_name) = (name.clone(), name.clone());
         match Listener::start(
             &root.path,
+            &self.engine.stopping,
             move |path, action| {
                 notices.notice(Notice {
                     root: root_name.clone(),
@@ -619,7 +632,10 @@ impl Watcher {
         }
     }
     fn schedule(&self, root: &mut Root) {
-        if root.scanning.is_some() || root.cancelled.load(Ordering::SeqCst) {
+        if root.scanning.is_some()
+            || root.cancelled.load(Ordering::SeqCst)
+            || self.engine.stopping.load(Ordering::Relaxed)
+        {
             return;
         }
         let (scope, force) = if root.dirty {
@@ -722,6 +738,9 @@ impl Watcher {
             root.blocked.extend(scan.blocked);
             let mut seen = HashSet::new();
             for (path, sig) in scan.files {
+                if self.engine.stopping.load(Ordering::Relaxed) {
+                    return;
+                }
                 let name = key(&path);
                 seen.insert(name.clone());
                 if !self.observed.contains_key(&name)
@@ -865,6 +884,9 @@ impl Watcher {
             self.outputs = self.engine.scan_outputs();
         }
         for name in due {
+            if self.engine.stopping.load(Ordering::Relaxed) {
+                return;
+            }
             let item = self.observed.get_mut(&name).unwrap();
             // 稳定等待期间根目录可能被移除，父目录也可能已经成为解压结果。
             if !self

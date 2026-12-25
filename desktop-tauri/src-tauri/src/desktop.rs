@@ -188,7 +188,7 @@ pub fn menu_event(app: &AppHandle, id: &str) {
         let app = app.clone();
         let id = id.to_owned();
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = super::open_result(app.clone(), id, true).await {
+            if let Err(error) = super::open_result(app.clone(), id, true, None).await {
                 super::ball::ball_operation_error(app, error);
             }
         });

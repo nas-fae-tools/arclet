@@ -157,6 +157,14 @@ try {
   })()`), true);
   assert.equal(await evaluate(`document.title.includes('SYNTHETIC-NAS-SN') && [...document.querySelectorAll('.mcu-version .dsub')].some(node => node.textContent === '固件版本记录')`), true);
   results.push('页底连续章节高亮与点击目标一致，设备序列号进入标题，MCU 匹配规则收进详情');
+  assert.equal(await evaluate(`(async () => {
+    location.hash = 'disk-hdd-0';
+    await new Promise(requestAnimationFrame);
+    const row = document.querySelector('.disk-table tr:target');
+    return row?.querySelector('.bad')?.textContent === '393216' && getComputedStyle(row).animationName === 'smart-focus'
+      && row.getBoundingClientRect().top >= 0 && row.getBoundingClientRect().bottom <= innerHeight;
+  })()`), true);
+  results.push('SMART 提醒锚点定位到异常盘位并高亮');
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
   await writeFile(join(output, 'results.json'), JSON.stringify({ report, results, exceptions }, null, 2));
   console.log(JSON.stringify({ output, passed: results }, null, 2));

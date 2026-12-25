@@ -1,0 +1,154 @@
+'use strict';
+
+const mobileTypes = new Set(['安卓', '鸿蒙', '安卓／鸿蒙', 'iOS']);
+const mobileTask = task => Boolean(task.client_archive) || /\.xlog$/i.test(task.source)
+  || mobileTypes.has(task.log_type) && Boolean(task.cloudId || task.client_output_id);
+const firmware = task => task.log_type === '固件' || /\.(?:tgz(?:\.temp)?|tar\.gz)$/i.test(task.source);
+
+// 仅从已知命名格式的首段补录 SN。多条登记信息冲突时保留独立行，避免把不同设备归到一起。
+function withSerial(task, records = []) {
+  // 采集内容本身含多个 SN 时，文件名和下载登记都不能覆盖分析结果。
+  if (task.serial_conflict) return task;
+  const serials = new Map();
+  for (const value of [task.serial, ...records.map(row => row.serial)]) {
+    if (value?.trim()) serials.set(value.trim().toLowerCase(), value.trim());
+  }
+  const name = task.source.split(/[\\/]/).pop();
+  const match = name.match(/^(?:diag_)?([a-z\d]{16})_.+\.(?:tgz(?:\.temp)?|tar\.gz|zip|xlog)$/i);
+  const inferred = match && /[a-z]/i.test(match[1]) && /\d/.test(match[1]) ? match[1].toUpperCase() : '';
+  const conflict = serials.size > 1 || Boolean(inferred && serials.size && !serials.has(inferred.toLowerCase()));
+  const serial = conflict ? '' : serials.values().next().value || inferred || task.serial;
+  if (!conflict && serial === task.serial) return task;
+  const projected = { ...task, serial, serial_conflict: conflict };
+  if (taskTiming.has(task)) taskTiming.set(projected, taskTiming.get(task));
+  return projected;
+}
+function historyPriority(task) {
+  if (firmware(task)) return task.state === 'succeeded' && task.report ? 0 : 1;
+  if (task.state !== 'succeeded') return 4;
+  return mobileTask(task) && task.output ? 2 : 3;
+}
+function revealTask(id) {
+  const family = groupedRows.find(unit => unit.children?.some(task => task.id === id));
+  if (family) {
+    const index = family.children.findIndex(task => task.id === id);
+    const folds = historyScope().folds;
+    folds.set(family.key, {open: true, limit: Math.max(index + 1, folds.get(family.key)?.limit || batchSize)});
+    render();
+  }
+  const row = renderedRows.get(id)?.row;
+  row?.scrollIntoView({block: 'nearest'});
+  row?.focus({preventScroll: true});
+}
+function historyControls(task, children, key, fold, meta) {
+  const all = [task, ...children];
+  const types = new Map();
+  const failures = all.filter(finalFailure);
+  for (const entry of all) {
+    const label = entry.log_type || (firmware(entry) ? '固件' : '其他');
+    const counts = types.get(label) || {total: 0, failed: 0};
+    counts.total++;
+    if (finalFailure(entry)) counts.failed++;
+    types.set(label, counts);
+  }
+  const control = (label, action, click) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'action-link ' + action;
+    button.dataset.action = action;
+    button.textContent = label;
+    button.onclick = click;
+    meta.append(button);
+    return button;
+  };
+  const toggle = control('共 ' + all.length + ' 份 ' + (fold?.open ? '▾' : '▸'), 'history-toggle', () => {
+    historyScope().folds.set(key, {open: !fold?.open, limit: fold?.limit ?? batchSize});
+    render();
+  });
+  toggle.dataset.action = 'history';
+  toggle.ariaExpanded = String(Boolean(fold?.open));
+  toggle.dataset.hint = [task.serial || task.customer, ...[...types].map(([label, n]) =>
+    label + ' ' + n.total + ' 份' + (n.failed ? '（失败 ' + n.failed + ' 份）' : ''))].filter(Boolean).join('\n');
+  if (failures.length) control('失败 ' + failures.length, 'history-failures', () => {
+    if (!fold?.open) toggle.click();
+    revealTask(failures[0].id);
+  });
+  if (selecting) {
+    const group = control('选择整组', 'history-select', () => {
+      if (batchBusy) return;
+      const available = all.filter(selectable);
+      const clear = available.every(t => selected.has(t.id));
+      for (const t of available) {
+        if (clear) selected.delete(t.id); else selected.add(t.id);
+      }
+      render(false);
+    });
+    group.dataset.hint = '包含尚未展开的历史日志';
+  }
+}
+
+const smartLabels = {5: '重映射扇区', 197: '待映射扇区', 198: '无法校正扇区', 199: '接口 CRC 错误'};
+function smartKeywords(task) {
+  return task.smart?.disks.flatMap(disk => ['硬盘异常', disk.serial, ...Object.keys(disk.values).map(id => 'SMART ' + id),
+    disk.values[199] ? 'CRC异常' : '']).join('\n') || '';
+}
+function smartReminder(task, children, row, meta) {
+  const reports = [task, ...children].filter(t => t.report && t.state === 'succeeded').sort(newest);
+  const latest = reports[0];
+  const source = reports.find(t => t.smart?.disks.length);
+  if (!source) return;
+  const history = source !== latest;
+  const disks = source.smart.disks;
+  const media = disks.some(d => Object.keys(d.values).some(id => id !== '199'));
+  const button = document.createElement('button');
+  button.className = 'action-link smart-reminder ' + (history ? 'historical' : media ? 'media' : 'crc');
+  button.dataset.action = 'smart';
+  if (!history) button.append(icon('warning'));
+  button.append(history ? '历史异常' : (media ? '硬盘 ' : 'CRC ') + disks.length);
+  button.onclick = () => attempt(() => invoke('open_result', {id: source.id, report: true, smart: true}));
+  meta.append(button);
+  const tip = document.createElement('div');
+  tip.className = 'task-reason smart-tip';
+  tip.hidden = true;
+  tip.id = 'smart-' + task.id;
+  button.setAttribute('aria-describedby', tip.id);
+  function line(text, cls = '') {
+    const node = document.createElement('div');
+    node.className = cls;
+    node.textContent = text;
+    tip.append(node);
+  }
+  line('SMART 指标提醒 · ' + disks.length + ' 块硬盘', 'smart-heading');
+  if (history) {
+    line('历史日志 · ' + new Date(resultTime(source)).toLocaleString('zh-CN'));
+    if (!latest.smart?.complete) line('最新日志缺少完整的 SMART 数据');
+  }
+  for (const disk of disks) {
+    line([disk.slot, disk.label, disk.device].filter(v => v && v !== '-').join(' · ') || '盘位未知', 'smart-disk');
+    line([disk.model, disk.serial].filter(Boolean).join(' · '));
+    for (const [id, value] of Object.entries(disk.values)) line('SMART ' + id + '　' + smartLabels[id] + '　' + value, id === '199' ? 'crc' : 'media');
+  }
+  line('点击提醒定位报告中的 SMART 信息', 'smart-foot');
+  row.append(tip);
+  let timer;
+  function show() {
+    if (!taskMenu.hidden) return;
+    clearTimeout(timer);
+    positionTaskTip(tip, button);
+  }
+  function hide() { timer = setTimeout(() => { tip.hidden = true; }, 160); }
+  button.onpointerenter = button.onfocus = show;
+  button.onpointerleave = button.onblur = hide;
+  tip.onpointerenter = () => clearTimeout(timer);
+  tip.onpointerleave = hide;
+}
+
+async function restoreSmartHistory() {
+  // 先补当前可见的主行，随后按时间补齐折叠和未加载的历史，搜索也能命中旧盘号。
+  const shown = new Set(visibleTasks.map(t => t.id));
+  const ids = [...tasks.values()].filter(t => t.report && !t.smart && t.state === 'succeeded')
+    .sort((a, b) => Number(shown.has(b.id)) - Number(shown.has(a.id)) || newest(a, b)).map(t => t.id);
+  for (let i = 0; i < ids.length && !closing; i += batchSize) {
+    await request('smart_history', {ids: ids.slice(i, i + batchSize)});
+  }
+}

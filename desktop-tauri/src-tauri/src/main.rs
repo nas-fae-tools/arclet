@@ -27,6 +27,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -130,12 +131,89 @@ async fn core_request(
         return Err("请从主窗口管理刷机包链接文档。".into());
     }
     let engine = app.state::<Desktop>().engine.clone();
+    if method.starts_with("photos_") {
+        if caller.label() != "main" {
+            return Err("请从主窗口核对相册备份。".into());
+        }
+        // 文件路径只取自当前主窗口的原生选择器，任务输入由核心按 ID 解析。
+        return tauri::async_runtime::spawn_blocking(move || {
+            if method == "photos_cancel" {
+                engine.cancel_photo_job(args["job"].as_u64());
+                return Ok(Value::Null);
+            }
+            let key = args["case"].as_str().ok_or("请先核对相册备份。")?;
+            if method == "photos_open_phone" {
+                let path = engine.photo_phone_directory(key)?;
+                app.opener()
+                    .open_path(path.to_string_lossy(), None::<&str>)
+                    .map_err(|e| format!("无法打开手机日志目录，请检查目录是否存在：{e}"))?;
+                return Ok(Value::Null);
+            }
+            let picked = if method == "photos_export"
+                || method == "photos_load" && args["pick"].is_string()
+            {
+                let state = app.state::<Desktop>();
+                let _dialog = update::native_dialog(&state);
+                let picker = app.dialog().file().set_parent(&caller);
+                let chosen = if method == "photos_export" {
+                    picker
+                        .set_title("导出相册备份核对")
+                        .set_file_name(engine.photo_export_name(key)?)
+                        .add_filter("Excel 工作簿", &["xlsx"])
+                        .blocking_save_file()
+                } else if args["pick"] == "dir" {
+                    picker
+                        .set_title("选择已解压的日志目录")
+                        .blocking_pick_folder()
+                } else {
+                    picker
+                        .set_title("选择相册日志或日志包")
+                        .add_filter(
+                            "相册日志",
+                            &["tgz", "tar", "gz", "zip", "slog", "log", "txt"],
+                        )
+                        .add_filter("所有分卷", &["*"])
+                        .blocking_pick_file()
+                };
+                let Some(chosen) = chosen else {
+                    return Ok(Value::Null);
+                };
+                Some(chosen.into_path().map_err(|_| "请选择本地文件。")?)
+            } else {
+                None
+            };
+            engine.photo_request(&method, args, picked)
+        })
+        .await
+        .map_err(|_| "相册核对任务中断，请重试。".to_owned())?;
+    }
     if method == "archive_cancel" {
         engine.cancel_archive();
         return Ok(json!(true));
     }
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
+        "initialize" if args["defer_documents"] == true => {
+            let start = Instant::now();
+            let snapshot = engine.history_snapshot(false);
+            engine.log_message(&format!(
+                "[启动] 读取任务和文档记录耗时 {} ms",
+                start.elapsed().as_millis()
+            ));
+            Ok(snapshot)
+        }
         "initialize" | "snapshot" => Ok(engine.snapshot()),
+        "startup_status" if caller.label() == "main" => {
+            let stage = match args["stage"].as_str() {
+                Some("ready") => "主窗口列表已显示",
+                Some("slow") => "仍在读取历史记录，已结束占位",
+                Some("timeout") => "历史记录加载超时，可在主窗口重试",
+                Some("failed") => "历史记录加载失败，可在主窗口重试",
+                _ => return Err("启动阶段无效。".into()),
+            };
+            let ms = args["elapsed"].as_u64().ok_or("启动耗时无效。")?;
+            engine.log_message(&format!("[启动] {stage}，耗时 {ms} ms"));
+            Ok(Value::Null)
+        }
         "settings_snapshot" => Ok(engine.settings_snapshot()),
         "ball_snapshot" => Ok(engine.ball_snapshot()),
         "document_hide" => engine
@@ -145,7 +223,17 @@ async fn core_request(
             let file = engine.document_file(args["id"].as_str().ok_or("请选择文档。")?)?;
             Ok(json!({"path":file.path}))
         }
-        "document_snapshot" => Ok(json!(engine.document_snapshot())),
+        "document_snapshot" => {
+            let start = Instant::now();
+            let rows = engine.document_snapshot();
+            if args["startup"] == true || start.elapsed() >= Duration::from_secs(3) {
+                engine.log_message(&format!(
+                    "文档状态核验耗时 {} ms",
+                    start.elapsed().as_millis()
+                ));
+            }
+            Ok(json!(rows))
+        }
         "document_delete_preview" => {
             let ids: Vec<String> =
                 serde_json::from_value(args["document_ids"].clone()).map_err(|_| "请选择文档。")?;
@@ -186,6 +274,11 @@ async fn core_request(
             let inputs: Vec<String> = serde_json::from_value(args["paths"].clone())
                 .map_err(|_| "请选择有效日志路径。")?;
             engine.archive_inputs(&inputs).map(|paths| json!(paths))
+        }
+        "smart_history" => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["ids"].clone()).map_err(|_| "请选择有效任务。")?;
+            engine.restore_smart(&ids).map(|_| Value::Null)
         }
         "batch_options" | "batch_delete" => {
             let scopes = serde_json::from_value(args["scopes"].clone())
@@ -401,7 +494,12 @@ async fn open_document(
 }
 
 #[tauri::command]
-async fn open_result(app: tauri::AppHandle, id: String, report: bool) -> Result<(), String> {
+async fn open_result(
+    app: tauri::AppHandle,
+    id: String,
+    report: bool,
+    smart: Option<bool>,
+) -> Result<(), String> {
     let engine = app.state::<Desktop>().engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let path = engine.result_path(&id, report)?;
@@ -421,6 +519,17 @@ async fn open_result(app: tauri::AppHandle, id: String, report: bool) -> Result<
             }
             Ok(())
         };
+        if smart == Some(true) {
+            let anchor = engine.smart_anchor(&id, &version)?;
+            let mut url = tauri::Url::from_file_path(&path).map_err(|_| "无法定位报告文件。")?;
+            url.set_fragment(Some(&anchor));
+            let browser = report_open::html_browser();
+            verify()?;
+            return app
+                .opener()
+                .open_url(url.to_string(), browser)
+                .map_err(|e| format!("无法定位 SMART 信息，请检查默认浏览器：{e}"));
+        }
         report_open::open(&path, version.clone(), verify, shell)
     })
     .await
@@ -558,12 +667,53 @@ fn shutdown(app: &tauri::AppHandle) {
         ball_drop_target::unregister("main");
         ball::unwatch_foreground();
     });
-    let _ = app.emit("closing", ());
+    let _ = app.emit("closing", "正在取消任务并等待文件写入结束…");
+    let started = Instant::now();
+    let (send, stages) = std::sync::mpsc::channel();
+    let reporter = app.clone();
+    // 等待线程可能卡在系统 I/O 或 join 中，进度提示必须独立于它和任务锁。
     std::thread::spawn(move || {
-        engine.shutdown();
-        while app.state::<cloud::Cloud>().active() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut phase = "正在停止后台任务";
+        let mut since = started;
+        let mut slow = false;
+        let engine = &reporter.state::<Desktop>().engine;
+        loop {
+            let next = if slow {
+                stages.recv().ok()
+            } else {
+                let left = Duration::from_secs(3).saturating_sub(started.elapsed());
+                match stages.recv_timeout(left) {
+                    Ok(next) => Some(next),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        slow = true;
+                        engine.log_message(&format!("[退出] 等待超过 3 秒，{phase}"));
+                        let _ = reporter.emit("closing", format!("{phase}…"));
+                        continue;
+                    }
+                    Err(_) => None,
+                }
+            };
+            engine.log_message(&format!(
+                "[退出] {phase}，耗时 {} ms",
+                since.elapsed().as_millis()
+            ));
+            let Some(next) = next else { break };
+            phase = next;
+            since = Instant::now();
+            if slow {
+                let _ = reporter.emit("closing", format!("{phase}…"));
+            }
         }
+    });
+    std::thread::spawn(move || {
+        engine.shutdown_with_progress(|phase| {
+            let _ = send.send(phase);
+        });
+        let _ = send.send("正在等待云端下载和手机日志解密结束");
+        while app.state::<cloud::Cloud>().active() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(send);
         app.exit(0);
     });
 }
@@ -671,6 +821,7 @@ fn main() {
             let log_sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let sequence = log_sequence.clone();
             let handle = app.handle().clone();
+            let engine_start = Instant::now();
             let engine = Engine::start_with_legacy(&data, legacy.as_deref(), move |mut event| {
                 if event["event"] == "log"
                     && let Some(text) = event["data"]["text"].as_str()
@@ -700,6 +851,10 @@ fn main() {
                 notifications::core_event(&handle, &event);
                 let _ = handle.emit("core-event", event);
             })?;
+            engine.log_message(&format!(
+                "[启动] 读取配置并初始化任务服务耗时 {} ms",
+                engine_start.elapsed().as_millis()
+            ));
             if let Some(legacy) = &legacy
                 && let Err(error) = installer::legacy_preferences(&data, legacy)
             {
@@ -807,6 +962,7 @@ fn main() {
                 appearance::appearance_change,
                 appearance::appearance_state,
                 window_appearance::appearance_ready,
+                window_appearance::photo_layout,
                 diagnostics::export_diagnostics,
                 winui_recovery,
                 shell_requests,

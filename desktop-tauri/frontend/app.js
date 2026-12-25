@@ -5,13 +5,26 @@ const currentWindow = window.__TAURI__.window.getCurrentWindow();
 const $ = selector => document.querySelector(selector);
 let tasks = new Map(), config = { open_mode: 'report', monitor_enabled: true }, monitor = { enabled: true, folders: [] }, selecting = false;
 let choosingInput = false;
-let documents = [], receivedDocuments = false;
+let documents = [], receivedDocuments = false, closing = false;
 const isDocument = entry => entry?.kind === 'flashing_link';
 const openDocument = (task, reveal = false) => invoke('open_document', { id: task.id, reveal });
 // 外部编辑不接管新文件；窗口重新获得焦点时只复核已登记文档，不扫描普通 TXT。
-currentWindow.listen('tauri://focus', () => {
-  if (documents.length) request('document_snapshot').then(rows => { documents = rows; scheduleRender(); }).catch(feedbackError);
-}).catch(console.error);
+let checkingDocuments = false;
+async function checkDocuments(startup = false) {
+  if (checkingDocuments || !documents.length || closing) return;
+  const previous = documents;
+  checkingDocuments = true;
+  try {
+    const rows = await request('document_snapshot', {startup});
+    // 核验期间可能刚好删除或新增了文档，迟到的结果不能复活旧记录。
+    if (documents !== previous || closing) return;
+    documents = rows;
+    scheduleRender();
+  } finally {
+    checkingDocuments = false;
+  }
+}
+currentWindow.listen('tauri://focus', () => attempt(checkDocuments)).catch(console.error);
 async function deleteDocuments(entries) {
   const preview = await request('document_delete_preview', { document_ids: entries.map(entry => entry.id) });
   await fileOperations.open('documents', { document_preview: preview });
@@ -20,7 +33,6 @@ const selected = new Set(), autoOpened = new Map(), scopes = new Map();
 let taskFilter = null, visibleTasks = [], listOrder, pageTails = [], moreUnits = [];
 let selectionPool = [];
 const batchSize = 50;
-const deviceKey = task => task.serial?.trim() && ['固件', 'Windows', 'macOS', 'Linux', 'PC', '安卓', '鸿蒙', 'iOS', '播放器', 'Web', 'Apple TV'].includes(task.log_type) ? task.serial.trim().toLowerCase() + '\0' + task.log_type : '';
 const customerKey = name => name?.trim().toLowerCase() || '';
 const searchBox = $('#task-search');
 const searchIndex = new WeakMap();
@@ -35,10 +47,11 @@ function matchesFilter(task) {
   if (text === undefined) {
     const pc = ['Windows', 'Linux', 'macOS', 'PC'].includes(task.log_type) ? 'PC' : '';
     text = normalizeSearch([task.source, task.serial, task.customer, task.log_type, pc,
-      task.output, task.report, task.client_archive?.[0]].join('\n'));
+      task.output, task.report, task.client_archive?.[0], smartKeywords(task)].join('\n'));
     searchIndex.set(task, text);
   }
-  return searchTerms.every(term => text.includes(term));
+  return searchTerms.every(term => term.startsWith('smart:')
+    ? task.smart?.disks.some(d => Object.hasOwn(d.values, term.slice(6))) : text.includes(term));
 }
 const resultTime = task => task.extracted_at || task.time;
 const newest = (a, b) => resultTime(b) - resultTime(a) || b.id.localeCompare(a.id);
@@ -109,16 +122,13 @@ const openCloud = (serial = null) => invoke('open_cloud', { serial });
 const sourceKey = path => path.replaceAll('/', '\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '').replace(/\\+$/, '').toLowerCase();
 const identities = new Map(), transferById = new Map();
 function listTasks() {
-  const retrying = new Set(cloudTransfers.filter(row => row.task_id && row.stage !== '已解密').map(row => row.task_id));
+  const retrying = new Set(cloudTransfers.filter(row => row.task_id && !row.core && row.stage !== '已解密').map(row => row.task_id));
   const core = [...tasks.values()].filter(task => !retrying.has(task.id)).map(task => {
     const records = identities.get(sourceKey(task.source)) || [];
-    if (!records.length) return task;
+    if (!records.length) return withSerial(task);
     const types = new Set(records.map(row => row.label).filter(Boolean));
-    const serials = new Map(records.map(row => [row.serial.toLowerCase(), row.serial]));
-    if (task.serial) serials.set(task.serial.toLowerCase(), task.serial);
     if (task.log_type && task.log_type !== 'PC') types.add(task.log_type);
-    const projected = { ...task, serial: serials.size === 1 ? [...serials.values()][0] : '',
-      log_type: types.size === 1 ? [...types][0] : '' };
+    const projected = withSerial({ ...task, log_type: types.size === 1 ? [...types][0] : task.log_type }, records);
     if (taskTiming.has(task)) taskTiming.set(projected, taskTiming.get(task));
     return projected;
   });
@@ -127,11 +137,11 @@ function listTasks() {
     if (row.core || row.covered || row.source && (!row.local || row.stage === '已解密') && coreSources.has(sourceKey(row.source))) continue;
     const complete = ['已下载', '已解密'].includes(row.stage);
     const busy = cloudActive(row);
-    core.push({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
+    core.push(withSerial({ id: row.task_id && retrying.has(row.task_id) ? row.task_id : 'cloud-' + row.log.id, cloudId: row.log.id, source: row.source || row.log.name,
       serial: row.log.serial, log_type: row.log.label, customer: row.customer, time: Date.parse(row.log.created) || 0,
       state: complete ? 'succeeded' : busy ? 'waiting' : 'failed', stage: transferText(row),
       error: row.error, sourceIncomplete: row.source_incomplete, dragReady: row.drag_ready, cloudFailed: row.stage === '失败',
-      decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: row.stage === '已取消' });
+      decodeLogin: ['未登录', '授权已过期'].includes(row.stage), historical: row.stage === '已取消' }));
   }
   return [...core, ...documents.map(document => ({ ...document, source: document.path, time: document.generated_at,
     state: 'succeeded', historical: true, log_type: '刷机包链接文档', error: document.unavailable || '' }))];
@@ -150,7 +160,7 @@ function updateCloud(state) {
   identities.clear();
   for (const row of cloudTransfers) {
     transferById.set(row.log.id, row);
-    if (row.task_id && row.stage !== '已解密') selected.delete(row.task_id);
+    if (row.task_id && cloudActive(row)) selected.delete(row.task_id);
   }
   for (const record of cloudIdentities) {
     const key = sourceKey(record.source);
@@ -163,6 +173,7 @@ function updateCloud(state) {
 const newScope = () => ({ loaded: new Set(), folds: new Map(), scroll: 0 });
 function historyScope() {
   if (searchScope) return searchScope;
+  if (photos.choice) return photos.choice.scope;
   const key = taskFilter?.value || '';
   if (!scopes.has(key)) scopes.set(key, newScope());
   return scopes.get(key);
@@ -170,34 +181,46 @@ function historyScope() {
 const finalFailure = task => task.state === 'failed' && (!task.cloudId || task.cloudFailed) && !task.waiting_retry;
 function taskGroup(task) {
   if (isDocument(task)) return 'document:' + task.id;
-  if (finalFailure(task)) return 'task:' + task.id;
-  const customer = customerKey(task.customer), device = deviceKey(task);
-  return customer ? 'customer:' + customer : device ? 'device:' + device : 'task:' + task.id;
+  if (task.serial_conflict) return 'task:' + task.id;
+  const serial = customerKey(task.serial), customer = customerKey(task.customer);
+  if (serial) return 'device:' + serial;
+  return customer ? 'customer:' + customer : 'task:' + task.id;
 }
 function taskPinned(task) {
-  return active(task) || (!task.historical && task.state !== 'succeeded' && !finalFailure(task));
+  return active(task) || (!mobileTask(task) && !task.historical && task.state !== 'succeeded' && !finalFailure(task));
 }
 function shownTasks(entries) {
   const order = config.task_order === 'oldest' ? -1 : 1;
+  const compare = photos.choice ? photos.compare : (a, b) => order * newest(a, b);
   if (listOrder !== order) { scopes.clear(); if (searchScope) searchScope = newScope(); list.scrollTop = 0; listOrder = order; }
   const scope = historyScope();
   const pinned = [], units = [], families = new Map();
   const matching = entries.filter(matchesFilter);
   $('#task-search-count').textContent = searchScope ? matching.length + ' 项' : '';
-  for (const task of matching.sort(newest)) {
+  for (const task of matching.sort(photos.choice ? photos.compare : newest)) {
     if (taskPinned(task)) { pinned.push({task}); continue; }
     // 搜索按记录分页，不让同客户、同设备的最新一行遮住旧命中。
-    const key = searchScope ? task.id : taskGroup(task);
+    const key = searchScope || photos.choice || taskFilter?.failures ? task.id : taskGroup(task);
     if (!families.has(key)) {
-      const unit = {task, key, children: []};
+      const unit = {task, newest: task, key, children: []};
       families.set(key, unit);
       units.push(unit);
-    } else families.get(key).children.push(task);
+    } else {
+      // 排序按组内最新时间，主行优先保留可直接打开报告的固件任务。
+      const unit = families.get(key);
+      if (historyPriority(task) < historyPriority(unit.task)) {
+        unit.children.push(unit.task);
+        unit.task = task;
+      } else unit.children.push(task);
+    }
   }
-  units.sort((a,b) => order * newest(a.task,b.task));
+  units.sort((a,b) => compare(a.newest,b.newest));
   pinned.sort((a,b) => priority(a.task) - priority(b.task) || order * newest(a.task,b.task));
   for (const key of scope.loaded) if (!families.has(key)) scope.loaded.delete(key);
-  for (const key of scope.folds.keys()) if (!families.has(key)) scope.folds.delete(key);
+  // 重新分析会暂时把主行移到队首，保留同组仍在查看的相册摘要和展开位置。
+  for (const key of scope.folds.keys()) {
+    if (!families.get(key)?.children.length && !pinned.some(({task}) => taskGroup(task) === key)) scope.folds.delete(key);
+  }
   for (const unit of units) {
     if (scope.loaded.size < batchSize) scope.loaded.add(unit.key);
   }
@@ -205,7 +228,7 @@ function shownTasks(entries) {
   pageTails = [];
   return [...pinned, ...units.filter(unit => scope.loaded.has(unit.key)).flatMap(unit => {
     const fold = scope.folds.get(unit.key);
-    const children = unit.children.sort((a,b) => order * newest(a,b));
+    const children = unit.children.sort(compare);
     const visible = fold?.open ? children.slice(0, fold.limit) : [];
     if (visible.length && visible.length < children.length) pageTails.push({key:unit.key, id:visible.at(-1).id});
     return [unit, ...visible.map(task => ({task, key:unit.key}))];
@@ -248,7 +271,7 @@ function changeFilter(label = '', failures = false) {
 $('#clear-device-filter').onclick = () => changeFilter();
 function applySearch() {
   clearTimeout(searchTimer);
-  const query = normalizeSearch(searchBox.value).trim().split(/\s+/).filter(Boolean);
+  const query = normalizeSearch(searchBox.value).trim().replace(/\bsmart\s*(5|197|198|199)\b/g, 'smart:$1').split(/\s+/).filter(Boolean);
   $('#task-search-clear').hidden = !searchBox.value;
   if (query.join(' ') === searchTerms.join(' ')) return;
   if (!searchScope) historyScope().scroll = list.scrollTop;
@@ -291,11 +314,16 @@ searchBox.onkeydown = event => {
 };
 $('#task-search-clear').onclick = clearSearch;
 document.addEventListener('keydown', event => {
+  if (photos.visible()) return;
   if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !composingSearch && !document.querySelector('dialog[open]')) {
     // 原生 search 控件也会响应 Esc，逐层关闭时不能连带清空关键词。
     if (!taskMenu.hidden) closeTaskMenu();
     else if (!monitorMenu.hidden) closeMonitor(true);
     else if ($('.task-reason:not([hidden])')) $('.task-reason:not([hidden])').hidden = true;
+    else if (photos.choice) {
+      if (searchBox.value) clearSearch();
+      else photos.cancelChoice();
+    }
     else if (selecting && !batchBusy) {
       $('#selection').click();
       $('#selection').focus();
@@ -337,6 +365,7 @@ function icon(name) {
   return svg;
 }
 function feedback(text, kind) {
+  if (closing && kind !== 'progress') return;
   $('#feedback-text').textContent = String(text);
   $('#feedback-log').hidden = kind !== 'error';
   toast.show(text, kind);
@@ -348,8 +377,14 @@ const fileOperations = mountFileOperations(request, feedback);
 const auxiliary = (label, section = null) => attempt(() => invoke('open_auxiliary', { label, section }));
 async function openResult(task, report) { await attempt(() => invoke('open_result', { id: task.id, report })); }
 const active = task => task && (task.waiting_retry || ['running', 'waiting', 'deferred'].includes(task.state));
-const selectable = task => Boolean(task && !task.cloudId && !active(task) &&
-  (isDocument(task) || tasks.has(task.id) && !active(tasks.get(task.id))));
+function selectable(task) {
+  if (!task || active(task)) return false;
+  if (task.cloudId) {
+    const row = transferById.get(task.cloudId);
+    return mobileTask(task) && row && !row.core && !cloudActive(row);
+  }
+  return isDocument(task) || tasks.has(task.id) && !active(tasks.get(task.id));
+}
 const batchSelection = () => selectionPool.filter(task => selected.has(task.id) && selectable(task));
 let batchBusy = false;
 const archivable = task => task && !isDocument(task) && !task.cloudId && !task.directory && !task.client_output_id && !/\.zip$/i.test(task.source) && !active(task) && task.state !== 'failed';
@@ -386,6 +421,7 @@ const taskMenu = $('#task-menu');
 let menuTask = '', pointerRow = '', restoreMenuFocus;
 let lastFocusedTask = '';
 listen('ball-show-failures', () => {
+  if (photos.choice) photos.cancelChoice();
   if (selecting && !batchBusy) $('#selection').click();
   if (searchBox.value) clearSearch();
   changeFilter('失败任务', true);
@@ -410,6 +446,7 @@ document.addEventListener('pointermove', event => {
 function closeTaskMenu(restore = true) {
   if (taskMenu.hidden) return;
   taskMenu.hidden = true;
+  hints.close();
   const row = document.getElementById('task-' + menuTask);
   menuTask = '';
   if (restore) {
@@ -426,8 +463,13 @@ function removeTask(task) {
 }
 async function taskDeleteOptions(entries, batch = false) {
   if (batch) {
-    const scopes = Object.fromEntries(entries.filter(task => !isDocument(task)).map(task => [task.id, [true, true]]));
+    const scopes = Object.fromEntries(entries.filter(task => !task.cloudId && !isDocument(task)).map(task => [task.id, [true, true]]));
     const available = Object.keys(scopes).length ? await request('batch_options', { scopes }) : {};
+    for (const task of entries) {
+      if (!task.cloudId || !selectable(task)) continue;
+      const files = await cloudRequest('delete_options', {id: task.cloudId});
+      available[task.id] = [files.sources, files.results];
+    }
     return entries.filter(task => selected.has(task.id) && selectable(task)).map(task => {
       const [sources, results] = available[task.id] || [false, false];
       return {task, batch, sources, results, documents: isDocument(task) && !task.error};
@@ -458,73 +500,85 @@ async function batchAction(label, action) {
 }
 function deletionSummary(result) {
   const parts = [];
+  if (result.mobile) return '已删除 ' + result.completed + ' 个文件或目录。';
   if (result.deleted_sources) parts.push(`${result.deleted_sources} 份原包`);
   if (result.deleted_results) parts.push(`${result.deleted_results} 份解压结果`);
   return `已删除 ${parts.join('、') || result.completed + ' 项'}。`;
 }
-function confirmSourceDeletion(scopes) {
+function confirmSourceDeletion(plans) {
   const dialog = $('#delete-confirm');
-  const ranges = Object.values(scopes);
-  const sources = ranges.filter(([source]) => source).length;
-  const results = ranges.filter(([, result]) => result).length;
-  $('#delete-scope').textContent = `将删除 ${sources} 项任务的原包` +
-    (results ? `和 ${results} 项任务的解压结果（含报告）。` : '，保留解压结果和报告。');
+  const parts = [];
+  const count = predicate => plans.filter(predicate).length;
+  const sources = count(p => p.sources);
+  const mobile = count(p => p.results && mobileTask(p.task));
+  const results = count(p => p.results && !mobileTask(p.task));
+  if (sources) parts.push(sources + ' 项任务的原包');
+  if (mobile) parts.push(mobile + ' 项任务的解密结果（含解密 ZIP 和目录）');
+  if (results) parts.push(results + ' 项任务的解压结果（含报告）');
+  $('#delete-scope').textContent = '将删除 ' + parts.join('、') + '。';
   dialog.returnValue = 'cancel';
   return new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'delete'), {once: true});
     dialog.showModal();
   });
 }
+// 已登记的解密任务由核心按任务 ID 处理，未登记的传输只能由云端模块按传输 ID 核实。
+async function runMixedBatch(plans, remove) {
+  const core = plans.filter(p => !p.task.cloudId);
+  const total = {completed: 0, failures: [], mobile: plans.some(p => mobileTask(p.task))};
+  if (core.length) {
+    const ordinary = core.filter(p => !isDocument(p.task));
+    const ids = ordinary.map(p => p.task.id);
+    const docs = core.filter(p => isDocument(p.task)).map(p => p.task.id);
+    const scopes = Object.fromEntries(ordinary.map(p => [p.task.id, [p.sources, p.results]]));
+    const outcome = remove ? await request('batch_remove', {task_ids: ids, document_ids: docs})
+      : await request('batch_delete', {scopes});
+    Object.assign(total, outcome);
+  }
+  for (const {task, sources, results} of plans) {
+    if (!task.cloudId) continue;
+    try {
+      if (!selectable(task)) throw new Error('移动端任务状态已变化，请重新选择。');
+      const result = await cloudRequest(remove ? 'remove_task' : 'delete', {id: task.cloudId, sources, results});
+      total.completed += result.removed ? 1 : result.completed;
+      total.failures.push(...result.failures);
+    } catch (error) { total.failures.push(String(error)); }
+  }
+  return total;
+}
 function removeSelected(entries) {
-  return batchAction('移除', () => request('batch_remove', {
-    task_ids: entries.filter(task => !isDocument(task)).map(task => task.id),
-    document_ids: entries.filter(isDocument).map(task => task.id),
-  }));
+  return batchAction('移除', () => runMixedBatch(entries.map(task => ({task})), true));
 }
 async function runFileDeletion(entries, sources, results) {
-  if (entries[0]?.batch) {
-    const scopes = Object.fromEntries(entries.filter(({task}) => !isDocument(task) && selected.has(task.id) && selectable(task))
-      .map(entry => [entry.task.id, [sources && entry.sources, results && entry.results]])
-      .filter(([, scope]) => scope.some(Boolean)));
-    if (!Object.keys(scopes).length) return feedback('选择已失效，请重新选择。');
-    if (sources && !await confirmSourceDeletion(scopes)) return;
-    // 确认期间任务可能转入分析或云端传输，禁止对已离开选择范围的项目继续操作。
-    if (Object.keys(scopes).some(id => !selected.has(id) || !selectable(tasks.get(id)))) {
-      return feedback('任务状态已变化，请重新选择删除范围。');
-    }
-    return batchAction('删除', () => request('batch_delete', { scopes }));
+  const batch = entries[0]?.batch;
+  const plans = entries.filter(({task}) => !isDocument(task) && (!batch || selected.has(task.id) && selectable(task)))
+    .map(entry => ({task: entry.task, sources: sources && entry.sources, results: results && entry.results}))
+    .filter(p => p.sources || p.results);
+  if (!plans.length) return feedback('选择已失效，请重新选择。');
+  const mobile = plans.some(p => mobileTask(p.task));
+  if ((batch && sources || mobile) && !await confirmSourceDeletion(plans)) return;
+  if (batch || mobile) {
+    if (plans.some(({task}) => !selectable(task) || batch && !selected.has(task.id)
+      || previousTasks.get(task.id)?.cloudId !== task.cloudId)) return feedback('任务状态已变化，请重新选择删除范围。');
+    if (batch) return batchAction('删除', () => runMixedBatch(plans, false));
   }
-  const failures = [];
-  let completed = '';
-  for (const {task, sources: hasSource, results: hasResult} of entries) {
-    // 文档不属于日志删除的任何 fallback；混合选择只操作菜单明确选择的类别。
-    if (isDocument(task)) continue;
-    const scope = { sources: sources && hasSource, results: results && hasResult };
-    try {
-      if (scope.sources || scope.results) {
-        const outcome = task.cloudId
-          ? await cloudRequest('delete', { id: task.cloudId, ...scope })
-          : await request('task_delete', { task_ids: [task.id], ...scope });
-        if (outcome.completed) completed = deletionSummary(outcome);
-        failures.push(...outcome.failures);
-      } else if (sources && !hasSource && !hasResult) {
-        await removeTask(task);
-        completed = '已移除任务。';
-      }
-    } catch (error) {
-      failures.push(String(error));
-    }
-  }
-  if (failures.length) feedbackError((completed ? completed + '\n' : '') + failures.join('\n'));
+  const plan = plans[0];
+  const scope = {sources: plan.sources, results: plan.results};
+  const outcome = plan.task.cloudId ? await cloudRequest('delete', {id: plan.task.cloudId, ...scope})
+    : await request('task_delete', {task_ids: [plan.task.id], ...scope});
+  const completed = outcome.completed ? deletionSummary({...outcome, mobile}) : '';
+  if (outcome.failures.length) feedbackError([completed, ...outcome.failures].filter(Boolean).join('\n'));
   else if (completed) feedback(completed, 'success');
 }
 function addDeleteOptions(panel, entries) {
   const documentEntries = entries.filter(entry => entry.documents);
   if (documentEntries.length) menuButton('删除刷机包链接文档（' + documentEntries.length + ' 份）…', () => deleteDocuments(documentEntries.filter(entry => !entry.batch || selected.has(entry.task.id)).map(entry => entry.task)), false, panel);
+  const mobile = entries.some(e => mobileTask(e.task));
+  const mobileOnly = entries.every(e => mobileTask(e.task));
   const options = [
-    ['仅源日志包', true, false],
-    ['仅解压结果（含报告）', false, true],
-    ['源日志包和解压结果', true, true],
+    [mobileOnly ? '仅原始日志包' : '仅源日志包', true, false],
+    [mobileOnly ? '仅解密结果' : mobile ? '仅解压和解密结果' : '仅解压结果（含报告）', false, true],
+    [mobile ? '全部文件' : '源日志包和解压结果', true, true],
   ];
   for (const [label, sources, results] of options) {
     if (sources && !entries.some(entry => entry.sources) || results && !entries.some(entry => entry.results)) continue;
@@ -547,15 +601,17 @@ function updateTaskHighlight() {
   for (const entry of affected) {
     if (!entry) continue;
     entry.classList.toggle('task-menu-target', entry === row && Boolean(menuTask));
-    const showActions = !selecting && entry === row;
-    entry.classList.toggle('task-actions-visible', showActions);
-    if (showActions) {
-      const actions = entry.querySelector('.task-actions');
-      entry.style.setProperty('--action-width', actions.offsetWidth + 'px');
-    }
+    entry.classList.toggle('task-actions-visible', !selecting && entry === row);
   }
 }
 const taskMenuPaths = {
+  warning: 'M10.3 4L2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0ZM12 9v5m0 3v.3',
+  picture: 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 16l5-5 4 4 3-3 6 6M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+  video: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM10 8.5v7l5.5-3.5Z',
+  live: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+  back: 'M20 12H4m7-7-7 7 7 7', filter: 'M3 5h18l-7 8v5l-4 2v-7Z',
+  link: 'M10 14a4 4 0 0 0 6 0l4-4a4.24 4.24 0 0 0-6-6l-2 2M14 10a4 4 0 0 0-6 0l-4 4a4.24 4.24 0 0 0 6 6l2-2',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   locate: 'M10 19H3V5h7l2 3h9v3M3 10h10M20 16a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 19l3 3',
   report: 'M5 3h9l5 5v13H5zM14 3v5h5M9 17v-3m3 3v-6m3 6v-4',
   priority: 'M5 4h14M6 13l6-6 6 6M12 7v14',
@@ -579,7 +635,7 @@ function menuButton(label, action, disabled = false, parent = taskMenu.firstElem
   }
   button.append(text);
   button.disabled = disabled;
-  button.onclick = () => { closeTaskMenu(); attempt(action); };
+  if (action) button.onclick = () => { closeTaskMenu(); attempt(action); };
   parent.append(button);
   return button;
 }
@@ -622,9 +678,9 @@ function placeTaskMenu(panel, x, y, upFrom) {
   }
   positionTaskPanel(panel, Math.max(innerWidth / 2, Math.min(x, right - width - reserve)), y, upFrom);
 }
-function menuGroup(label, graphic) {
+function menuGroup(label, graphic, trigger) {
   const parent = taskMenu.firstElementChild;
-  const trigger = menuButton(label, () => {}, false, parent, graphic);
+  trigger ??= menuButton(label, null, false, parent, graphic);
   const panel = document.createElement('div');
   panel.className = 'popover task-menu-panel task-submenu';
   panel.setAttribute('role', 'menu');
@@ -689,10 +745,15 @@ function primaryTaskAction(task) {
     if (task.decodeLogin) return null;
     if (active(task)) return { key: 'cancel', label: '取消下载或处理', icon: 'close', run: () => cloudRequest('cancel', { id: task.cloudId }) };
     if (task.state !== 'succeeded') return {
-      key: 'retry', label: task.sourceIncomplete ? '重新下载原包' : task.stage === '已解密 · 待登记' ? '重试登记' : '重试', icon: 'refresh',
+      key: 'retry', label: task.sourceIncomplete ? '重新下载原包' : task.stage === '已解密 · 待登记' ? '重试登记' : mobileTask(task) && task.dragReady ? '重新解密' : '重试', icon: 'refresh',
       run: () => cloudRequest('retry', { id: task.cloudId }),
     };
     return null;
+  }
+  if (mobileTask(task) && !task.output) {
+    return { key: 'retry', label: '重新解密', icon: 'refresh', run: () => request('decode_input', {
+      id: task.id, platform: task.log_type === 'iOS' ? 'iOS' : '安卓／鸿蒙',
+    }) };
   }
   if (task.state === 'succeeded') {
     if (task.report) return { key: 'report', label: '打开报告', icon: 'report', run: () => openResult(task, true) };
@@ -703,6 +764,30 @@ function primaryTaskAction(task) {
     return { key: 'retry', label: /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', icon: 'refresh', run: () => /\.zip$/i.test(task.source) ? request('retry_input', { id: task.id }) : enqueue([task.source], false) };
   }
   return null;
+}
+function disableDeletion(button, reason) {
+  button.disabled = true;
+  button.dataset.hint = reason;
+  button.setAttribute('aria-description', reason);
+}
+function showMobileDeletion(button, entries) {
+  const [{sources, results, reason}] = entries;
+  if (!sources && !results) {
+    disableDeletion(button, reason || '文件已移除或无法核验，请检查日志位置。');
+    return;
+  }
+  button.disabled = false;
+  delete button.dataset.hint;
+  button.removeAttribute('aria-description');
+  if (sources && results) {
+    addDeleteOptions(menuGroup('删除文件', 'delete', button), entries);
+  } else {
+    button.querySelector('.task-menu-label').textContent = sources ? '删除日志包' : '删除解密结果';
+    button.onclick = () => {
+      closeTaskMenu();
+      attempt(() => runFileDeletion(entries, sources, results));
+    };
+  }
 }
 function showTaskMenu(task, row, event, anchor) {
   if (selecting) return;
@@ -750,6 +835,8 @@ function showTaskMenu(task, row, event, anchor) {
   if (primary) menuButton(primary.label, primary.run, false, panel, primary.icon);
   const analyzed = complete && !task.cloudId && !task.client_output_id && !task.client_archive;
   if (analyzed && task.output) menuButton('打开解压目录', () => openResult(task, false), false, panel, 'folder');
+  if (photos.running(task.id)) menuButton('停止核对', () => photos.running(task.id) && photos.stop(), false, panel, 'close');
+  else if (photos.eligible(task)) menuButton('相册备份核对', () => photos.load([task]), photos.busy, panel, 'picture');
 
   let locate, reanalyze, directory;
   if (!task.cloudId) {
@@ -760,21 +847,19 @@ function showTaskMenu(task, row, event, anchor) {
       reanalyze.hidden = !task.report;
     }
   }
+  if (task.cloudId && mobileTask(task) && task.dragReady) {
+    menuButton('定位日志包', () => cloudRequest('locate_mobile', {id: task.cloudId}), false, panel, 'locate');
+  }
   const related = menuGroup('相关日志', 'related');
   if (task.serial?.trim()) menuButton('查看同设备日志', () => changeFilter(task.serial), false, related);
-  const customerHistory = task.customer && row.querySelector('.history-toggle[aria-expanded="false"]');
-  if (customerHistory) menuButton('展开该客户的日志', () => customerHistory.click(), false, related);
+  const history = row.querySelector('.history-toggle[aria-expanded="false"]');
+  if (history) menuButton(task.serial ? '展开该设备的日志' : '展开该客户的日志', () => history.click(), false, related);
   menuButton('查询云端日志', () => openCloud(task.serial), false, related);
 
   const pcLog = ['Windows', 'macOS', 'Linux', 'PC'].includes(task.log_type);
   const canDecode = !task.cloudId && !active(task) && !task.directory && !task.client_archive && /\.zip$/i.test(task.source);
   const checkLegacyZip = canDecode && task.historical && task.log_type === 'PC';
-  const copyError = !active(task) && (task.state === 'failed' && !task.decodeLogin || complete && task.error);
   const decodeButtons = [];
-  if (copyError) {
-    menuButton('查看失败原因', () => row.querySelector('.state')?.focus(), false, panel, 'report');
-    menuButton('复制失败原因', () => navigator.clipboard.writeText(taskReason(task)), false, panel, 'copy');
-  }
   if (!task.cloudId) {
     const copies = menuGroup('复制', 'copy');
     menuButton('复制源路径', () => copyLocation(task.id, 'source'), false, copies);
@@ -789,6 +874,13 @@ function showTaskMenu(task, row, event, anchor) {
     }
   }
   if (!active(task)) menuButton('从列表移除', () => removeTask(task), false, panel, 'remove');
+  // 在首次定位菜单前保留删除行。核验只更新本次打开的菜单，切换任务时丢弃旧响应。
+  let mobileDelete;
+  if (mobileTask(task)) {
+    taskMenuSeparator();
+    mobileDelete = menuButton('删除文件', null, true, panel, 'delete');
+    disableDeletion(mobileDelete, active(task) ? '正在处理日志，请等待任务结束。' : '正在检查文件…');
+  }
   taskMenu.hidden = false;
   const rect = (anchor || row).getBoundingClientRect();
   const pointer = event.type === 'contextmenu' && (event.button === 2 || event.pointerType || event.clientX || event.clientY);
@@ -801,16 +893,20 @@ function showTaskMenu(task, row, event, anchor) {
   positionMenu();
   taskMenuItems(panel)[0]?.focus({ preventScroll: true });
   updateTaskHighlight();
+  if (mobileDelete && active(task)) return;
   taskDeleteOptions([task]).then(entries => {
     if (taskMenu.hidden || taskMenu.firstElementChild !== panel) return;
     const [{ sources, results }] = entries;
-    if (sources || results) {
+    if (mobileDelete) showMobileDeletion(mobileDelete, entries);
+    else if (sources || results) {
       taskMenuSeparator();
       addDeleteOptions(menuGroup('删除文件', 'delete'), entries);
     }
     if (!taskMenu.querySelector('.task-submenu:not([hidden])')) positionMenu();
   }).catch(error => {
-    if (!taskMenu.hidden && taskMenu.firstElementChild === panel) feedbackError(error);
+    if (taskMenu.hidden || taskMenu.firstElementChild !== panel) return;
+    if (mobileDelete) disableDeletion(mobileDelete, String(error));
+    else feedbackError(error);
   });
   if (locate) request('source_details', { id: task.id, check_legacy_zip: checkLegacyZip, hint: true }).then(location => {
     if (taskMenu.hidden || !taskMenu.contains(locate)) return;
@@ -894,7 +990,8 @@ function syncDurationTimer() {
   if (visibleRunning && !durationTimer) {
     durationTimer = setInterval(() => {
       for (const element of list.querySelectorAll('.task-duration[data-running]')) {
-        const task = renderedRows.get(element.closest('.task').dataset.id)?.task;
+        const record = renderedRows.get(element.closest('.task').dataset.id);
+        const task = record?.progress || record?.task;
         if (task) paintDuration(element, task);
       }
     }, 1000);
@@ -907,6 +1004,38 @@ function syncDurationTimer() {
 function taskReason(task) {
   return task.error || task.report_unavailable || (task.historical ? '上次失败，未保存原因' : '未获取到失败原因');
 }
+// 只压缩任务行的文案，悬浮提示和复制始终使用 taskReason 的完整内容。
+function inlineFailure(task) {
+  const reason = taskReason(task).trim();
+  if (/日志包不完整或已损坏|日志包已?损坏|ZIP 结构不完整或已损坏|invalid (?:gzip|zip) header/i.test(reason)) return '日志包损坏';
+  if (/日志下载不完整/.test(reason)) return '日志下载不完整';
+  if (task.source_incomplete || task.sourceIncomplete || reason.includes('日志包不完整')) return '日志包不完整';
+  if (/解密服务返回空\s*ZIP|解密结果为空/i.test(reason)) return '解密结果为空';
+  if (/解密.*超时/.test(reason)) return '解密超时';
+  if (/解密服务暂不可用/.test(reason)) return '解密服务不可用';
+  if (/(?:授权|登录)已?过期/.test(reason)) return '登录已过期';
+  if (/磁盘空间不足|os error 112\b|no space left on device/i.test(reason)) return '磁盘空间不足';
+  if (/系统找不到指定的文件|文件不存在|os error 2\b|no such file or directory/i.test(reason)) return '文件不存在';
+  if (/拒绝访问|访问被拒绝|os error 5\b/i.test(reason)) return '访问被拒绝';
+  if (!task.error && !task.report_unavailable) return task.historical ? '未保存原因' : '原因未知';
+
+  const summary = reason.replace(/^(?:(?:日志)?(?:分析|解密|下载|解压)?失败[：:]\s*)+/, '')
+    .split(/[，,。；;：:\r\n（(]/, 1)[0].trim();
+  if (!/\p{Script=Han}/u.test(summary) || summary === '失败') return task.stage === '解密服务异常' ? task.stage : '原因待确认';
+  return summary.length > 10 ? summary.slice(0, 9) + '…' : summary;
+}
+
+// 只在行宽或内容变化时测量。折叠的原因仍保留自然宽度，扩宽窗口即可整段恢复。
+const failureLayout = new ResizeObserver(entries => {
+  for (const {target: meta, contentRect} of entries) {
+    if (!meta.isConnected || !contentRect.width) continue;
+    const reason = meta.querySelector('.task-error');
+    const parts = [...meta.children].filter(part => part.getClientRects().length);
+    const gap = parseFloat(getComputedStyle(meta).columnGap);
+    const needed = parts.reduce((sum, part) => sum + part.getBoundingClientRect().width, gap * (parts.length - 1));
+    reason.classList.toggle('folded', needed > contentRect.width);
+  }
+});
 function positionTaskTip(tip, anchor) {
   const {left, top, bottom} = anchor.getBoundingClientRect();
   const width = Math.min(420, innerWidth - 24);
@@ -942,6 +1071,8 @@ function scheduleRender(progress) {
 function orderChanged(task, previous) {
   return !previous || resultTime(task) !== resultTime(previous)
     || taskPinned(task) !== taskPinned(previous) || priority(task) !== priority(previous)
+    || historyPriority(task) !== historyPriority(previous) || finalFailure(task) !== finalFailure(previous)
+    || task.log_type !== previous.log_type || task.smart !== previous.smart || task.report !== previous.report
     || taskGroup(task) !== taskGroup(previous) || matchesFilter(task) !== matchesFilter(previous);
 }
 function rowChanged(task, previous) {
@@ -952,7 +1083,9 @@ function rowChanged(task, previous) {
 }
 function taskStateText(task) {
   if (isDocument(task)) return task.error ? '文档不可用' : '已保存';
-  if (task.cloudId || task.client_archive) return task.stage;
+  if (finalFailure(task)) return '失败';
+  if (task.cloudId || mobileTask(task) && task.stage) return task.stage;
+  if (mobileTask(task) && task.state === 'succeeded' && task.output) return '已解密';
   if (task.state === 'succeeded') {
     if (task.error) return task.save_pending ? '结果记录未保存' : '重新分析未完成';
     if (task.client_output_id) return '已解压';
@@ -963,13 +1096,13 @@ function taskStateText(task) {
   if (task.state === 'running') return task.stage || '正在分析';
   if (task.state === 'waiting') return task.stage && task.stage !== '等待分析' ? task.stage : '排队中';
   if (task.state === 'interrupted') return '已中断';
-  if (task.source_incomplete) return '日志包损坏或不完整，请重新获取';
-  if (/磁盘空间|空间不足|os error 112/.test(task.error)) return '请释放磁盘空间后重试';
-  if (/不存在|找不到|已移除/.test(task.error)) return '原文件不可用';
-  return /\.zip$/i.test(task.source) ? '解压失败' : '分析失败';
+  return '失败';
 }
 
 function createTaskRow(task, key, children, fold) {
+  // 只替换任务行的阶段和计时，队列状态、排序、自动打开逻辑仍由分析任务管理。
+  const progress = photos.running(task.id);
+  const timing = progress || task;
   const row = document.createElement('article');
   row.className = 'task' + (selected.has(task.id) ? ' selected' : '');
   row.setAttribute('role', 'listitem');
@@ -985,21 +1118,27 @@ function createTaskRow(task, key, children, fold) {
   }
   if (selecting) {
     const check = document.createElement('input');
-    check.type = 'checkbox';
+    check.type = photos.choice ? 'radio' : 'checkbox';
+    if (photos.choice) check.name = 'photo-input';
     check.className = 'task-check';
     check.checked = selected.has(task.id);
     check.disabled = !selectable(task);
     check.setAttribute('aria-label', '选择 ' + task.source);
     check.onchange = () => {
+      if (photos.choice) {
+        for (const id of selected) renderedRows.get(id)?.row.classList.remove('selected');
+        selected.clear();
+      }
       if (!batchBusy && check.checked && selectable(task)) selected.add(task.id);
       else if (!batchBusy) selected.delete(task.id);
       check.checked = selected.has(task.id);
       row.classList.toggle('selected', check.checked);
-      updateSelection();
+      if (fold || children.length) render(false); else updateSelection();
     };
     row.append(check);
     row.onclick = event => {
-      if (!event.target.closest(fileDragControls) && !batchBusy && event.detail < 2) check.click();
+      if (photos.choice && !event.target.closest('button,input')) check.click();
+      else if (!event.target.closest(fileDragControls) && !batchBusy && event.detail < 2) check.click();
     };
   }
   const image = document.createElement('img');
@@ -1041,12 +1180,13 @@ function createTaskRow(task, key, children, fold) {
   if (isDocument(task)) { const serial = document.createElement('span'); serial.textContent = task.serial; meta.append(serial); }
   const state = document.createElement('span');
   const complete = task.state === 'succeeded';
-  state.className = 'state ' + (complete && !task.error ? 'succeeded' : active(task) ? 'running' : 'failed');
-  state.textContent = taskStateText(task);
-  if (!active(task) && (!task.decodeLogin || task.error) && (!complete || task.error || task.report_unavailable)) {
+  state.className = 'state ' + (progress || active(task) ? 'running' : complete && !task.error ? 'succeeded' : 'failed');
+  state.textContent = taskStateText(timing);
+  if (!progress && !active(task) && (!task.decodeLogin || task.error) && (!complete || task.error || task.report_unavailable)) {
     const reason = document.createElement('span');
     reason.className = 'task-reason';
-    reason.textContent = taskReason(task);
+    const detail = taskReason(task);
+    reason.textContent = detail === 'os error 112' ? '磁盘空间不足，请释放空间后重试。\n' + detail : detail;
     state.tabIndex = 0;
     state.setAttribute('aria-description', reason.textContent);
     reason.hidden = true;
@@ -1061,9 +1201,9 @@ function createTaskRow(task, key, children, fold) {
     state.onpointerenter = show;
     state.onpointerleave = () => { if (document.activeElement !== state) closeReason = setTimeout(hide, 120); };
     state.onfocus = show;
-    state.onblur = hide;
+    state.onblur = () => { if (!reason.matches(':hover')) hide(); };
     state.addEventListener('keydown', event => {
-      if (event.key.toLowerCase() === 'c' && event.ctrlKey) {
+      if (event.key.toLowerCase() === 'c' && event.ctrlKey && getSelection().isCollapsed) {
         event.preventDefault();
         attempt(() => navigator.clipboard.writeText(taskReason(task)));
       }
@@ -1072,6 +1212,17 @@ function createTaskRow(task, key, children, fold) {
     reason.onpointerleave = hide;
   }
   meta.append(state);
+  if (!progress && finalFailure(task)) {
+    const message = inlineFailure(task);
+    if (message) {
+      const inline = document.createElement('span');
+      inline.className = 'task-error folded';
+      inline.textContent = '· ' + message;
+      inline.setAttribute('aria-hidden', 'true');
+      meta.append(inline);
+      failureLayout.observe(meta);
+    }
+  }
   if (task.decodeLogin) {
     const login = document.createElement('button');
     login.type = 'button';
@@ -1093,28 +1244,18 @@ function createTaskRow(task, key, children, fold) {
   time.dataset.hint = (isDocument(task) ? '生成时间 · ' : task.extracted_at ? '解压时间 · ' : '处理时间 · ') + date.toLocaleString('zh-CN');
   meta.append(time);
   let duration;
-  if ((task.runs || task.elapsed_ms) && task.state !== 'waiting') {
+  if ((timing.runs || timing.elapsed_ms) && timing.state !== 'waiting') {
     duration = document.createElement('span');
     duration.className = 'task-duration';
-    if (task.state === 'running' && task.runs > 0 && taskTiming.has(task)) duration.dataset.running = '';
-    paintDuration(duration, task);
+    if (timing.state === 'running' && timing.runs > 0 && taskTiming.has(timing)) duration.dataset.running = '';
+    paintDuration(duration, timing);
     meta.append(duration);
   }
-  if (children.length) {
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'history-toggle';
-    toggle.dataset.action = 'history';
-    toggle.textContent = '共 ' + (children.length + 1) + ' 份 ' + (fold?.open ? '▾' : '▸');
-    toggle.setAttribute('aria-expanded', String(Boolean(fold?.open)));
-    if (task.customer) toggle.dataset.hint = task.customer + ' · 共 ' + (children.length + 1) + ' 份';
-    toggle.onclick = () => {
-      historyScope().folds.set(key, {open: !fold?.open, limit: fold?.limit ?? batchSize});
-      render();
-    };
-    meta.append(toggle);
-  }
+  if (!photos.choice && !progress) smartReminder(task, fold?.open ? [] : children, row, meta);
+  if (children.length) historyControls(task, children, key, fold, meta);
+  if (!state.hasAttribute('tabindex')) state.dataset.hint = [time.dataset.hint, duration?.textContent].filter(Boolean).join(' ');
   text.append(meta);
+  if (progress || !selecting && photos.eligible(task)) photos.attach(task, text, meta);
   row.append(text);
   const actions = document.createElement('div');
   actions.className = 'task-actions';
@@ -1156,10 +1297,16 @@ function createTaskRow(task, key, children, fold) {
   row.oncontextmenu = event => { event.preventDefault(); openMenu(event); };
   const canOpen = !selecting && ['report', 'folder', 'document'].includes(primary?.key);
   row.ondblclick = event => {
+    if (photos.choice && !event.target.closest('button')) photos.confirmChoice(task);
     if (canOpen && !event.target.closest('button,input,.state,.history-toggle,.task-reason')) attempt(primary.run);
   };
   row.onkeydown = event => {
     if (event.isComposing || event.defaultPrevented) return;
+    if (photos.choice && event.key === 'Enter' && !event.repeat && !event.target.closest('button')) {
+      event.preventDefault();
+      photos.confirmChoice(task);
+      return;
+    }
     if (event.target === row && event.key === 'Enter' && canOpen && !event.repeat) {
       event.preventDefault();
       attempt(primary.run);
@@ -1182,15 +1329,16 @@ function createTaskRow(task, key, children, fold) {
       openMenu(event);
     }
   };
+  row.style.setProperty('--action-count', actions.childElementCount);
   row.append(actions);
-  return { row, state, duration, task, key, count: children.length, expanded: Boolean(fold?.open), selecting };
+  return { row, state, duration, task, key, progress, photo: photos.result(task.id), children, expanded: Boolean(fold?.open), selecting };
 }
 function render(rebuild = true) {
   cancelAnimationFrame(renderFrame);
   renderFrame = 0;
   fullRefresh = false;
   progressRows.clear();
-  const entries = listTasks();
+  const entries = photos.choice ? listTasks().filter(photos.candidate) : listTasks();
   const current = new Map(entries.map(task => [task.id, task]));
   const reorder = rebuild || current.size !== previousTasks.size
     || entries.some(task => orderChanged(task, previousTasks.get(task.id)));
@@ -1201,15 +1349,18 @@ function render(rebuild = true) {
   previousTasks = current;
   visibleTasks = groupedRows.map(({task}) => current.get(task.id));
   const available = new Set(visibleTasks.map(task => task.id));
-  // 全选只记录 ID。展开的历史也可能有多页，折叠的历史仅在搜索时参与选择。
+  // 全选仍按可见行和分页范围；只有显式选择整组才纳入折叠的子行。
   selectionPool = [];
   if (selecting) {
     const candidates = visibleTasks.concat(moreUnits.map(unit => current.get(unit.task.id)));
     const expanded = historyScope().folds;
     for (const {key, children} of groupedRows) {
       const fold = expanded.get(key);
-      if (children && fold?.open) {
+      if (!children) continue;
+      if (fold?.open) {
         for (const child of children.slice(fold.limit)) candidates.push(current.get(child.id));
+      } else {
+        for (const child of children) if (selected.has(child.id)) candidates.push(current.get(child.id));
       }
     }
     selectionPool = candidates.filter(selectable);
@@ -1218,8 +1369,10 @@ function render(rebuild = true) {
     const eligible = new Set(selectionPool.map(task => task.id));
     for (const id of selected) if (!eligible.has(id)) selected.delete(id);
   }
+  if (showPartialHistory && groupedRows.length) $('#drop-area').removeAttribute('aria-busy');
   const empty = historyReady && !groupedRows.length;
-  $('#empty').hidden = !empty || Boolean(taskFilter || searchScope);
+  $('#photos-empty').hidden = !empty || !photos.choice || Boolean(searchScope);
+  $('#empty').hidden = !empty || Boolean(photos.choice || taskFilter || searchScope);
   $('#device-empty').hidden = !empty || !taskFilter || Boolean(searchScope);
   $('#search-empty').hidden = !empty || !searchScope;
   list.hidden = !groupedRows.length;
@@ -1232,6 +1385,7 @@ function render(rebuild = true) {
   const anchorTop = anchor?.getBoundingClientRect().top;
   for (const [id, record] of renderedRows) {
     if (available.has(id)) continue;
+    failureLayout.unobserve(record.row.querySelector('.task-meta'));
     record.row.remove();
     renderedRows.delete(id);
   }
@@ -1241,18 +1395,21 @@ function render(rebuild = true) {
     const task = current.get(entry.id);
     const fold = folds.get(key);
     let record = renderedRows.get(task.id);
-    if (!record || record.key !== key || record.count !== children.length
+    if (!record || record.key !== key || record.children.length !== children.length
+        || children.some((child, i) => child !== record.children[i] && rowChanged(child, record.children[i]))
         || record.expanded !== Boolean(fold?.open) || record.selecting !== selecting
+        || record.progress !== photos.running(task.id) || record.photo !== photos.result(task.id)
         || rowChanged(task, record.task)
-        || Boolean(record.duration) !== Boolean((task.runs || task.elapsed_ms) && task.state !== 'waiting')) {
+        || !record.progress && Boolean(record.duration) !== Boolean((task.runs || task.elapsed_ms) && task.state !== 'waiting')) {
       const oldRow = record?.row;
       record = createTaskRow(task, key, children, fold);
       renderedRows.set(task.id, record);
       if (oldRow) {
         if (next === oldRow) next = record.row;
+        failureLayout.unobserve(oldRow.querySelector('.task-meta'));
         oldRow.replaceWith(record.row);
       }
-    } else if (record.task !== task) {
+    } else if (!record.progress && record.task !== task) {
       record.task = task;
       const text = taskStateText(task);
       if (record.state.textContent !== text) record.state.textContent = text;
@@ -1260,6 +1417,8 @@ function render(rebuild = true) {
     }
     const {row} = record;
     row.classList.toggle('selected', selected.has(task.id));
+    const groupButton = row.querySelector('.history-select');
+    if (groupButton) groupButton.textContent = selected.has(task.id) && children.every(t => !selectable(t) || selected.has(t.id)) ? '取消整组' : '选择整组';
     const check = row.querySelector('.task-check');
     if (check) check.checked = selected.has(task.id);
     if (task.decodeLogin) row.querySelector('.task-login').disabled = decodeLogins.has(task.cloudId);
@@ -1273,15 +1432,25 @@ function render(rebuild = true) {
     (selector && row?.querySelector(selector) || row || $('#selection')).focus({ preventScroll: true });
   }
   // 列表刷新可能重建同一 ID 的行；旧菜单的选项和位置不再对应当前行。
-  if (menuTask && !restoreMenuFocus?.isConnected) closeTaskMenu(false);
+  if (!taskMenu.hidden && !restoreMenuFocus?.isConnected) closeTaskMenu(false);
   const anchorRow = renderedRows.get(anchorId)?.row;
   if (anchorRow) list.scrollTop += anchorRow.getBoundingClientRect().top - anchorTop;
   else if (list.scrollTop !== scroll) list.scrollTop = scroll;
   updateTaskHighlight();
   syncDurationTimer();
+  photos.syncProgress();
   updateSelection();
 }
 function updateSelection() {
+  $('#photos-confirm').hidden = !photos.choice;
+  if (photos.choice) {
+    $('#batch').hidden = true;
+    $('#photos-selection-count').textContent = '已选择 ' + selected.size + ' 项';
+    $('#photos-associate').disabled = selected.size !== 1;
+    return;
+  }
+  $('#photos-selected').hidden = !selecting || !photos.pair(batchSelection());
+  $('#photos-selected').disabled = batchBusy || photos.busy;
   $('#archive-selected').disabled = batchBusy || ![...selected].some(id => archivable(tasks.get(id)));
   $('#delete-selected').disabled = batchBusy || !selected.size;
   $('#batch').hidden = !selecting || !groupedRows.length;
@@ -1321,32 +1490,87 @@ async function choose(kind, scan) {
     }
   }
 }
-async function refresh() {
-  const snapshot = await request('snapshot');
-  await window.nasdiagThemeReady;
-  if (!document.hidden) {
-    // 让已套用主题的工具栏提交一帧，再填充历史列表。
-    await new Promise(resolve => {
-      const fallback = setTimeout(resolve, 100);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        clearTimeout(fallback);
-        resolve();
-      }));
-    });
-  }
-  for (const task of snapshot.tasks) {
-    if (!tasks.has(task.id) && !removedBeforeHistory.has(task.id)) rememberTask(task);
-  }
-  removedBeforeHistory.clear();
-  if (!receivedDocuments) documents = snapshot.documents || [];
-  if (!receivedConfig) config = snapshot.config;
-  if (!receivedMonitor) monitor = snapshot.monitor;
-  historyReady = true;
-  $('#drop-area').removeAttribute('aria-busy');
-  render();
-  renderMonitor();
+const historyStatus = $('#history-status');
+const retryHistory = historyStatus.querySelector('button');
+let historyAttempt = 0, showPartialHistory = false, coreListener;
+function historyNotice(text, retry = false) {
+  historyStatus.hidden = !text;
+  historyStatus.querySelector('span').textContent = text;
+  retryHistory.hidden = !retry;
 }
+function recordStartup(stage, started) {
+  request('startup_status', {stage, elapsed: Math.round(performance.now() - started)}).catch(console.error);
+}
+async function loadInitialHistory() {
+  const attemptId = ++historyAttempt;
+  const started = performance.now();
+  const current = () => !closing && attemptId === historyAttempt;
+  const area = $('#drop-area');
+  let subscription, subscribed = false;
+  if (attemptId > 1) historyNotice('正在重新读取历史记录…');
+  const partial = setTimeout(() => {
+    if (!current()) return;
+    showPartialHistory = true;
+    if (groupedRows.length) area.removeAttribute('aria-busy');
+  }, 1000);
+  const slow = setTimeout(() => {
+    if (!current()) return;
+    area.removeAttribute('aria-busy');
+    historyNotice('正在读取历史记录…');
+    recordStartup('slow', started);
+  }, 3000);
+  const timeout = setTimeout(() => {
+    if (!current()) return;
+    // 订阅本身未响应时允许重试重新建立监听，迟到的旧监听由原请求注销。
+    if (!subscribed && coreListener === subscription) coreListener = null;
+    historyNotice('历史记录加载超时', true);
+    recordStartup('timeout', started);
+  }, 8000);
+  try {
+    // 先订阅再读快照。重试共用订阅，旧请求返回时不能覆盖新快照或任务事件。
+    coreListener ??= listen('core-event', ({payload}) => event(payload));
+    subscription = coreListener;
+    const unlisten = await subscription;
+    subscribed = true;
+    if (coreListener !== subscription) {
+      await unlisten();
+      return;
+    }
+    if (!current()) return;
+    const snapshot = await request('initialize', {defer_documents: true});
+    if (!current()) return;
+    for (const task of snapshot.tasks) {
+      if (!tasks.has(task.id) && !removedBeforeHistory.has(task.id)) rememberTask(task);
+    }
+    if (!receivedDocuments) documents = snapshot.documents || [];
+    if (!receivedConfig) config = snapshot.config;
+    if (!receivedMonitor) monitor = snapshot.monitor;
+    removedBeforeHistory.clear();
+    historyReady = true;
+    showPartialHistory = false;
+    area.removeAttribute('aria-busy');
+    historyNotice('');
+    render();
+    renderMonitor();
+    recordStartup('ready', started);
+    attempt(() => checkDocuments(true));
+    attempt(restoreSmartHistory);
+  } catch (error) {
+    if (!current()) return;
+    if (!subscribed && coreListener === subscription) coreListener = null;
+    area.removeAttribute('aria-busy');
+    historyNotice('历史记录加载失败', true);
+    recordStartup('failed', started);
+    feedbackError(error);
+  } finally {
+    clearTimeout(partial);
+    clearTimeout(slow);
+    clearTimeout(timeout);
+  }
+}
+retryHistory.onclick = loadInitialHistory;
 async function event(message) {
+  if (message.event === 'photos_progress') return photos.progress(message.data);
   fileOperations.event(message);
   if (message.event === 'batch_progress' && batchBusy) {
     $('#selection-count').textContent = `删除 ${message.data.finished}/${message.data.total}`;
@@ -1356,13 +1580,16 @@ async function event(message) {
   if (message.event === 'task') {
     const task = message.data;
     const previous = tasks.get(task.id);
+    if (previous && (active(task) || previous.output !== task.output || previous.report !== task.report
+      || previous.client_output_id !== task.client_output_id)) photos.invalidate(task.id);
     const finished = task.state === 'succeeded' && !task.historical && previous?.state !== 'succeeded';
     if (active(task)) autoOpened.delete(task.id);
     rememberTask(task);
     if (finished) {
-      const key = taskGroup(task);
+      const projected = withSerial(task, identities.get(sourceKey(task.source)));
+      const key = taskGroup(projected);
       for (const [filter, scope] of scopes) {
-        if (!filter || task.serial?.trim().toLowerCase() === filter) scope.loaded.add(key);
+        if (!filter || customerKey(projected.serial) === filter) scope.loaded.add(key);
       }
     }
     scheduleRender(previous && active(task) && !rowChanged(task, previous) ? task : null);
@@ -1374,6 +1601,7 @@ async function event(message) {
       if (['folder', 'both'].includes(config.open_mode) || !task.report && config.open_mode === 'report') await openResult(task, false);
     }
   } else if (message.event === 'removed') {
+    photos.invalidate(message.data);
     if (!historyReady) removedBeforeHistory.add(message.data);
     tasks.delete(message.data);
     selected.delete(message.data);
@@ -1390,6 +1618,9 @@ async function event(message) {
   else if (message.event === 'monitor_status') { receivedMonitor = true; monitor = message.data; renderMonitor(); }
 }
 $('#check-monitor').onclick = () => auxiliary('settings', 'folders');
+const photos = mountPhotos();
+$('#photos-selected').onclick = () => photos.load(batchSelection());
+$('#analyze').oncontextmenu = event => { event.preventDefault(); photos.pick(); };
 $('#pick-input').onclick = $('#analyze').onclick = () => choose('mixed', true);
 $('#settings').onclick = () => auxiliary('settings');
 $('#cloud').onclick = () => attempt(() => openCloud());
@@ -1534,7 +1765,7 @@ function selectTasks(acrossPages) {
     row.classList.toggle('selected', selected.has(task.id));
     row.querySelector('.task-check').checked = selected.has(task.id);
   }
-  updateSelection();
+  render(false);
 }
 $('#select-all').onclick = () => selectTasks(false);
 $('#select-matches').onclick = () => {
@@ -1599,16 +1830,21 @@ listen('main-file-drop', ({ payload }) => {
   dropHint.hidden = payload.type !== 'enter' || !payload.paths.length;
   if (payload.type === 'drop') void enqueue(payload.paths, false);
 }).catch(feedbackError);
-listen('closing', () => { document.body.classList.add('closing'); feedback('正在取消任务并等待文件写入结束…', 'progress'); });
-// 先监听再取快照；单 worker 事件与快照恢复使用同一 ID，不通过定时器伪造进度。
+listen('closing', ({payload}) => {
+  closing = true;
+  document.body.classList.add('closing');
+  $('#drop-area').removeAttribute('aria-busy');
+  historyNotice('');
+  feedback(payload || '正在取消任务并等待文件写入结束…', 'progress');
+});
 async function readShellRequests() {
   for (const action of await invoke('shell_requests')) {
     if (action.method === 'archive') await startArchive({ path: action.path });
   }
 }
 (async () => {
-  await listen('core-event', ({ payload }) => event(payload));
-  await attempt(refresh);
+  // 窗口配色已经由原生首帧管理。外观资源和历史读取互不等待。
+  void loadInitialHistory();
   await listen('shell-request', () => attempt(readShellRequests));
   await listen('shell-feedback', ({ payload }) => feedback(payload));
   await attempt(readShellRequests);

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="runtime.css">
   <link rel="stylesheet" href="workbench.css">
+  <link rel="stylesheet" href="photos.css">
 <script defer src="control-focus.js"></script></head>
 <body class="desktop-ui main-page">
 <main class="app-window">
@@ -24,6 +25,7 @@
   </header>
   <div class="workspace">
     <div class="toolbar">
+      <button class="quiet-button" id="photos-return" hidden>返回</button>
       <div class="monitor-wrap">
         <button id="monitor" class="monitor" data-hint="正在读取监控状态" aria-expanded="false" aria-controls="monitor-menu" aria-haspopup="menu"><i class="dot paused" aria-hidden="true"></i><span>正在读取监控状态</span><svg aria-hidden="true"><use href="assets/symbols.svg#icon-chevron"/></svg></button>
         <div id="monitor-menu" class="popover command-menu" role="menu" aria-label="监控" hidden>
@@ -48,18 +50,26 @@
       </div>
       <div class="task-search" role="search">
         <svg data-theme-icon="search" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.3 4.3"/></svg>
-        <input type="search" id="task-search" placeholder="搜索文件名、序列号、企微名称" aria-label="搜索全部任务记录" aria-keyshortcuts="Control+f" aria-controls="task-list" data-hint="搜索文件名、序列号、企微名称、日志类型或路径，多个关键词用空格分隔（Ctrl+F）" autocomplete="off" spellcheck="false">
+        <input type="search" id="task-search" placeholder="搜索文件名、序列号、企微名称" aria-label="搜索全部任务记录" aria-keyshortcuts="Control+f" aria-controls="task-list" data-hint="搜索文件名、序列号、企微名称、日志类型、路径、硬盘异常、SMART 197 或 CRC异常，多个关键词用空格分隔（Ctrl+F）" autocomplete="off" spellcheck="false">
         <span id="task-search-count" role="status"></span>
         <button type="button" id="task-search-clear" class="icon-button" aria-label="清空搜索" data-hint="清空搜索（Esc）" hidden><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
       </div>
+      <button id="photos-manual" class="quiet-button" aria-haspopup="menu" hidden>手动选择 ▾</button>
       <div class="commands" aria-label="分析操作">
         <button id="cloud" class="icon-button" data-hint="云端日志" aria-label="云端日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-cloud"/></svg></button>
         <button id="selection" class="icon-button" aria-label="选择多个任务" data-hint="选择多个任务" aria-pressed="false"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-select"/></svg></button>
-        <button id="analyze" class="icon-button" data-hint="分析日志包或文件夹" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
+        <button id="analyze" class="icon-button" data-hint="分析日志包或文件夹，右键核对相册备份" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
       </div>
     </div>
     <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
+    <div id="history-status" class="device-filter-bar" hidden>
+      <span role="status"></span><button type="button" class="action-link" hidden>重试</button>
+    </div>
     <div class="task-area" id="drop-area" aria-busy="true" tabindex="-1" role="region" aria-label="任务列表">
+      <div class="task-skeleton" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span>
+      </div>
       <div id="empty" class="empty" hidden>
         <img src="assets/empty-analysis.png" width="80" height="80" alt="">
         <strong>拖入日志包或已解压目录</strong>
@@ -68,16 +78,58 @@
       </div>
       <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
       <div id="search-empty" class="empty" hidden><span>没有匹配的记录，试试其他关键词</span></div>
+      <div id="photos-empty" class="empty" hidden>
+        <span></span>
+        <div><button class="action-link" id="photos-file">选择文件…</button><button class="action-link" id="photos-dir">选择已解密目录…</button></div>
+      </div>
       <div id="task-list" role="list" aria-label="任务记录" hidden></div>
       <div class="drop-overlay" hidden>松开以加入本次任务</div>
+    </div>
+    <div id="photos-confirm" class="batch" hidden>
+      <span id="photos-selection-count" role="status"></span>
+      <button class="action-link" id="photos-cancel">取消</button>
+      <button class="primary" id="photos-associate" disabled>确认关联</button>
     </div>
     <div class="batch" id="batch" hidden>
       <button id="select-all" class="action-link">全选</button><span id="selection-count" role="status">已选择 0 项</span>
       <button id="select-matches" class="action-link" hidden></button>
+      <button id="photos-selected" class="action-link" hidden>联合核对</button>
       <button id="archive-selected" class="action-link" disabled>归档…</button><button id="remove-selected" class="action-link">移除任务</button><button id="delete-selected" class="action-link" disabled>删除…</button>
     </div>
   </div>
+  <section id="photos" aria-label="相册备份核对" hidden>
+    <div class="toolbar">
+      <button id="photos-back" class="quiet-button">返回</button>
+      <label class="task-search"><input id="photos-search" type="search" aria-label="搜索核对结果" placeholder="搜索文件名、路径或图片 ID" autocomplete="off"></label>
+      <select id="photos-page" aria-label="查看分类"></select>
+      <button id="photos-filter" class="icon-button" aria-label="筛选范围" data-hint="筛选范围"></button>
+    </div>
+    <div class="photo-sub">
+      <strong>相册备份核对<span class="photo-credit" title="相册备份核对源码提供者">by洛洛</span></strong>
+      <span class="photo-muted" aria-hidden="true">·</span>
+      <select id="photos-device" aria-label="选择设备"></select>
+      <button id="photos-link" class="action-link"></button>
+    </div>
+    <div id="photos-stats"></div>
+    <div class="photo-content"><div id="photos-list" tabindex="0"></div><aside id="photos-side" hidden></aside></div>
+    <div class="photo-foot"><span id="photos-total"></span><span id="photos-time"></span><button id="photos-notes" class="action-link">判定依据</button><button id="photos-copy" class="action-link">复制结论</button><button id="photos-export" class="action-link">导出 Excel</button></div>
+  </section>
+  <div id="photos-progress" class="batch" hidden><span class="state running" role="status"></span><button class="action-link">停止</button></div>
 </main>
+<dialog id="photos-options" class="directory-dialog" aria-label="核对范围">
+  <form id="photos-form">
+    <h2 class="directory-dialog-header">核对范围</h2>
+    <div class="photo-fields">
+      <label>处理日期从<input name="start" type="date"></label><label>至<input name="end" type="date"></label>
+      <label>文件类型<select name="kind"><option value="">全部类型</option><option>图片</option><option>视频</option><option>动态照片</option><option>其他</option></select></label>
+      <label>手机预期项数<input name="expected" type="number" min="0" max="9007199254740991" step="1" placeholder="同一范围"></label>
+      <label>手机来源、文件名或图片 ID<input name="keyword" type="text"></label>
+      <label>NAS 对照目录<input name="target" type="text" placeholder="按各次请求判定"></label>
+    </div>
+    <div class="scan-footer"><button type="reset" class="action-link">重置</button><button type="button" id="photos-dismiss">取消</button><button class="primary">应用</button></div>
+  </form>
+</dialog>
+<dialog id="photos-picker" class="directory-dialog"><h2 class="directory-dialog-header"></h2><div id="photos-choices"></div><div class="scan-footer"><button>取消</button></div></dialog>
 <div id="feedback" class="toast" popover="manual">
   <span class="toast-message" aria-hidden="true"></span><button id="feedback-log" class="action-link" type="button">查看运行日志</button><button class="icon-button toast-dismiss" type="button" aria-label="关闭提示"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
 </div>
@@ -95,4 +147,6 @@
 <script src="hints.js"></script>
 <script src="toast.js"></script>
 <script src="file-operations.js"></script>
+<script src="photos.js"></script>
+<script src="task-history.js"></script>
   <script src="app.js"></script><script src="theme.js"></script></body></html>
