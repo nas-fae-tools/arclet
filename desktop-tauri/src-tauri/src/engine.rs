@@ -3,6 +3,10 @@ mod file_operations;
 pub use file_operations::{CLOUD_DOWNLOADS_FILE, DragFile};
 #[path = "engine_documents.rs"]
 mod documents;
+#[path = "photos/mod.rs"]
+mod photos;
+#[path = "engine_smart.rs"]
+pub(crate) mod smart;
 pub use documents::{Document, DocumentSave};
 #[path = "legacy_import.rs"]
 mod legacy_import;
@@ -43,6 +47,10 @@ pub struct Task {
     pub source: String,
     #[serde(default)]
     pub serial: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    serial_conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smart: Option<Arc<smart::Summary>>,
     #[serde(default)]
     pub log_type: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -97,6 +105,17 @@ pub struct Task {
 #[path = "engine_tests.rs"]
 mod tests;
 impl Task {
+    // 旧版失败任务可能只有原始 XLOG，或仅登记了解密目录。
+    fn mobile_log(&self) -> bool {
+        self.client_archive.is_some()
+            || crate::client_zip::is_xlog(Path::new(&self.source))
+            || self.client_output_id.is_some()
+                && matches!(
+                    self.log_type.as_str(),
+                    "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
+                )
+    }
+
     fn needs_legacy_report(&self) -> bool {
         self.historical
             && self.state == "succeeded"
@@ -267,6 +286,8 @@ struct State {
     pending: HashMap<String, Deadline>,
     #[serde(skip)]
     transfer_roots: Vec<PathBuf>,
+    #[serde(skip)]
+    photo_inputs: Vec<PathBuf>,
     // 文件操作互斥只约束磁盘操作。删除期间还需冻结新任务准入和保护范围，
     // 不持有任务锁遍历大目录，已接收的任务仍可更新进度。
     #[serde(skip)]
@@ -383,6 +404,7 @@ pub struct Engine {
     cleanup_ready: Condvar,
     file_operations: Mutex<file_operations::Operations>,
     archive_cancel: AtomicBool,
+    photos: photos::Session,
     folder_scans: Mutex<HashMap<String, Arc<AtomicU64>>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     monitor: Mutex<Option<JoinHandle<()>>>,
@@ -390,7 +412,7 @@ pub struct Engine {
     read_jobs: Mutex<usize>,
     reads_done: Condvar,
     session_lock: Mutex<Option<fs::File>>,
-    pub(crate) stopping: AtomicBool,
+    pub(crate) stopping: Arc<AtomicBool>,
     retry_save: AtomicBool,
     updating: AtomicBool,
     pub(crate) timings: Timings,
@@ -587,6 +609,7 @@ impl Engine {
             cleanup_ready: Condvar::new(),
             file_operations: Mutex::new(file_operations::Operations::default()),
             archive_cancel: AtomicBool::new(false),
+            photos: photos::Session::default(),
             folder_scans: Mutex::default(),
             workers: Mutex::new(Vec::new()),
             monitor: Mutex::new(None),
@@ -594,7 +617,7 @@ impl Engine {
             read_jobs: Mutex::new(0),
             reads_done: Condvar::new(),
             session_lock: Mutex::new(Some(session_lock)),
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
             retry_save: AtomicBool::new(false),
             updating: AtomicBool::new(false),
             timings,
@@ -667,10 +690,62 @@ impl Engine {
     pub(crate) fn log(&self, text: &str) {
         (self.event)(json!({"event":"log","data":{"text":text}}));
     }
+    // 文档与历史报告都可能位于响应缓慢的卷上。专用线程只做读取，
+    // 退出时可取消它的同步 I/O；写入、登记和共享线程池不受影响。
+    fn history_read<T: Send + 'static>(
+        &self,
+        label: &str,
+        read: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    ) -> T {
+        let started = Instant::now();
+        let stopping = self.stopping.clone();
+        let (done, wait) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let result = read(&stopping);
+            let _ = done.send(());
+            result
+        });
+        let mut warned = false;
+        while wait.recv_timeout(std::time::Duration::from_millis(100))
+            == Err(mpsc::RecvTimeoutError::Timeout)
+        {
+            if self.stopping.load(Ordering::Acquire) {
+                watch_windows::cancel_read(&reader);
+            } else if !warned && started.elapsed().as_secs() >= 3 {
+                self.log(&format!(
+                    "{label}已超过 3 秒，请检查历史文件所在磁盘是否可访问。"
+                ));
+                warned = true;
+            }
+        }
+        let result = reader
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error));
+        if warned {
+            self.log(&format!(
+                "{label}结束，耗时 {} ms",
+                started.elapsed().as_millis()
+            ));
+        }
+        result
+    }
+
     pub fn snapshot(&self) -> Value {
+        self.history_snapshot(true)
+    }
+
+    pub fn history_snapshot(&self, verify_documents: bool) -> Value {
+        // 只在锁内复制同一时刻的数据。离线卷上的文档核验不能阻塞监控、任务取消和退出。
         let state = self.state.lock().unwrap();
-        json!({"config":state.config,"tasks":state.tasks,"documents":documents::visible(&state),"monitor":state.monitor,
-            "cleanup_schedule":state.cleanup_schedule,"scope":analyzer::SCOPE})
+        let config = state.config.clone();
+        let tasks = state.tasks.clone();
+        let documents = state.documents.clone();
+        let monitor = state.monitor.clone();
+        let cleanup = state.cleanup_schedule.clone();
+        drop(state);
+        let rows = documents::visible(&documents, verify_documents, &self.stopping);
+        json!({"config":config,"tasks":tasks,"documents":rows,"monitor":monitor,
+            "cleanup_schedule":cleanup,"scope":analyzer::SCOPE})
     }
     pub fn config(&self, open_mode: &str) -> Result<Value, String> {
         self.configure(ConfigPatch {
@@ -1178,6 +1253,7 @@ impl Engine {
                     continue;
                 }
                 task.report.clear();
+                task.smart = None;
                 task.summary = "原报告不可用".into();
                 task.report_unavailable = reason.into();
             }
@@ -1197,7 +1273,9 @@ impl Engine {
         {
             return true;
         }
-        state.archives.get(&key).is_some_and(|archive| {
+        let archive = state.archives.get(&key).cloned();
+        drop(state);
+        archive.is_some_and(|archive| {
             archive.matches_original(source, identity) && archive.checked_destination().is_ok()
         })
     }
@@ -1403,11 +1481,14 @@ impl Engine {
     }
 
     pub fn archived_download(&self, source: &Path, identity: &ReportInfo) -> Option<PathBuf> {
-        self.state
+        let archive = self
+            .state
             .lock()
             .unwrap()
             .archives
             .get(&watch::key(source))
+            .cloned();
+        archive
             .filter(|entry| entry.matches_original(source, identity))
             .and_then(|entry| entry.checked_destination().ok())
     }
@@ -1685,6 +1766,8 @@ impl Engine {
                 saved.legacy_report_info = None;
                 saved.report_unavailable.clear();
                 saved.serial = analysis.serial;
+                saved.serial_conflict = analysis.serial_conflict;
+                saved.smart = analysis.smart.map(Arc::new);
                 saved.log_type = "固件".into();
                 saved.summary = format!(
                     "扫描 {} 个规则来源文件，命中 {} 条记录。",
@@ -1759,6 +1842,7 @@ impl Engine {
         if state.tasks.iter().any(|task| {
             task.source.eq_ignore_ascii_case(&source)
                 && task.signature == Some(signature)
+                && !task.output.is_empty()
                 && task.client_output_id.as_ref() == Some(&output_identity)
         }) {
             return Ok(());
@@ -1777,6 +1861,8 @@ impl Engine {
         let task = Task {
             save_pending: false,
             capture: None,
+            smart: None,
+            serial_conflict: false,
             id: existing
                 .map(|index| state.tasks[index].id.clone())
                 .unwrap_or_else(|| {
@@ -1977,6 +2063,8 @@ impl Engine {
             let task = Task {
                 save_pending: false,
                 capture: None,
+                smart: None,
+                serial_conflict: false,
                 id: id.clone(),
                 source,
                 serial: String::new(),
@@ -2283,6 +2371,12 @@ impl Engine {
                 .running
                 .values()
                 .any(|active| active.conflicts(&analysis))
+                || state.photo_inputs.iter().any(|input| {
+                    analysis
+                        .paths
+                        .iter()
+                        .any(|path| file_operations::overlaps(path, input))
+                })
             {
                 continue;
             }
@@ -2585,6 +2679,8 @@ impl Engine {
                     task.client_output_id = client;
                     task.extracted_at = (!task.directory).then(now);
                     task.serial = result.serial;
+                    task.serial_conflict = result.serial_conflict;
+                    task.smart = result.smart.map(Arc::new);
                     task.log_type = if pc_log {
                         "PC"
                     } else if task.client_output_id.is_some() {
@@ -2641,6 +2737,7 @@ impl Engine {
             } else {
                 let restored = replacement.rollback();
                 task.report.clear();
+                task.smart = None;
                 task.report_info = None;
                 if let Err(error) = &saved {
                     task.state = "failed".into();
@@ -3147,8 +3244,15 @@ impl Engine {
         Ok(json!({"completed":removed.len()+hidden_count,"failures":failures}))
     }
     pub fn shutdown(&self) {
+        self.shutdown_with_progress(|_| {});
+    }
+
+    pub fn shutdown_with_progress(&self, phase: impl Fn(&'static str)) {
         self.stopping.store(true, Ordering::SeqCst);
         self.archive_cancel.store(true, Ordering::SeqCst);
+        self.signal_photo_shutdown();
+        self.wake.signal();
+        phase("正在取消分析任务");
         {
             // 先置退出位，再与队列、清理线程共用状态锁，避免在检查退出位和进入等待之间丢失通知。
             // 同时等已出队的任务登记取消标记，释放状态锁后才能 join。
@@ -3159,15 +3263,18 @@ impl Engine {
             self.ready.notify_all();
             self.cleanup_ready.notify_all();
         }
-        self.wake.signal();
+        phase("正在停止目录监控");
         if let Some(monitor) = self.monitor.lock().unwrap().take() {
             let _ = monitor.join();
         }
+        phase("正在等待分析和报告写入结束");
         for worker in self.workers.lock().unwrap().drain(..) {
             let _ = worker.join();
         }
+        phase("正在保存任务记录");
         self.interrupt_remaining();
         // 用户发起的只读扫描也归核心所有；退出等待它观察取消并返回，避免遗留读任务。
+        phase("正在等待文件操作和后台核验结束");
         let mut reads = self.read_jobs.lock().unwrap();
         while *reads != 0 {
             reads = self.reads_done.wait(reads).unwrap();

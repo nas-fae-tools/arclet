@@ -241,3 +241,7 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
   .tauri-report .report-tools{flex-wrap:wrap;gap:4px;padding-bottom:4px}
   .tauri-report :is(.chapter-bar,.report-search){flex:1 1 100%}
 }
+
+/* 主列表的 SMART 提醒直接定位到报告中的首个异常盘位。 */
+.disk-table tr[id^="disk-hdd-"]:target { scroll-margin-top: 96px; animation: smart-focus 2.5s ease-out; }
+@keyframes smart-focus { from { background: #ffdf913d; outline: 2px solid #d99522; } to { background: transparent; outline: 2px solid transparent; } }

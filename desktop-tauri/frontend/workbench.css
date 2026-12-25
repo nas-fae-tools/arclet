@@ -168,7 +168,40 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .commands .icon-button:not(:disabled):active { background: var(--control-pressed); }
 
 .main-page #task-list { min-height: 0; overflow: auto; }
+.main-page #drop-area:not([aria-busy]) .task-skeleton,
+.main-page #drop-area[aria-busy] #task-list { display: none; }
+.task-skeleton {
+  overflow: hidden;
+  padding-left: var(--row-inset);
+  pointer-events: none;
+  color: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.task-skeleton span {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  grid-template-rows: 11px 8px;
+  gap: 7px 8px;
+  align-content: center;
+  height: 42px;
+  background: linear-gradient(currentColor, currentColor) 4px center / 24px 28px no-repeat;
+}
+.task-skeleton span::before, .task-skeleton span::after {
+  content: '';
+  grid-column: 2;
+  border-radius: 4px;
+  background: currentColor;
+  width: 58%;
+}
+.task-skeleton span:nth-child(3n+1)::before { width: 38%; }
+.task-skeleton span:nth-child(3n)::before { width: 72%; }
+.task-skeleton span::after { width: 31%; opacity: .65; }
+@media (prefers-reduced-motion: no-preference) {
+  .task-skeleton { animation: task-loading 900ms ease-in-out infinite alternate; }
+  @keyframes task-loading { to { opacity: .55; } }
+}
 .main-page .task {
+  --action-size: 32px;
+  --action-gap: 4px;
   min-height: 42px;
   padding: 2px 0 2px var(--row-inset);
   gap: 8px;
@@ -192,7 +225,24 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
-.main-page .task[data-group].task-history-child .task-name { color: var(--muted); }
+.main-page .task-meta :is(.smart-reminder, .history-failures, .history-select) {
+  flex: none; padding: 0 2px; min-height: 18px; font-size: 12px; gap: 3px;
+}
+.main-page .smart-reminder svg { width: 14px; height: 14px; }
+.main-page :is(.smart-reminder, .smart-tip).media, .main-page .smart-tip .media, .main-page .task-meta .history-failures { color: var(--danger); }
+.main-page .smart-reminder.crc, .main-page .smart-tip .crc { color: var(--warning); }
+.main-page .smart-reminder.historical, .main-page .smart-foot { color: var(--muted); }
+.main-page .smart-tip { max-width: 340px; font-size: 12px; line-height: 1.6; }
+.smart-heading, .smart-disk { font-weight: 600; }
+.smart-disk, .smart-foot { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 4px; }
+.main-page .task-text { container-type: inline-size; }
+@container (max-width: 480px) {
+  .main-page .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) { gap: 4px; }
+  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-duration:not([data-running]) { display: none; }
+}
+@container (max-width: 410px) {
+  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-time { display: none; }
+}
 .main-page .task:hover, [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
 .main-page .task.selected { background: var(--selection); color: var(--selection-text); }
@@ -208,9 +258,14 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .task-meta .task-customer:focus-visible { outline-offset: -1px; }
 .main-page .state:focus-visible { outline-offset: -1px; }
 .main-page .state.succeeded { color: var(--success); }
-.main-page .state.failed { color: var(--danger); }
+.main-page .state.failed { color: var(--danger); flex: none; }
+.main-page .task-meta:has(.task-error) { position: relative; }
+.main-page .task-meta:has(.task-error) > * { flex-shrink: 0; }
+.main-page .task-error { color: color-mix(in srgb, var(--danger) 76%, var(--muted)); width: max-content; }
+.main-page .task-error.folded { position: absolute; left: 0; visibility: hidden; pointer-events: none; }
 .main-page .state.running { color: var(--accent); }
 .main-page :is(.task-time, .task-duration) { flex: none; font-variant-numeric: tabular-nums; }
+/* 操作层跨任务的两行文字垂直居中，展开的相册摘要独立于按钮区域。 */
 .main-page .task-actions {
   position: absolute;
   right: 0;
@@ -218,18 +273,25 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   display: flex;
   width: auto;
   align-items: center;
-  background: transparent;
-  border-radius: 5px;
-  padding-inline: 0;
-  gap: 4px;
+  gap: var(--action-gap);
+  padding: 0;
+  opacity: 0;
   visibility: hidden;
+  transition: opacity 100ms ease, visibility 100ms;
 }
-.main-page .task-actions-visible .task-actions { visibility: visible; }
-.main-page .task-actions-visible .task-text {
-  padding-inline-end: calc(var(--action-width, 0px) + 4px);
+.main-page .task-actions button { width: var(--action-size); height: var(--action-size); }
+/* 只淡出按钮下的两行文字，让操作层直接透出当前行的主题和分组底色。 */
+.main-page .task-actions-visible:not(:has(.task-text :focus-visible)) > .task-text > :is(.task-name, .task-meta) {
+  --actions-width: calc(var(--action-count) * (var(--action-size) + var(--action-gap)) - var(--action-gap));
+  mask-image: linear-gradient(to left, transparent var(--actions-width), black calc(var(--actions-width) + 20px));
 }
-.main-page .task:has(.task-text :focus-visible) .task-text { padding-inline-end: 0; }
+.main-page .task-actions-visible .task-actions { visibility: visible; opacity: 1; }
+.main-page .task:not(.task-actions-visible) .task-actions { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .main-page .task-actions { transition: none; }
+}
 .main-page .task:has(.task-text :focus-visible) .task-actions { opacity: 0; pointer-events: none; }
+.main-page .task-actions button:not(:disabled):hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .main-page .task-actions button:not(:disabled):active { background: var(--control-pressed); }
 .task-reason {
   position: fixed;
@@ -275,6 +337,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   font-weight: 400;
 }
 #task-menu button[hidden] { display: none; }
+#task-menu button:disabled { cursor: default; }
 #task-menu button:not(:disabled):hover, [data-keyboard-navigation] #task-menu button:focus-visible, #task-menu [aria-expanded="true"] { background: var(--wash); }
 #task-menu button:focus-visible { outline-offset: -2px; }
 .task-menu-icon { width: 16px; height: 16px; flex: none; }
@@ -627,7 +690,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   font-size: 12px;
 }
 #device-filter-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#clear-device-filter { flex: none; min-height: 28px; padding-inline: 8px; }
+#history-status { min-height: 28px; color: var(--muted); }
+#clear-device-filter, #history-status button { flex: none; min-height: 28px; padding-inline: 8px; }
 .desktop-ui .task-meta .history-toggle { flex: none; min-height: 20px; padding: 0 4px; font-size: 12px; background: transparent; border-color: transparent; color: var(--accent); }
 .desktop-ui .task-meta .task-login {
   flex: none;

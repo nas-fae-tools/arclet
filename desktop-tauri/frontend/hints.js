@@ -16,9 +16,9 @@ function bindHints(hint) {
     if (!target.dataset.hint && !label?.dataset.hint) return;
     owner = target;
     timer = setTimeout(() => {
-      const menu = document.querySelector('[role=menu]:popover-open');
+      const menu = document.querySelector('[role=menu]:popover-open, #task-menu:not([hidden])');
       if (!target.getClientRects().length || target.matches('[aria-expanded=true],input[type=search]:focus') || (menu && !menu.contains(target)) ||
-          document.querySelector('dialog[open], #task-menu:not([hidden]), #monitor-menu:not([hidden])')) return;
+          document.querySelector('dialog[open], #monitor-menu:not([hidden])')) return;
       const text = target.matches('.task-name,.task-customer,.cloud-log-name') ? target : target.querySelector('.theme-name,.cloud-directory-path');
       const measured = text?.matches('.task-name') && text.firstElementChild || text;
       if (measured && measured.scrollWidth <= measured.clientWidth) return;
@@ -27,7 +27,7 @@ function bindHints(hint) {
       if (!target.hasAttribute('aria-describedby')) target.setAttribute('aria-describedby', hint.id);
       hint.showPopover();
       // 优先避开整张目录菜单，小窗放不下时至少避开当前项。
-      const panel = menu?.getBoundingClientRect();
+      const panel = target.closest('[role=menu]')?.getBoundingClientRect();
       const bounds = panel && Math.max(panel.top, innerHeight - panel.bottom) >= hint.offsetHeight + 9
         ? panel : target.getBoundingClientRect();
       hint.style.left = Math.max(8, Math.min(bounds.left, innerWidth - hint.offsetWidth - 8)) + 'px';

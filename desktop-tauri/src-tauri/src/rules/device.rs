@@ -417,6 +417,8 @@ fn source_name_is(path: &Path, expected: &str) -> bool {
 pub struct Device {
     pub model: String,
     pub sn: String,
+    #[serde(skip)]
+    pub sn_conflict: bool,
     pub system_version: String,
     pub uglink_id: String,
 }
@@ -497,6 +499,7 @@ fn device(logs: &Logs<'_>, warnings: &mut Vec<String>) -> Result<Device, String>
         .unwrap_or_default();
     if conflict {
         result.sn.clear();
+        result.sn_conflict = true;
         warnings.push(
             "采集目录包含不同 NAS 的设备 SN，已省略设备 SN，不能将这些来源视作同一设备。".into(),
         );

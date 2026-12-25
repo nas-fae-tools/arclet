@@ -51,6 +51,10 @@ impl Log {
         self.kind == "firmware" && analyzer::is_archive(path) && !client_zip::is_zip(path)
     }
 
+    fn mobile(&self) -> bool {
+        matches!(self.label.as_str(), "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS")
+    }
+
     fn pc(&self) -> bool {
         matches!(self.label.as_str(), "Windows" | "macOS" | "Linux" | "PC")
             && client_zip::is_zip(Path::new(&self.name))
@@ -467,6 +471,10 @@ impl Cloud {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         for row in transfers.values_mut() {
+            // 已解密表示已经在核心登记。恢复时由核心任务负责展示，移除后不再从传输历史复活。
+            if row.stage == "已解密" {
+                row.core = true;
+            }
             if !crate::mobile::needs_login(&row.stage)
                 && !matches!(
                     row.stage.as_str(),
@@ -590,19 +598,46 @@ impl Cloud {
         self.stopping.store(true, Ordering::Release);
     }
 
+    fn try_begin_batch(&self) -> Result<bool, String> {
+        if self.active.swap(true, Ordering::AcqRel) {
+            return Ok(false);
+        }
+        // 等候中的下载、重试或删除可能在退出通知之后才取得独占权。
+        if self.stopping.load(Ordering::Acquire) {
+            self.finish_batch();
+            return Err("程序正在退出，已取消操作。".into());
+        }
+        Ok(true)
+    }
+
     fn finish_batch(&self) {
         self.active.store(false, Ordering::Release);
         self.batch_idle.notify_waiters();
     }
 
     fn snapshot(&self, app: &AppHandle) -> Value {
+        let engine = &app.state::<Desktop>().engine;
+        let config = engine.configuration();
         let state = self.state.lock().unwrap();
-        let config = app.state::<Desktop>().engine.configuration();
-        json!({
+        let transfers: Vec<_> = state
+            .transfers
+            .values()
+            .filter(|row| !row.hidden)
+            .cloned()
+            .collect();
+        let mut snapshot = json!({
             "username": state.session.as_ref().map(|s| &s.username),
             "remember": state.remember, "expired": state.expired, "auth_error": state.auth_error,
             "recent": state.recent.iter().take(config.cloud_serial_history_limit as usize).collect::<Vec<_>>(),
-            "transfers": state.transfers.values().filter(|row| !row.hidden).map(|row| json!({
+            "identities": state.transfers.values().filter(|row| row.identity.is_some())
+                .map(|row| json!({"source":row.source,"serial":row.log.serial,"label":row.log.label})).collect::<Vec<_>>(),
+            "directory": config.cloud_download_dir, "watch_dirs": config.watch_dirs,
+            "days": config.cloud_query_days, "type": config.cloud_list_type,
+            "today": OffsetDateTime::now_utc().to_offset(offset!(+8)).date().to_string()
+        });
+        // 归档副本的文件核验可能等待磁盘，不能同时占住传输状态锁。
+        drop(state);
+        snapshot["transfers"] = Value::Array(transfers.iter().map(|row| json!({
                 "log":row.log, "customer":row.customer, "root":row.root, "source":row.source, "stage":row.stage, "error":row.error,
                 "failure_revision":row.failure_revision,
                 "decode_service_error":row.decode_service_error,
@@ -610,14 +645,9 @@ impl Cloud {
                 "source_incomplete":row.source_incomplete,
                 "drag_ready":row.identity.is_some() && !row.source_incomplete && !matches!(row.stage.as_str(), "等待下载" | "下载中"),
                 "covered": row.stage == "已下载" && row.identity.as_ref().is_some_and(|identity|
-                    app.state::<Desktop>().engine.has_download_analysis(&row.source, identity))
-            })).collect::<Vec<_>>(),
-            "identities": state.transfers.values().filter(|row| row.identity.is_some())
-                .map(|row| json!({"source":row.source,"serial":row.log.serial,"label":row.log.label})).collect::<Vec<_>>(),
-            "directory": config.cloud_download_dir, "watch_dirs": config.watch_dirs,
-            "days": config.cloud_query_days, "type": config.cloud_list_type,
-            "today": OffsetDateTime::now_utc().to_offset(offset!(+8)).date().to_string()
-        })
+                    engine.has_download_analysis(&row.source, identity))
+            })).collect());
+        snapshot
     }
 
     fn publish(&self, app: &AppHandle) {
@@ -845,6 +875,19 @@ fn canceled(app: &AppHandle, id: &str) -> bool {
             .contains(id)
 }
 
+pub(crate) async fn while_active<T>(
+    app: &AppHandle,
+    id: &str,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        value = work => Ok(value),
+        () = async {
+            while !canceled(app, id) { tokio::time::sleep(Duration::from_millis(150)).await; }
+        } => Err("已取消".into()),
+    }
+}
+
 async fn stream(app: &AppHandle, log: &Log, root: &Path, mut url: Url) -> Result<PathBuf, String> {
     let cloud = app.state::<Cloud>();
     paths::without_links(root)?;
@@ -991,15 +1034,19 @@ async fn download(
         {
             return Err("此账号没有日志下载权限，请联系平台管理员。".into());
         }
-        let body = cloud
-            .authorized(
+        let body = while_active(
+            app,
+            id,
+            cloud.authorized(
                 "prod-api/oss/log/url",
                 &[("id", id), ("filePath", &row.log.file_path)],
                 &session,
-            )
-            .await?;
+            ),
+        )
+        .await??;
         let url = https_download(&field(&body, "data"))?;
-        let source = stream(app, &row.log, &row.root, url).await?;
+        // 只取消网络等待。stream 持有临时文件，写入和最终发布均为同步操作。
+        let source = while_active(app, id, stream(app, &row.log, &row.root, url)).await??;
         if row.source_incomplete {
             // 重新下载失败时仍保留旧原包的任务绑定，只有新包通过预检才切换。
             crate::mobile::check_source(app, id, &source).await?;
@@ -1009,10 +1056,7 @@ async fn download(
     if canceled(app, id) {
         return Err("已取消".into());
     }
-    let mobile = matches!(
-        row.log.label.as_str(),
-        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
-    );
+    let mobile = row.log.mobile();
     {
         let mut state = cloud.state.lock().unwrap();
         let stored = state.transfers.get_mut(id).unwrap();
@@ -1074,6 +1118,9 @@ pub(crate) fn transfer_stage(app: &AppHandle, id: &str, stage: &str) {
     let cloud = app.state::<Cloud>();
     if let Some(row) = cloud.state.lock().unwrap().transfers.get_mut(id) {
         row.set_stage(stage);
+        if stage == "已解密" {
+            row.core = true;
+        }
     }
     cloud.publish(app);
 }
@@ -1359,7 +1406,7 @@ pub fn enqueue_inputs(
     if mobile.is_empty() {
         return enqueue_ordinary();
     }
-    if cloud.active.swap(true, Ordering::AcqRel) {
+    if !cloud.try_begin_batch()? {
         return Err("已有云端日志或解密批次正在处理，请稍后再试。".into());
     }
     let result = (|| {
@@ -1367,19 +1414,28 @@ pub fn enqueue_inputs(
         let mut batch = Vec::new();
         for (source, identity, label) in mobile {
             let old = state.transfers.values().find(|row| {
-                row.source == source
-                    && row.identity.as_ref() == Some(&identity)
-                    && matches!(
-                        row.log.label.as_str(),
-                        "安卓" | "鸿蒙" | "安卓／鸿蒙" | "iOS"
-                    )
+                row.source == source && row.identity.as_ref() == Some(&identity) && row.log.mobile()
             });
             if let Some(old) = old {
-                if old.stage == "已解密" || crate::mobile::needs_login(&old.stage) && !old.hidden
+                let decoded = &old.checkpoint;
+                if old.stage == "已解密"
+                    && decoded.output_identity.as_ref().is_some_and(|expected| {
+                        paths::directory_identity(&decoded.output).as_ref() == Ok(expected)
+                    })
+                    || crate::mobile::needs_login(&old.stage) && !old.hidden
                 {
                     continue;
                 }
                 let mut row = old.clone();
+                // 已删除解密结果后重新发起解密，不沿用上一次的下载编号。
+                if old.stage == "已解密" && !decoded.archive.exists() && !decoded.output.exists()
+                {
+                    row.checkpoint = Default::default();
+                }
+                row.core = false;
+                if let Some(id) = retry_id {
+                    row.task_id = Some(id.to_owned());
+                }
                 row.set_stage("等待解密");
                 row.error.clear();
                 row.hidden = false;
@@ -1482,7 +1538,7 @@ async fn begin_batch(
     }
     loop {
         let idle = cloud.batch_idle.notified();
-        if !cloud.active.swap(true, Ordering::AcqRel) {
+        if cloud.try_begin_batch()? {
             break;
         }
         if !resume_decode {
@@ -1532,7 +1588,12 @@ async fn begin_batch(
             (batch, existing, session)
         };
         if let Some(session) = &session {
-            let verified = cloud.authorized("prod-api/getInfo", &[], session).await;
+            let verified = while_active(
+                app,
+                &batch[0].log.id,
+                cloud.authorized("prod-api/getInfo", &[], session),
+            )
+            .await?;
             cloud.publish(app);
             verified?;
         }
@@ -1919,6 +1980,176 @@ async fn authorization(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// 未登记的解密任务保存在传输历史，原包和解密产物均按登记身份交给核心复核。
+async fn transfer_files(
+    app: &AppHandle,
+    action: &str,
+    id: String,
+    args: &Value,
+) -> Result<Value, String> {
+    let cloud = app.state::<Cloud>();
+    let row = cloud
+        .state
+        .lock()
+        .unwrap()
+        .transfers
+        .get(&id)
+        .filter(|row| !row.hidden)
+        .cloned()
+        .ok_or("该任务已移除。")?;
+    let mobile = row.log.mobile();
+    if mobile
+        && (row.core
+            || !matches!(
+                row.stage.as_str(),
+                "失败"
+                    | "已取消"
+                    | "已下载"
+                    | "待继续"
+                    | "已解密 · 待登记"
+                    | "未登录"
+                    | "授权已过期"
+            ))
+    {
+        if action == "delete_options" {
+            return Ok(
+                json!({"sources":false,"results":false,"reason":"任务状态已变化，请等待处理结束后重新选择。"}),
+            );
+        }
+        return Err("任务状态已变化，请等待处理结束后重新选择。".into());
+    }
+    let source = row
+        .identity
+        .clone()
+        .filter(|_| row.complete_file())
+        .map(|info| (row.source.clone(), info));
+    let archive = row
+        .checkpoint
+        .archive_identity
+        .clone()
+        .filter(|expected| paths::report_info(&row.checkpoint.archive).as_ref() == Ok(expected))
+        .map(|info| (row.checkpoint.archive.clone(), info));
+    let output = row
+        .checkpoint
+        .output_identity
+        .clone()
+        .filter(|expected| {
+            paths::directory_identity(&row.checkpoint.output).as_ref() == Ok(expected)
+        })
+        .map(|info| (row.checkpoint.output.clone(), info));
+    if action == "delete_options" {
+        if mobile {
+            return Ok(app.state::<Desktop>().engine.mobile_delete_options(
+                (&row.source, source.is_some()),
+                (&row.checkpoint.archive, archive.is_some()),
+                (&row.checkpoint.output, output.is_some()),
+            ));
+        }
+        return Ok(
+            json!({"sources": source.is_some(), "results": archive.is_some() || output.is_some()}),
+        );
+    }
+    let sources = args["sources"] == true;
+    let results = args["results"] == true;
+    if action == "delete"
+        && (sources && source.is_none() || results && archive.is_none() && output.is_none())
+    {
+        return Err("所选文件已经移除或变化，请重新选择。".into());
+    }
+    // 等待正在写入的批次释放目录句柄，再执行已有的文件身份复核。
+    loop {
+        let idle = cloud.batch_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        if cloud.try_begin_batch()? {
+            break;
+        }
+        if mobile {
+            return Err("正在处理移动端日志，请在批次结束后重试。".into());
+        }
+        cloud.state.lock().unwrap().canceled.insert(id.clone());
+        idle.await;
+    }
+    let result = async {
+        // 获取批次独占权前，旧任务可能已完成重试或被移除。
+        if mobile
+            && !cloud
+                .state
+                .lock()
+                .unwrap()
+                .transfers
+                .get(&id)
+                .is_some_and(|current| {
+                    !current.hidden
+                        && !current.core
+                        && current.stage == row.stage
+                        && current.task_id == row.task_id
+                        && current.identity == row.identity
+                        && current.checkpoint.archive_identity == row.checkpoint.archive_identity
+                        && current.checkpoint.output_identity == row.checkpoint.output_identity
+                })
+        {
+            return Err("移动端任务已更新，请重新选择。".into());
+        }
+        if action == "remove_task" {
+            if let Some(task) = row.task_id {
+                let engine = app.state::<Desktop>().engine.clone();
+                tauri::async_runtime::spawn_blocking(move || engine.remove(&[task]))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            }
+            let mut state = cloud.state.lock().unwrap();
+            let target = state.transfers.get_mut(&id).ok_or("该任务已移除。")?;
+            target.hidden = true;
+            if let Err(error) = cloud.save(&state) {
+                state.transfers.get_mut(&id).unwrap().hidden = false;
+                return Err(error);
+            }
+            return Ok(json!({"completed": 0, "failures": [], "removed": true}));
+        }
+        let mut files = Vec::new();
+        if sources {
+            files.extend(source);
+        }
+        let output = if results {
+            files.extend(archive);
+            output
+        } else {
+            None
+        };
+        let engine = app.state::<Desktop>().engine.clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            engine.delete_transfer_files(files, output)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let mut state = cloud.state.lock().unwrap();
+        let target = state.transfers.get_mut(&id).unwrap();
+        if mobile {
+            if sources && !target.complete_file() {
+                target.identity = None;
+            }
+            if !target.checkpoint.archive.exists() && !target.checkpoint.output.exists() {
+                if results {
+                    target.checkpoint = Default::default();
+                    target.set_stage("待继续");
+                    target.error.clear();
+                }
+                target.hidden = !target.complete_file();
+            }
+        } else if sources && paths::report_info(&row.source).is_err() {
+            target.hidden = true;
+        }
+        cloud.save(&state)?;
+        Ok(outcome)
+    }
+    .await;
+    cloud.state.lock().unwrap().canceled.remove(&id);
+    cloud.finish_batch();
+    cloud.publish(app);
+    result
+}
+
 #[tauri::command]
 pub async fn cloud_request(
     app: AppHandle,
@@ -1943,7 +2174,13 @@ pub async fn cloud_request(
     }
     match action.as_str() {
         "state" => {
-            let mut result = cloud.snapshot(&app);
+            // 主窗口首次读取传输状态会核对本地原包，不能占用异步运行时的工作线程。
+            let handle = app.clone();
+            let mut result = tauri::async_runtime::spawn_blocking(move || {
+                handle.state::<Cloud>().snapshot(&handle)
+            })
+            .await
+            .map_err(|_| "云端任务读取失败，请重新打开窗口。")?;
             if caller.label() == "cloud" {
                 result["serial"] = json!(cloud.state.lock().unwrap().initial_serial.take());
             }
@@ -2141,107 +2378,7 @@ pub async fn cloud_request(
             begin_batch(&app, &[id.into()], None, false, true, "", true).await
         }
         "delete_options" | "delete" | "remove_task" => {
-            let outcome = async {
-            let id = text("id").to_owned();
-            let row = cloud
-                .state
-                .lock()
-                .unwrap()
-                .transfers
-                .get(&id)
-                .filter(|row| !row.hidden)
-                .cloned()
-                .ok_or("该任务已移除。")?;
-            let source = row
-                .identity
-                .clone()
-                .filter(|_| row.complete_file())
-                .map(|info| (row.source.clone(), info));
-            let archive = row
-                .checkpoint
-                .archive_identity
-                .clone()
-                .filter(|expected| {
-                    paths::report_info(&row.checkpoint.archive).as_ref() == Ok(expected)
-                })
-                .map(|info| (row.checkpoint.archive.clone(), info));
-            let output = row
-                .checkpoint
-                .output_identity
-                .clone()
-                .filter(|expected| {
-                    paths::directory_identity(&row.checkpoint.output).as_ref() == Ok(expected)
-                })
-                .map(|info| (row.checkpoint.output.clone(), info));
-            if action == "delete_options" {
-                return Ok(
-                    json!({"sources": source.is_some(), "results": archive.is_some() || output.is_some()}),
-                );
-            }
-            let sources = args["sources"] == true;
-            let results = args["results"] == true;
-            if action == "delete"
-                && (sources && source.is_none() || results && archive.is_none() && output.is_none())
-            {
-                return Err("所选文件已经移除或变化，请重新选择。".into());
-            }
-            // 等待正在写入的批次释放目录句柄，再执行已有的文件身份复核。
-            loop {
-                let idle = cloud.batch_idle.notified();
-                tokio::pin!(idle);
-                idle.as_mut().enable();
-                if !cloud.active.swap(true, Ordering::AcqRel) {
-                    break;
-                }
-                cloud.state.lock().unwrap().canceled.insert(id.clone());
-                idle.await;
-            }
-            let result = async {
-                if action == "remove_task" {
-                    if let Some(task) = row.task_id {
-                        let engine = app.state::<Desktop>().engine.clone();
-                        tauri::async_runtime::spawn_blocking(move || engine.remove(&[task]))
-                            .await
-                            .map_err(|e| e.to_string())??;
-                    }
-                    let mut state = cloud.state.lock().unwrap();
-                    let target = state.transfers.get_mut(&id).ok_or("该任务已移除。")?;
-                    target.hidden = true;
-                    if let Err(error) = cloud.save(&state) {
-                        state.transfers.get_mut(&id).unwrap().hidden = false;
-                        return Err(error);
-                    }
-                    return Ok(json!({"completed": 0, "failures": [], "removed": true}));
-                }
-                let mut files = Vec::new();
-                if sources {
-                    files.extend(source);
-                }
-                let output = if results {
-                    files.extend(archive);
-                    output
-                } else {
-                    None
-                };
-                let engine = app.state::<Desktop>().engine.clone();
-                let outcome = tauri::async_runtime::spawn_blocking(move || {
-                    engine.delete_transfer_files(files, output)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let mut state = cloud.state.lock().unwrap();
-                if sources && paths::report_info(&row.source).is_err() {
-                    state.transfers.get_mut(&id).unwrap().hidden = true;
-                }
-                cloud.save(&state)?;
-                Ok(outcome)
-            }
-            .await;
-            cloud.state.lock().unwrap().canceled.remove(&id);
-            cloud.finish_batch();
-            cloud.publish(&app);
-            result
-            }.await;
+            let outcome = transfer_files(&app, &action, text("id").to_owned(), &args).await;
             if action == "delete" {
                 app.state::<Desktop>()
                     .engine
@@ -2285,6 +2422,13 @@ pub async fn cloud_request(
             drop(state);
             cloud.publish(&app);
             Ok(json!(true))
+        }
+        "locate_mobile" => {
+            let file = drag_file(&app, text("id"))?;
+            app.opener()
+                .reveal_item_in_dir(&file.path)
+                .map_err(|e| format!("无法定位日志包：{e}"))?;
+            Ok(Value::Null)
         }
         "open_existing" => {
             let state = cloud.state.lock().unwrap();

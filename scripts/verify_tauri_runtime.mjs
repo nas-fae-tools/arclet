@@ -14,6 +14,10 @@ await mkdir(output, { recursive: true });
 const good = join(output, 'diag_真实规则样本.tgz');
 const bad = join(output, 'diag_损坏包.tgz');
 const fixture = {
+  'appLog/photo_serv.slog': [
+    '2026-10-05 10:01:00 [request_id=1] [Diff]Request: {"device_id":"phone1","backup_root_path":"/Photos/current","file_infos":[{"name":"IMG_8642.HEIC","path":"/DCIM/IMG_8642.HEIC"}]}',
+    '2026-10-05 10:01:01 [request_id=1] [Diff]Response: success,{"is_backed_up":true,"records":[{"picture_id":123,"picture_path":"/Photos/old/IMG_8642.HEIC"}]}',
+  ].join('\n'),
   'log/kern.log': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: DMI: UGREEN DXP4800 Plus/Default string\n2026-10-05T10:00:01+08:00 NAS-TEST kernel: BUG: kernel NULL pointer dereference\n',
   'sysinfo.json': JSON.stringify({ sn: 'SYNTHETIC-NAS-SN', systemVersion: 'TEST-FIRMWARE', disk: { devices: [{ disk_info: { name: 'sda', dev_name: '/dev/sda', slot: 'ata1', used_for: 'External Storage', model: 'TEST-HDD', serial: 'SYNTHETIC-DISK-SN', size: 4000000000000 }, smart_info: { report: [{ id: 5, raw: 393216, raw_string: '0 (0 6)' }] } }] } }),
   'cmd/dmidecode.log': '# dmidecode 3.6\nHandle 0x01, DMI type 17, 92 bytes\nMemory Device\n Size: 16 GB\n Manufacturer: Test\n Part Number: M425R2GA3BB0-CQKOL\n Serial Number: SYNTHETIC-DIMM\n Type: DDR5\n',
@@ -33,8 +37,7 @@ await writeFile(bad, 'broken archive');
 const results = [], failures = [];
 
 // 仅测试脚本构造独立数据登记，不给产品增加生成模拟或生产接口覆盖入口。
-function seedDocument(historyPath, path, id = 'document-synthetic-runtime') {
-  execFileSync('python', ['-c', `import ctypes, json, sys
+const readFileIdentity = `import ctypes, json, sys
 from ctypes import wintypes
 from pathlib import Path
 class Info(ctypes.Structure):
@@ -50,10 +53,14 @@ info = Info()
 try: assert k.GetFileInformationByHandle(handle,ctypes.byref(info))
 finally: k.CloseHandle(handle)
 assert info.links == 1 and not info.attributes & (0x10|0x400)
+identity = {'size':(info.sizeHigh<<32)|info.sizeLow,'write_time':(info.write.dwHighDateTime<<32)|info.write.dwLowDateTime,'identity':f'{info.volume:08X}:{info.indexHigh:08X}:{info.indexLow:08X}'}
+`;
+function seedDocument(historyPath, path, id = 'document-synthetic-runtime') {
+  execFileSync('python', ['-c', readFileIdentity + `
 history = Path(sys.argv[1])
 session = json.loads(history.read_text(encoding='utf-8'))
 record = {'id':sys.argv[3],'serial':'SYNTHETIC0000001','customer':'隔离文档客户','path':sys.argv[2],'generated_at':1796969813753,
-          'identity':{'size':(info.sizeHigh<<32)|info.sizeLow,'write_time':(info.write.dwHighDateTime<<32)|info.write.dwLowDateTime,'identity':f'{info.volume:08X}:{info.indexHigh:08X}:{info.indexLow:08X}'},'hidden':False}
+          'identity':identity,'hidden':False}
 session['documents'] = [row for row in session.get('documents',[]) if row['id'] != record['id']] + [record]
 history.write_text(json.dumps(session,ensure_ascii=False),encoding='utf-8')
 `, historyPath, path, id]);
@@ -1000,6 +1007,163 @@ async function verifyMonitoring(main, settings) {
   const finalSnapshot = await main.evaluate(command('snapshot'));
   return { count, root, tasks: finalSnapshot.tasks.map(({ id, source, state, attempt, runs, suppress_auto_open }) => ({ id, source, state, attempt, runs, suppress_auto_open })) };
 }
+async function seedFailedPhones() {
+  const history = join(output, 'data', 'tauri-proadmin-downloads.json');
+  for (const id of ['short', 'long', 'missing']) {
+    const path = join(output, 'SYNTHETIC0000002_' + id + '_Logs.zip');
+    await writeFile(path, 'isolated phone fixture');
+    execFileSync('python', ['-c', readFileIdentity + `
+history, source, key = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+rows = json.loads(history.read_text(encoding='utf-8'))
+rows[key] = {'log':{'id':key,'name':source.name,'file_path':'','kind':'client','label':'iOS','serial':'','created':'2026-12-25T19:30:00+08:00'},
+             'stage':'失败','error':'解密失败：解密服务返回空 ZIP' if key == 'short' else '详细原因'*40,
+             'root':str(source.parent),'local':True,'source':str(source),'identity':identity,'core':False,'received':0}
+history.write_text(json.dumps(rows), encoding='utf-8')
+`, history, path, id]);
+    if (id === 'missing') await unlink(path);
+  }
+}
+async function verifyFailedPhones(main) {
+  const wait = async expression => {
+    for (let i=0; i<100; i++) {
+      if (await main.evaluate(expression)) return;
+      await delay(40);
+    }
+    assert.fail(expression);
+  };
+  await wait("historyReady && cloudTransfers.some(row => row.log.id === 'short')");
+  await main.evaluate("searchBox.value = 'SYNTHETIC0000002'; applySearch()");
+  await wait("$('#task-cloud-short .task-meta')?.innerText.includes('解密结果为空')");
+  assert.equal(await main.evaluate("$('#task-cloud-short .task-reason').textContent"), '解密失败：解密服务返回空 ZIP');
+  // 在同一行收窄、还原，验证折叠只由可用宽度决定。
+  await main.evaluate("$('#task-cloud-long .task-text').style.flex = '0 0 135px'");
+  await wait("$('#task-cloud-long .task-error').classList.contains('folded')");
+  assert.ok(await main.evaluate(`(() => {
+    const row = $('#task-cloud-long');
+    row.querySelector('.state').focus();
+    return !row.querySelector('.task-meta').innerText.includes('详细原因') && row.querySelector('.task-reason').innerText === '详细原因'.repeat(40);
+  })()`));
+  await main.evaluate("$('#task-cloud-long .task-text').style.removeProperty('flex')");
+  await wait("$('#task-cloud-long .task-meta').innerText.includes('详细原因')");
+  for (const id of ['short', 'long', 'missing']) {
+    const selector = '#task-cloud-' + id;
+    assert.ok(await main.evaluate(`(() => {
+      $('${selector} [data-action=more]').click();
+      return !!$('#task-menu button.destructive') && !$('#task-menu').textContent.includes('失败原因');
+    })()`));
+    if (id === 'missing') {
+      await wait("$('#task-menu button.destructive:disabled')?.dataset.hint.includes('不存在')");
+      await main.evaluate("[...document.querySelectorAll('#task-menu button')].find(button => button.textContent === '从列表移除').click()");
+      await wait("!$('#task-cloud-missing')");
+      await main.evaluate('clearSearch(); toast.hide()');
+      break;
+    }
+    await wait("$('#task-menu button.destructive:enabled')?.textContent === '删除日志包'");
+    await main.evaluate("$('#task-menu button.destructive').click();$('#delete-confirm [value=delete]').click()");
+    await wait(`!$('${selector}')`);
+    await assert.rejects(stat(join(output, 'SYNTHETIC0000002_' + id + '_Logs.zip')), {code:'ENOENT'});
+  }
+  results.push('失败原因整段折叠与悬停全文，同目录连续删除两份手机日志，缺失文件保留置灰入口');
+}
+
+async function verifyHistoryStartup(main) {
+  const wait = async (condition, timeout = 4000) => {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      if (await main.evaluate(condition)) return;
+      await delay(50);
+    }
+    assert.fail(condition);
+  };
+  await wait("historyReady && !$('.task-skeleton').offsetHeight");
+  // 在隔离窗口挂起一次订阅等待，走真实的降级和重试入口，再放行旧请求。
+  await main.evaluate(`(() => {
+    const listener = coreListener;
+    coreListener = new Promise(resolve => { window.resumeHistory = () => resolve(() => {}); });
+    historyReady = false;
+    $('#drop-area').setAttribute('aria-busy', 'true');
+    render();
+    void loadInitialHistory();
+    coreListener = listener;
+  })()`);
+  assert.ok(await main.evaluate("$('.task-skeleton span').offsetHeight === 42 && $('.task-skeleton').ariaHidden === 'true'"));
+  await wait("!$('.task-skeleton').offsetHeight && !historyStatus.hidden && retryHistory.hidden", 5000);
+  await wait("!retryHistory.hidden && historyStatus.innerText.includes('加载超时')", 7000);
+  await main.screenshot('history-timeout.png');
+  await main.evaluate('retryHistory.click()');
+  await wait("historyReady && historyStatus.hidden && !$('#drop-area').hasAttribute('aria-busy')");
+  await main.evaluate('window.resumeHistory(); delete window.resumeHistory');
+  await wait("historyReady && historyStatus.hidden && !$('.task-skeleton').offsetHeight");
+  results.push('历史读取缓慢时结束骨架占位，超时后可重试，迟到的订阅不覆盖重试结果');
+}
+
+async function verifyPhotoAudit(main) {
+  async function waitFor(condition) {
+    for (let i = 0; i < 100; i++) {
+      if (await main.evaluate(condition)) return;
+      await delay(50);
+    }
+    assert.fail(condition + ' ' + await main.evaluate('document.body.innerText.slice(-500)'));
+  }
+  await waitFor("!!document.querySelector('.task [data-action=report]')");
+  const original = await main.evaluate('[screenX, screenY, outerWidth, outerHeight]');
+  assert.equal(await main.evaluate("document.querySelectorAll('.photo-toggle').length"), 0);
+  await main.evaluate("document.querySelector('.task [data-action=report]').closest('.task').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:150,clientY:100,button:2}))");
+  assert.equal(await main.evaluate("[...document.querySelectorAll('.task-menu-label')].find(t => t.textContent === '相册备份核对').closest('button').click(); !!document.querySelector('.task .state.running') && !!document.querySelector('.photo-stop') && !document.querySelector('dialog[open]')"), true);
+  const originalGeometry = 'JSON.stringify([screenX, screenY, outerWidth, outerHeight]) === ' + JSON.stringify(JSON.stringify(original));
+  await waitFor("document.querySelector('.photo-toggle')?.ariaExpanded === 'false'");
+  assert.ok(await main.evaluate(originalGeometry + " && !document.querySelector('.photo-summary')"));
+  await main.evaluate("document.querySelector('.photo-toggle').click()");
+  await waitFor("document.querySelector('.photo-summary')?.innerText.includes('1 项需核查')");
+  await delay(200);
+  assert.ok(await main.evaluate(originalGeometry));
+  assert.ok(await main.evaluate(`(() => {
+    const row = document.querySelector('.photo-summary').closest('.task');
+    const actions = row.querySelector('.task-actions');
+    const icon = row.querySelector('.task-kind-icon').getBoundingClientRect();
+    const bar = actions.getBoundingClientRect();
+    return bar.height === 42 && Math.abs(icon.top + icon.bottom - bar.top - bar.bottom) < 2
+      && bar.bottom <= row.querySelector('.photo-summary').getBoundingClientRect().top;
+  })()`));
+  await main.screenshot('photos-summary.png');
+  await main.evaluate("document.querySelector('.photo-summary .photo-line:first-child button').click()");
+  await waitFor('innerWidth >= Math.min(760, screen.availWidth - 20)');
+  await waitFor("document.querySelector('.photo-row')?.innerText.includes('目标外跳过')");
+  await waitFor("innerWidth < 760 || !!document.querySelector('#photos-side .photo-detail')");
+  await main.screenshot('photos-list.png');
+  await main.evaluate("document.querySelector('#photos-stats button:last-child').click()");
+  await waitFor("!!document.querySelector('.photo-row')");
+  await main.evaluate("document.querySelector('.photo-row').click()");
+  await waitFor("document.querySelector('.photo-detail')?.innerText.includes('/Photos/old/IMG_8642.HEIC')");
+  await main.evaluate("document.querySelector('.photo-event button').click()");
+  await waitFor("document.querySelector('.photo-raw')?.innerText.includes('[Diff]Request')");
+  await main.screenshot('photos-detail.png');
+  await main.evaluate("document.querySelector('#photos-notes').click()");
+  assert.equal(await main.evaluate("document.querySelector('.photo-sub strong').innerText"), '相册备份核对by洛洛');
+  await main.screenshot('photos-notes.png');
+  await main.evaluate("document.querySelector('#photos-back').click()");
+  await waitFor("!document.querySelector('.workspace').hidden && !!document.querySelector('.photo-summary')");
+  await waitFor(originalGeometry);
+  await main.evaluate("document.querySelector('.photo-summary .photo-line:last-child button').click()");
+  await waitFor("document.querySelector('.photo-row')?.innerText.includes('IMG_8642')");
+  assert.ok(await main.evaluate(originalGeometry));
+  await main.evaluate("document.querySelector('#photos-back').click()");
+  await main.evaluate("document.querySelector('.photo-toggle').click()");
+  assert.equal(await main.evaluate("document.querySelector('.photo-toggle').ariaExpanded"), 'false');
+  await waitFor(originalGeometry);
+  assert.equal(await main.evaluate("document.querySelectorAll('.photo-summary').length"), 0);
+  await main.evaluate("document.querySelector('.photo-toggle').click()");
+  await waitFor("!!document.querySelector('.photo-summary')");
+  await main.evaluate("document.querySelector('.photo-summary .photo-line:last-child button:nth-child(2)').click()");
+  await waitFor("!document.querySelector('#photos-confirm').hidden && !document.querySelector('#photos-empty').hidden");
+  assert.ok(await main.evaluate(originalGeometry));
+  await main.evaluate("document.querySelector('#photos-manual').click()");
+  assert.match(await main.evaluate("document.querySelector('#task-menu').innerText"), /选择已解密目录/);
+  await main.evaluate("document.querySelector('#photos-cancel').click();document.querySelector('.photo-toggle').click()");
+  await waitFor(originalGeometry);
+  results.push('核对与摘要保持原窗、仅查看明细切换宽屏、返回复原、需核查和关联保持原窗');
+}
+
 async function close(cdp) {
   await cdp.evaluate(command('config', { config: { close_mode: 'exit' } }));
   const exit = once(child, 'exit');
@@ -1746,6 +1910,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   launch(); const main = await connect();
   const startupPlacement = await verifyWindowCenter(main, '主窗口首次启动');
   results.push('真实主窗口冷启动在当前显示器工作区居中');
+  await verifyHistoryStartup(main);
   if (process.env.NASDIAG_NATIVE_CLOUD_DRAG_TEST === '1') {
     const drag = await titlebarDrag(main);
     await drag('.title-actions', 1, '设置与最小化按钮之间的空白处');
@@ -1817,14 +1982,28 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.deepEqual(await main.evaluate(`(() => {
     const common = {serial:'同设备', log_type:'固件', customer:'同客户'};
     return [
-      taskGroup({...common,id:'failed',state:'failed'}) !== taskGroup({...common,id:'done',state:'succeeded'}),
+      taskGroup({...common,id:'failed',state:'failed'}) === taskGroup({...common,id:'done',state:'succeeded'}),
       taskPinned({state:'failed',waiting_retry:true}),
     ];
   })()`), [true, true]);
-  results.push('最终失败随任务时间正反排序，不折叠入成功历史；待重试仍置顶');
+  results.push('最终失败随任务时间正反排序，同设备成功与失败共用分组；待重试仍置顶');
   const report = await readFile(snapshot.tasks[1].report, 'utf8');
   assert.ok(report.includes('nasdiag-tauri-report://locate-source/' + ids[1]));
   assert.ok(report.includes('href="https://ug.link/synthetic-uglink" target="_blank" rel="noopener noreferrer"'));
+  for (const text of ['id="photos"', 'href="#photos"', '相册备份核对', '查重命中 1 次']) assert.ok(!report.includes(text), '诊断报告出现相册核对内容：' + text);
+  assert.deepEqual(await main.evaluate(`(() => {
+    const reminder = list.querySelector('.smart-reminder');
+    reminder.focus();
+    const detail = list.querySelector('.smart-tip').innerText;
+    reminder.blur();
+    const counts = ['硬盘异常', 'SMART 5', 'SMART 199', 'SYNTHETIC-DISK-SN', ''].map(query => {
+      searchBox.value = query;
+      applySearch();
+      return visibleTasks.length;
+    });
+    return [reminder.textContent, detail.includes('393216'), counts];
+  })()`), ['硬盘 1', true, [1, 1, 0, 1, 2]]);
+  await verifyPhotoAudit(main);
   await copyFile(snapshot.tasks[1].report, join(output, 'synthetic-report.html'));
   assert.ok(report.includes('空指针引用，内存或者程序bug')); assert.ok(report.includes('BUG: kernel NULL pointer dereference'));
   for (const obsolete of ['尚不等同于完整现版', '共用现版内置规则', '迁移首版']) assert.ok(!report.includes(obsolete), `报告不应夹带迁移实现说明：${obsolete}`);
@@ -1922,15 +2101,18 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     const text = row.querySelector('.task-text');
     const name = row.querySelector('.task-name');
     const actions = row.querySelector('.task-actions');
-    const bounds = () => [row.offsetHeight, text.offsetWidth, row.getBoundingClientRect().left];
+    const bounds = () => [row.offsetHeight, text.offsetWidth, name.offsetWidth,
+      ...[...row.querySelector('.task-meta').children].map(node => [node.offsetLeft, node.offsetWidth])];
     const before = bounds();
-    const fullWidth = name.offsetWidth;
     row.dispatchEvent(new PointerEvent('pointerenter'));
     return {
       before, during: bounds(), position: getComputedStyle(actions).position,
-      fill: getComputedStyle(actions).backgroundColor,
-      fits: name.getBoundingClientRect().right <= actions.getBoundingClientRect().left,
-      shortened: name.offsetWidth < fullWidth,
+      background: [getComputedStyle(actions).backgroundColor, getComputedStyle(actions).backgroundImage],
+      faded: getComputedStyle(name).maskImage !== 'none',
+      spansBothLines: actions.offsetHeight === row.clientHeight && [...actions.children].every(button => {
+        const box = button.getBoundingClientRect(), bounds = row.getBoundingClientRect();
+        return box.height >= 32 && Math.abs(box.top + box.bottom - bounds.top - bounds.bottom) < 2;
+      }),
       overflow: getComputedStyle(name).textOverflow,
       buttons: [...actions.querySelectorAll('button')].map(button => button.dataset.action),
       timing: row.querySelector('.task-duration').textContent,
@@ -1942,13 +2124,15 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   })()`);
   assert.deepEqual(overlay.before, overlay.during);
   assert.equal(overlay.position, 'absolute');
-  assert.equal(overlay.fill, 'rgba(0, 0, 0, 0)');
-  assert.ok(overlay.fits && overlay.shortened && overlay.overflow === 'ellipsis', JSON.stringify(overlay));
+  assert.deepEqual(overlay.background, ['rgba(0, 0, 0, 0)', 'none']);
+  assert.ok(overlay.faded);
+  assert.ok(overlay.spansBothLines && overlay.overflow === 'ellipsis', JSON.stringify(overlay));
   assert.deepEqual(overlay.buttons, ['report', 'locate', 'more']);
   assert.match(overlay.time, /^· [0-9]{2}:[0-9]{2}$/);
   assert.match(overlay.timingHint, /实际处理耗时：\d+\.\d{3} 秒\n处理次数：\d+/);
   assert.match(overlay.timing, /^· <?\d+(\.\d)? 秒$/);
   assert.deepEqual(overlay.formats, ['<0.1 秒', '12.3 秒', '1分00秒', '1小时01分01秒', '已用 <1 秒', '已用 2 秒']);
+  await delay(130);
   await main.screenshot('30-task-actions.png');
   await main.evaluate(`document.querySelector('[data-id="${ids[1]}"] [data-action=more]').click()`);
   const deleteOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent === '${label}' || button.textContent.startsWith('${label}（'))`;
@@ -1973,7 +2157,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok(menuGeometry.submenu && menuGeometry.submenuFocus);
   assert.ok(menuGeometry.width < 174, JSON.stringify(menuGeometry));
   assert.ok(Math.abs(menuGeometry.submenuLeft - menuGeometry.menuRight) < 2 && menuGeometry.submenuRight <= menuGeometry.viewport, JSON.stringify(menuGeometry));
-  assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '定位日志包', '重新分析', '相关日志', '复制', '归档原包…', '从列表移除', '删除文件']);
+  assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '相册备份核对', '定位日志包', '重新分析', '相关日志', '复制', '归档原包…', '从列表移除', '删除文件']);
   await main.screenshot('31-task-menu.png');
   assert.equal(await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
@@ -2088,12 +2272,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return { labels, restored: row === document.activeElement, focused: assertMenuFocus };
   })()`);
   assert.ok(failureMenu.focused && failureMenu.restored);
-  assert.ok(failureMenu.labels.includes('复制失败原因'));
-  assert.match(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .state').textContent`), /重新获取/);
-  assert.match(await main.evaluate("taskStateText({state:'failed',source:'disk.tgz',error:'os error 112'})"), /释放磁盘空间/);
-  assert.ok(failureMenu.labels.includes('查看失败原因') && failureMenu.labels.includes('从列表移除'));
-  assert.ok(!failureMenu.labels.includes('归档原包…'));
-  results.push('失败项可查看或复制原因、移除和删除，归档入口隐藏');
+  assert.ok(!failureMenu.labels.some(label => label.includes('失败原因')));
+  assert.equal(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .state').textContent`), '失败');
+  assert.equal(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .task-error').textContent`), '· 日志包损坏');
+  assert.match(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .task-reason').textContent`), /请重新下载后分析/);
+  const reasons = await main.evaluate(`[
+    'os error 112', '解密服务请求超时，请稍后重试', '日志平台授权已过期，请重新登录。',
+    '系统找不到指定的文件。 (os error 2)', '分析失败：设备型号不匹配，请重新选择。', '日志下载不完整，请重试。'
+  ].map(error => inlineFailure({error}))`);
+  assert.deepEqual(reasons, ['磁盘空间不足', '解密超时', '登录已过期', '文件不存在', '设备型号不匹配', '日志下载不完整']);
+  assert.ok(failureMenu.labels.includes('从列表移除') && !failureMenu.labels.includes('归档原包…'));
+  results.push('失败原因直接显示在任务行，右键保留移除和删除');
   await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[0]}"]');
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 340, clientY: 135 }));
@@ -3052,9 +3241,11 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     [mobileId]: { log: {id: mobileId, serial:'SYNTHETIC-MOBILE', file_path:'pending.zip', name:'pending.zip', kind:'client', label:'iOS', created:'2026-10-05 10:00:00'},
       root: output, source:'', stage:'授权已过期', error:'', received:0, core:false }
   }));
+  await seedFailedPhones();
   launch(); const expired = await connect();
   await waitSnapshot(expired, s => s.documents?.some(document => document.id === 'document-synthetic-runtime')
     && !s.cleanup_schedule.checking && !s.tasks.some(task => task.id === agedTask.id));
+  await verifyFailedPhones(expired);
   const documentUI = await expired.evaluate(`(async () => {
     const until = performance.now() + 3000;
     const row = () => document.getElementById('task-document-synthetic-runtime');
@@ -3580,11 +3771,23 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     const count = list.querySelectorAll('.task').length;
     const toggle = list.querySelector('[data-id=a1] .history-toggle');
     const label = toggle.textContent;
-    toggle.click();
-    return { count, label, documentIndependent: !document.getElementById('task-document-synthetic-runtime').dataset.group,
+    const row = toggle.closest('.task');
+    const layout = () => [toggle.offsetLeft, row.querySelector('.task-name').offsetWidth, row.querySelector('.task-time').offsetWidth];
+    const beforeHover = layout();
+    row.dispatchEvent(new PointerEvent('pointerenter'));
+    if (layout().some((value, i) => value !== beforeHover[i])) throw new Error('悬停改变了分组行的布局');
+    row.dispatchEvent(new PointerEvent('pointerleave'));
+    $('#selection').click();
+    list.querySelector('[data-id=a1] .history-select').click();
+    const selectedGroup = batchSelection().map(t => t.id).sort();
+    list.querySelector('[data-id=a1] .history-select').click();
+    if (selected.size) throw new Error('整组取消后仍有选择');
+    $('#selection').click();
+    list.querySelector('[data-id=a1] .history-toggle').click();
+    return { count, label, selectedGroup, documentIndependent: !document.getElementById('task-document-synthetic-runtime').dataset.group,
       expanded: [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id) };
   })()`);
-  assert.deepEqual(customerGroup, { count: 4, label: '共 2 份 ▸', documentIndependent: true, expanded: ['a1','a2'] });
+  assert.deepEqual(customerGroup, { count: 3, label: '共 3 份 ▸', selectedGroup: ['a1','b1','n1'], documentIndependent: true, expanded: ['a1','b1','n1'] });
   await expired.screenshot('42-customer-history.png');
   for (const opener of ["row.querySelector('[data-action=more]').click()", "row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, clientX:150, clientY:144}))"]) {
     const expanded = await expired.evaluate(`(() => {
@@ -3593,12 +3796,12 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       const row = list.querySelector('[data-id=a1]');
       ${opener};
       [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '相关日志').closest('button').click();
-      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该客户的日志').closest('button').click();
+      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该设备的日志').closest('button').click();
       return { visible: [...list.querySelectorAll('.task')].map(task => task.dataset.id),
         grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
         filterHidden: $('#device-filter-bar').hidden };
     })()`);
-    assert.deepEqual(expanded, { visible: ['document-synthetic-runtime', 'a1', 'a2', 'b1', 'n1'], grouped: ['a1', 'a2'], filterHidden: true });
+    assert.deepEqual(expanded, { visible: ['document-synthetic-runtime', 'a1', 'b1', 'n1', 'a2'], grouped: ['a1', 'b1', 'n1'], filterHidden: true });
   }
   await expired.screenshot('43-customer-expanded-in-list.png');
   const searchProbe = await expired.evaluate(`(async () => {
@@ -3625,7 +3828,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     $('#task-search-clear').click(); changeFilter();
     return {focused,held,older,serial,doc,restored,intersection,empty};
   })()`);
-  assert.deepEqual(searchProbe,{focused:true,held:true,older:['a2'],serial:['a1','b1','n1'],doc:['document-synthetic-runtime'],restored:2,intersection:['b1'],empty:true});
+  assert.deepEqual(searchProbe,{focused:true,held:true,older:['a2'],serial:['a1','b1','n1'],doc:['document-synthetic-runtime'],restored:3,intersection:['b1'],empty:true});
   results.push('主窗搜索：中文组合输入、空格多词、设备交集、文档、旧记录、无结果和分组恢复');
   await expired.evaluate("window.restoreCustomerFixture()");
   const batchProbe = await expired.evaluate(`(async () => {
@@ -3747,7 +3950,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包和主窗口任务行');
   cloudHistory.ws.close();
   cloud.ws.close();
-  results.push('真实主列表用合成任务验证同客户跨设备和类型共同展开、不同客户隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
+  results.push('真实主列表用合成任务验证同设备跨企微名称展开、不同 SN 隔离、右键及更多菜单都在列表原位展开，其他任务保持可见');
   if (process.env.NASDIAG_IOS_FIXTURE) {
     const copy = join(output, '隔离-iOS-原包.zip');
     const xlog = join(output, '合成移动端.xlog');

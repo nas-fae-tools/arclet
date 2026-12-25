@@ -711,19 +711,6 @@ async fn result(
     Ok((archive, stats))
 }
 
-async fn while_active<T>(
-    app: &AppHandle,
-    id: &str,
-    work: impl Future<Output = T>,
-) -> Result<T, String> {
-    tokio::select! {
-        value = work => Ok(value),
-        () = async {
-            while !cloud::transfer_canceled(app, id) { tokio::time::sleep(Duration::from_millis(150)).await; }
-        } => Err("已取消".into()),
-    }
-}
-
 async fn inspect(path: &Path) -> Result<(ZipStats, Result<(), ZipIssue>), String> {
     let path = path.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || client_zip::inspect_zip(&path))
@@ -900,7 +887,7 @@ pub(super) async fn process(
                         }
                     },
                 );
-                match while_active(app, id, upload).await? {
+                match cloud::while_active(app, id, upload).await? {
                     Ok(result) => {
                         session.verified(app, revision);
                         checkpoint.result_id = result;
@@ -922,7 +909,7 @@ pub(super) async fn process(
             }
             cloud::transfer_stage(app, id, "获取结果");
             let mut started = false;
-            match while_active(
+            match cloud::while_active(
                 app,
                 id,
                 result(

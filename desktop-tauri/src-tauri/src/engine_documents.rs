@@ -8,7 +8,7 @@ use std::{
     io::Write,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
@@ -104,15 +104,17 @@ fn checked(path: &Path, expected: &paths::ReportInfo) -> Result<DragFile, String
         .map_err(|_| "文档已丢失、被编辑或替换，或正在使用；请核对文件后重试。".into())
 }
 
-pub(super) fn visible(state: &State) -> Vec<Value> {
-    state
-        .documents
+pub(super) fn visible(documents: &[Document], verify: bool, stopping: &AtomicBool) -> Vec<Value> {
+    documents
         .iter()
         .filter(|document| !document.hidden)
+        .take_while(|_| !stopping.load(Ordering::Relaxed))
         .map(|document| {
             let mut row = serde_json::to_value(document).expect("文档元数据可序列化");
             row["kind"] = json!("flashing_link");
-            row["unavailable"] = json!(checked(&document.path, &document.identity).err());
+            if verify {
+                row["unavailable"] = json!(checked(&document.path, &document.identity).err());
+            }
             row
         })
         .collect()
@@ -473,7 +475,13 @@ impl Engine {
     }
 
     pub fn document_snapshot(&self) -> Vec<Value> {
-        visible(&self.state.lock().unwrap())
+        let documents = self.state.lock().unwrap().documents.clone();
+        if documents.is_empty() {
+            return Vec::new();
+        }
+        self.history_read("文档状态核验", move |stopping| {
+            visible(&documents, true, stopping)
+        })
     }
 
     pub fn document_file(&self, id: &str) -> Result<DragFile, String> {
@@ -489,7 +497,9 @@ impl Engine {
             .documents
             .iter()
             .find(|document| document.id == id && !document.hidden)
-            .ok_or("文档记录已移除，请重新选择。")?;
+            .ok_or("文档记录已移除，请重新选择。")?
+            .clone();
+        drop(state);
         checked(&document.path, &document.identity)
     }
 
@@ -565,6 +575,7 @@ impl Engine {
         check: &impl Fn() -> Result<(), String>,
     ) -> Result<Vec<DocumentDeletion>, String> {
         let root = paths::local_path(root)?;
+        // 预览不持锁访问磁盘，执行删除仍在锁内逐个复核登记和句柄。
         let state = self.state.lock().unwrap();
         if !state
             .config
@@ -574,16 +585,21 @@ impl Engine {
         {
             return Err("监控目录已移除，未清理文档。".into());
         }
+        if state.documents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let preview = state.clone();
+        drop(state);
         let before = config.map(|config| {
             now().saturating_sub(u64::from(config.retention_days.clamp(1, 90)) * 86_400_000)
         });
         let mut documents = Vec::new();
-        for document in &state.documents {
+        for document in &preview.documents {
             check()?;
             // 隐藏记录也管理，但从不扫描扩展名接管用户 TXT。
             if watch::allowed(&root, &document.path)
                 && before.is_none_or(|before| document.generated_at < before)
-                && self.document_admission(&state, &document.path).is_ok()
+                && self.document_admission(&preview, &document.path).is_ok()
                 && checked(&document.path, &document.identity).is_ok()
                 && let Ok(snapshot) = deletion(document)
             {
@@ -836,6 +852,10 @@ mod tests {
         drop(drag);
         fs::write(&document.path, b"external edit").unwrap();
         assert!(engine.0.document_file(&document.id).is_err());
+        let initial = engine.0.history_snapshot(false);
+        assert_eq!(initial["documents"][0]["id"], document.id);
+        assert!(initial["documents"][0].get("unavailable").is_none());
+        assert!(engine.0.snapshot()["documents"][0]["unavailable"].is_string());
         assert!(engine.0.document_snapshot()[0]["unavailable"].is_string());
         engine.0.hide_document(&document.id).unwrap();
     }

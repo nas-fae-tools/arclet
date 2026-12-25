@@ -286,6 +286,8 @@ fn snapshot_tree(
 }
 
 struct DeleteCandidate {
+    // 解密 ZIP 是普通文件，但在手动任务菜单中与解密目录同属结果。
+    result: bool,
     owner: Option<String>,
     path: PathBuf,
     directory: bool,
@@ -641,6 +643,7 @@ fn protected_except(state: &State, data: &Path, path: &Path, stopping_task: Opti
         || !state.config.archive_dir.is_empty()
             && contains(path, Path::new(&state.config.archive_dir))
         || state.transfer_roots.iter().any(|root| overlaps(path, root))
+        || state.photo_inputs.iter().any(|root| overlaps(path, root))
         || state
             .directory_inputs
             .iter()
@@ -944,6 +947,7 @@ impl DeleteCandidate {
     fn client_file(path: PathBuf, identity: paths::ReportInfo) -> Self {
         Self {
             owner: None,
+            result: false,
             expected_report: Some((path.clone(), identity)),
             path,
             directory: false,
@@ -1153,15 +1157,81 @@ impl Engine {
         Ok(response)
     }
 
+    // 菜单只预检当前任务已核验的路径，不复用上一个任务的状态。实际删除仍重新建立快照并核对句柄。
+    pub fn mobile_delete_options(
+        &self,
+        source: (&Path, bool),
+        archive: (&Path, bool),
+        output: (&Path, bool),
+    ) -> Value {
+        let available = |(path, verified): (&Path, bool)| {
+            if path.as_os_str().is_empty() || matches!(path.try_exists(), Ok(false)) {
+                return Ok(false);
+            }
+            {
+                let state = self.state.lock().unwrap();
+                if protected(&state, &self.data, path) || pending_archive(&state, path) {
+                    return Err("文件正在使用或位于受保护的目录，请检查相关任务。");
+                }
+            }
+            // 与删除操作使用相同的共享方式，只探测访问权限，不设置删除标记。
+            let _parents =
+                pin_parents(path).map_err(|_| "无法核验文件所在目录，请检查目录权限或链接。")?;
+            let file = open(path, true, FILE_SHARE_READ)
+                .map_err(|_| "文件被占用或没有删除权限，请关闭占用程序后重试。")?;
+            if !verified || identity(&file).is_err() {
+                return Err("文件身份与登记记录不符，请重新选择原包。");
+            }
+            Ok(true)
+        };
+        let sources = available(source);
+        // 允许只剩一个结果，但仍存在的 ZIP 和目录必须全部可用，避免部分删除。
+        let results = available(archive).and_then(|zip| available(output).map(|dir| zip || dir));
+        if sources == Ok(true) || results == Ok(true) {
+            json!({"sources": sources == Ok(true), "results": results == Ok(true)})
+        } else {
+            let reason = sources
+                .err()
+                .or(results.err())
+                .unwrap_or("文件已不存在，可从列表移除。");
+            json!({"sources": false, "results": false, "reason": reason})
+        }
+    }
+
     pub fn task_delete_options(&self, ids: &[String]) -> Result<Value, String> {
         let _job = self.read_job()?;
         let candidates =
             self.delete_candidates(ids, None, Vec::new(), [true, true], ids.len() == 1, &|| {
                 Ok(())
             })?;
+        let sources = candidates.iter().any(|candidate| !candidate.result);
+        if let [id] = ids {
+            let mobile = self
+                .state
+                .lock()
+                .unwrap()
+                .tasks
+                .iter()
+                .find(|task| task.id == *id && task.mobile_log())
+                .cloned();
+            if let Some(task) = mobile {
+                let archive = task
+                    .client_archive
+                    .as_ref()
+                    .map_or(Path::new(""), |(path, _)| path.as_path());
+                return Ok(self.mobile_delete_options(
+                    (Path::new(&task.source), sources),
+                    (archive, candidates.iter().any(|c| c.result && !c.directory)),
+                    (
+                        Path::new(&task.output),
+                        candidates.iter().any(|c| c.directory),
+                    ),
+                ));
+            }
+        }
         Ok(json!({
-            "sources": candidates.iter().any(|candidate| !candidate.directory),
-            "results": candidates.iter().any(|candidate| candidate.directory)
+            "sources": sources,
+            "results": candidates.iter().any(|candidate| candidate.result)
         }))
     }
 
@@ -1203,7 +1273,7 @@ impl Engine {
             let Some(owner) = &candidate.owner else {
                 continue;
             };
-            let slot = usize::from(candidate.directory);
+            let slot = usize::from(candidate.result);
             if let Some(allowed) = options.get_mut(owner) {
                 allowed[slot] = true;
                 if scopes[owner][slot] {
@@ -1278,10 +1348,11 @@ impl Engine {
             }
             Ok(())
         };
+        let missing = sources && !candidates.iter().any(|item| !item.result)
+            || results && !candidates.iter().any(|item| item.result);
+        let count = candidates.len();
         let targets = self.snapshot_deletions(candidates, &check, false)?;
-        if !targets.iter().any(|target| !target.directory) && sources
-            || !targets.iter().any(|target| target.directory) && results
-        {
+        if missing || targets.len() != count {
             return Err("所选文件已移除、改变或正在使用，请重新选择删除范围。".into());
         }
         let _operations = self.file_operations.lock().unwrap();
@@ -1304,6 +1375,7 @@ impl Engine {
         let mut candidates: Vec<_> = files
             .into_iter()
             .map(|(path, info)| DeleteCandidate {
+                result: false,
                 owner: None,
                 path: path.clone(),
                 directory: false,
@@ -1314,6 +1386,7 @@ impl Engine {
             .collect();
         if let Some((path, identity)) = output {
             candidates.push(DeleteCandidate {
+                result: true,
                 owner: None,
                 path,
                 directory: true,
@@ -1408,7 +1481,8 @@ impl Engine {
                        expected_source: Option<watch::Signature>,
                        expected_report: Option<(PathBuf, paths::ReportInfo)>,
                        expected_directory: Option<String>,
-                       owner: Option<&str>| {
+                       task: Option<&Task>| {
+            let owner = task.map(|t| t.id.as_str());
             if root.is_some_and(|root| {
                 !scan_outputs.allowed(Path::new(root), &path)
                     || directory && !watch::directory_in_scope(Path::new(root), &path)
@@ -1423,6 +1497,11 @@ impl Engine {
                 return;
             }
             targets.push(DeleteCandidate {
+                result: directory
+                    || root.is_none()
+                        && task
+                            .and_then(|t| t.client_archive.as_ref())
+                            .is_some_and(|(archive, _)| *archive == path),
                 owner: owner.map(str::to_owned),
                 path,
                 directory,
@@ -1442,7 +1521,7 @@ impl Engine {
             {
                 continue;
             }
-            let stopping_task = Some(task.id.as_str());
+            let stopping_task = Some(task);
             let result_task = if stop_selected {
                 state.reanalysis.get(&task.id).unwrap_or(task)
             } else {
@@ -1483,9 +1562,13 @@ impl Engine {
                     }
                 }
             }
-            if include_sources
-                && (stop_selected || !task.active())
+            if (if root.is_some() {
+                include_sources
+            } else {
+                include_results
+            }) && (stop_selected || !task.active())
                 && let Some((archive, identity)) = &task.client_archive
+                && key(archive) != key(Path::new(&task.source))
                 && root.is_none_or(|root| watch::file_in_scope(Path::new(root), archive))
                 && paths::report_info(archive).ok().as_ref() == Some(identity)
             {
@@ -1508,7 +1591,7 @@ impl Engine {
                     watch::file_in_scope(Path::new(root), Path::new(&task.source))
                 })
                 && let Ok(source) = paths::local_path(&task.source)
-                && (analyzer::is_archive(&source) || task.client_archive.is_some())
+                && (analyzer::is_archive(&source) || task.mobile_log())
             {
                 // 旧失败行可能缺少自己的签名，只在用户手动删除时使用同路径的成功记录。
                 let expected = task.signature.or_else(|| {
@@ -1580,6 +1663,7 @@ impl Engine {
             .map(
                 |DeleteCandidate {
                      owner: _,
+                     result: _,
                      path,
                      directory,
                      expected_source,
@@ -1957,18 +2041,44 @@ impl Engine {
                         || !deleted_files.contains(&key(Path::new(&task.source)))
                 }
             };
-            if result_deleted && keep {
+            let source_deleted = deleted_files.contains(&key(Path::new(&task.source)));
+            let mobile = task.mobile_log();
+            let archive_deleted = task
+                .client_archive
+                .as_ref()
+                .is_some_and(|(p, _)| deleted_files.contains(&key(p)));
+            if !result_deleted && !source_deleted && !archive_deleted {
+                return true;
+            }
+            let archive_left = !archive_deleted
+                && task
+                    .client_archive
+                    .as_ref()
+                    .is_some_and(|(p, info)| paths::report_info(p).as_ref() == Ok(info));
+            if mobile
+                && !archive_left
+                && (result_deleted || registered_result(task).is_none())
+                && (source_deleted || !Path::new(&task.source).exists())
+            {
+                removed.push(task.id.clone());
+                return false;
+            }
+            if result_deleted && (keep || mobile && (!source_deleted || archive_left)) {
                 task.output.clear();
                 task.capture = None;
                 task.report.clear();
+                task.smart = None;
                 task.report_info = None;
                 task.legacy_report_info = None;
-                task.report_unavailable = "解压结果已删除，请重新分析。".into();
+                if mobile {
+                    task.stage = "解密结果已删除".into();
+                    task.summary.clone_from(&task.stage);
+                } else {
+                    task.report_unavailable = "解压结果已删除，请重新分析。".into();
+                }
                 changed_rows = true;
                 self.emit_task(task);
-            } else if result_deleted
-                || task.output.is_empty() && deleted_files.contains(&key(Path::new(&task.source)))
-            {
+            } else if result_deleted || task.output.is_empty() && source_deleted && !archive_left {
                 removed.push(task.id.clone());
                 return false;
             }

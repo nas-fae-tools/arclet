@@ -46,7 +46,8 @@ fn device_model_priority_top_level_sn_conflict_and_escaped_id() {
     assert_eq!(data.device.system_version, "1.0中");
     assert_eq!(data.device.uglink_id, "new中");
     write(root, "other/sysinfo.json", r#"{"sn":"DIFFERENT-NAS"}"#);
-    assert!(collect(root).0.device.sn.is_empty());
+    let ambiguous = collect(root).0.device;
+    assert!(ambiguous.sn.is_empty() && ambiguous.sn_conflict);
 }
 #[test]
 fn disk_report_localizes_external_storage_pool_usage() {

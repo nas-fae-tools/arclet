@@ -1810,3 +1810,117 @@ fn delete_stops_running_and_queued_tasks_before_removing_verified_sources() {
     assert!(!first.exists() && !queued.exists());
     assert_eq!(owner.0.snapshot()["tasks"], json!([]));
 }
+
+#[test]
+fn smart_alerts_match_report_and_restore_from_verified_history() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("diag");
+    fs::create_dir(&root).unwrap();
+    let owner = Running(engine(&fixture.path().join("data")));
+    let devices = json!([
+        {"disk_info":{"name":"nvme0","serial":"n"},"smart_info":{"report":[{"id":5,"raw":9}]}},
+        {"disk_info":{"name":"sda","slot":"ata1"},"smart_info":{"report":[{"id":5,"raw":0}]}},
+        {"disk_info":{"name":"sdb","serial":"DISK-B","model":"A&B","label":"Hard Drive 2","slot":"ata2","dev_name":"/dev/sdb"},"smart_info":{"report":[{"id":5,"raw":393216,"raw_string":"0 (0 6)"},{"id":197,"raw_string":"2"},{"id":198,"raw":4}]}},
+        {"disk_info":{"name":"sdc","slot":"ata3"},"smart_info":{"report":[{"id":199,"raw":7}]}}
+    ]);
+    fs::write(
+        root.join("sysinfo.json"),
+        json!({"sn":"SYNTHETIC0000001","disk":{"devices":devices}}).to_string(),
+    )
+    .unwrap();
+    let ids = owner.0.enqueue(&[text(&root)]).unwrap();
+    let task = &finish(&owner.0, 1)["tasks"][0];
+    assert_eq!(task["smart"]["disks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        task["smart"]["disks"][0]["values"],
+        json!({"5":"393216","197":"2","198":"4"})
+    );
+    assert_eq!(task["smart"]["disks"][1]["values"], json!({"199":"7"}));
+    let path = Path::new(task["report"].as_str().unwrap());
+    let info = paths::report_info(path).unwrap();
+    assert_eq!(owner.0.smart_anchor(&ids[0], &info).unwrap(), "disk-hdd-1");
+    owner.0.state.lock().unwrap().tasks[0].smart = None;
+    owner.0.restore_smart(&ids).unwrap();
+    assert_eq!(owner.0.snapshot()["tasks"][0]["smart"], task["smart"]);
+    fs::write(
+        root.join("sysinfo.json"),
+        r#"{"sn":"SYNTHETIC0000001","disk":{"devices":[]}}"#,
+    )
+    .unwrap();
+    assert!(owner.0.reanalyze(&ids[0]).unwrap());
+    let refreshed = finish(&owner.0, 1);
+    assert_eq!(refreshed["tasks"][0]["smart"]["disks"], json!([]));
+    assert!(owner.0.smart_anchor(&ids[0], &info).is_err());
+    owner.0.state.lock().unwrap().tasks[0].smart = None;
+    fs::write(path, "replaced").unwrap();
+    owner.0.restore_smart(&ids).unwrap();
+    assert!(owner.0.snapshot()["tasks"][0]["smart"].is_null());
+}
+
+#[test]
+fn mobile_delete_scopes_separate_original_and_decoded_zip() {
+    for original_first in [true, false] {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("mobile.xlog");
+        let archive = fixture.path().join("decoded.zip");
+        let output = fixture.path().join("decoded");
+        fs::write(&source, "source").unwrap();
+        fs::write(&archive, "zip").unwrap();
+        fs::create_dir(&output).unwrap();
+        let owner = Running(engine(&fixture.path().join("data")));
+        owner
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .transfer_roots
+            .push(fixture.path().into());
+        owner
+            .0
+            .register_mobile_result(MobileResult {
+                task_id: None,
+                source: source.clone(),
+                archive: archive.clone(),
+                output: output.clone(),
+                output_identity: paths::directory_identity(&output).unwrap(),
+                serial: String::new(),
+                log_type: "安卓".into(),
+                customer: String::new(),
+            })
+            .unwrap();
+        owner.0.release_transfers(&[fixture.path().to_owned()]);
+        let id = owner.0.snapshot()["tasks"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ids = std::slice::from_ref(&id);
+        // ZIP 和目录共用一个删除选项，不能因为目录可用就忽略被占用的 ZIP。
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&archive)
+            .unwrap();
+        assert_eq!(
+            owner.0.task_delete_options(ids).unwrap(),
+            json!({"sources":true,"results":false})
+        );
+        drop(held);
+        assert_eq!(
+            owner.0.task_delete_options(ids).unwrap(),
+            json!({"sources":true,"results":true})
+        );
+        owner
+            .0
+            .delete_tasks(ids, original_first, !original_first)
+            .unwrap();
+        assert_eq!(source.exists(), !original_first);
+        assert_eq!(output.exists(), original_first);
+        assert_eq!(archive.exists(), original_first);
+        assert_eq!(owner.0.snapshot()["tasks"].as_array().unwrap().len(), 1);
+        let scopes = std::collections::BTreeMap::from([(id, [!original_first, original_first])]);
+        let result = owner.0.batch_files(scopes, true).unwrap();
+        assert_eq!(result["failures"], json!([]));
+        assert!(!source.exists() && !output.exists() && !archive.exists());
+        assert_eq!(owner.0.snapshot()["tasks"], json!([]));
+    }
+}

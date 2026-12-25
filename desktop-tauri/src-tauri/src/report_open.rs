@@ -1,6 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use nasdiag_tauri::{engine::Engine, paths};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows::{
     Win32::{
         UI::Shell::ShellExecuteW,
@@ -198,7 +198,7 @@ mod browser {
         }
     }
 
-    fn association() -> Option<String> {
+    pub(super) fn association() -> Option<String> {
         let mut buffer = vec![0_u16; 32768];
         let mut len = buffer.len() as u32;
         unsafe {
@@ -691,3 +691,15 @@ mod browser {
 }
 
 pub(crate) use browser::open;
+
+// 让默认 HTML 浏览器直接收到带盘位片段的 URL，避免 Shell 先把它还原成本地文件名。
+pub(crate) fn html_browser() -> Option<String> {
+    browser::association().filter(|exe| {
+        let path = Path::new(exe);
+        path.is_absolute()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && path.is_file()
+    })
+}

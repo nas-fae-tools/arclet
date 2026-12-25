@@ -49,9 +49,11 @@ pub struct Scan {
     pub ignored: usize,
 }
 pub struct Analysis {
+    pub(crate) smart: Option<crate::engine::smart::Summary>,
     pub(crate) capture: Option<PathBuf>,
     pub output: PathBuf,
     pub serial: String,
+    pub(crate) serial_conflict: bool,
     pub report: PathBuf,
     pub files: usize,
     pub issues: usize,
@@ -633,9 +635,11 @@ pub(crate) fn analyze_output(
         })?;
     }
     Ok(Analysis {
+        smart: Some(crate::engine::smart::Summary::from_disks(&structured.disks)),
         capture,
         output: output.to_path_buf(),
         serial: structured.device.sn.trim().to_owned(),
+        serial_conflict: structured.device.sn_conflict,
         report,
         files: scan.files,
         issues: scan.rules.iter().map(|r| r.count).sum(),

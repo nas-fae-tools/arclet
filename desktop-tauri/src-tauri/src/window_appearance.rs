@@ -10,6 +10,7 @@ pub struct FirstFrame(Mutex<HashMap<String, Frame>>);
 
 #[derive(Default)]
 struct Frame {
+    photo: Option<PhotoPlacement>,
     ready: bool,
     show: Option<bool>,
     hidden_since: Option<Instant>,
@@ -426,6 +427,97 @@ pub fn cloud_history_has_foreground(owner: &WebviewWindow, popup: &WebviewWindow
     })
 }
 
+struct PhotoPlacement {
+    original: [i32; 4],
+    expanded: [i32; 4],
+}
+
+// 在窗口线程一次性设置位置和外框，缩放只跟随系统 DPI。SetWindowPos 可同步触发尺寸事件，不能跨调用持锁。
+#[tauri::command]
+pub fn photo_layout(window: WebviewWindow, expanded: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请从主窗口操作相册核对。".into());
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return Err("无法读取主窗口位置。".into());
+    }
+    let current = [
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ];
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or("无法读取当前显示器。")?;
+    let work = monitor.work_area();
+    let max_w = work.size.width as i32;
+    let max_h = work.size.height as i32;
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
+    let frames = window.state::<FirstFrame>();
+    let mut lock = frames.0.lock().unwrap();
+    let frame = lock.entry("main".into()).or_default();
+    let fixed = unsafe {
+        IsIconic(hwnd) != 0 || windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd) != 0
+    };
+    let target = if expanded {
+        if frame.photo.is_some() {
+            return Ok(());
+        }
+        let w = current[2].max((1040 * dpi + 48) / 96).min(max_w);
+        let h = current[3].max((680 * dpi + 48) / 96).min(max_h);
+        let x =
+            (current[0] + (current[2] - w) / 2).clamp(work.position.x, work.position.x + max_w - w);
+        let y =
+            (current[1] + (current[3] - h) / 2).clamp(work.position.y, work.position.y + max_h - h);
+        let target = if fixed { current } else { [x, y, w, h] };
+        frame.photo = Some(PhotoPlacement {
+            original: current,
+            expanded: target,
+        });
+        target
+    } else if let Some(saved) = frame.photo.take() {
+        // 用户主动拖动、缩放或切换显示器后优先保留实际选择。
+        if fixed || current != saved.expanded {
+            current
+        } else {
+            saved.original
+        }
+    } else {
+        return Ok(());
+    };
+    drop(lock);
+    let [x, y, w, h] = target;
+    if current != target
+        && unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        } == 0
+    {
+        frames
+            .0
+            .lock()
+            .unwrap()
+            .entry("main".into())
+            .or_default()
+            .photo = None;
+        scale_content(&window);
+        return Err("调整窗口失败，可手动调整主窗口大小。".into());
+    }
+    scale_content(&window);
+    Ok(())
+}
+
 pub fn scale_content(window: &WebviewWindow) {
     let (width, height) = match window.label() {
         "main" => (600.0, 360.0),
@@ -437,6 +529,14 @@ pub fn scale_content(window: &WebviewWindow) {
     let Ok(handle) = window.hwnd() else { return };
     let hwnd = handle.0 as HWND;
     let cloud = window.label() == "cloud";
+    let photo = window.label() == "main"
+        && window
+            .state::<FirstFrame>()
+            .0
+            .lock()
+            .unwrap()
+            .get("main")
+            .is_some_and(|f| f.photo.is_some());
     let mut rect = RECT::default();
     // 以原生像素读取一次窗口尺寸，系统 DPI 与正文缩放分别处理。
     let factor = unsafe {
@@ -453,7 +553,9 @@ pub fn scale_content(window: &WebviewWindow) {
             return;
         }
         let horizontal = f64::from(rect.right - rect.left) / (scale * width);
-        if cloud {
+        if photo {
+            1.0
+        } else if cloud {
             horizontal.max(1.0)
         } else {
             horizontal.min(f64::from(rect.bottom - rect.top) / (scale * height))
