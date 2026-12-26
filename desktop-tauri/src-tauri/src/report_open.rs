@@ -306,10 +306,12 @@ mod browser {
             .any(|edit| {
                 let name = unsafe { edit.CurrentName() }
                     .unwrap_or_default()
+                    .display()
                     .to_string()
                     .to_lowercase();
                 let id = unsafe { edit.CurrentAutomationId() }
                     .unwrap_or_default()
+                    .display()
                     .to_string()
                     .to_lowercase();
                 if !["address", "urlbar", "地址"]
@@ -321,7 +323,7 @@ mod browser {
                 unsafe {
                     edit.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                         .and_then(|value| value.CurrentValue())
-                        .is_ok_and(|value| same_address(&value.to_string(), path))
+                        .is_ok_and(|value| same_address(&value.display().to_string(), path))
                 }
             })
     }
@@ -334,6 +336,7 @@ mod browser {
                 let name = button
                     .CurrentName()
                     .unwrap_or_default()
+                    .display()
                     .to_string()
                     .to_lowercase();
                 ["刷新", "重新加载", "reload", "refresh"]
@@ -439,7 +442,7 @@ mod browser {
             .unwrap_or_default()
             .into_iter()
             .find_map(|tab| unsafe {
-                if !matches_title(&tab.CurrentName().ok()?.to_string()) {
+                if !matches_title(&tab.CurrentName().ok()?.display().to_string()) {
                     return None;
                 }
                 let selection = tab

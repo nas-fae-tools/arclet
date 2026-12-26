@@ -11,7 +11,7 @@ function element(id) {
 }
 const context = vm.createContext({
   $: element, input: element('input'), customer: element('customer'), from: {}, to: {}, type: {},
-  directoryButton: {}, directoryMenu: { close() {} }, closeSuggestions() {},
+  presetButtons: [element('preset')], directoryButton: {}, directoryMenu: { close() {} }, closeSuggestions() {},
   message() {}, selection() {}, renderCloudAccount() {},
   platform: { directory: 'C:\\synthetic' }, busy: false, handingOff: false, request: null,
 });
@@ -79,6 +79,7 @@ const app = vm.createContext({
   removeTask: async () => { throw new Error('文档不能由日志删除 fallback 隐藏'); },
   feedback() {}, feedbackError(error) { throw new Error(error); },
 });
+vm.runInContext(readFileSync(new URL('../desktop-tauri/frontend/task-history.js', import.meta.url), 'utf8'), app);
 vm.runInContext(appSource.slice(appSource.indexOf('function deletionSummary'), appSource.indexOf('function addDeleteOptions')), app);
 app.entries = [
   { task: { id: 'document-synthetic', kind: 'flashing_link' }, sources: false, results: false },

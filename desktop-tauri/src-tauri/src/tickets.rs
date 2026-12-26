@@ -92,7 +92,8 @@ struct State {
     epoch: u64,
     auth_error: String,
     expired: bool,
-    data_error: String,
+    stats_error: String,
+    roster_error: String,
     stats: Option<Realtime>,
     roster: Option<(Vec<User>, Vec<Schedule>, Vec<Definition>)>,
     roster_retry: Option<OffsetDateTime>,
@@ -144,6 +145,7 @@ impl Reminders {
 }
 
 pub struct Tickets {
+    changed: tokio::sync::Notify,
     client: Client,
     path: PathBuf,
     state: Mutex<State>,
@@ -169,6 +171,7 @@ impl Tickets {
             }
         }
         Ok(Self {
+            changed: tokio::sync::Notify::new(),
             client: cloud::http_client(15)?,
             path,
             state: Mutex::new(state),
@@ -237,16 +240,26 @@ impl Tickets {
     }
 
     fn payload(state: &State, view: &View) -> Value {
+        let error = [&state.auth_error, &state.stats_error, &state.roster_error]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map_or("", String::as_str);
         json!({
             "username": state.session.as_ref().map(|session| &session.user.username),
-            "remember": state.remember, "expired": state.expired, "error": if state.auth_error.is_empty() { &state.data_error } else { &state.auth_error },
+            "remember": state.remember, "expired": state.expired, "error": error,
             "view":view,
             "shifts":state.roster.as_ref().map_or_else(Vec::new, |(_, _, definitions)| definitions.iter().map(|definition| &definition.shift_code).collect::<Vec<_>>())
         })
     }
 
     fn publish(&self, app: &AppHandle) {
+        self.wake();
         self.publish_changed(app, self.snapshot(app));
+    }
+
+    pub fn wake(&self) {
+        // 只有一个调度任务。即使变化发生在计算和等待之间，notify_one 也会保留一次唤醒。
+        self.changed.notify_one();
     }
 
     fn publish_changed(&self, app: &AppHandle, payload: Value) {
@@ -760,32 +773,35 @@ fn calculate(state: &State, config: &nasdiag_tauri::engine::Config, now: OffsetD
     view
 }
 
-// 排班、休息、交接和倒计时的边界均在整分钟；统计的有效期和未来时间
-// 则按秒判断。新统计、登录和配置变化必须绕过这一轮内的复用。
-fn view_clock(now: OffsetDateTime, stamp: Option<OffsetDateTime>) -> (i64, bool, bool) {
-    let valid = stamp.is_some_and(|at| (-60..=180).contains(&(now - at).whole_seconds()));
-    (
-        now.unix_timestamp().div_euclid(60),
-        valid,
-        stamp.is_some_and(|at| at <= now),
-    )
+// 排班、交接、跨日和倒计时按整分钟变化。统计按 whole_seconds 向零截断，
+// 未来 61 秒处仍无效，直到跨过该时刻；超过 180 整秒才过期。
+fn next_view_change(now: OffsetDateTime, stamp: Option<OffsetDateTime>) -> OffsetDateTime {
+    let minute = now
+        .replace_second(0)
+        .unwrap()
+        .replace_nanosecond(0)
+        .unwrap()
+        + time::Duration::MINUTE;
+    let Some(at) = stamp else { return minute };
+    [
+        at.saturating_sub(time::Duration::seconds(61))
+            .saturating_add(time::Duration::NANOSECOND),
+        at,
+        at.saturating_add(time::Duration::seconds(181)),
+    ]
+    .into_iter()
+    .filter(|&t| t > now)
+    .fold(minute, OffsetDateTime::min)
 }
 
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(1));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let desktop = app.state::<Desktop>();
+        let tickets = app.state::<Tickets>();
         let mut next_stats = tokio::time::Instant::now();
         let mut epoch = 0;
-        let mut last_view = None;
-        loop {
-            timer.tick().await;
-            let desktop = app.state::<Desktop>();
-            if desktop.exiting.load(std::sync::atomic::Ordering::Acquire) {
-                break;
-            }
-            let tickets = app.state::<Tickets>();
+        'worker: while !desktop.exiting.load(Ordering::Acquire) {
             let now = OffsetDateTime::now_utc();
             let today = beijing_date(now);
             let (session, current_epoch, update_roster) = {
@@ -797,12 +813,23 @@ pub fn start(app: &AppHandle) {
                         || state.roster_retry.is_some_and(|retry| now >= retry),
                 )
             };
-            let Some(session) = session else { continue };
-            let refresh = current_epoch != epoch
-                || update_roster
-                || tokio::time::Instant::now() >= next_stats;
-            if refresh {
-                let stats = tickets.get::<Realtime>("api/statistics/engineer-realtime", &session);
+            let Some(session) = session else {
+                tickets.changed.notified().await;
+                continue;
+            };
+            let update_stats = current_epoch != epoch || tokio::time::Instant::now() >= next_stats;
+            if update_stats || update_roster {
+                let stats = async {
+                    if update_stats {
+                        Some(
+                            tickets
+                                .get::<Realtime>("api/statistics/engineer-realtime", &session)
+                                .await,
+                        )
+                    } else {
+                        None
+                    }
+                };
                 let roster = async {
                     if update_roster {
                         Some(tickets.roster(&session, today).await)
@@ -810,14 +837,28 @@ pub fn start(app: &AppHandle) {
                         None
                     }
                 };
-                let (stats, roster) = tokio::join!(stats, roster);
+                // 配置变化复用在途请求；退出或切换账号时立即放弃旧请求。
+                let fetch = async { tokio::join!(stats, roster) };
+                tokio::pin!(fetch);
+                let (stats, roster) = loop {
+                    tokio::select! {
+                        result = &mut fetch => break result,
+                        _ = tickets.changed.notified() => {
+                            if desktop.exiting.load(Ordering::Acquire)
+                                || tickets.state.lock().unwrap().epoch != current_epoch {
+                                continue 'worker;
+                            }
+                        }
+                    }
+                };
                 let mut state = tickets.state.lock().unwrap();
-                if state.epoch != current_epoch {
+                if state.epoch != current_epoch || desktop.exiting.load(Ordering::Acquire) {
                     continue;
                 }
                 epoch = current_epoch;
-                next_stats = tokio::time::Instant::now() + Duration::from_secs(60);
-                let expired = stats.as_ref().is_err_and(|error| error == EXPIRED)
+                let expired = stats
+                    .as_ref()
+                    .is_some_and(|result| result.as_ref().is_err_and(|error| error == EXPIRED))
                     || roster
                         .as_ref()
                         .is_some_and(|result| result.as_ref().is_err_and(|error| error == EXPIRED));
@@ -835,17 +876,16 @@ pub fn start(app: &AppHandle) {
                     };
                     crate::notifications::info(&app, "工单登录已过期", EXPIRED);
                 } else {
-                    state.data_error = stats.as_ref().err().cloned().unwrap_or_default();
-                    state.stats = stats.ok();
+                    if let Some(stats) = stats {
+                        next_stats = tokio::time::Instant::now() + Duration::from_secs(60);
+                        state.stats_error = stats.as_ref().err().cloned().unwrap_or_default();
+                        state.stats = stats.ok();
+                    }
                     if let Some(roster) = roster {
                         state.schedule_date = Some(today);
                         state.roster_retry =
                             roster.is_err().then_some(now + time::Duration::minutes(30));
-                        if let Err(error) = &roster
-                            && state.data_error.is_empty()
-                        {
-                            state.data_error.clone_from(error);
-                        }
+                        state.roster_error = roster.as_ref().err().cloned().unwrap_or_default();
                         state.roster = roster.ok();
                     }
                 }
@@ -853,26 +893,32 @@ pub fn start(app: &AppHandle) {
             // 网络等待可能跨过班次边界；使用处理统计时的实际时间判断。
             let now = OffsetDateTime::now_utc();
             let config = desktop.engine.configuration();
-            let (notice, payload) = {
+            let (notice, payload, wake_at) = {
                 let mut state = tickets.state.lock().unwrap();
-                let clock = view_clock(now, state.stats.as_ref().map(|s| s.updated_at));
-                if !refresh
-                    && last_view.as_ref().is_some_and(|(previous, settings)| {
-                        *previous == clock && settings == &config
-                    })
-                {
-                    continue;
+                let mut wake_at = next_view_change(now, state.stats.as_ref().map(|s| s.updated_at));
+                if let Some(retry) = state.roster_retry {
+                    wake_at = wake_at.min(retry);
                 }
                 let smart_notice = smart::update(&mut state, &config, now);
                 let view = calculate(&state, &config, now);
                 let notice = state.reminders.observe(&view, now).or(smart_notice);
-                last_view = Some((clock, config));
-                (notice, Tickets::payload(&state, &view))
+                (notice, Tickets::payload(&state, &view), wake_at)
             };
             if let Some(notice) = notice {
                 crate::notifications::info(&app, "工单值班提醒", &notice);
             }
             tickets.publish_changed(&app, payload);
+            if today != beijing_date(now) || tickets.state.lock().unwrap().session.is_none() {
+                continue;
+            }
+            let delay = (wake_at - OffsetDateTime::now_utc())
+                .try_into()
+                .unwrap_or_default();
+            let deadline = next_stats.min(tokio::time::Instant::now() + delay);
+            tokio::select! {
+                _ = tickets.changed.notified() => (),
+                _ = tokio::time::sleep_until(deadline) => (),
+            }
         }
     });
 }
@@ -1133,11 +1179,20 @@ mod tests {
     #[test]
     fn idle_view_changes_at_shift_and_statistics_boundaries() {
         let stamp = datetime!(2026-12-01 09:00:10 +8);
-        let key = |seconds| view_clock(stamp + time::Duration::seconds(seconds), Some(stamp));
-        assert_ne!(key(-1), key(0));
-        assert_eq!(key(0), key(49));
-        assert_ne!(key(49), key(50));
-        assert_ne!(key(180), key(181));
+        let next =
+            |seconds| next_view_change(stamp + time::Duration::seconds(seconds), Some(stamp));
+        assert_eq!(
+            next(-62),
+            stamp - time::Duration::seconds(61) + time::Duration::NANOSECOND
+        );
+        assert_eq!(next(-1), stamp);
+        assert_eq!(next(0), datetime!(2026-12-01 09:01 +8));
+        assert_eq!(next(180), stamp + time::Duration::seconds(181));
+        assert_eq!(next(181), datetime!(2026-12-01 09:04 +8));
+        assert_eq!(
+            next_view_change(datetime!(2026-12-01 23:59:59 +8), None),
+            datetime!(2026-12-02 00:00 +8)
+        );
     }
 
     #[test]

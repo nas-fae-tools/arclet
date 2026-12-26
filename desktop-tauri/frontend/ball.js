@@ -102,17 +102,25 @@ function notify(error) {
   invoke('ball_operation_error', { message: String(error) }).catch(console.error);
 }
 const action = (name, delta = null) => invoke('ball_action', { action: name, delta }).catch(notify);
-let operation = Promise.resolve(), moveFrame = 0, nextPosition;
-function queue(name, delta = null) {
-  operation = operation.then(() => action(name, delta));
+let operation = Promise.resolve(), moveFrame = 0;
+function queue(name) {
+  operation = operation.then(() => action(name));
 }
-function flush() {
-  if (!nextPosition) return;
-  queue('drag-move', nextPosition);
-  nextPosition = null;
+// 每次拖动独立保存相对起点的最新位移。IPC 忙时覆盖旧坐标，松手后先送达末帧再保存位置。
+function flush(drag) {
+  if (!drag.next || drag.sending) return;
+  drag.sending = true;
+  operation = operation.then(async () => {
+    while (drag.next) {
+      const delta = drag.next;
+      drag.next = null;
+      await action('drag-move', delta);
+    }
+    drag.sending = false;
+  });
 }
 ball.addEventListener('pointerdown', event => {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || pointer) return;
   pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, lastX: event.screenX, scale: devicePixelRatio };
   dragPose = null;
   dragged = false;
@@ -134,18 +142,19 @@ ball.addEventListener('pointermove', event => {
   }
   moveDragArtwork(event.screenX - pointer.lastX);
   pointer.lastX = event.screenX;
-  nextPosition = [Math.round(x * pointer.scale), Math.round(y * pointer.scale)];
-  if (!moveFrame) moveFrame = requestAnimationFrame(() => { moveFrame = 0; flush(); });
+  pointer.next = [Math.round(x * pointer.scale), Math.round(y * pointer.scale)];
+  if (!moveFrame && !pointer.sending) moveFrame = requestAnimationFrame(() => { moveFrame = 0; flush(pointer); });
 });
 function finishDrag(event) {
   if (pointer?.id !== event.pointerId) return;
+  const drag = pointer;
   pointer = null;
   pressed = false;
   ball.removeAttribute('data-pressed');
   frozen = false;
   if (dragged) {
     cancelAnimationFrame(moveFrame); moveFrame = 0;
-    if (event.type === 'pointerup') flush(); else nextPosition = null;
+    if (event.type === 'pointerup') flush(drag); else drag.next = null;
     queue(event.type === 'pointerup' ? 'drag-end' : 'drag-cancel');
     finishDragArtwork(event.type === 'pointerup');
   }
@@ -287,7 +296,9 @@ function reportStatus() {
   else if (duty.available && duty.self_online === true) {
     state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
-  setArtwork(state, Boolean(working), hasWarning || Boolean(authorizations.length), transfer);
+  // 只在本人在线并达到接待差值提醒时显示超负荷。离线领先、仅本人在线和建议上线仍是普通提示。
+  const overloaded = state === 'information' && duty.self_online && ['gap', 'smart_gap'].includes(duty.reason);
+  setArtwork(overloaded ? 'overload' : state, Boolean(working), hasWarning || Boolean(authorizations.length), transfer);
   const lines = [];
   // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
   if (authorization) lines.push({

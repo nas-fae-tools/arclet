@@ -206,7 +206,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再保存文档。")?;
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         if !state
             .config
             .watch_dirs
@@ -260,7 +260,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再保存文档。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         self.document_admission(&state, &prepared.path)?;
         if state.document_publication.is_some() {
             return Err("文档保存/登记尚未完成，请先重试登记，不要再次生成。".into());
@@ -338,7 +338,7 @@ impl Engine {
             return Err("文档临时文件已变化，已停止保存，请重试保存。".into());
         }
         state.document_publication = Some(publication.clone());
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.document_publication = None;
             return Err(error);
         }
@@ -371,9 +371,9 @@ impl Engine {
         Ok(document)
     }
 
-    fn finish_document_publication(
-        &self,
-        state: &mut State,
+    fn finish_document_publication<'a>(
+        &'a self,
+        state: &mut super::StateGuard<'a>,
         publication: &Publication,
     ) -> Result<(), String> {
         let _file = checked(&publication.document.path, &publication.document.identity)?;
@@ -382,9 +382,8 @@ impl Engine {
             .retain(|document| document.id != publication.document.id);
         next.documents.push(publication.document.clone());
         // 先确保登记耐久，再删除旧文件备份；若登记失败，prepare 记录仍可恢复。
-        self.persist(&next)
+        self.persist_session(state, Some(next))
             .map_err(|_| "TXT 已保存，但文档登记未完成；请重试登记，不要再次生成。")?;
-        *state = next;
         if let Some(expected) = &publication.previous
             && publication.backup.exists()
         {
@@ -392,26 +391,20 @@ impl Engine {
         }
         let mut next = state.clone();
         next.document_publication = None;
-        self.persist(&next)?;
-        *state = next;
-        Ok(())
+        self.persist_session(state, Some(next))
     }
 
     pub fn retry_document_registration(&self) -> Result<Option<Document>, String> {
         let _job = self.read_job()?;
         let published = self
-            .state
-            .lock()
-            .unwrap()
+            .lock_state()
             .document_publication
             .as_ref()
             .map(|publication| publication.document.clone());
         self.recover_document_publication()?;
         (self.event)(json!({"event":"documents","data":self.document_snapshot()}));
         Ok(published.filter(|document| {
-            self.state
-                .lock()
-                .unwrap()
+            self.lock_state()
                 .documents
                 .iter()
                 .any(|current| current.id == document.id && current.identity == document.identity)
@@ -423,7 +416,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再登记文档。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let Some(publication) = state.document_publication.clone() else {
             return Ok(());
         };
@@ -468,14 +461,13 @@ impl Engine {
             }
             let mut next = state.clone();
             next.document_publication = None;
-            self.persist(&next)?;
-            *state = next;
+            self.persist_session(&mut state, Some(next))?;
         }
         Ok(())
     }
 
     pub fn document_snapshot(&self) -> Vec<Value> {
-        let documents = self.state.lock().unwrap().documents.clone();
+        let documents = self.lock_state().documents.clone();
         if documents.is_empty() {
             return Vec::new();
         }
@@ -492,7 +484,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文档文件操作结束后重试。")?;
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let document = state
             .documents
             .iter()
@@ -509,7 +501,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文档文件操作结束后重试。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.document_publication.is_some() {
             return Err("文档保存/登记尚未完成，请先重试登记。".into());
         }
@@ -519,8 +511,7 @@ impl Engine {
             .find(|document| document.id == id)
             .ok_or("文档记录不存在。")?
             .hidden = true;
-        self.persist(&next)?;
-        *state = next;
+        self.persist_session(&mut state, Some(next))?;
         drop(state);
         (self.event)(json!({"event":"documents","data":self.document_snapshot()}));
         Ok(())
@@ -532,7 +523,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再删除文档。")?;
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         if ids.is_empty() {
             return Err("请选择刷机包链接文档。".into());
         }
@@ -576,7 +567,7 @@ impl Engine {
     ) -> Result<Vec<DocumentDeletion>, String> {
         let root = paths::local_path(root)?;
         // 预览不持锁访问磁盘，执行删除仍在锁内逐个复核登记和句柄。
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         if !state
             .config
             .watch_dirs
@@ -617,7 +608,7 @@ impl Engine {
         automatic: Option<&super::Config>,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<Value, String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if root.is_some_and(|root| {
             !state
                 .config
@@ -728,7 +719,7 @@ impl Engine {
                 }
             }
         }
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             failures.push(format!(
                 "已删除 {completed} 份文档，但记录保存未完成：{error}"
             ));
@@ -915,9 +906,9 @@ mod tests {
             temporary,
             previous: prepared.expected.clone(),
         };
-        let mut state = engine.state.lock().unwrap();
+        let mut state = engine.lock_state();
         state.document_publication = Some(publication.clone());
-        engine.persist(&state).unwrap();
+        engine.persist(&mut state).unwrap();
         drop(state);
         if prepared.expected.is_some() {
             let old = files::open(&prepared.path, true, FILE_SHARE_READ).unwrap();
@@ -1124,7 +1115,7 @@ mod tests {
             .0
             .save_document(&prepare(&engine.0, &root), false, LINK)
             .unwrap();
-        engine.0.state.lock().unwrap().documents[0].generated_at = 1;
+        engine.0.lock_state().documents[0].generated_at = 1;
         engine
             .0
             .configure(ConfigPatch {

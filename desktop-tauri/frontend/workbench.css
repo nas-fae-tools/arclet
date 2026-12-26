@@ -69,9 +69,10 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   background: var(--wash);
   border-color: transparent;
 }
+/* SMART 和失败记录也是可点击的链接，悬停和按下时保留各自的告警色。 */
+.desktop-ui button.action-link { color: var(--action-ink, var(--accent)); }
 .desktop-ui button.action-link,
 .desktop-ui button.action-link:not(:disabled):is(:hover, :active) {
-  color: var(--accent);
   background: transparent;
   border-color: transparent;
 }
@@ -106,9 +107,9 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   --bottom-inset: 5px;
   --row-inset: 6px;
 }
-.desktop-ui:is(.main-page, .settings-page:not(.cloud-page), .log-page) .titlebar { height: 30px; padding-left: 10px; }
+.desktop-ui:is(.main-page, .settings-page:not(.cloud-page), .log-page, .update-window) .titlebar { height: 30px; padding-left: 10px; }
 .main-page #main-version { margin-inline-start: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
-.desktop-ui:is(.main-page, .settings-page:not(.cloud-page), .log-page) .caption-buttons button { height: 30px; min-height: 30px; }
+.desktop-ui:is(.main-page, .settings-page:not(.cloud-page), .log-page, .update-window) .caption-buttons button { height: 30px; min-height: 30px; }
 .main-page .workspace { padding: 0 var(--gutter) var(--bottom-inset); }
 .main-page .toolbar { min-height: 34px; margin-bottom: 0; gap: 8px; }
 .task-search {
@@ -165,9 +166,14 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .empty img { width: 88px; height: 88px; object-fit: contain; }
 .main-page #empty strong { font-size: 16px; font-weight: 600; color: var(--ink); }
 .main-page #pick-input { font-size: 13px; padding: 2px 6px; }
-.main-page .commands .icon-button:not(:disabled):active { background: var(--control-pressed); }
+.main-page .commands .icon-button:not(:disabled):active,
+.main-page .task-actions button[aria-busy="true"],
+.main-page :is(#analyze, #pick-input, #cloud, #settings, #check-monitor)[aria-busy="true"] {
+  background: var(--control-pressed);
+}
+.main-page button[aria-busy="true"] { cursor: progress; }
 
-.main-page #task-list { min-height: 0; overflow: auto; }
+.main-page #task-list { min-height: 0; overflow: auto; overflow-anchor: none; }
 .main-page #drop-area:not([aria-busy]) .task-skeleton,
 .main-page #drop-area[aria-busy] #task-list { display: none; }
 .task-skeleton {
@@ -209,8 +215,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   /* 恢复窗口时任务行仍持有焦点，覆盖原型的浅色 focus-within 背景。 */
   background: transparent;
 }
-.main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; filter: saturate(.87); }
-:root[data-theme-mode="dark"] .main-page .task > .task-kind-icon { filter: brightness(1.08); }
+.main-page .task > .task-kind-icon { width: 32px; height: 32px; flex: none; }
 .main-page .task { user-select: none; }
 .main-page .task, .main-page .task-name { cursor: default; }
 .main-page .task :is(.task-customer,.state[tabindex]) { cursor: default; }
@@ -237,11 +242,11 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .smart-disk, .smart-foot { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 4px; }
 .main-page .task-text { container-type: inline-size; }
 @container (max-width: 480px) {
-  .main-page .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) { gap: 4px; }
-  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-duration:not([data-running]) { display: none; }
+  .main-page .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) { gap: 4px; }
+  .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) .task-duration:not([data-running]) { display: none; }
 }
 @container (max-width: 410px) {
-  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-time { display: none; }
+  .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) .task-time { display: none; }
 }
 .main-page .task:hover, [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
@@ -263,7 +268,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .task-meta:has(.task-error) > * { flex-shrink: 0; }
 .main-page .task-error { color: color-mix(in srgb, var(--danger) 76%, var(--muted)); width: max-content; }
 .main-page .task-error.folded { position: absolute; left: 0; visibility: hidden; pointer-events: none; }
-.main-page .state.running { color: var(--accent); }
+.main-page .state.running { color: var(--action-ink, var(--accent)); }
 .main-page :is(.task-time, .task-duration) { flex: none; font-variant-numeric: tabular-nums; }
 /* 操作层跨任务的两行文字垂直居中，展开的相册摘要独立于按钮区域。 */
 .main-page .task-actions {
@@ -510,40 +515,56 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .settings-page .setting-row button.action-link { padding-inline: 0; }
 
-/* WebView2 的可定制选择器沿用 select 的键盘、表单和无障碍语义。 */
+/* 使用 WebView2 原生选择器的弹出层，保留键盘、表单和无障碍语义。 */
 @supports (appearance: base-select) and selector(::picker(select)) {
   @media (forced-colors: none) {
-    .settings-page .settings-content select,
-    .settings-page .settings-content select::picker(select) {
+    :is(.settings-content, html[data-material]) select {
       appearance: base-select;
-    }
-
-    .settings-page .settings-content select { gap: 5px; padding: 3px 8px; }
-    .settings-page .settings-content select::picker-icon { color: var(--muted); font-size: 12px; }
-    .settings-page .settings-content select::picker(select) {
-      margin-block: 3px;
-      max-height: min(224px, 65dvh);
-      padding: 3px;
-      border: 0;
-      border-radius: 8px;
-      background: var(--surface);
-      color: var(--ink);
-      box-shadow: var(--layer-shadow);
-    }
-
-    .settings-page .settings-content select option {
-      display: flex;
-      gap: 6px;
       align-items: center;
-      min-height: 27px;
-      padding: 3px 8px;
-      border-radius: 5px;
-    }
+      gap: 5px;
 
-    .settings-page .settings-content select option::checkmark { order: 1; margin-inline-start: auto; }
-    .settings-page .settings-content select option:checked { background: var(--control-pressed); }
-    .settings-page .settings-content select option:is(:hover, :focus-visible) { background: var(--control-hover); }
-    .settings-page .settings-content select option:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+      &::picker-icon { color: var(--muted); font-size: 12px; }
+      &::picker(select) {
+        appearance: base-select;
+        margin-block: 3px;
+        max-height: min(224px, 65dvh);
+        padding: 3px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--surface);
+        backdrop-filter: var(--popup-blur, none);
+        color: var(--ink);
+        box-shadow: var(--layer-shadow);
+      }
+
+      option {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        min-height: 27px;
+        padding: 3px 8px;
+        border-radius: 5px;
+        overflow-wrap: anywhere;
+      }
+      option::checkmark { order: 1; margin-inline-start: auto; }
+      option:checked { background: var(--control-pressed); }
+      option:is(:hover, :focus-visible) { background: var(--control-hover); }
+      option:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+    }
+    html[data-material] select::picker-icon {
+      content: "";
+      flex: none;
+      align-self: center;
+      width: 10px;
+      height: 6px;
+      margin-inline: auto 1px;
+      background: currentColor;
+      clip-path: polygon(0 16%, 10% 0, 50% 70%, 90% 0, 100% 16%, 50% 100%);
+    }
+    html[data-material] select:open::picker-icon { transform: scaleY(-1); }
+    html[data-material] select option::checkmark { color: var(--accent); }
+    html[data-material] select option:hover { background: var(--wash); }
+    html[data-material] select option:checked { background: var(--selection); }
   }
 }
 
@@ -632,8 +653,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .desktop-ui .switch:checked { background: var(--focus); border-color: var(--focus); }
 .desktop-ui .switch:checked::before { background: var(--page); transform: translateX(16px); }
 .desktop-ui .switch:disabled { cursor: default; opacity: .55; }
-/* 设置按钮的底色跟随窗口色调，菜单和确认框继续使用不透明表面。 */
-.main-page #settings:not(:disabled):hover,
+/* 设置图标和表单控件共用悬停、按下状态。 */
+.main-page #settings:not(:disabled, [aria-busy]):hover,
 .settings-page .settings-content .icon-button:not(:disabled):hover {
   background: var(--control-hover);
 }
@@ -653,7 +674,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .settings-page .settings-content :is(select, input:not([type="checkbox"])):disabled { opacity: .65; }
 
-.settings-page .update-overview { min-height: 62px; }
+.settings-page .about-rows .setting-row { min-height: 32px; }
+.settings-page .about-rows .update-overview { min-height: 50px; }
 .settings-page .account-status { display: block; color: var(--muted); font-size: 12px; }
 .settings-page .update-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings-page #update-status { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
@@ -726,9 +748,9 @@ html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page
   padding-block: 1px 3px;
   background: var(--page);
 }
-html[data-theme-image] .appearance-header,
-html[data-theme-image] .appearance-footer,
-html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
+html[data-theme-image]:not([data-material]) .appearance-header,
+html[data-theme-image]:not([data-material]) .appearance-footer,
+html[data-theme-image]:not([data-material]) .appearance-controls:has(#ball-upgrade:not([hidden])) {
   background: color-mix(in srgb, var(--page) 92%, transparent);
 }
 .theme-filters { flex-wrap: nowrap; justify-content: flex-start; gap: 4px; }
@@ -756,13 +778,14 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 }
 .settings-page #appearance .appearance-ball-row {
   min-height: 24px;
-  padding-block: 2px;
+  padding: 2px 0;
   gap: 8px;
   border-top: 1px solid var(--line);
 }
 .appearance-ball-row > span { color: var(--muted); font-size: 12px; white-space: nowrap; }
 #ball-upgrade:not([hidden]) { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; }
 #ball-upgrade-copy { font-size: inherit; }
+#frost-controls { margin-inline-start: auto; }
 #ball-options { flex-wrap: nowrap; justify-content: flex-end; gap: 3px; }
 .settings-page .settings-content #ball-options button {
   min-height: 20px;
@@ -799,9 +822,9 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 .appearance-background-actions > span,
 .appearance-opacity-controls > label { color: var(--muted); white-space: nowrap; }
 .appearance-background-actions button.action-link { padding-inline: 0; font-size: 12px; white-space: nowrap; }
-#theme-opacity { width: 104px; min-height: 0; padding: 0; border: 0; background: transparent; accent-color: var(--focus); }
+:is(#theme-opacity, #theme-frost) { width: 104px; min-height: 0; padding: 0; border: 0; background: transparent; accent-color: var(--focus); }
 #theme-opacity:disabled { opacity: .45; }
-#theme-opacity-value { min-width: 34px; text-align: end; color: var(--ink); font-variant-numeric: tabular-nums; }
+:is(#theme-opacity-value, #theme-frost-value) { min-width: 34px; text-align: end; color: var(--ink); font-variant-numeric: tabular-nums; }
 .theme-card { position: relative; min-width: 0; }
 .theme-card > button[data-theme] {
   display: grid;
@@ -1031,6 +1054,13 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
   border-color: var(--input-focus);
   background: var(--selection);
 }
+@media (forced-colors: none) {
+  #ticket-excluded button[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+}
 @media (forced-colors: active) {
   .settings-page .settings-content :is(.setting-toggle-group, .shortcut-modifiers) button[aria-pressed="true"] {
     forced-color-adjust: none;
@@ -1077,8 +1107,9 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 #update-source-form:not([hidden]) { display: flex; gap: 8px; }
 #update-source-form input { flex: 1 1 auto; min-width: 0; }
 #update-source-form button { flex-shrink: 0; }
-.update-window main { height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 16px; }
-.update-window header { display: flex; align-items: center; gap: 10px; }
+.update-window { display: flex; flex-direction: column; }
+.update-window main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.update-window main header { display: flex; align-items: center; gap: 10px; }
 .update-window p { margin: 0; }
 .update-window p:empty, .update-window progress[hidden] { display: none; }
 .update-window pre { flex: 1 1 0; min-height: 0; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
@@ -1093,13 +1124,118 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 .log-page .log-content pre { flex: 1; min-height: 0; margin: 0; padding: 6px; overflow: auto; color: var(--ink); background: var(--page); border-color: var(--line); font: 12px/1.55 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .log-page .log-content pre:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 
-html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page, .roster-page)) {
+/* 页面内容直接铺在窗口材质上，只有覆盖正文的临时浮层需要隔开下方文字。 */
+@media (forced-colors: none) {
+  html[data-material] body.desktop-ui[data-palette="system"] {
+    --control-fill: rgb(255 255 255 / 34%);
+    --control-border: rgb(28 52 85 / 19%);
+    --control-hover: rgb(255 255 255 / 54%);
+    --control-pressed: rgb(191 216 244 / 48%);
+    --surface: rgb(244 249 255 / 95%);
+    --popup-blur: blur(14px);
+    --layer-shadow: 0 1px 4px #162b4614, 0 7px 18px #162b4624;
+    --selection: rgb(150 199 255 / 46%);
+    --wash: rgb(33 107 190 / 9%);
+  }
+  /* 控件直接透出原生材质，列表里的每个按钮无需单独建立模糊层。 */
+  :where(html[data-material]) .desktop-ui :where(button, select, input[type="number"]) {
+    background: var(--control-fill);
+    border-color: var(--control-border);
+  }
+  html[data-material] :is(.update-window footer, .scan-footer, .cloud-actions) button:not(.action-link, .primary, :disabled):hover,
+  html[data-material] :is(select, .task-search, .setting-stepper, .switch:not(:checked)):not(:disabled):hover {
+    background: var(--control-hover);
+  }
+  html[data-material] .desktop-ui .primary {
+    background: rgb(19 83 184 / 93%);
+    box-shadow: inset 0 1px #ffffff40;
+  }
+  html[data-material] .desktop-ui .primary:enabled:hover { background: var(--accent-hover); }
+  html[data-material] .desktop-ui .switch:not(:checked) { background: var(--control-fill); }
+  html[data-material] .desktop-ui input:is([type="checkbox"], [type="radio"]):not(.switch) {
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--outline);
+    border-radius: 4px;
+    background: var(--control-fill);
+    cursor: pointer;
+
+    &:enabled:hover { background: var(--control-hover); border-color: var(--focus); }
+    &:is(:checked, [type="checkbox"]:indeterminate) { background: var(--accent); border-color: var(--accent); }
+    &:is(:checked, [type="checkbox"]:indeterminate):enabled:hover { background: var(--accent-hover); }
+    &:disabled { cursor: default; opacity: .55; }
+    &[type="radio"] { border-radius: 50%; }
+    &:checked::before, &[type="checkbox"]:indeterminate::before {
+      content: "";
+      width: 10px;
+      height: 2px;
+      background: var(--on-accent);
+    }
+    &[type="checkbox"]:checked:not(:indeterminate)::before {
+      height: 8px;
+      clip-path: polygon(0 43%, 13% 27%, 38% 62%, 88% 0, 100% 17%, 38% 100%);
+    }
+    &[type="radio"]:checked::before { width: 6px; height: 6px; border-radius: 50%; }
+  }
+  html[data-material] .desktop-ui :is(.app-window, .titlebar) { background: transparent; }
+  html[data-material] .task-search { border-bottom-color: rgb(32 55 81 / 36%); }
+  html[data-material] .task-search:focus-within { border-color: var(--input-focus); }
+  html[data-material] :is(.log-page .log-content pre, #update-notes) {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+  }
+  html[data-material] .desktop-ui :is(.popover:not(.inline-menu), .toast, .task-reason, .settings-floating-tip) {
+    backdrop-filter: var(--popup-blur);
+  }
+  /* 透明 WebView 的 backdrop-filter 会残留底层字形。模态框在顶层绘制，只虚化背后的页面和图片。 */
+  html[data-material] .desktop-ui:has(dialog:modal) > :is(.titlebar, nav, main),
+  html[data-material][data-theme-image] .desktop-ui:has(dialog:modal)::before {
+    filter: blur(7px) opacity(.5);
+  }
+  html[data-material] .desktop-ui dialog:modal {
+    --control-fill: rgb(255 255 255 / 48%);
+    background: rgb(244 249 255 / 42%);
+  }
+  html[data-material] .desktop-ui dialog:modal::backdrop { background: rgb(16 32 60 / 17%); }
+  html[data-material] .desktop-ui dialog input::placeholder { color: var(--muted); }
+  html[data-material] #appearance :is(.appearance-header, .appearance-footer) {
+    background: transparent;
+    container-type: scroll-state;
+  }
+  /* 只有吸顶或吸底遮住主题卡时才补衬底，避免常态出现两条白带。 */
+  @container scroll-state(stuck: top) or scroll-state(stuck: bottom) {
+    #appearance :is(.appearance-header, .appearance-footer)::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: var(--surface);
+    }
+  }
+  .theme-preview[data-palette="system"] .preview-window {
+    background-image: linear-gradient(125deg, #dbedff, #f6faff 60%, #e8e8fc);
+  }
+  html[data-material] #history-items { border-color: transparent; }
+  html[data-material] #history-items > :is(button:not(:hover, .active), div) { background: transparent; }
+}
+
+html[data-theme-image]:not([data-material]) .desktop-ui:is(.main-page, .settings-page:not(.cloud-page, .roster-page)) {
   --backdrop-scrim: color-mix(in srgb, var(--page) 78%, transparent);
+}
+/* 图片与保护文字的浅色层一起淡入。图片不透明度为零时完整露出桌面模糊。 */
+html[data-theme-image][data-material] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page, .roster-page))::before {
+  background-image: linear-gradient(#ffffff73, #ffffff73), var(--theme-image);
+  opacity: calc(var(--theme-image-opacity) * .4);
 }
 html[data-theme-image] .main-page .app-window,
 html[data-theme-image] .settings-page:not(.cloud-page, .roster-page) > :is(.settings-tabs, .settings-content) {
   position: relative;
-  background: var(--backdrop-scrim);
+  background: var(--backdrop-scrim, transparent);
 }
 html[data-theme-image] .settings-page:not(.cloud-page, .roster-page) > .titlebar { position: relative; }
 

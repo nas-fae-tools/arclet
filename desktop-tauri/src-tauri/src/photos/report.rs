@@ -80,15 +80,13 @@ impl Row {
             _ => self.group == tab,
         }
     }
-    fn search(&self, q: &str) -> bool {
-        q.is_empty()
-            || [&self.name, &self.src, &self.dst, &self.video, &self.id]
-                .into_iter()
-                .map(String::as_str)
-                .chain([self.status])
-                .chain(self.flags.iter().map(String::as_str))
-                .chain(self.history.iter().map(String::as_str))
-                .any(|s| s.to_lowercase().contains(q))
+    fn fields(&self) -> impl Iterator<Item = &str> {
+        [&self.name, &self.src, &self.dst, &self.video, &self.id]
+            .into_iter()
+            .map(String::as_str)
+            .chain([self.status])
+            .chain(self.flags.iter().map(String::as_str))
+            .chain(self.history.iter().map(String::as_str))
     }
 }
 fn media(name: &str, pair: &str) -> &'static str {
@@ -115,7 +113,51 @@ pub(super) struct Table {
     pub headers: Vec<&'static str>,
     pub rows: Vec<Vec<String>>,
 }
+// 只保留当前明细或汇总表的一份索引。切换案例、设备或统计范围时随 Report 释放。
+#[derive(Default)]
+struct PageIndex {
+    table: Option<usize>,
+    text: Vec<String>,
+    matches: Option<(usize, String, Vec<usize>)>,
+}
+
+impl PageIndex {
+    fn contains<'a>(
+        &mut self,
+        i: usize,
+        fields: impl Iterator<Item = &'a str>,
+        query: &str,
+    ) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if query.contains(char::MIN) {
+            return fields
+                .into_iter()
+                .any(|field| field.to_lowercase().contains(query));
+        }
+        // 分隔符避免跨字段误命中。按需建立小写文本，取消的查询也能复用已处理的行。
+        if self.text.len() <= i {
+            self.text.resize_with(i + 1, String::new);
+        }
+        let text = &mut self.text[i];
+        if text.is_empty() {
+            for field in fields {
+                text.push_str(field);
+                text.push(char::MIN);
+            }
+            if text.is_ascii() {
+                text.make_ascii_lowercase();
+            } else {
+                *text = text.to_lowercase();
+            }
+        }
+        text.contains(query)
+    }
+}
+
 pub(super) struct Report {
+    index: PageIndex,
     pub device: String,
     pub label: String,
     pub rows: Vec<Row>,
@@ -544,6 +586,7 @@ impl Audit {
             "无时间记录".into()
         };
         Ok(Report {
+            index: PageIndex::default(),
             device: device.clone(),
             label: self.label(device),
             rows,
@@ -657,49 +700,76 @@ impl Report {
             "notes":self.notes, "filter":self.filter, "coverage":self.coverage, "tables":tables
         })
     }
-    pub fn page(&self, args: &Value, cancel: &AtomicBool) -> Result<Value, String> {
-        let q = args["query"]
+    pub fn page(&mut self, args: &Value, cancel: &AtomicBool) -> Result<Value, String> {
+        check_cancel(cancel)?;
+        let query = args["query"]
             .as_str()
             .unwrap_or_default()
             .trim()
             .to_lowercase();
         let offset = args["offset"].as_u64().unwrap_or_default() as usize;
         let tab = args["tab"].as_u64().unwrap_or_default() as usize;
-        let mut list = vec![];
-        let mut total = 0;
-        if let Some(table) = self.tables.iter().find(|t| args["page"] == t.name) {
-            for cells in &table.rows {
-                check_cancel(cancel)?;
-                if !q.is_empty() && !cells.iter().any(|v| v.to_lowercase().contains(&q)) {
-                    continue;
+        let table = self.tables.iter().position(|t| args["page"] == t.name);
+        if self.index.table != table {
+            self.index = PageIndex {
+                table,
+                ..Default::default()
+            };
+        }
+        let table = table.map(|i| &self.tables[i]);
+        let len = table.map_or(self.rows.len(), |t| t.rows.len());
+        let mut total = len;
+        let mut indices = Vec::new();
+        if query.is_empty() && (table.is_some() || tab == 0) {
+            indices.extend((offset..len).take(60));
+        } else {
+            if !self
+                .index
+                .matches
+                .as_ref()
+                .is_some_and(|(t, q, _)| *t == tab && *q == query)
+            {
+                let mut found = Vec::new();
+                for i in 0..len {
+                    check_cancel(cancel)?;
+                    let matched = if let Some(table) = table {
+                        self.index
+                            .contains(i, table.rows[i].iter().map(String::as_str), &query)
+                    } else {
+                        let row = &self.rows[i];
+                        row.matches(tab) && self.index.contains(i, row.fields(), &query)
+                    };
+                    if matched {
+                        found.push(i);
+                    }
                 }
-                if total >= offset && list.len() < 60 {
-                    list.push(json!(cells))
-                }
-                total += 1;
+                self.index.matches = Some((tab, query, found));
+            }
+            let (_, _, found) = self.index.matches.as_ref().unwrap();
+            total = found.len();
+            indices.extend(found.iter().skip(offset).take(60).copied());
+        }
+        let mut list = Vec::with_capacity(indices.len());
+        if let Some(table) = table {
+            for i in indices {
+                list.push(json!(table.rows[i]));
             }
             return Ok(json!({"rows":list,"total":total,"headers":table.headers}));
         }
-        for (i, r) in self.rows.iter().enumerate() {
-            check_cancel(cancel)?;
-            if !r.matches(tab) || !r.search(&q) {
-                continue;
-            }
-            if total >= offset && list.len() < 60 {
-                let status = if r.matches(5) {
-                    "目标外跳过"
-                } else if r.flags.iter().any(|s| s.contains("配套视频待核实")) {
-                    "配套视频待核实"
-                } else {
-                    r.status
-                };
-                list.push(json!({
-                    "index":i, "name":r.name, "kind":r.kind, "status":status,
-                    "group":r.group, "review":!r.flags.is_empty(), "path":r.dst,
-                    "reason":r.flags.first(), "time":r.time
-                }))
-            }
-            total += 1
+        for i in indices {
+            let r = &self.rows[i];
+            let status = if r.matches(5) {
+                "目标外跳过"
+            } else if r.flags.iter().any(|s| s.contains("配套视频待核实")) {
+                "配套视频待核实"
+            } else {
+                r.status
+            };
+            list.push(json!({
+                "index":i, "name":r.name, "kind":r.kind, "status":status,
+                "group":r.group, "review":!r.flags.is_empty(), "path":r.dst,
+                "reason":r.flags.first(), "time":r.time
+            }))
         }
         Ok(json!({"rows":list,"total":total}))
     }

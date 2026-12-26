@@ -18,7 +18,7 @@ mod update;
 mod update_apply;
 mod window_appearance;
 
-use nasdiag_tauri::engine::{ConfigPatch, Engine};
+use nasdiag_tauri::engine::{ConfigPatch, Engine, HistoryPages};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -35,13 +35,14 @@ use tauri_plugin_opener::OpenerExt;
 
 struct Desktop {
     engine: Arc<Engine>,
+    history: Mutex<HistoryPages>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_sequence: Arc<std::sync::atomic::AtomicU64>,
     exiting: AtomicBool,
     close_to_tray: AtomicBool,
     ball_enabled: AtomicBool,
     ball_menu: AtomicBool,
-    ball_origin: Mutex<Option<tauri::PhysicalPosition<i32>>>,
+    ball_origin: Mutex<Option<ball::Drag>>,
     mock_startup: AtomicBool,
     shortcut_lock: Mutex<()>,
     shell: Mutex<VecDeque<desktop::ShellRequest>>,
@@ -194,16 +195,31 @@ async fn core_request(
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" if args["defer_documents"] == true => {
             let start = Instant::now();
-            let snapshot = engine.history_snapshot(false);
+            let snapshot = if caller.label() == "main" && args["paged"] == true {
+                app.state::<Desktop>()
+                    .history
+                    .lock()
+                    .unwrap()
+                    .start(&engine)
+            } else {
+                engine.history_snapshot(false)
+            };
             engine.log_message(&format!(
                 "[启动] 读取任务和文档记录耗时 {} ms",
                 start.elapsed().as_millis()
             ));
             Ok(snapshot)
         }
+        "history_page" if caller.label() == "main" => app
+            .state::<Desktop>()
+            .history
+            .lock()
+            .unwrap()
+            .next(args["cursor"].as_u64().unwrap_or_default()),
         "initialize" | "snapshot" => Ok(engine.snapshot()),
         "startup_status" if caller.label() == "main" => {
             let stage = match args["stage"].as_str() {
+                Some("first") => "主窗口首批任务已显示",
                 Some("ready") => "主窗口列表已显示",
                 Some("slow") => "仍在读取历史记录，已结束占位",
                 Some("timeout") => "历史记录加载超时，可在主窗口重试",
@@ -412,7 +428,9 @@ async fn select_inputs(
                 let result = owner
                     .hwnd()
                     .map_err(|error| error.to_string())
-                    .and_then(analysis_picker::pick);
+                    .and_then(|handle| {
+                        analysis_picker::pick(windows::Win32::Foundation::HWND(handle.0))
+                    });
                 let _ = send.send(result);
             })
             .map_err(|error| format!("无法打开系统选择器：{error}"))?;
@@ -536,6 +554,68 @@ async fn open_result(
     .map_err(|e| format!("打开结果任务失败：{e}"))?
 }
 
+fn project_url(feedback: bool) -> tauri::Url {
+    let mut url = tauri::Url::parse("https://github.com/nas-fae-tools/arclet").unwrap();
+    if feedback {
+        url.set_path("/nas-fae-tools/arclet/issues/new");
+        let body = "### 问题描述或功能建议
+
+请描述遇到的问题或希望增加的功能。
+
+### 复现步骤
+
+1.
+2.
+3.
+
+### 预期结果
+
+
+### 实际结果
+
+
+### 运行环境
+
+- 软件版本：v{version}
+- 操作系统：Windows
+
+### 补充信息
+
+可附截图，请注意遮盖设备序列号、账号及其他敏感信息。"
+            .replace("{version}", update::build_version());
+        url.query_pairs_mut().append_pair("body", &body);
+    }
+    url
+}
+
+#[tauri::command]
+async fn open_project(caller: tauri::WebviewWindow, feedback: bool) -> Result<(), String> {
+    if caller.label() != "settings" {
+        return Err("请从关于与更新打开项目页面。".into());
+    }
+    // 仅允许固定的项目页面，网页不能传入任意外部地址。
+    caller
+        .app_handle()
+        .opener()
+        .open_url(project_url(feedback).to_string(), None::<&str>)
+        .map_err(|_| "无法打开 GitHub，请检查默认浏览器设置。".to_string())
+}
+
+#[test]
+fn project_links_use_fixed_repository_and_current_version() {
+    assert_eq!(
+        project_url(false).as_str(),
+        "https://github.com/nas-fae-tools/arclet"
+    );
+    let issue = project_url(true);
+    assert_eq!(issue.host_str(), Some("github.com"));
+    assert_eq!(issue.path(), "/nas-fae-tools/arclet/issues/new");
+    let (key, body) = issue.query_pairs().next().unwrap();
+    assert_eq!(key, "body");
+    assert!(body.contains("### 复现步骤\n\n1."));
+    assert!(body.contains(&["软件版本：v", update::build_version(), "\n"].concat()));
+}
+
 #[tauri::command]
 async fn open_auxiliary(
     app: tauri::AppHandle,
@@ -601,6 +681,7 @@ async fn open_auxiliary(
                 if settings { 720.0 } else { 800.0 },
             )
             .decorations(false)
+            .transparent(true)
             .visible(false)
             .build()
             .map_err(|e| format!("打开窗口失败：{e}"))?
@@ -663,6 +744,7 @@ fn shutdown(app: &tauri::AppHandle) {
     let engine = state.engine.clone();
     let app = app.clone();
     app.state::<cloud::Cloud>().stop();
+    app.state::<tickets::Tickets>().wake();
     let _ = app.run_on_main_thread(|| {
         ball_drop_target::unregister("main");
         ball::unwatch_foreground();
@@ -834,6 +916,9 @@ fn main() {
                     }
                 }
                 if event["event"] == "config" {
+                    if let Some(tickets) = handle.try_state::<tickets::Tickets>() {
+                        tickets.wake();
+                    }
                     let config = &event["data"];
                     if let Some(state) = handle.try_state::<Desktop>() {
                         state
@@ -887,6 +972,7 @@ fn main() {
             app.manage(tickets::Tickets::new(&data, isolated)?);
             app.manage(Desktop {
                 engine: engine.clone(),
+                history: Mutex::default(),
                 logs,
                 log_sequence,
                 exiting: AtomicBool::new(false),
@@ -955,6 +1041,7 @@ fn main() {
                 open_result,
                 open_task_source,
                 file_drag::drag_task_file,
+                open_project,
                 open_auxiliary,
                 open_archive_folder,
                 runtime_logs,
@@ -962,6 +1049,7 @@ fn main() {
                 appearance::appearance_change,
                 appearance::appearance_state,
                 window_appearance::appearance_ready,
+                window_appearance::window_material,
                 window_appearance::photo_layout,
                 diagnostics::export_diagnostics,
                 winui_recovery,
@@ -1036,10 +1124,10 @@ fn main() {
             {
                 update::cancel_update(window.app_handle().clone());
             }
-            if matches!(
-                event,
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
-            ) && let Some(webview) = window.app_handle().get_webview_window(window.label())
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                window_appearance::schedule_scale(window);
+            } else if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. })
+                && let Some(webview) = window.app_handle().get_webview_window(window.label())
             {
                 window_appearance::scale_content(&webview);
             }

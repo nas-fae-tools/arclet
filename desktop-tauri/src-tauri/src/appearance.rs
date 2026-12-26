@@ -118,6 +118,7 @@ struct Preferences {
     theme: String,
     ball: String,
     opacity: u8,
+    frost: u8,
     custom: Option<String>,
 }
 impl Default for Preferences {
@@ -126,6 +127,7 @@ impl Default for Preferences {
             theme: "system".into(),
             ball: default_ball(),
             opacity: 100,
+            frost: 72,
             custom: None,
         }
     }
@@ -450,6 +452,7 @@ fn prefs(root: &Path) -> Result<Preferences, String> {
             let mut preferences: Preferences =
                 serde_json::from_slice(&read_small(&path, 64 * 1024)?)
                     .map_err(|err| format!("外观设置无法读取：{err}"))?;
+            preferences.frost = preferences.frost.min(100);
             preferences.theme = renamed_theme(&preferences.theme).into();
             if !BALLS.contains(&preferences.ball.as_str()) {
                 preferences.ball = match preferences.ball.as_str() {
@@ -732,6 +735,7 @@ pub async fn appearance_change(
     action: String,
     value: Option<String>,
     opacity: Option<u8>,
+    frost: Option<u8>,
     replace: Option<bool>,
 ) -> Result<Value, String> {
     if window.label() != "settings" {
@@ -812,6 +816,10 @@ pub async fn appearance_change(
                     return Err("未知悬浮球形象。".into());
                 }
                 preference.ball = selected;
+                store(&root, &preference)?;
+            }
+            "frost" => {
+                preference.frost = frost.filter(|n| *n <= 100).ok_or("背景模糊超出范围。")?;
                 store(&root, &preference)?;
             }
             "opacity" => {
@@ -1008,6 +1016,22 @@ mod tests {
     }
 
     #[test]
+    fn frost_defaults_for_old_preferences_and_round_trips() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("appearance.json"), br#"{"opacity":41}"#).unwrap();
+        let mut saved = prefs(root).unwrap();
+        assert_eq!(saved.frost, 72);
+        for level in [0, 35, 100] {
+            saved.frost = level;
+            store(root, &saved).unwrap();
+            let restored = prefs(root).unwrap();
+            assert_eq!(restored.frost, level);
+            assert_eq!(restored.opacity, 41);
+        }
+    }
+
+    #[test]
     fn supports_all_eight_builtins_and_inactive_preview_ball() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -1017,8 +1041,7 @@ mod tests {
                 &Preferences {
                     theme: id.into(),
                     ball: default_ball(),
-                    opacity: 100,
-                    custom: None,
+                    ..Preferences::default()
                 },
             )
             .unwrap();
@@ -1032,8 +1055,7 @@ mod tests {
                 &Preferences {
                     theme: "system".into(),
                     ball: ball.into(),
-                    opacity: 100,
-                    custom: None,
+                    ..Preferences::default()
                 },
             )
             .unwrap();
@@ -1045,8 +1067,7 @@ mod tests {
                 &Preferences {
                     theme: ball.into(),
                     ball: ball.into(),
-                    opacity: 100,
-                    custom: None,
+                    ..Preferences::default()
                 },
             )
             .unwrap();
@@ -1059,8 +1080,7 @@ mod tests {
             &Preferences {
                 theme: "unknown-theme".into(),
                 ball: "unknown-ball".into(),
-                opacity: 100,
-                custom: None,
+                ..Preferences::default()
             },
         )
         .unwrap();

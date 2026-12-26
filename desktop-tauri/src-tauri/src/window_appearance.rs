@@ -14,6 +14,8 @@ struct Frame {
     ready: bool,
     show: Option<bool>,
     hidden_since: Option<Instant>,
+    scale_pending: bool,
+    zoom: Option<(u32, f64)>,
 }
 
 // 只回收可从当前任务、值班状态重建的悬浮层。延时期间不持有旧窗口引用，
@@ -56,7 +58,7 @@ pub fn main_memory_target(window: &WebviewWindow, hidden: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
         ICoreWebView2_19,
     };
-    use windows_core::Interface;
+    use webview2_core::Interface;
     let _ = window.with_webview(move |view| unsafe {
         if let Ok(core) = view.controller().CoreWebView2()
             && let Ok(webview) = core.cast::<ICoreWebView2_19>()
@@ -122,6 +124,158 @@ pub fn hide_themed(window: &WebviewWindow) {
         frame.show = None;
     }
     let _ = window.hide();
+}
+
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+
+fn backdrop(build: u32, enabled: bool) -> Option<(i32, i32)> {
+    match build {
+        // Windows 11 21H2 只支持早期的 DWMWA_MICA_EFFECT 布尔属性。
+        ..22000 => None,
+        22000..22621 => Some((1029, i32::from(enabled))),
+        _ => Some((
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            if enabled {
+                DWMSBT_TRANSIENTWINDOW
+            } else {
+                DWMSBT_NONE
+            },
+        )),
+    }
+}
+
+fn transparency_allowed() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    let mut power = SYSTEM_POWER_STATUS::default();
+    (unsafe { GetSystemPowerStatus(&mut power) != 0 })
+        && power.SystemStatusFlag == 0
+        && RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|key| key.get_value::<u32, _>("EnableTransparency"))
+            .is_ok_and(|value| value != 0)
+}
+
+// 系统临时窗口材质在失焦时会变实色，无法用于不抢焦点的气泡和名单。
+// 仅在已支持系统亚克力的版本尝试按窗口合成，接口不可用时仍走标准 DWM。
+fn set_acrylic(hwnd: HWND, enabled: bool) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::core::{BOOL, s, w};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        color: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        key: u32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    type SetAttribute = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACRYLIC_BLUR_BEHIND: u32 = 4;
+
+    // 借用进程已加载的 user32，调用期间两块数据都在当前窗口线程的栈上。
+    unsafe {
+        let module = GetModuleHandleW(w!("user32.dll"));
+        if module.is_null() {
+            return false;
+        }
+        let Some(address) = GetProcAddress(module, s!("SetWindowCompositionAttribute")) else {
+            return false;
+        };
+        let set =
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetAttribute>(address);
+        let mut policy = AccentPolicy {
+            state: if enabled { ACRYLIC_BLUR_BEHIND } else { 0 },
+            flags: 0,
+            // 原生颜色按 ABGR 排列。最通透时也为深色桌面保留浅色衬底。
+            color: 0x80ff_fbf8,
+            animation: 0,
+        };
+        let mut attribute = Attribute {
+            key: WCA_ACCENT_POLICY,
+            data: &raw mut policy,
+            size: size_of::<AccentPolicy>(),
+        };
+        set(hwnd, &raw mut attribute) != 0
+    }
+}
+
+// 同步命令在窗口线程执行。只有原生合成和 WebView2 都成功后，页面才移除实色底板。
+#[tauri::command]
+pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
+    if !matches!(
+        window.label(),
+        "main"
+            | "settings"
+            | "logs"
+            | "update"
+            | "cloud"
+            | "cloud-history"
+            | "ball-status"
+            | "ticket-badge"
+            | "ticket-roster"
+    ) {
+        return false;
+    }
+    let build = windows_version::OsVersion::current().build;
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let hwnd = hwnd.0 as HWND;
+    let enabled = enabled
+        && build >= 22000
+        && transparency_allowed()
+        && window
+            .set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)))
+            .is_ok();
+    let Some((attribute, value)) = backdrop(build, enabled) else {
+        return false;
+    };
+    let set = |key: i32, value: i32| unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            key as u32,
+            (&raw const value).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
+    };
+    if enabled {
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    }
+    if attribute == DWMWA_SYSTEMBACKDROP_TYPE {
+        // 两种背景不能叠加。关闭、切换主题或进入节电模式时也要清掉窗口合成策略。
+        if enabled && set(attribute, DWMSBT_NONE) && set_acrylic(hwnd, true) {
+            return true;
+        }
+        set_acrylic(hwnd, false);
+    }
+    set(attribute, value) && enabled
+}
+
+#[test]
+fn windows_backdrop_versions_and_solid_fallback() {
+    assert_eq!(backdrop(19045, true), None);
+    assert_eq!(backdrop(22000, true), Some((1029, 1)));
+    assert_eq!(backdrop(22620, false), Some((1029, 0)));
+    assert_eq!(
+        backdrop(22621, true),
+        Some((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW))
+    );
+    assert_eq!(
+        backdrop(26100, false),
+        Some((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE))
+    );
 }
 
 #[tauri::command]
@@ -518,11 +672,50 @@ pub fn photo_layout(window: WebviewWindow, expanded: bool) -> Result<(), String>
     Ok(())
 }
 
+// 连续 WM_SIZE 共用一次待处理更新。回到窗口线程后才读取实际尺寸，最后一次拖动也会落地。
+pub fn schedule_scale(window: &tauri::Window) {
+    if !matches!(window.label(), "main" | "settings" | "cloud" | "update") {
+        return;
+    }
+    let Some(frames) = window.try_state::<FirstFrame>() else {
+        return;
+    };
+    let mut frames = frames.0.lock().unwrap();
+    let Some(frame) = frames.get_mut(window.label()) else {
+        return;
+    };
+    if !frame.ready || frame.scale_pending {
+        return;
+    }
+    frame.scale_pending = true;
+    drop(frames);
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(16)).await;
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let frames = ui.state::<FirstFrame>();
+            let mut frames = frames.0.lock().unwrap();
+            let Some(frame) = frames.get_mut(&label) else {
+                return;
+            };
+            if !std::mem::take(&mut frame.scale_pending) {
+                return;
+            }
+            drop(frames);
+            if let Some(target) = ui.get_webview_window(&label) {
+                scale_content(&target);
+            }
+        });
+    });
+}
+
 pub fn scale_content(window: &WebviewWindow) {
     let (width, height) = match window.label() {
         "main" => (600.0, 360.0),
         "settings" => (580.0, 350.0),
-        "update" => (480.0, 420.0),
+        "update" => (480.0, 450.0),
         "cloud" => (480.0, 120.0),
         _ => return,
     };
@@ -539,11 +732,12 @@ pub fn scale_content(window: &WebviewWindow) {
             .is_some_and(|f| f.photo.is_some());
     let mut rect = RECT::default();
     // 以原生像素读取一次窗口尺寸，系统 DPI 与正文缩放分别处理。
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
     let factor = unsafe {
         if IsIconic(hwnd) != 0 {
             return;
         }
-        let scale = f64::from(GetDpiForWindow(hwnd)) / 96.0;
+        let scale = f64::from(dpi) / 96.0;
         let valid = if cloud {
             GetClientRect(hwnd, &mut rect)
         } else {
@@ -564,12 +758,38 @@ pub fn scale_content(window: &WebviewWindow) {
     if !(0.5..=3.0).contains(&factor) {
         return;
     }
-    let _ = window.set_zoom(factor);
-    if matches!(window.label(), "main" | "settings") {
-        // 自绘标题栏模拟系统固定大小，缩放只应用于正文。
-        let _ = window.eval(format!(
-            "document.querySelector('.titlebar')?.style.setProperty('zoom', '{}')",
-            1.0 / factor
-        ));
+    let frames = window.state::<FirstFrame>();
+    let zoom = (dpi, factor);
+    if frames
+        .0
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .is_some_and(|frame| frame.ready && frame.zoom == Some(zoom))
+    {
+        return;
     }
+    // WebView 调用可能重入窗口事件，不能跨调用持有窗口状态锁。
+    if window.set_zoom(factor).is_err() {
+        return;
+    }
+    if matches!(window.label(), "main" | "settings" | "update") {
+        // 自绘标题栏模拟系统固定大小，缩放只应用于正文。
+        if window
+            .eval(format!(
+                "document.querySelector('.titlebar')?.style.setProperty('zoom', '{}')",
+                1.0 / factor
+            ))
+            .is_err()
+        {
+            return;
+        }
+    }
+    frames
+        .0
+        .lock()
+        .unwrap()
+        .entry(window.label().into())
+        .or_default()
+        .zoom = Some(zoom);
 }

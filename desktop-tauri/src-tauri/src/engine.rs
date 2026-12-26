@@ -101,6 +101,97 @@ pub struct Task {
     pub completion_feedback: bool,
 }
 
+// 主窗口只保留一次启动快照。按游标取走后释放，重试不能消费新快照的下一页。
+#[derive(Default)]
+pub struct HistoryPages {
+    cursor: u64,
+    pending: VecDeque<Task>,
+}
+
+impl HistoryPages {
+    pub fn start(&mut self, engine: &Engine) -> Value {
+        let (mut header, mut tasks) = engine.history_parts(false);
+        let oldest = header["config"]["task_order"] == "oldest";
+        // 两种排序都按组内最新时间排组；先挑各组最新的记录，再按用户偏好取首批。
+        tasks.sort_unstable_by(|a, b| {
+            b.extracted_at
+                .unwrap_or(b.time)
+                .cmp(&a.extracted_at.unwrap_or(a.time))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        let mut groups = std::collections::HashSet::new();
+        let mut first = Vec::new();
+        let mut representatives = Vec::new();
+        self.pending.clear();
+        for task in tasks {
+            if task.active() {
+                first.push(Self::display(task));
+                continue;
+            }
+            let distinct = task.serial_conflict
+                || if !task.serial.trim().is_empty() {
+                    groups.insert((true, task.serial.trim().to_lowercase()))
+                } else {
+                    task.customer.trim().is_empty()
+                        || groups.insert((false, task.customer.trim().to_lowercase()))
+                };
+            if distinct {
+                representatives.push(task);
+            } else {
+                self.pending.push_back(task);
+            }
+        }
+        if oldest {
+            representatives.reverse();
+        }
+        let mut representatives = representatives.into_iter();
+        first.extend(representatives.by_ref().take(50).map(Self::display));
+        self.pending.extend(representatives);
+        header["tasks"] = Value::Array(first);
+        header["cursor"] = self.next_cursor();
+        header
+    }
+
+    fn next_cursor(&mut self) -> Value {
+        self.cursor += 1;
+        if self.pending.is_empty() {
+            self.pending = VecDeque::new();
+            Value::Null
+        } else {
+            json!(self.cursor)
+        }
+    }
+
+    pub fn next(&mut self, cursor: u64) -> Result<Value, String> {
+        if self.cursor != cursor || self.pending.is_empty() {
+            return Err("历史记录已刷新，请重新读取。".into());
+        }
+        let count = self.pending.len().min(400);
+        let tasks = self.pending.drain(..count).map(Self::display).collect();
+        let mut page = json!({"cursor":self.next_cursor()});
+        page["tasks"] = Value::Array(tasks);
+        Ok(page)
+    }
+
+    fn display(mut task: Task) -> Value {
+        // 页面只需知道能否尝试拖动，所有实际文件操作仍从引擎读取并重新校验身份。
+        let can_drag = task.source_info.is_some() || task.signature.is_some();
+        task.capture = None;
+        task.report_info = None;
+        task.legacy_report_info = None;
+        task.source_info = None;
+        task.source_directory_id = None;
+        task.signature = None;
+        let archive = task.client_archive.take();
+        let mut value = json!(task);
+        value["dragReady"] = json!(can_drag);
+        if let Some((path, _)) = archive {
+            value["client_archive"] = json!([path]);
+        }
+        value
+    }
+}
+
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
@@ -256,6 +347,9 @@ struct Deadline {
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct State {
     config: Config,
+    // 设置写入中的值尚可回滚，轻量读取只返回上一份已提交配置。
+    #[serde(skip)]
+    saving_previous: Option<Config>,
     tasks: Vec<Task>,
     // 重做期间保留已落盘的旧任务，退出或进程中断后可以恢复原报告入口。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -296,6 +390,12 @@ struct State {
     monitor: MonitorStatus,
     #[serde(skip)]
     cleanup_schedule: CleanupSchedule,
+}
+
+impl State {
+    fn committed_config(&self) -> &Config {
+        self.saving_previous.as_ref().unwrap_or(&self.config)
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -398,8 +498,34 @@ impl ActiveAnalysis {
     }
 }
 
+// 所有修改和依赖事务结果的操作先取得写入顺序，再取得状态锁。会话写盘期间只保留
+// 写入顺序和共享读锁，轻量查询可以读取稳定字段，其他事务必须等到提交或回滚结束。
+struct StateGuard<'a> {
+    data: Option<std::sync::RwLockWriteGuard<'a, State>>,
+    order: std::sync::MutexGuard<'a, ()>,
+}
+
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        self.data.as_deref().unwrap()
+    }
+}
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        self.data.as_deref_mut().unwrap()
+    }
+}
+impl<'a> StateGuard<'a> {
+    fn into_order(self) -> std::sync::MutexGuard<'a, ()> {
+        drop(self.data);
+        self.order
+    }
+}
+
 pub struct Engine {
-    state: Mutex<State>,
+    write_order: Mutex<()>,
+    state: std::sync::RwLock<State>,
     ready: Condvar,
     cleanup_ready: Condvar,
     file_operations: Mutex<file_operations::Operations>,
@@ -426,7 +552,7 @@ pub struct Engine {
 struct WorkerRun<'a>(&'a Engine, &'a str);
 impl Drop for WorkerRun<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().running.remove(self.1);
+        self.0.lock_state().running.remove(self.1);
         self.0.ready.notify_all();
     }
 }
@@ -604,7 +730,8 @@ impl Engine {
             }
         }
         let engine = Arc::new(Self {
-            state: Mutex::new(state),
+            write_order: Mutex::new(()),
+            state: std::sync::RwLock::new(state),
             ready: Condvar::new(),
             cleanup_ready: Condvar::new(),
             file_operations: Mutex::new(file_operations::Operations::default()),
@@ -634,11 +761,11 @@ impl Engine {
         if imported_archives
             || restored_reports
             || fresh && {
-                let state = engine.state.lock().unwrap();
+                let state = engine.lock_state();
                 state.legacy_config_restored || state.legacy_history_restored
             }
         {
-            engine.persist(&engine.state.lock().unwrap())?;
+            engine.persist(&mut engine.lock_state())?;
         }
         for message in migration_messages {
             engine.log_message(&message);
@@ -654,10 +781,50 @@ impl Engine {
         *engine.monitor.lock().unwrap() = Some(watch::start(engine.clone(), engine.wake.clone()));
         Ok(engine)
     }
-    fn persist(&self, state: &State) -> Result<(), String> {
-        let result = self.write_session(state);
-        // 调用方持状态锁。失败后可能回滚、也可能已经不可逆地发布了文件，
-        // 退出时重试的是最新内存状态，不能重放曾经失败的旧快照。
+    fn lock_state(&self) -> StateGuard<'_> {
+        let order = self.write_order.lock().unwrap();
+        StateGuard {
+            data: Some(self.state.write().unwrap()),
+            order,
+        }
+    }
+    // 偏好设置落盘不会改变任务。其他提交可能撤回任务或回滚归档路径，读取任务前等它结束。
+    fn read_tasks(&self) -> std::sync::RwLockReadGuard<'_, State> {
+        let state = self.state.read().unwrap();
+        if state.saving_previous.is_some() || self.write_order.try_lock().is_ok() {
+            return state;
+        }
+        drop(state);
+        let _order = self.write_order.lock().unwrap();
+        self.state.read().unwrap()
+    }
+    fn wait_ready<'a>(&'a self, state: StateGuard<'a>) -> StateGuard<'a> {
+        // 在同一把顺序锁上检查队列和进入等待，避免丢失入队或退出通知。
+        let order = self.ready.wait(state.into_order()).unwrap();
+        StateGuard {
+            data: Some(self.state.write().unwrap()),
+            order,
+        }
+    }
+    fn persist<'a>(&'a self, state: &mut StateGuard<'a>) -> Result<(), String> {
+        self.persist_session(state, None)
+    }
+    fn persist_session<'a>(
+        &'a self,
+        state: &mut StateGuard<'a>,
+        next: Option<State>,
+    ) -> Result<(), String> {
+        let shared = std::sync::RwLockWriteGuard::downgrade(state.data.take().unwrap());
+        let result = self.write_session(next.as_ref().unwrap_or(&shared));
+        drop(shared);
+        state.data = Some(self.state.write().unwrap());
+        // 有独立候选状态的事务只在落盘成功后发布；原位修改仍由调用方按业务语义回滚。
+        if result.is_ok()
+            && let Some(next) = next
+        {
+            **state = next;
+        }
+        // 失败后可能回滚，也可能已经发布了文件。退出时只重试最新内存状态。
         self.retry_save.store(result.is_err(), Ordering::Relaxed);
         result
     }
@@ -735,17 +902,24 @@ impl Engine {
     }
 
     pub fn history_snapshot(&self, verify_documents: bool) -> Value {
+        let (mut snapshot, tasks) = self.history_parts(verify_documents);
+        snapshot["tasks"] = json!(tasks);
+        snapshot
+    }
+
+    fn history_parts(&self, verify_documents: bool) -> (Value, Vec<Task>) {
         // 只在锁内复制同一时刻的数据。离线卷上的文档核验不能阻塞监控、任务取消和退出。
-        let state = self.state.lock().unwrap();
-        let config = state.config.clone();
+        let state = self.read_tasks();
+        let config = state.committed_config().clone();
         let tasks = state.tasks.clone();
         let documents = state.documents.clone();
         let monitor = state.monitor.clone();
         let cleanup = state.cleanup_schedule.clone();
         drop(state);
         let rows = documents::visible(&documents, verify_documents, &self.stopping);
-        json!({"config":config,"tasks":tasks,"documents":rows,"monitor":monitor,
-            "cleanup_schedule":cleanup,"scope":analyzer::SCOPE})
+        let header = json!({"config":config,"documents":rows,"monitor":monitor,
+            "cleanup_schedule":cleanup,"scope":analyzer::SCOPE});
+        (header, tasks)
     }
     pub fn config(&self, open_mode: &str) -> Result<Value, String> {
         self.configure(ConfigPatch {
@@ -755,17 +929,18 @@ impl Engine {
     }
 
     pub fn settings_snapshot(&self) -> Value {
-        let state = self.state.lock().unwrap();
-        json!({"config":state.config,"monitor":state.monitor,"cleanup_schedule":state.cleanup_schedule})
+        let state = self.state.read().unwrap();
+        let config = state.committed_config();
+        json!({"config":config,"monitor":state.monitor,"cleanup_schedule":state.cleanup_schedule})
     }
     pub fn ball_snapshot(&self) -> Value {
-        let state = self.state.lock().unwrap();
+        let state = self.read_tasks();
         let tasks: Vec<_> = state
             .tasks
             .iter()
             .filter(|task| task.active() || !task.historical && task.state == "failed")
             .collect();
-        json!({"config":state.config,"monitor":state.monitor,"tasks":tasks})
+        json!({"config":state.committed_config(),"monitor":state.monitor,"tasks":tasks})
     }
     pub fn configure(&self, mut patch: ConfigPatch) -> Result<Value, String> {
         if patch
@@ -815,7 +990,7 @@ impl Engine {
         {
             return Err("请选择有效的任务排序方式。".into());
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.deleting
             && (patch.archive_dir.is_some()
                 || patch.watch_dirs.is_some()
@@ -1006,7 +1181,10 @@ impl Engine {
         if previous == state.config && !self.retry_save.load(Ordering::Relaxed) {
             return Ok(json!(state.config));
         }
-        if let Err(error) = self.persist(&state) {
+        state.saving_previous = Some(previous);
+        let saved = self.persist(&mut state);
+        let previous = state.saving_previous.take().unwrap();
+        if let Err(error) = saved {
             state.config = previous;
             return Err(error);
         }
@@ -1034,7 +1212,7 @@ impl Engine {
     }
     pub fn legacy_recovery(&self, dir: &Path, apply: bool) -> Value {
         let (config_done, history_done, reports_pending) = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             (
                 state.legacy_config_restored,
                 state.legacy_history_restored,
@@ -1061,7 +1239,7 @@ impl Engine {
             })
             .flatten();
 
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if apply && state.deleting {
             return json!({"errors":["正在清理文件，请稍后再恢复历史记录。"]});
         }
@@ -1175,9 +1353,8 @@ impl Engine {
                 || !updated.is_empty())
         {
             next.tasks.extend(added.iter().cloned());
-            match self.persist(&next) {
+            match self.persist_session(&mut state, Some(next)) {
                 Ok(()) => {
-                    *state = next;
                     let config = json!(state.config);
                     drop(state);
                     (self.event)(json!({"event":"config","data":config}));
@@ -1263,7 +1440,7 @@ impl Engine {
     }
 
     pub fn has_download_analysis(&self, source: &Path, identity: &ReportInfo) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let key = watch::key(source);
         // FILETIME 与监控签名使用不同纪元，比较同一文件的大小及修改时间。
         if state
@@ -1289,7 +1466,7 @@ impl Engine {
             return false;
         }
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             if state.config.cleanup_enabled && !state.config.watch_dirs.is_empty() {
                 state.cleanup_schedule = CleanupSchedule {
                     checking: true,
@@ -1301,7 +1478,7 @@ impl Engine {
         if let Err(error) = self.cleanup_expired() {
             self.log(&error);
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let interval = std::time::Duration::from_secs(900);
         let deadline = Instant::now() + interval;
         // 由清理线程发布其等待截止时间，设置保存无需重排检查。
@@ -1313,7 +1490,7 @@ impl Engine {
         let _guard = self
             .cleanup_ready
             .wait_timeout_while(
-                state,
+                state.into_order(),
                 deadline.saturating_duration_since(Instant::now()),
                 |_| !self.stopping.load(Ordering::SeqCst),
             )
@@ -1329,7 +1506,10 @@ impl Engine {
         let Ok(_files) = self.file_operations.try_lock() else {
             return false;
         };
-        self.state.try_lock().is_ok_and(|state| {
+        let Ok(_order) = self.write_order.try_lock() else {
+            return false;
+        };
+        self.state.try_read().is_ok_and(|state| {
             state.transfer_roots.is_empty() && !state.tasks.iter().any(Task::active)
         })
     }
@@ -1378,7 +1558,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再下载。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if self.stopping.load(Ordering::SeqCst) || self.updating.load(Ordering::SeqCst) {
             return Err("程序正在退出或准备更新，请重新打开后重试。".into());
         }
@@ -1427,7 +1607,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再解密。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if self.stopping.load(Ordering::SeqCst) || self.updating.load(Ordering::SeqCst) {
             return Err("程序正在退出或准备更新。".into());
         }
@@ -1461,7 +1641,7 @@ impl Engine {
     }
 
     pub fn mobile_input(&self, id: &str) -> Result<PathBuf, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let task = state
             .tasks
             .iter()
@@ -1481,22 +1661,14 @@ impl Engine {
     }
 
     pub fn archived_download(&self, source: &Path, identity: &ReportInfo) -> Option<PathBuf> {
-        let archive = self
-            .state
-            .lock()
-            .unwrap()
-            .archives
-            .get(&watch::key(source))
-            .cloned();
+        let archive = self.lock_state().archives.get(&watch::key(source)).cloned();
         archive
             .filter(|entry| entry.matches_original(source, identity))
             .and_then(|entry| entry.checked_destination().ok())
     }
 
     pub fn release_transfers(&self, roots: &[PathBuf]) {
-        self.state
-            .lock()
-            .unwrap()
+        self.lock_state()
             .transfer_roots
             .retain(|root| !roots.contains(root));
     }
@@ -1506,7 +1678,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "请等待文件操作结束后再安装。")?;
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         if self.stopping.load(Ordering::SeqCst)
             || !state.transfer_roots.is_empty()
             || state.tasks.iter().any(Task::active)
@@ -1521,13 +1693,14 @@ impl Engine {
     }
 
     pub(crate) fn watch_config(&self) -> Config {
-        self.state.lock().unwrap().config.clone()
+        let state = self.state.read().unwrap();
+        state.committed_config().clone()
     }
     pub(crate) fn scan_outputs(&self) -> watch::ScanOutputs {
-        watch::ScanOutputs::from_tasks(&self.state.lock().unwrap().tasks)
+        watch::ScanOutputs::from_tasks(&self.lock_state().tasks)
     }
     pub(crate) fn publish_monitor(&self, next: MonitorStatus) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.monitor == next {
             return;
         }
@@ -1621,7 +1794,7 @@ impl Engine {
     }
 
     pub fn reanalyze(&self, id: &str) -> Result<bool, String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.deleting {
             return Err("正在清理文件，请稍后再分析。".into());
         }
@@ -1669,7 +1842,7 @@ impl Engine {
         task.elapsed_ms = 0;
         task.attempt = 0;
         task.runs = 0;
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.reanalysis.remove(id);
             state.tasks[index] = original;
             return Err(error);
@@ -1688,7 +1861,7 @@ impl Engine {
         stage: &dyn Fn(&str),
     ) -> Result<analyzer::Analysis, analyzer::AnalysisError> {
         let source = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             Self::reanalysis_input(&state, original)?
         };
         let lock_path = if original.directory {
@@ -1710,7 +1883,7 @@ impl Engine {
             )
         };
         {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             Self::reanalysis_input(&state, original)?;
         }
         let output = Path::new(&original.output);
@@ -1737,7 +1910,7 @@ impl Engine {
             replacement = analysis.replacement.take();
             Ok((analysis, report))
         });
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let Some(previous) = state.reanalysis.remove(id) else {
             return;
         };
@@ -1790,7 +1963,7 @@ impl Engine {
             }
         }
         state.tasks[index] = saved;
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.tasks[index] = previous;
             state.tasks[index].save_pending = false;
             state.tasks[index].error = format!("重新分析结果未保存：{error}");
@@ -1826,7 +1999,7 @@ impl Engine {
             customer,
         } = result;
         let parent = source.parent().ok_or("原包目录无效。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if !state.transfer_roots.iter().any(|root| root == parent)
             || archive.parent() != Some(parent)
             || output.parent() != Some(parent)
@@ -1906,7 +2079,7 @@ impl Engine {
         if existing.is_none() {
             state.tasks.push(task.clone());
         }
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             if let Some((index, previous)) = existing.zip(previous) {
                 state.tasks[index] = previous;
             } else {
@@ -2001,9 +2174,9 @@ impl Engine {
         root: Option<&str>,
         download: Option<(&str, &ReportInfo)>,
     ) -> Result<Vec<String>, String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         while state.deleting && !self.stopping.load(Ordering::SeqCst) {
-            state = self.ready.wait(state).unwrap();
+            state = self.wait_ready(state);
         }
         if self.stopping.load(Ordering::SeqCst) {
             return Err("程序正在退出，未接收任务。".into());
@@ -2126,7 +2299,7 @@ impl Engine {
         if added.is_empty() && attributed.is_empty() {
             return Ok(Vec::new());
         }
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.tasks.truncate(original_len);
             for index in attributed {
                 state.tasks[index].customer.clear();
@@ -2165,7 +2338,7 @@ impl Engine {
         .map(|_| ())
     }
     pub(crate) fn refresh_deferred(&self, path: &Path, signature: Signature) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.pending.is_empty() {
             return false;
         }
@@ -2200,7 +2373,7 @@ impl Engine {
         if request == 0 || request > (u64::MAX - 1) / 2 {
             return Err("扫描请求无效。".into());
         }
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let root = state
             .config
             .watch_dirs
@@ -2256,7 +2429,7 @@ impl Engine {
             files.push((path.to_string_lossy().into_owned(), sig));
         }
         let found = files.len();
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let active: std::collections::HashSet<_> = state
             .tasks
             .iter()
@@ -2279,9 +2452,7 @@ impl Engine {
             return Err("程序正在退出，扫描已取消。".into());
         }
         if !self
-            .state
-            .lock()
-            .unwrap()
+            .lock_state()
             .config
             .watch_dirs
             .iter()
@@ -2334,20 +2505,20 @@ impl Engine {
         Ok(json!({"found":found,"queued":ids.len(),"skipped":found-ids.len()}))
     }
     fn update(&self, id: &str, action: impl FnOnce(&mut Task), persist: bool) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
         action(task);
         let task = task.clone();
-        if persist && let Err(e) = self.persist(&state) {
+        if persist && let Err(e) = self.persist(&mut state) {
             self.log(&e);
         }
         self.emit_task(&task);
         drop(state);
     }
     pub fn prioritize(&self, id: &str) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let index = state
             .queue
             .iter()
@@ -2390,7 +2561,7 @@ impl Engine {
 
     fn run(&self) {
         loop {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             let (task, cancel) = loop {
                 if self.stopping.load(Ordering::SeqCst) {
                     return;
@@ -2398,7 +2569,7 @@ impl Engine {
                 if let Some(job) = Self::claim(&mut state) {
                     break job;
                 }
-                state = self.ready.wait(state).unwrap();
+                state = self.wait_ready(state);
             };
             let id = task.id.clone();
             let _run = WorkerRun(self, &id);
@@ -2408,7 +2579,7 @@ impl Engine {
                 continue;
             }
             // 必须先保存运行态再开始写输出；保存失败不能产生无法追踪的工作。
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             let index = state.tasks.iter().position(|t| t.id == id).unwrap();
             let current = &mut state.tasks[index];
             current.state = "running".into();
@@ -2419,7 +2590,7 @@ impl Engine {
             if reanalysis.is_none() {
                 state.processed.remove(&watch::key(Path::new(&task.source)));
             }
-            if let Err(error) = self.persist(&state) {
+            if let Err(error) = self.persist(&mut state) {
                 drop(state);
                 if reanalysis.is_some() {
                     self.complete_reanalysis(&id, Err(error.into()), false);
@@ -2548,7 +2719,7 @@ impl Engine {
     }
     // 所有分析线程都已返回后才能统一恢复未完成记录，避免覆盖仍在发布的报告。
     fn interrupt_remaining(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let mut reanalysis = std::mem::take(&mut state.reanalysis);
         let mut changed = !reanalysis.is_empty() || self.retry_save.load(Ordering::Relaxed);
         for task in &mut state.tasks {
@@ -2571,7 +2742,7 @@ impl Engine {
         }
         state.queue.clear();
         state.pending.clear();
-        if changed && let Err(e) = self.persist(&state) {
+        if changed && let Err(e) = self.persist(&mut state) {
             self.log(&e);
         }
     }
@@ -2605,7 +2776,7 @@ impl Engine {
         }
     }
     fn defer_file(&self, id: &str, signature: Option<Signature>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let Some(task) = state.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -2627,7 +2798,7 @@ impl Engine {
                 kind: WaitKind::Stable,
             },
         );
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             self.log(&error);
         }
         self.emit_task(&task);
@@ -2656,7 +2827,7 @@ impl Engine {
         // 无报告只表示 ZIP 已解压；只有确认是桌面端日志才标为 PC。
         let pc_log = result.as_ref().is_ok_and(|(_, _, client)| client.is_some())
             && crate::client_zip::desktop_log(Path::new(&original.source));
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let id = original.id.as_str();
         let task = state.tasks.iter_mut().find(|t| t.id == id).unwrap();
         task.stage.clear();
@@ -2730,7 +2901,7 @@ impl Engine {
                 .processed
                 .insert(watch::key(Path::new(&task.source)), signature);
         }
-        let saved = self.persist(&state);
+        let saved = self.persist(&mut state);
         if let Some(replacement) = replacement {
             if saved.is_ok() && task.state == "succeeded" {
                 replacement.commit();
@@ -2782,17 +2953,11 @@ impl Engine {
         self.wake.signal();
     }
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.state
-            .lock()
-            .unwrap()
-            .pending
-            .values()
-            .map(|d| d.at)
-            .min()
+        self.lock_state().pending.values().map(|d| d.at).min()
     }
     pub(crate) fn check_pending(&self) {
         let due: Vec<_> = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             let now = Instant::now();
             if !state.pending.values().any(|deadline| deadline.at <= now) {
                 return;
@@ -2821,7 +2986,7 @@ impl Engine {
                     }
                     watch::Probe::Invalid(error) => {
                         self.log(&error);
-                        self.state.lock().unwrap().pending.remove(&task.id);
+                        self.lock_state().pending.remove(&task.id);
                         self.update(
                             &task.id,
                             |t| {
@@ -2837,7 +3002,7 @@ impl Engine {
                         if matches!(probe, watch::Probe::Blocked)
                             || !watch_windows::readable(Path::new(&task.source))
                         {
-                            let mut state = self.state.lock().unwrap();
+                            let mut state = self.lock_state();
                             if state.pending.get(&task.id) == Some(&deadline) {
                                 state.pending.insert(
                                     task.id.clone(),
@@ -2852,7 +3017,7 @@ impl Engine {
                     }
                 }
             }
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             if state.pending.get(&task.id) != Some(&deadline) {
                 continue;
             }
@@ -2877,9 +3042,7 @@ impl Engine {
         }
     }
     pub fn failed_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap()
+        self.lock_state()
             .tasks
             .iter()
             .filter(|task| task.state == "failed" && !task.waiting_retry)
@@ -2889,7 +3052,7 @@ impl Engine {
     pub fn latest_report_id(&self) -> Option<String> {
         // 并行任务完成顺序可能与入队顺序相反，按报告的实际写入时间排序。
         let mut candidates = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             state
                 .tasks
                 .iter()
@@ -2916,7 +3079,7 @@ impl Engine {
 
     pub fn latest_result_path(&self) -> Option<PathBuf> {
         let candidates = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             let mut tasks: Vec<_> = state
                 .tasks
                 .iter()
@@ -2934,7 +3097,7 @@ impl Engine {
     }
 
     pub fn result_path(&self, id: &str, report: bool) -> Result<PathBuf, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let task = state
             .tasks
             .iter()
@@ -3001,9 +3164,7 @@ impl Engine {
 
     pub fn source_location(&self, id: &str) -> Result<Value, String> {
         let task = self
-            .state
-            .lock()
-            .unwrap()
+            .read_tasks()
             .tasks
             .iter()
             .find(|task| task.id == id)
@@ -3059,7 +3220,7 @@ impl Engine {
         let _job = self.read_job()?;
         let mut details = self.source_location(id)?;
         let (output, client, reanalyze, legacy_zip, capture) = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             let task = state
                 .tasks
                 .iter()
@@ -3138,10 +3299,10 @@ impl Engine {
         Ok(path)
     }
     pub fn stop_task(&self, id: &str) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         while let Some(active) = state.running.get(id) {
             active.cancel.store(true, Ordering::SeqCst);
-            state = self.ready.wait(state).unwrap();
+            state = self.wait_ready(state);
         }
         let Some(index) = state
             .tasks
@@ -3161,7 +3322,7 @@ impl Engine {
             task.stage.clear();
             task.error = "任务已停止。".into();
         }
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.tasks[index] = previous;
             if let Some(original) = reanalysis {
                 state.reanalysis.insert(id.into(), original);
@@ -3193,7 +3354,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "正在操作文件，请稍后再移除。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let mut next = state.clone();
         let mut wanted: std::collections::HashSet<_> = ids.iter().collect();
         let mut hidden: std::collections::HashSet<_> = documents.iter().collect();
@@ -3231,8 +3392,7 @@ impl Engine {
                 .map(|id| format!("{id}：记录不存在或正在登记。")),
         );
         if !removed.is_empty() || hidden_count > 0 {
-            self.persist(&next)?;
-            *state = next;
+            self.persist_session(&mut state, Some(next))?;
         }
         drop(state);
         for id in &removed {
@@ -3256,7 +3416,7 @@ impl Engine {
         {
             // 先置退出位，再与队列、清理线程共用状态锁，避免在检查退出位和进入等待之间丢失通知。
             // 同时等已出队的任务登记取消标记，释放状态锁后才能 join。
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             for active in state.running.values() {
                 active.cancel.store(true, Ordering::SeqCst);
             }

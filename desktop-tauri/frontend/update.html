@@ -11,6 +11,17 @@
   <script defer src="update.js"></script>
 <script defer src="control-focus.js"></script></head>
 <body class="desktop-ui update-window">
+  <header class="titlebar" data-tauri-drag-region="deep">
+    <img src="assets/normal.png" width="16" height="16" alt="" draggable="false">
+    <h1>NAS诊断助手更新</h1>
+    <div class="title-actions">
+      <div class="caption-buttons">
+        <button id="minimize" aria-label="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5h9"/></svg></button>
+        <button id="maximize" aria-label="最大化或还原"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".5"/></svg></button>
+        <button id="close" aria-label="关闭更新窗口"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
+      </div>
+    </div>
+  </header>
   <main>
     <header><img src="assets/normal.png" width="32" height="32" alt=""><div><strong id="update-version">NAS诊断助手更新</strong><p id="update-size"></p></div></header>
     <pre id="update-notes" tabindex="0"></pre>

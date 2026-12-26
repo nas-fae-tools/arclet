@@ -7,7 +7,9 @@
 #photos :is(button,select), .main-page .photo-summary button { min-height: 26px; padding: 0 5px; white-space: nowrap; gap: 5px; }
 #photos select { background: transparent; border-color: transparent; cursor: pointer; }
 #photos select:hover { background: var(--wash); }
-#photos option { background: var(--surface); color: var(--ink); }
+html:not([data-material]) #photos option { background: var(--surface); color: var(--ink); }
+html[data-material] #photos select { background: var(--control-fill); border-color: var(--control-border); }
+html[data-material] #photos select:enabled:hover { background: var(--control-hover); }
 #photos-page { width: 84px; font-weight: 600; }
 #photos-device { color: var(--muted); max-width: 46%; text-overflow: ellipsis; }
 .photo-sub, .photo-foot, .photo-line, #photos-stats { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -40,6 +42,7 @@
 #photos-time { margin-left: 8px; }
 .photo-muted, .photo-row .state { color: var(--muted); }
 .photo-detail { padding: 6px 12px; margin: 0 4px 4px 38px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 3%, var(--page)); user-select: text; overflow-wrap: anywhere; }
+html[data-material] .photo-detail { background: transparent; }
 #photos-side .photo-detail { padding: 10px 12px; margin: 0; background: transparent; }
 #photos-side .photo-detail > .photo-line:first-child { font-size: 14px; }
 .photo-path { display: grid; grid-template-columns: 78px minmax(0,1fr) 22px; gap: 7px; align-items: center; margin: 4px 0; }

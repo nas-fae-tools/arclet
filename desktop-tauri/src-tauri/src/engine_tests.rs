@@ -161,7 +161,7 @@ fn client_zip_details_return_only_the_registered_result_directory() {
     }
 
     {
-        let mut state = engine.0.state.lock().unwrap();
+        let mut state = engine.0.lock_state();
         for task in &mut state.tasks {
             if ids[..2].contains(&task.id) {
                 task.historical = true;
@@ -230,6 +230,60 @@ fn cleanup_schedule_follows_the_worker_and_retention_changes_keep_its_deadline()
     assert_eq!(owner.0.snapshot()["cleanup_schedule"], scheduled);
     drop(owner);
     assert!(!worker.join().unwrap());
+}
+
+#[test]
+fn startup_pages_prioritize_distinct_devices_and_reject_stale_cursors() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("diag_history.tgz");
+    sample(&file, "synthetic log");
+    let owner = Running(engine(&dir.path().join("state")));
+    owner.0.enqueue(&[text(&file)]).unwrap();
+    finish(&owner.0, 1);
+    {
+        let mut state = owner.0.lock_state();
+        let template = state.tasks[0].clone();
+        state.tasks = (0..505)
+            .map(|i| {
+                let mut task = template.clone();
+                task.id = i.to_string();
+                task.serial = (i / 5).to_string();
+                task.extracted_at = Some(i);
+                task
+            })
+            .collect();
+    }
+    let mut pages = HistoryPages::default();
+    let old = pages.start(&owner.0);
+    let first = pages.start(&owner.0);
+    assert!(pages.next(old["cursor"].as_u64().unwrap()).is_err());
+    let rows = first["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 50);
+    assert_eq!(rows[0]["id"], "504");
+    assert_eq!(rows[1]["id"], "499");
+    assert!(rows[0]["report_info"].is_null());
+    assert_eq!(rows[0]["dragReady"], true);
+    let second = pages.next(first["cursor"].as_u64().unwrap()).unwrap();
+    let last = pages.next(second["cursor"].as_u64().unwrap()).unwrap();
+    assert!(last["cursor"].is_null());
+    let ids: std::collections::HashSet<_> = [&first, &second, &last]
+        .into_iter()
+        .flat_map(|page| page["tasks"].as_array().unwrap())
+        .map(|task| task["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 505);
+    assert!(owner.0.snapshot()["tasks"][0]["report_info"].is_object());
+    {
+        let mut state = owner.0.lock_state();
+        state.config.task_order = "oldest".into();
+        state.tasks[504].state = "waiting".into();
+    }
+    let oldest = pages.start(&owner.0);
+    let rows = oldest["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 51);
+    assert_eq!(rows[0]["id"], "504");
+    assert_eq!(rows[1]["id"], "4");
+    assert_eq!(rows[50]["id"], "249");
 }
 
 #[test]
@@ -685,7 +739,7 @@ fn parallel_slots_skip_conflicts_prioritize_and_drain_on_limit_change() {
     set_limit(2).unwrap();
     running(4);
     engine.shutdown();
-    assert!(engine.state.lock().unwrap().running.is_empty());
+    assert!(engine.lock_state().running.is_empty());
 }
 
 #[test]
@@ -863,9 +917,7 @@ fn drag_source_does_not_fall_back_to_the_decrypted_zip() {
     let engine = Running(engine(&fixture.path().join("data")));
     engine
         .0
-        .state
-        .lock()
-        .unwrap()
+        .lock_state()
         .transfer_roots
         .push(fixture.path().into());
     engine
@@ -1294,7 +1346,7 @@ fn shutdown_wakes_waiter_between_empty_queue_check_and_sleep() {
     let fixture = tempfile::tempdir().unwrap();
     let engine = engine(fixture.path());
     // 模拟 worker 已检查空队列，但尚未原子释放状态锁并进入等待。
-    let state = engine.state.lock().unwrap();
+    let state = engine.lock_state();
     assert!(state.queue.is_empty() && !engine.stopping.load(Ordering::SeqCst));
     let shutdown = engine.clone();
     let thread = thread::spawn(move || shutdown.shutdown());
@@ -1305,7 +1357,7 @@ fn shutdown_wakes_waiter_between_empty_queue_check_and_sleep() {
     thread::sleep(Duration::from_millis(50));
     let (state, result) = engine
         .ready
-        .wait_timeout(state, Duration::from_secs(2))
+        .wait_timeout(state.into_order(), Duration::from_secs(2))
         .unwrap();
     drop(state);
     engine.ready.notify_all();
@@ -1446,6 +1498,51 @@ fn ticket_smart_default_and_independent_exclusions() {
     let engine = super::Engine::start(old.path(), |_| {}).unwrap();
     assert_eq!(engine.configuration().ticket_mode, "same_shift");
     engine.shutdown();
+}
+
+#[test]
+fn settings_reads_use_committed_values_during_save_and_writers_stay_ordered() {
+    let fixture = tempfile::tempdir().unwrap();
+    let owner = Running(engine(fixture.path()));
+    owner.0.config("none").unwrap();
+    let mut state = owner.0.lock_state();
+    state.saving_previous = Some(state.config.clone());
+    state.config.open_mode = "folder".into();
+    // 固定在写盘的共享读阶段，验证界面可读而下一笔修改不能越过回滚点。
+    let shared = std::sync::RwLockWriteGuard::downgrade(state.data.take().unwrap());
+    let reader = owner.0.clone();
+    let (send, receive) = mpsc::channel();
+    let read = thread::spawn(move || {
+        send.send((
+            reader.settings_snapshot(),
+            reader.ball_snapshot(),
+            reader.configuration(),
+        ))
+        .unwrap();
+    });
+    let writer = owner.0.clone();
+    let write = thread::spawn(move || {
+        writer.configure(ConfigPatch {
+            ticket_gap: Some(7),
+            ..Default::default()
+        })
+    });
+    let observed = receive.recv_timeout(Duration::from_secs(2));
+    assert!(!write.is_finished());
+    drop(shared);
+    state.data = Some(owner.0.state.write().unwrap());
+    state.config = state.saving_previous.take().unwrap();
+    drop(state);
+    read.join().unwrap();
+    write.join().unwrap().unwrap();
+    let (settings, ball, config) = observed.unwrap();
+    assert_eq!(settings["config"]["open_mode"], "none");
+    assert_eq!(ball["config"]["open_mode"], "none");
+    assert_eq!(config.open_mode, "none");
+    drop(owner);
+    let restored = Running(engine(fixture.path()));
+    assert_eq!(restored.0.configuration().open_mode, "none");
+    assert_eq!(restored.0.configuration().ticket_gap, 7);
 }
 
 #[test]
@@ -1839,7 +1936,7 @@ fn smart_alerts_match_report_and_restore_from_verified_history() {
     let path = Path::new(task["report"].as_str().unwrap());
     let info = paths::report_info(path).unwrap();
     assert_eq!(owner.0.smart_anchor(&ids[0], &info).unwrap(), "disk-hdd-1");
-    owner.0.state.lock().unwrap().tasks[0].smart = None;
+    owner.0.lock_state().tasks[0].smart = None;
     owner.0.restore_smart(&ids).unwrap();
     assert_eq!(owner.0.snapshot()["tasks"][0]["smart"], task["smart"]);
     fs::write(
@@ -1851,7 +1948,7 @@ fn smart_alerts_match_report_and_restore_from_verified_history() {
     let refreshed = finish(&owner.0, 1);
     assert_eq!(refreshed["tasks"][0]["smart"]["disks"], json!([]));
     assert!(owner.0.smart_anchor(&ids[0], &info).is_err());
-    owner.0.state.lock().unwrap().tasks[0].smart = None;
+    owner.0.lock_state().tasks[0].smart = None;
     fs::write(path, "replaced").unwrap();
     owner.0.restore_smart(&ids).unwrap();
     assert!(owner.0.snapshot()["tasks"][0]["smart"].is_null());
@@ -1870,9 +1967,7 @@ fn mobile_delete_scopes_separate_original_and_decoded_zip() {
         let owner = Running(engine(&fixture.path().join("data")));
         owner
             .0
-            .state
-            .lock()
-            .unwrap()
+            .lock_state()
             .transfer_roots
             .push(fixture.path().into());
         owner

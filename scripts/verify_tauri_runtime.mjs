@@ -90,7 +90,26 @@ class CDP {
     if (reply.exceptionDetails) throw new Error(JSON.stringify(reply.exceptionDetails));
     return reply.result?.value;
   }
-  async screenshot(name) { const result = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }); await writeFile(join(output, name), Buffer.from(result.data, 'base64')); }
+  async screenshot(name) {
+    let { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    // CDP 只截取 WebView 图层。为预览图补浅色底，避免深色查看器透出黑底，原生材质另行验收。
+    if (await this.evaluate(hasMaterial)) {
+      data = await this.evaluate(`(async () => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,${data}';
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d', { alpha: false });
+        context.fillStyle = '#edf2f8';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0);
+        return canvas.toDataURL().split(',')[1];
+      })()`);
+    }
+    await writeFile(join(output, name), Buffer.from(data, 'base64'));
+  }
 }
 async function connect(label = 'main') {
   const until = Date.now() + 30000;
@@ -134,9 +153,80 @@ async function waitSnapshot(cdp, condition) {
   while (Date.now() < until) { const snapshot = await cdp.evaluate(command('snapshot')); if (condition(snapshot)) return snapshot; await delay(50); }
   throw new Error('等待实际监控状态超时');
 }
+const hasMaterial = "document.documentElement.hasAttribute('data-material')";
+async function verifyContinuousMaterial(page) {
+  const panels = await page.evaluate(`(() => {
+    const selectors = '#task-list, .photo-content, #cloud-rows, .setting-rows, .log-content pre, #history-items, .status-bubble main';
+    return [...document.querySelectorAll(selectors)].filter(panel => {
+      const style = getComputedStyle(panel);
+      return style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.boxShadow !== 'none'
+        || style.borderTopWidth !== '0px' && style.borderTopColor !== 'rgba(0, 0, 0, 0)';
+    }).map(panel => panel.id || panel.className || panel.tagName);
+  })()`);
+  assert.deepEqual(panels, [], '原生模糊窗口的内容区应直接透出整窗材质');
+}
+async function verifyDefaultBackground(page, expected) {
+  await page.evaluate('window.nasdiagThemeReady');
+  for (let i = 0; i < 60 && await page.evaluate(hasMaterial) !== expected; i++) await delay(50);
+  assert.equal(await page.evaluate(hasMaterial), expected);
+  if (expected) await verifyContinuousMaterial(page);
+  const colors = await page.evaluate(`[document.documentElement, document.body, document.querySelector('.titlebar')]
+    .map(node => getComputedStyle(node).backgroundColor)`);
+  assert.deepEqual(colors, expected
+    ? ['rgba(0, 0, 0, 0)', 'rgba(240, 247, 255, 0.28)', 'rgba(0, 0, 0, 0)']
+    : Array(3).fill('rgb(255, 255, 255)'));
+}
+async function verifyMaterialPicker(page, selector) {
+  const input = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const select = await page.evaluate(`(() => {
+    const field = ${input};
+    const { x, y, width, height } = field.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2, value: field.value, custom: CSS.supports('appearance: base-select') };
+  })()`);
+  if (!select.custom) return;
+  const point = { x: select.x, y: select.y, button: 'left', clickCount: 1 };
+  await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', ...point});
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', ...point});
+  assert.equal(await page.evaluate(`(() => {
+    const field = ${input};
+    const picker = getComputedStyle(field, '::picker(select)');
+    return field.matches(':open') && picker.backdropFilter !== 'none'
+      && field.selectedOptions[0].checkVisibility() && picker.backgroundColor.startsWith('rgba(');
+  })()`), true, selector + ' 展开时应能看到已选项和半透明列表');
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.send('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  }
+  assert.equal(await page.evaluate(input + ".matches(':open')"), false);
+  assert.equal(await page.evaluate(input + '.value'), select.value);
+}
 async function verifySettingsAppearance(settings, main) {
+  const material = await main.evaluate(hasMaterial);
+  await verifyDefaultBackground(main, material);
+  await verifyDefaultBackground(settings, material);
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
   for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 8; i++) await delay(50);
+  assert.deepEqual(await settings.evaluate(`['#theme-frost', '#theme-opacity'].map(selector => {
+    const input = document.querySelector(selector);
+    return [input.checkVisibility(), input.valueAsNumber];
+  })`), [[true, 72], [true, 100]]);
+  for (const level of [0, 35, 72]) {
+    const preview = await settings.evaluate(`(() => {
+      const slider = document.querySelector('#theme-frost');
+      slider.value = ${level};
+      slider.dispatchEvent(new Event('input'));
+      slider.dispatchEvent(new Event('change'));
+      return document.body.style.getPropertyValue('--frost-tint');
+    })()`);
+    assert.equal(preview, (100 - level) + '%');
+    const saved = "window.__TAURI__.core.invoke('appearance_state').then(s => s.preferences.frost)";
+    for (let i = 0; i < 60 && await settings.evaluate(saved) !== level; i++) await delay(50);
+    assert.equal(await settings.evaluate(saved), level);
+    const tint = "document.body.style.getPropertyValue('--frost-tint')";
+    for (let i = 0; i < 60 && await main.evaluate(tint) !== preview; i++) await delay(50);
+    assert.equal(await main.evaluate(tint), preview);
+    if (level === 0) await verifyDefaultBackground(main, false);
+  }
+  await verifyDefaultBackground(main, material);
   const layout = await settings.evaluate(`(() => {
     const content = document.querySelector('.settings-content');
     const filters = document.querySelector('#theme-filters');
@@ -197,6 +287,7 @@ async function verifySettingsAppearance(settings, main) {
   // 暗夜模式下禁用背景图片与不透明度控件并给出说明
   await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
   for (let i = 0; i < 30 && await settings.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
+  assert.equal(await settings.evaluate(hasMaterial), false);
   assert.deepEqual(await settings.evaluate(`({
     pick: document.querySelector('#theme-pick').disabled,
     opacity: document.querySelector('#theme-opacity').disabled,
@@ -207,13 +298,15 @@ async function verifySettingsAppearance(settings, main) {
   assert.equal(await settings.evaluate("document.querySelector('#theme-opacity').disabled"), false);
 
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await verifyDefaultBackground(settings, material);
   assert.deepEqual(await settings.evaluate(`({
     swatch: getComputedStyle(document.querySelector('.theme-preview[data-palette="system"] .preview-window')).backgroundColor,
     title: document.querySelector('.theme-card .theme-name').textContent,
-    page: getComputedStyle(document.body).backgroundColor,
     mode: getComputedStyle(document.documentElement).colorScheme
-  })`), { swatch: 'rgb(255, 255, 255)', title: '默认主题', page: 'rgb(255, 255, 255)', mode: 'light' });
+  })`), { swatch: 'rgb(255, 255, 255)', title: '默认主题', mode: 'light' });
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  for (let i = 0; i < 60 && await settings.evaluate(hasMaterial); i++) await delay(50);
+  assert.equal(await settings.evaluate(hasMaterial), false);
   assert.equal(await settings.evaluate(`(() => {
     const probe = document.createElement('span');
     probe.style.cssText = 'background-color: Canvas; forced-color-adjust: none';
@@ -224,6 +317,8 @@ async function verifySettingsAppearance(settings, main) {
     return matchMedia('(forced-colors: active)').matches && bodyColor === systemColor;
   })()`), true);
   await settings.send('Emulation.setEmulatedMedia', { features: [] });
+  await verifyDefaultBackground(settings, material);
+  results.push(material ? '默认主题跨窗口材质、强制颜色回退和恢复' : '默认主题跨窗口实色及强制颜色回退');
 
   // 验证四套内置配色共用小弧、圣诞节/春节完整周期与优先级规则
   if (main) {
@@ -242,6 +337,9 @@ async function verifySettingsAppearance(settings, main) {
     // 圣诞节：12-25 展示，12-24/12-26 回退默认
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
     await waitBall("images.idle?.src.includes('holidays/christmas/idle.webp') && images.idle.naturalWidth === 256");
+    await main.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25'); document.querySelector('#empty img').decode()");
+    assert.equal(await main.evaluate("document.querySelector('#empty img').src"), await ball.evaluate('images.idle.src'));
+    await main.evaluate('window.__nasdiagSetHolidayTestDate(null)');
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-24')");
     await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-26')");
@@ -270,6 +368,7 @@ async function verifySettingsAppearance(settings, main) {
 
   await settings.evaluate("document.querySelector('[data-tab=general]').click()");
   assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
+  if (material) await verifyMaterialPicker(settings, '#analysis-limit');
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
   results.push('八套内置主题 4×2 紧凑预览、筛选、暗夜模式禁用背景控件、专属悬浮球、圣诞/春节完整周期与高对比度回退');
@@ -347,6 +446,27 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   } else await copyFile(resolve('desktop-tauri/src-tauri/assets/theme-kit/tide.ugtheme'), sample);
   await settings.evaluate("$('#kit-close').click()");
   const change = (action,value,replace=false) => settings.evaluate(`invoke('appearance_change',${JSON.stringify({action,value,replace})})`);
+  await wait(main, "document.body.dataset.palette === 'system'");
+  const material = await main.evaluate(hasMaterial);
+  await change('background', join(output, '01-empty.png'));
+  for (const page of [settings, main]) {
+    await wait(page, "document.documentElement.hasAttribute('data-theme-image')");
+    assert.equal(await page.evaluate(hasMaterial), material);
+  }
+  assert.equal(await settings.evaluate("$('#theme-frost').checkVisibility()"), true);
+  await settings.evaluate("invoke('appearance_change', {action:'opacity', opacity:0})");
+  for (const page of [settings, main]) {
+    await wait(page, "getComputedStyle(document.body, '::before').opacity === '0'");
+    await verifyDefaultBackground(page, material);
+  }
+  await settings.evaluate("invoke('appearance_change', {action:'opacity', opacity:100})");
+  await change('restore-background');
+  for (const page of [settings, main]) {
+    await wait(page, "!document.documentElement.hasAttribute('data-theme-image')");
+    assert.equal(await page.evaluate("getComputedStyle(document.body, '::before').backgroundImage"), 'none');
+    await verifyDefaultBackground(page, material);
+  }
+  results.push('主窗和设置的自定义背景不透明度与默认材质独立调节、同步和恢复');
   const checked = await change('preview',sample);
   assert.equal(checked.manifest.name,'潮汐微光');
   assert.equal(checked.ball_upgrade, null);
@@ -398,6 +518,7 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   await wait(main, "document.querySelector('.task-search .theme-icon')?.naturalWidth > 0 && document.querySelector('#cloud .theme-icon')?.naturalWidth > 0");
   await wait(settings, "getComputedStyle(document.body).getPropertyValue('--theme-image').includes('settings-background')");
   assert.equal(await main.evaluate("getComputedStyle(document.body).backgroundColor"),'rgb(10, 29, 50)');
+  assert.equal(await main.evaluate(hasMaterial), false);
   await main.screenshot('62-theme-tide.png');
   await settings.evaluate("$('.theme-remove').click()");
   assert.equal(await settings.evaluate("$('#theme-confirm-text').textContent.includes('切回默认主题')"), true);
@@ -406,6 +527,8 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   const ball = await connect('ball');
   await ball.evaluate("['idle','offline','reception','information','update'].forEach(prepareFrames)");
   await wait(ball,"['idle','offline-04','reception-04','information-04','update-ready'].every(key => images[key].src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
+  const themedEmpty = "$('#empty img').src.includes('nasdiag-theme.localhost/ball-idle') && $('#empty img').naturalWidth === 256";
+  await wait(main, themedEmpty);
   ball.ws.close();
   const duplicate = await change('preview',sample);
   assert.equal(duplicate.duplicate,'潮汐微光');
@@ -468,8 +591,10 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
     && images['working-07']?.src.includes('nasdiag-theme.localhost/ball-working-07')`);
   await settings.evaluate("document.querySelector('[data-ball=default]').click()");
   await wait(legacyBall, "images.idle?.src.endsWith('/idle.webp') && images.idle.naturalWidth === 256");
+  await wait(main, "$('#empty img').src.endsWith('/idle.webp') && $('#empty img').naturalWidth === 256");
   await settings.evaluate("document.querySelector('[data-ball=follow]').click()");
   await wait(legacyBall, "images.idle?.src.includes('nasdiag-theme.localhost/ball-idle')");
+  await wait(main, themedEmpty);
   const upgradedFile = join(output, 'legacy-upgraded.ugtheme');
   const incompleteFile = join(output, 'legacy-incomplete.ugtheme');
   const colorFile = join(output, 'legacy-color-only.ugtheme');
@@ -553,6 +678,12 @@ async function verifyTicketExclusions(settings) {
   const checkSelection = () => settings.evaluate("[...document.querySelectorAll('#ticket-excluded [aria-pressed=true]')].map(button => button.textContent)");
   assert.deepEqual(await checkSelection(), ['A1', 'C']);
   assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['A1', 'C']);
+  const colors = await settings.evaluate(`['A1', 'A'].map(shift => {
+    const style = getComputedStyle(document.querySelector('[data-shift=' + shift + ']'));
+    return [style.backgroundColor, style.color];
+  })`);
+  assert.deepEqual(colors[0], ['rgb(29, 95, 193)', 'rgb(255, 255, 255)']);
+  assert.notEqual(colors[1][0], colors[0][0]);
   await settings.evaluate("save({ticket_mode:'same_shift'})");
   assert.ok(await settings.evaluate("document.querySelector('#ticket-excluded-row').hidden"));
   await settings.evaluate("save({ticket_mode:'smart'})");
@@ -580,8 +711,17 @@ async function verifyTicketExclusions(settings) {
 async function verifyTicketPanels(ball) {
   // 隔离账号没有真实排班。复用即将退出的测试窗口加载打包页面，验证模拟值班数据的渲染。
   const origin = await ball.evaluate('location.origin');
+  // 页面加载完成时首次工单快照仍可能在路上。等真实空状态落地再注入模拟值班数据。
+  async function waitInitialState(page, condition) {
+    for (let i = 0; i < 80; i++) {
+      if (await page.evaluate(condition)) return;
+      await delay(50);
+    }
+    assert.fail('工单初始状态加载超时');
+  }
   await ball.send('Page.navigate', {url: `${origin}/ticket-badge.html`});
   const badge = await connect('ticket-badge');
+  await waitInitialState(badge, "document.querySelector('#badge').hasAttribute('aria-label')");
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
   const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:['接待 7','均值 4.1','多 2.9'], reason:'smart_gap', fact:'建议挂起', people:[person], upcoming:[upcoming] };
@@ -617,6 +757,7 @@ async function verifyTicketPanels(ball) {
   await badge.send('Page.navigate', {url: `${origin}/ticket-roster.html`});
   badge.ws.close();
   const roster = await connect('ticket-roster');
+  await waitInitialState(roster, "!!document.querySelector('#status').textContent");
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6$/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
@@ -1131,8 +1272,40 @@ async function verifyPhotoAudit(main) {
   await waitFor("document.querySelector('.photo-row')?.innerText.includes('目标外跳过')");
   await waitFor("innerWidth < 760 || !!document.querySelector('#photos-side .photo-detail')");
   await main.screenshot('photos-list.png');
-  await main.evaluate("document.querySelector('#photos-stats button:last-child').click()");
-  await waitFor("!!document.querySelector('.photo-row')");
+  if (await main.evaluate(hasMaterial)) {
+    await verifyMaterialPicker(main, '#photos-page');
+    assert.equal(await main.evaluate("$('#photos').hidden"), false, 'Esc 关闭分类列表时应留在相册核对页');
+    await main.evaluate("$('#photos-filter').click()");
+    assert.ok(await main.evaluate(`(() => {
+      const dialog = $('#photos-options');
+      const color = getComputedStyle(dialog).backgroundColor;
+      const controls = [$('#photos-page'), $('#photos-device'), $('#photos-form select')];
+      return dialog.matches(':modal') && getComputedStyle($('.app-window')).filter.includes('blur(')
+        && color.startsWith('rgba(') && Number.parseFloat(color.split(',').at(-1)) < .75
+        && controls.every(field => getComputedStyle(field).appearance !== 'base-select'
+          || getComputedStyle(field, '::picker-icon').alignSelf === 'center');
+    })()`), '核对范围应透出窗口底色、虚化下方明细，三个下拉箭头均居中');
+    await main.screenshot('photos-filter.png');
+    await verifyMaterialPicker(main, '#photos-form select');
+    assert.equal(await main.evaluate("$('#photos-options').open"), true);
+    await main.evaluate("$('#photos-dismiss').click()");
+    assert.equal(await main.evaluate("getComputedStyle($('.app-window')).filter"), 'none');
+    results.push('相册核对范围透色、下拉选择与退出后恢复清晰');
+  }
+  assert.equal(await main.evaluate(`(() => {
+    const search = $('#photos-search'), results = $('#photos-list'), row = results.querySelector('.photo-row');
+    search.dispatchEvent(new CompositionEvent('compositionstart'));
+    search.value = '没有这张照片';
+    search.dispatchEvent(new InputEvent('input', {isComposing:true}));
+    if (results.inert || !row.isConnected) return false;
+    search.dispatchEvent(new CompositionEvent('compositionend'));
+    if (!results.inert || !row.isConnected) return false;
+    search.value = '';
+    search.dispatchEvent(new InputEvent('input'));
+    $('#photos-stats button:last-child').click();
+    return results.inert && row.isConnected;
+  })()`), true, '相册输入法组合时保留当前列表，查询中保留旧内容并暂停其交互');
+  await waitFor("!$('#photos-list').inert && !!document.querySelector('.photo-row')");
   await main.evaluate("document.querySelector('.photo-row').click()");
   await waitFor("document.querySelector('.photo-detail')?.innerText.includes('/Photos/old/IMG_8642.HEIC')");
   await main.evaluate("document.querySelector('.photo-event button').click()");
@@ -1292,7 +1465,7 @@ async function verifyBallWorkArtwork(ball) {
 }
 
 async function verifyBallTransferArtwork(ball) {
-  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
+  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty})');
   const cases = [
     ['0%', {stage:'下载中', received:0, total:100}, 'download', 0],
     ['50%', {stage:'下载中', received:50, total:100}, 'download', .5],
@@ -1398,7 +1571,7 @@ async function verifyBallTransferArtwork(ball) {
     })()`), 'paused');
   } finally {
     await ball.evaluate(`(() => {
-      ({downloads, update, config, duty, desktopAlert} = ${original});
+      ({downloads, update, config, duty} = ${original});
       tasks.delete('ball-feedback');
       stopCompletion();
       reportStatus();
@@ -1954,7 +2127,10 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     "&& version.getBoundingClientRect().right <= document.querySelector('.title-actions').getBoundingClientRect().left; })()";
   for (let i = 0; i < 60 && !await main.evaluate(versionVisible); i++) await delay(50);
   assert.equal(await main.evaluate(versionVisible), true);
+  await main.evaluate("document.querySelector('#empty img').decode()");
+  assert.ok(await main.evaluate("$('#empty img').src.endsWith('/idle.webp') && !$('#empty img').draggable"));
   await main.screenshot('01-empty.png');
+  results.push('主窗空态显示静态悬浮球');
   const drag = (event, paths = []) => main.evaluate(`window.__TAURI__.event.emit(
     'main-file-drop', ${JSON.stringify({ type: event, paths })}
   )`);
@@ -1991,6 +2167,21 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok(report.includes('nasdiag-tauri-report://locate-source/' + ids[1]));
   assert.ok(report.includes('href="https://ug.link/synthetic-uglink" target="_blank" rel="noopener noreferrer"'));
   for (const text of ['id="photos"', 'href="#photos"', '相册备份核对', '查重命中 1 次']) assert.ok(!report.includes(text), '诊断报告出现相册核对内容：' + text);
+  const smartPoint = await main.evaluate(`(() => {
+    const {x, y, width, height} = list.querySelector('.smart-reminder.media').getBoundingClientRect();
+    return {x: x + width / 2, y: y + height / 2};
+  })()`);
+  const smartColors = `[...list.querySelectorAll('.smart-reminder.media, .smart-reminder.media svg')]
+    .map(node => getComputedStyle(node).color)`;
+  const danger = await main.evaluate("getComputedStyle(list.querySelector('.state.failed')).color");
+  const [red, green, blue] = danger.match(/\d+/g).map(Number);
+  assert.ok(red > green && red > blue, '默认主题的故障状态应为红色');
+  assert.deepEqual(await main.evaluate(smartColors), [danger, danger]);
+  await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...smartPoint});
+  assert.equal(await main.evaluate("list.querySelector('.smart-reminder.media').matches(':hover')"), true);
+  assert.deepEqual(await main.evaluate(smartColors), [danger, danger]);
+  await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: 5});
+  results.push('SMART 硬盘告警图标和文字在常态、悬停时均显示红色');
   assert.deepEqual(await main.evaluate(`(() => {
     const reminder = list.querySelector('.smart-reminder');
     reminder.focus();
@@ -2051,11 +2242,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     const keyboard = !selected.size && !batch.querySelector('.task-check').checked;
     $('#selection').click();
     const cases = [['固件','firmware'],['Windows','windows'],['macOS','macos'],['Linux','linux'],['安卓','android'],['iOS','ios'],['鸿蒙','harmony'],['安卓／鸿蒙','mobile'],['播放器','player'],['Web','web'],['','archive']];
-    const kinds = await Promise.all(cases.map(async ([log_type, expected]) => {
-      const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5}};
+    cases.push(['', 'folder', {directory:true}], ['', 'txt', {kind:'flashing_link'}]);
+    const kinds = await Promise.all(cases.map(async ([log_type, expected, extra]) => {
+      const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5},...extra};
       const {row} = createTaskRow(task,'',[],null);
       const img = row.querySelector('img'); await img.decode();
-      return row.dataset.fileDrag === expected && img.src.endsWith('/'+expected+'.png') && img.naturalWidth >= 64;
+      return row.dataset.fileDrag === (task.directory ? undefined : expected)
+        && img.src.endsWith('/'+expected+'.png') && img.naturalWidth === img.naturalHeight && img.naturalWidth >= 64;
     }));
     const blocked = [{directory:true},{state:'deferred'},{source_incomplete:true},{cloudId:'loading',dragReady:false}]
       .every(fields => !canStartDrag({signature:{size:5},...fields}));
@@ -2342,9 +2535,20 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await settings.evaluate("document.querySelector('[data-tab=about]').click()");
   assert.equal(await settings.evaluate("document.querySelectorAll('#about img').length"), 0);
   await settings.screenshot('03-settings.png');
+  const project = await settings.evaluate(`(() => {
+    const content = document.querySelector('.settings-content');
+    const repo = document.querySelector('#project-repo');
+    const feedback = document.querySelector('#project-feedback');
+    return [repo.textContent, repo.dataset.hint, feedback.textContent, feedback.dataset.hint,
+      content.scrollHeight - content.clientHeight];
+  })()`);
+  assert.deepEqual(project.slice(0, 4), ['nas-fae-tools/arclet', 'https://github.com/nas-fae-tools/arclet', '提交问题与建议', '在 GitHub 上提交问题或功能建议']);
+  assert.ok(project[4] <= 2, '关于页溢出 ' + project[4]);
+  results.push('关于页项目链接、反馈提示和默认窗口布局');
   results.push('主窗口目录管理入口直接打开对应设置页');
   await settings.evaluate("document.getElementById('view-logs').click()");
   const logs = await connect('logs');
+  await verifyDefaultBackground(logs, await main.evaluate(hasMaterial));
   const logsPlacement = await verifyWindowCenter(logs, '运行日志窗口');
   await delay(100);
   const analysisLogs = await logs.evaluate("document.getElementById('text').textContent");
@@ -2404,7 +2608,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return { width: Math.round(width / scale), height: Math.round(height / scale) };
   })()`), { width: 64, height: 64 });
   // 隔离前面坏包测试的提醒，逐个验证本地失败、云端失败和授权状态。
-  await ball.evaluate('recentFailures.clear(); failedTasks.clear(); completedReport = null; desktopAlert = false; reportStatus()');
+  await ball.evaluate('ignoredFailures.clear(); failedTasks.clear(); completedReport = null; reportStatus()');
   assert.deepEqual(await ball.evaluate(`(() => {
     updateTask({id:'local-failure',state:'failed'});
     reportStatus();
@@ -2421,6 +2625,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   const bubble = await connect('ball-status');
+  await bubble.evaluate('window.nasdiagThemeReady');
+  assert.equal(await bubble.evaluate(hasMaterial), await main.evaluate(hasMaterial));
+  if (await bubble.evaluate(hasMaterial)) await verifyContinuousMaterial(bubble);
   const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   const bubbleText = "document.querySelector('main').textContent";
   const waitBubble = async (visible, pattern) => {
@@ -2461,17 +2668,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
   await waitBubble(true, /正在下载.*50%.*正在解压.*排队 1/);
-  await ball.evaluate("desktopAlert = true; reportStatus()");
-  await waitBubble(true, /(日志包处理异常|处理失败 \d+ 份).*正在下载.*正在解压/);
-  await ball.evaluate("downloads.push({stage:'授权已过期'}); reportStatus()");
-  await waitBubble(true, /解密授权已过期，请重新登录.*(日志包处理异常|处理失败 \d+ 份).*正在下载\s*50%.*正在解压.*排队 1/);
+  await ball.evaluate("updateTask({id:'parallel-failure',state:'failed',source:'test.tgz'}); reportStatus()");
+  await waitBubble(true, /处理失败 1 份.*正在下载.*正在解压/);
+  await ball.evaluate("downloads.push({stage:'授权已过期',log:{id:'parallel-auth',name:'parallel.xlog'}}); reportStatus()");
+  await waitBubble(true, /解密授权已过期.*处理失败 1 份.*正在下载\s*50%.*正在解压.*排队 1/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('main > div').length"), 4);
   await bubble.screenshot('ball-parallel-warning.png');
   assert.equal(await ball.evaluate("requested === 'download' && warning"), true);
   await ball.evaluate(`for (let i=2;i<=4;i++) updateTask({id:'job'+i,state:'running',source:'task-'+i+'.tgz',stage:'正在扫描日志',elapsed_ms:500}); reportStatus()`);
   await waitBubble(true, /正在分析 4 份.*排队 1 份/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('main > div').length"), 4);
-  await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-waiting'); reportStatus()");
+  await ball.evaluate("failedTasks.delete('parallel-failure'); downloads = []; tasks.delete('bubble-waiting'); reportStatus()");
   await waitBubble(true, /task-4/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('.job').length"), 4);
   await bubble.screenshot('ball-four-analyses.png');
@@ -2494,7 +2701,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.evaluate(`downloads = []; updateTask({id:'bubble-action-retry', state:'failed', source:'retry.tgz', time:1}); reportStatus()`);
   await waitBubble(true, /处理失败.*retry\.tgz.*重试分析/);
   await bubble.screenshot('ball-action-retry.png');
-  await ball.evaluate(`failedTasks.delete('bubble-action-retry'); recentFailures.delete('bubble-action-retry');
+  await ball.evaluate(`failedTasks.delete('bubble-action-retry');
     updateTask({id:'bubble-action-report', state:'running', source:'finished.tgz'});
     updateTask({id:'bubble-action-report', state:'succeeded', source:'finished.tgz', serial:'NAS-008', report:'fixture.html', completion_feedback:true});
     reportStatus()`);
@@ -2519,10 +2726,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await bubble.screenshot('ball-duty.png');
   await ball.evaluate("duty = {...duty, reason:'smart_gap', badge_detail:['接待 7','均值 4.1','多 2.9'], fact:'建议挂起'}; reportStatus()");
   await waitBubble(true, /在线.*均值 4.1多 2.9建议挂起$/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'overload');
   assert.equal(await bubble.evaluate("document.querySelector('main').childElementCount"), 4);
   await bubble.screenshot('ball-duty-alert.png');
-  await ball.evaluate("duty = {...duty, self_online:false, fact:''}; reportStatus()");
+  await ball.evaluate("duty = {...duty, reason:'gap'}; reportStatus()");
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'overload');
+  await ball.evaluate("duty = {...duty, reason:'alone', fact:'仅你在线'}; reportStatus()");
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'information');
+  await ball.evaluate("duty = {...duty, reason:'smart_gap', self_online:false, fact:''}; reportStatus()");
   await waitBubble(true, /离线.*均值 4.1多 2.9$/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'information');
+  results.push('在线接待达到差值阈值时小弧进入超负荷，独自在线和离线领先时仅提示');
   assert.equal(await bubble.evaluate("[...document.querySelectorAll('main > div')].every(row => row.scrollWidth <= row.clientWidth)"), true);
   await ball.evaluate("duty = {...duty, reason:'resume', resume_tied:true, badge_detail:['接待 7','均值 7','持平'], fact:'建议上线'}; reportStatus()");
   await waitBubble(true, /持平建议上线/);
@@ -2593,8 +2807,16 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('Windows WebView2 验证单击小弧直接恢复主窗口');
   for (let i = 0; i < 30 && (await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
-  await main.evaluate("document.querySelector('#settings').click()");
+  assert.equal(await main.evaluate(`(() => {
+    const button = $('#settings');
+    button.click();
+    return button.getAttribute('aria-busy') === 'true' && getComputedStyle(button).cursor === 'progress';
+  })()`), true, '点击设置应立即显示处理中状态');
   const themeSettings = await connect('settings');
+  // 复用的设置 WebView 可以在原生显示操作返回前连接，等本次打开请求完成再检查。
+  const openingSettings = "$('#settings').hasAttribute('aria-busy')";
+  for (let i = 0; i < 60 && await main.evaluate(openingSettings); i++) await delay(50);
+  assert.equal(await main.evaluate(openingSettings), false, '打开设置后清除处理中状态');
   assert.equal(await themeSettings.evaluate(`document.activeElement.id !== 'close' &&
     getComputedStyle(document.querySelector('#close')).backgroundColor === 'rgba(0, 0, 0, 0)'`), true,
     '重开设置时关闭按钮应清除焦点和悬停高亮');
@@ -2706,11 +2928,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('设置快速修改静默落盘，快捷键自动启停、合并编辑及无效组合保留已生效值');
 
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
-  await reopened.evaluate(`(() => {
+  await reopened.evaluate('configWrites');
+  assert.deepEqual(await reopened.evaluate(`(() => {
     const decrease = document.querySelector('#ticket-gap-decrease');
     decrease.click();
     decrease.click();
-  })()`);
+    return [pendingSettings.length, pendingConfig().ticket_gap];
+  })()`), [1, 0], '同一偏好连续修改只提交最后的值');
   await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 0);
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '0');
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap-decrease').disabled"), true);
@@ -3183,7 +3407,7 @@ exit 1`;
   await waitSnapshot(silent, state => state.tasks.some(task => task.id === alertId && task.state === 'failed'));
   await silent.evaluate(command('config', {config:{floating_ball:true}}));
   const rebuilt = await connect('ball');
-  const restoredAlert = "initialized && visible && desktopAlert && requested === 'warning'";
+  const restoredAlert = `initialized && visible && failedTasks.has(${JSON.stringify(alertId)}) && requested === 'warning'`;
   for (let i = 0; i < 60 && !await rebuilt.evaluate(restoredAlert); i++) await delay(50);
   assert.equal(await rebuilt.evaluate(restoredAlert), true, '重新开启应恢复托盘仍有效的坏包提醒');
   assert.deepEqual(await rebuilt.evaluate('window.__TAURI__.window.getCurrentWindow().outerPosition().then(p => [p.x,p.y])'), [moved.x, moved.y]);
@@ -3392,8 +3616,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 60 && !await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1`); i++) await delay(50);
   assert.ok(await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1 && $('#filters').hidden`), JSON.stringify(await cloud.evaluate(`({height:innerHeight,initial:${loginHeight},filtersHidden:$('#filters').hidden,layoutWriting,layoutPending})`)));
   await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
-  assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
-    getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
+  await verifyDefaultBackground(cloud, await expired.evaluate(hasMaterial));
   await cloud.send('Emulation.setEmulatedMedia', { features: [] });
   assert.equal(await cloud.evaluate("$('#folder').dataset.hint"), customerRoot);
   assert.equal(await cloud.evaluate("type.value"), '');
@@ -3407,6 +3630,9 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
   await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
   const cloudHistory = await connect('cloud-history');
+  await cloudHistory.evaluate('window.nasdiagThemeReady');
+  assert.equal(await cloudHistory.evaluate(hasMaterial), await cloud.evaluate(hasMaterial));
+  if (await cloudHistory.evaluate(hasMaterial)) await verifyContinuousMaterial(cloudHistory);
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);
@@ -3880,7 +4106,30 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       $('#select-all').click();
       const scoped = selected.size === 1 && selected.has('fixture-4999');
       clearSearch();
-      return {valid, stable, invalidated, found, scoped, restored:scroll > 0 && list.scrollTop === scroll && !selected.size, searchMs, renderMs:rendered-start, selectedMs, eventMs};
+      const restored = scroll > 0 && list.scrollTop === scroll && !selected.size;
+      const first = renderedRows.get(busy.id).row;
+      $('#selection').click();
+      if (first !== renderedRows.get(busy.id).row) throw new Error('退出多选意外重建任务行');
+      const lastId = visibleTasks.at(-1).id;
+      if (renderedRows.has(lastId)) throw new Error('列表首屏仍挂载全部逻辑行');
+      const key = name => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:name, bubbles:true}));
+      first.focus({preventScroll:true});
+      key('End');
+      for (let i = 0; i < 30 && visibleTasks.length < 100; i++) await new Promise(requestAnimationFrame);
+      const last = document.activeElement;
+      if (last.dataset.id !== lastId || visibleTasks.length < 100 || list.childElementCount >= visibleTasks.length) {
+        throw new Error('End 未定位并加载下一页，或逻辑行未虚拟化');
+      }
+      key('ContextMenu');
+      if (taskMenu.hidden || menuTask !== lastId) throw new Error('键盘菜单目标错误');
+      list.scrollTop = 0;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (!last.isConnected) throw new Error('滚动移除了正在使用的菜单目标');
+      closeTaskMenu();
+      key('Home');
+      if (document.activeElement.dataset.id !== busy.id) throw new Error('Home 未恢复首行焦点');
+      return {valid, stable, invalidated, found, scoped, restored, searchMs, renderMs:rendered-start, selectedMs, eventMs};
     } finally {
       tasks = previous; cloudTransfers = transfers; documents = savedDocuments;
       selected.clear(); selecting = false; render();
@@ -3888,7 +4137,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   })()`);
   await writeFile(join(output,'batch-probe.json'), JSON.stringify(batchProbe));
   assert.ok(batchProbe.valid && batchProbe.invalidated && batchProbe.stable && batchProbe.found && batchProbe.scoped && batchProbe.restored, JSON.stringify(batchProbe));
-  results.push('合成 5000 条历史、100 次进度及勾选失效：全选跳过活动和云端行，进度更新保留焦点与滚动');
+  results.push('合成 5000 条历史、100 次进度、跨页多选、虚拟滚动、键盘菜单及焦点恢复');
   const heldSource = recent + '.held';
   await rename(recent, heldSource);
   await expired.evaluate(`(() => {
@@ -3946,6 +4195,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
   assert.ok(await readFile(recent));
   await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id && !t.output && !t.report));
+  // 删除报告后，同设备仍有报告的任务会成为主行。展开历史，核实原任务仍可访问。
+  await expired.evaluate(`revealTask(${JSON.stringify(recentTask.id)})`);
   assert.equal(await expired.evaluate(`Boolean(document.getElementById(${JSON.stringify('task-' + recentTask.id)}))`), true);
   results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包和主窗口任务行');
   cloudHistory.ws.close();

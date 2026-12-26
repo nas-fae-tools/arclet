@@ -1,11 +1,11 @@
 use crate::{Desktop, update};
 use nasdiag_tauri::analyzer;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashMap,
     path::Path,
     ptr::null_mut,
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use tauri::{Emitter, Manager, WebviewWindow};
 use windows::{
@@ -35,11 +35,11 @@ thread_local! {
     static TARGETS: RefCell<HashMap<String, (HWND, Vec<HWND>)>> = RefCell::new(HashMap::new());
 }
 
-#[implement(IDropTarget)]
+#[implement(IDropTarget, Agile = false)]
 struct FileDropTarget {
     window: WebviewWindow,
     event: &'static str,
-    accepted: Cell<bool>,
+    accepted: AtomicBool,
 }
 
 #[allow(non_snake_case)]
@@ -52,13 +52,13 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         if crate::file_drag::outbound() {
-            self.accepted.set(false);
+            self.accepted.store(false, Ordering::Relaxed);
             unsafe { *effect = DROPEFFECT_NONE };
             return Ok(());
         }
         let paths = read_paths(data);
         let accepted = unsafe { (*effect).contains(DROPEFFECT_COPY) } && self.accepts(&paths);
-        self.accepted.set(accepted);
+        self.accepted.store(accepted, Ordering::Relaxed);
         unsafe {
             *effect = if accepted {
                 DROPEFFECT_COPY
@@ -77,17 +77,18 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         unsafe {
-            *effect = if self.accepted.get() && (*effect).contains(DROPEFFECT_COPY) {
-                DROPEFFECT_COPY
-            } else {
-                DROPEFFECT_NONE
-            };
+            *effect =
+                if self.accepted.load(Ordering::Relaxed) && (*effect).contains(DROPEFFECT_COPY) {
+                    DROPEFFECT_COPY
+                } else {
+                    DROPEFFECT_NONE
+                };
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        self.accepted.set(false);
+        self.accepted.store(false, Ordering::Relaxed);
         if crate::file_drag::outbound() {
             return Ok(());
         }
@@ -103,13 +104,13 @@ impl IDropTarget_Impl for FileDropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         if crate::file_drag::outbound() {
-            self.accepted.set(false);
+            self.accepted.store(false, Ordering::Relaxed);
             unsafe { *effect = DROPEFFECT_NONE };
             return Ok(());
         }
         let paths = read_paths(data);
         let accepted = unsafe { (*effect).contains(DROPEFFECT_COPY) } && self.accepts(&paths);
-        self.accepted.set(false);
+        self.accepted.store(false, Ordering::Relaxed);
         unsafe {
             *effect = if accepted {
                 DROPEFFECT_COPY
@@ -203,6 +204,7 @@ pub fn register(window: &WebviewWindow, event: &'static str) {
         return;
     }
     let Ok(root) = window.hwnd() else { return };
+    let root = HWND(root.0);
     // OLE 需要独立的初始化引用，WebView 的 COM 初始化不足以管理拖放生命周期。
     if let Err(error) = unsafe { OleInitialize(None) } {
         window.state::<Desktop>().engine.log_message(&format!(
@@ -228,7 +230,7 @@ pub fn register(window: &WebviewWindow, event: &'static str) {
     let target: IDropTarget = FileDropTarget {
         window: window.clone(),
         event,
-        accepted: Cell::new(false),
+        accepted: AtomicBool::new(false),
     }
     .into();
     let mut registered = Vec::new();

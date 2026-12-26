@@ -4,7 +4,7 @@
   const root = document.documentElement;
   const forced = matchMedia('(forced-colors: active)');
   const builtin = {
-    // 沿用已保存的 system 标识，让旧默认主题直接切换到软件白底。
+    // 沿用已保存的 system 标识，原生材质不可用时使用浅色底板。
     // 保持 4 浅 + 4 深顺序，使 4 列画廊默认按两行整齐对齐。
     system: { name: '默认主题', mode: 'light' },
     'warm-paper': { name: '暖纸', mode: 'light' },
@@ -68,18 +68,38 @@
   };
   const solid = document.body.classList.contains('desktop-ui');
   const pixel = solid ? document.createElement('canvas').getContext('2d') : null;
+  const materialWindow = document.body.matches('.main-page, .settings-page, .log-page, .update-window, .cloud-history-page, .badge-page, .status-bubble');
   let painted = Promise.resolve();
+  let revision = 0;
 
-  function syncBackground() {
-    let color = null;
-    if (pixel) {
-      const background = getComputedStyle(document.body).backgroundColor;
-      root.style.backgroundColor = background;
-      pixel.fillStyle = background;
-      pixel.fillRect(0, 0, 1, 1);
-      color = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
-    }
-    painted = painted.catch(console.error).then(() => invoke('appearance_ready', { color }));
+  function previewFrost(level) {
+    // DWM 控制模糊半径；拖动时只调整遮罩，跨过零点才切换系统材质。
+    document.body.style.setProperty('--frost-tint', (100 - level) + '%');
+  }
+
+  function syncBackground(frost = state?.preferences.frost ?? 0) {
+    const current = ++revision;
+    const enabled = materialWindow && frost > 0 && root.dataset.palette === 'system'
+      && !state?.manifest && !forced.matches;
+    if (!enabled) root.removeAttribute('data-material');
+    // 原生窗口保持隐藏，等合成结果和最终底色一致后再放行首帧。快速切换只展示最后一次选择。
+    painted = painted.catch(console.error).then(async () => {
+      if (current !== revision) return;
+      const material = materialWindow && await invoke('window_material', { enabled }).catch(() => false);
+      if (current !== revision) return;
+      root.toggleAttribute('data-material', material);
+      let color = null;
+      if (material) {
+        root.style.backgroundColor = 'transparent';
+      } else if (pixel) {
+        const background = getComputedStyle(document.body).backgroundColor;
+        root.style.backgroundColor = background;
+        pixel.fillStyle = background;
+        pixel.fillRect(0, 0, 1, 1);
+        color = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      }
+      await invoke('appearance_ready', { color });
+    });
     return painted;
   }
   const localAsset = key => `http://nasdiag-theme.localhost/${key}?r=${assetRevision}`;
@@ -135,19 +155,40 @@
     if (background) body.style.setProperty('--theme-image', `url("${background}")`);
     else body.style.removeProperty('--theme-image');
     body.style.setProperty('--theme-image-opacity', String(preferences.opacity / 100));
+    previewFrost(preferences.frost);
     lastHoliday = detectHoliday();
     scheduleMidnightCheck();
-    syncBackground();
     root.toggleAttribute('data-theme-image', Boolean(background));
+    syncBackground();
     const frameSettings = resolveArtwork();
     window.dispatchEvent(new CustomEvent('theme-artwork', { detail: frameSettings }));
+    const empty = document.querySelector('#empty img');
+    if (empty) {
+      // 空态只取当前角色的待机帧。仅提供独立空态插画的旧主题仍可使用自己的图片。
+      const standalone = !forced.matches && preferences.ball !== 'default'
+        && !assets.includes('ball-idle') && assets.includes('empty-analysis');
+      const source = standalone ? localAsset('empty-analysis') : frameSettings.sources('idle');
+      if (empty.getAttribute('src') !== source) {
+        empty.onerror = () => {
+          empty.onerror = null;
+          empty.src = 'assets/floating-ball/idle.webp';
+        };
+        empty.src = source;
+      }
+    }
     const emptyMonitor = document.querySelector('#watch-art');
     if (emptyMonitor) {
       emptyMonitor.hidden = forced.matches || !assets.includes('empty-monitor');
       if (!emptyMonitor.hidden) emptyMonitor.src = localAsset('empty-monitor');
       else emptyMonitor.removeAttribute('src');
     }
-    refreshImages(document);
+    // 默认主题没有替换图标。离开自定义主题时恢复一次原图，之后无需监听任务列表的增删。
+    const restore = imageKeys.size > 0;
+    imageKeys = new Set(forced.matches ? [] : assets.filter(key => key.startsWith('icon-')));
+    observer.disconnect();
+    additions.clear();
+    if (restore || imageKeys.size) refreshImages(document);
+    if (solid && imageKeys.size) observer.observe(body, {childList: true, subtree: true});
     const grid = document.querySelector('#theme-options');
     if (grid) renderSettings(grid, state);
   }
@@ -155,15 +196,15 @@
   const iconKeys = {
     'logo': 'window-logo', 'report': 'open-report', 'refresh': 'retry'
   };
+  let imageKeys = new Set();
   function refreshImages(container) {
-    const keys = new Set(forced.matches ? [] : state?.assets || []);
-    const selector = 'img[data-theme-original], #empty img, .titlebar > img, svg:has(use), [data-theme-icon], #add-folder svg, #change-archive svg';
+    const keys = imageKeys;
+    const selector = '.titlebar > img, svg:has(use), [data-theme-icon], #add-folder svg, #change-archive svg';
     const graphics = container.querySelectorAll(selector);
     for (const graphic of container.matches?.(selector) ? [container, ...graphics] : graphics) {
       if (graphic instanceof HTMLImageElement) {
         graphic.dataset.themeOriginal ||= graphic.getAttribute('src');
-        const slot = graphic.closest('.titlebar') ? 'icon-window-logo' : 'empty-analysis';
-        const url = keys.has(slot) ? localAsset(slot) : graphic.dataset.themeOriginal;
+        const url = keys.has('icon-window-logo') ? localAsset('icon-window-logo') : graphic.dataset.themeOriginal;
         if (graphic.getAttribute('src') !== url) graphic.src = url;
         continue;
       }
@@ -316,6 +357,12 @@
     const restore = document.querySelector('#theme-restore');
     const opacity = document.querySelector('#theme-opacity');
     const backdropBar = document.querySelector('#appearance-backdrop-bar');
+    const frost = document.querySelector('#theme-frost');
+    const system = status.preferences.theme === 'system';
+    frost.parentElement.hidden = !system;
+    frost.disabled = forced.matches;
+    if (document.activeElement !== frost) frost.value = status.preferences.frost;
+    document.querySelector('#theme-frost-value').value = frost.value + '%';
     if (document.activeElement !== opacity) opacity.value = status.preferences.opacity;
     document.querySelector('#theme-opacity-value').value = opacity.value + '%';
     if (pick) pick.disabled = isMidnight;
@@ -541,6 +588,26 @@
     });
     document.querySelector('#theme-restore').onclick = () => queue(async () => { setState(await execute('restore-background')); });
     const opacity = document.querySelector('#theme-opacity');
+    const frost = document.querySelector('#theme-frost');
+    const level = document.querySelector('#theme-frost-value');
+    frost.oninput = () => {
+      const value = frost.valueAsNumber;
+      const wasOff = level.value === '0%';
+      level.value = value + '%';
+      previewFrost(value);
+      if (wasOff !== (value === 0)) syncBackground(value);
+    };
+    frost.onchange = () => {
+      const value = frost.valueAsNumber;
+      queue(async () => {
+        try { setState(await execute('frost', { frost: value })); }
+        catch (error) {
+          frost.value = state.preferences.frost;
+          apply();
+          throw error;
+        }
+      });
+    };
     opacity.oninput = () => {
       document.querySelector('#theme-opacity-value').value = opacity.value + '%';
       document.body.style.setProperty('--theme-image-opacity', String(Number(opacity.value) / 100));
@@ -569,8 +636,10 @@
       additions.clear();
     });
   });
-  if (document.body.classList.contains('desktop-ui')) observer.observe(document.body, {childList: true, subtree: true});
   forced.addEventListener('change', apply);
+  if (materialWindow) listen('system-material-changed', () => {
+    if (state && root.dataset.palette === 'system') syncBackground();
+  }).catch(console.error);
   const recheckHoliday = () => {
     if (state && detectHoliday() !== lastHoliday) apply();
   };

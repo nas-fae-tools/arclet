@@ -124,6 +124,30 @@ try {
     return !document.querySelector('mark.search-hit') && folds.every(([node, open]) => node.open === open);
   })()`), true, '输入法组合期间不应搜索，清空立即还原展开状态并取消尚未完成的搜索');
   results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
+  assert.equal(await evaluate(`(async () => {
+    const block = document.querySelector('.match');
+    const raw = block.querySelector('.evidence-full, pre:not(.evidence-preview)');
+    const original = raw.textContent;
+    const rule = block.closest('details[data-report-search]');
+    const open = rule.open, top = scrollY, copy = copyReportText;
+    try {
+      filterAll(raw.querySelector('.hl').textContent);
+      if (!rule.open || rule.hidden) return false;
+      block.scrollIntoView({behavior:'instant', block:'center'});
+      for (let i = 0; i < 60 && !raw.querySelector('mark.search-hit'); i++) await new Promise(requestAnimationFrame);
+      if (!raw.querySelector('mark.search-hit')) return false;
+      let copied;
+      copyReportText = value => { copied = value; };
+      block.querySelector('.evidence-copy').click();
+      filterAll('');
+      return copied.endsWith(original) && rule.open === open && !raw.querySelector('mark') && raw.textContent === original;
+    } finally {
+      copyReportText = copy;
+      filterAll('');
+      scrollTo({top, behavior:'instant'});
+    }
+  })()`), true, '证据滚入视口后应高亮，复制和清空搜索保留完整原文');
+  results.push('滚动到证据后高亮，复制全文并恢复原始展开状态');
   assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
   results.push('查看详情可展开真实分析对象和目录');
   const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));

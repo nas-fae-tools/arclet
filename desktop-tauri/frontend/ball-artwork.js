@@ -5,7 +5,7 @@ const ball = document.querySelector('#ball');
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d');
 const reduced = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
-const series = { idle: ['idle'], initializing: ['idle'], authorization: ['idle'], complete: ['idle'], update: ['idle', 'update-ready'], work: frames('working', 7), paused: frames('sleeping', 4), warning: frames('warning', 5), drop: frames('receiving', 3), download: frames('receiving', 3), offline: frames('offline', 4), reception: frames('reception', 4), information: frames('information', 4) };
+const series = { idle: ['idle'], initializing: ['idle'], authorization: ['idle'], complete: ['idle'], overload: ['idle'], update: ['idle', 'update-ready'], work: frames('working', 7), paused: frames('sleeping', 4), warning: frames('warning', 5), drop: frames('receiving', 3), download: frames('receiving', 3), offline: frames('offline', 4), reception: frames('reception', 4), information: frames('information', 4) };
 function frames(name, count) {
   return ['idle', ...Array.from({ length: count }, (_, i) => name + '-0' + (i + 1))];
 }
@@ -39,7 +39,7 @@ function loadFrame(key) {
   return image;
 }
 const HOVER_ACTION_STATES = new Set(['idle', 'reception', 'information', 'update']);
-const IDLE_ACTION_STATES = new Set(['idle', 'reception', 'information']);
+const IDLE_ACTION_STATES = new Set(['idle', 'reception', 'information', 'overload']);
 function prepareFrames(state) {
   for (const key of series[state]) loadFrame(key);
   if (HOVER_ACTION_STATES.has(state)) {
@@ -145,6 +145,11 @@ let dragPose = null, traceAge = 0;
 let idleTimer = 0, idleMotion = null;
 const REST_POSE = { x: 0, y: 0, scaleX: 1, scaleY: 1, tilt: 0, gaze: 0, yawn: 0 };
 const IDLE_MOTIONS = {
+  steam: [
+    { ms: 0 }, { ms: 215, y: 2.3, scaleX: 1.04, scaleY: .87, tilt: -1.2 },
+    { ms: 325, y: -1.6, scaleY: 1.04, tilt: 1.3 }, { ms: 540, y: 1, scaleY: .95 },
+    { ms: 780 }, { ms: 1650 },
+  ],
   hop: [
     { ms: 0 }, { ms: 165, y: .8, scaleX: 1.06, scaleY: .89 },
     { ms: 340, y: -3.4, scaleX: .963, scaleY: 1.035 },
@@ -237,7 +242,8 @@ function setHoverArtwork(entered) {
   ball.toggleAttribute('data-hover', entered);
   if (entered) {
     hoverTiltAge = reduced.matches ? Infinity : 0;
-    stopIdleArtwork();
+    if (requested === 'overload') idleExpression(true);
+    else stopIdleArtwork();
     if (HOVER_ACTION_STATES.has(requested) && !reduced.matches && !pressed && !frozen) {
       startHoverAction(true);
     }
@@ -256,12 +262,23 @@ function stopIdleArtwork() {
 }
 
 function idleExpression(first = false) {
-  if (idleTimer || idleMotion || !visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || hover || pressed) return;
+  const overload = requested === 'overload';
+  if (idleTimer || idleMotion || !visible || !IDLE_ACTION_STATES.has(requested) || reduced.matches || pressed) return;
+  if (hover && !overload) return;
+  // 喷气间隔复用待机计时器，两次动作之间停止逐帧绘制。
+  const delay = overload ? (first ? 160 : 1100)
+    : first && currentProfile !== 'custom' ? 2000 : 4000 + Math.random() * 3000;
   // 可见性通知和工单统计可能重复到达，已安排的动作继续按原定时间播放。
   idleTimer = setTimeout(() => {
     idleTimer = 0;
+    if (reduced.matches) return;
     if (transition || dragPose || hoverAction) {
       idleExpression(first);
+      return;
+    }
+    if (overload) {
+      idleMotion = { kind: 'steam', age: 0 };
+      schedule();
       return;
     }
     const custom = currentProfile === 'custom';
@@ -274,7 +291,7 @@ function idleExpression(first = false) {
       idleMotion = { kind, age: 0 };
       schedule();
     }
-  }, first && currentProfile !== 'custom' ? 2000 : 4000 + Math.random() * 3000);
+  }, delay);
 }
 
 function sampleIdlePose(dt) {
@@ -327,7 +344,8 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
   warning = hasWarning;
   if (state !== requested) {
     const entersIdle = !IDLE_ACTION_STATES.has(requested) && IDLE_ACTION_STATES.has(state);
-    if (!IDLE_ACTION_STATES.has(state)) stopIdleArtwork();
+    const changesLoad = state === 'overload' || requested === 'overload';
+    if (changesLoad || !IDLE_ACTION_STATES.has(state)) stopIdleArtwork();
     prepareFrames(state);
     stopHoverAction(true);
     if (state === 'warning') warningAge = 0;
@@ -352,7 +370,7 @@ function setArtwork(state, isRunning, hasWarning, currentTransfer) {
     requested = state;
     if (state === 'complete') nodArtwork();
     if (HOVER_ACTION_STATES.has(state) && hover) scheduleNextHoverAction(false);
-    else idleExpression(entersIdle);
+    else idleExpression(entersIdle || changesLoad);
   }
   ball.dataset.state = state;
   schedule();
@@ -393,7 +411,8 @@ function draw(now) {
     if (hover || hoverAction) schedule();
     return;
   }
-  const looping = requested === 'work' && running || requested === 'download'
+  const overload = requested === 'overload';
+  const looping = idleMotion?.kind === 'steam' || requested === 'work' && running || requested === 'download'
     && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage);
   if ((looping || dragPose) && !reduced.matches && lastFrame && now - lastFrame < 32) {
     schedule();
@@ -473,7 +492,13 @@ function draw(now) {
     ? (2.5 * Math.PI / 180) * Math.sin(hoverTiltAge / 260 * Math.PI * 2) * (1 - hoverTiltAge / 260)
     : 0;
   const pose = reduced.matches ? null : dragPose;
+  // WebView 隐藏或恢复期间媒体查询的 change 通知可能晚于下一帧。
+  if (reduced.matches && idleMotion) stopIdleArtwork();
   const idlePose = sampleIdlePose(dt);
+  if (overload && idleMotion) {
+    drawSteam(24, -1, idleMotion.age - 240);
+    drawSteam(35, 1, idleMotion.age - 285);
+  }
   const pickup = pose?.active ? Math.min(1, pose.age / 100) : 0;
   const release = pose && !pose.active ? pose.age / 260 : 0;
   const settle = pose && !pose.active ? 1 - release : 0;
@@ -485,9 +510,13 @@ function draw(now) {
   ctx.translate(32 + idlePose.x, 32 + liftY + idlePose.y + (pose ? 0 : 1.4 * nod));
   const rotation = pose ? dragTilt * Math.PI / 180 : tilt + (3.6 * glance - 2.2 * nod + idlePose.tilt) * Math.PI / 180;
   if (rotation) ctx.rotate(rotation);
+  if (overload && !pose) {
+    ctx.translate(0, 4);
+    ctx.scale(1.02, .94);
+  }
   ctx.scale(scale * idlePose.scaleX, scale * idlePose.scaleY * (1 - (pose ? .08 * bounce : .04 * nod)));
   ctx.translate(-32, -32);
-  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalCompositeOperation = overload && !transition ? 'source-over' : 'lighter';
   if (requested === 'download' && transfer) {
     const progress = transition ? frameProgress : 1;
     const bridge = transition?.bridge ? Math.min(1, Math.max(0, (progress - .46) / .22)) : 1;
@@ -523,17 +552,19 @@ function draw(now) {
     drawArcletVisor(true);
   } else if (dragPose?.active && arclet && !['download', 'authorization', 'complete', 'initializing'].includes(requested)) {
     drawArcletVisor(false);
+  } else if (overload && arclet && !transition) {
+    drawOverloadFace();
   } else if (arclet && !transition && !hoverAction && IDLE_ACTION_STATES.has(requested)) {
     drawIdleFace(idlePose);
   }
   ctx.restore();
-  if (requested === 'information') {
+  if (requested === 'information' || overload) {
     ctx.save();
-    if (informationAge < 420 && !reduced.matches) {
+    if (!overload && informationAge < 420 && !reduced.matches) {
       ctx.shadowBlur = 5 * Math.sin(Math.PI * informationAge / 420);
       ctx.shadowColor = '#fcd34d';
     }
-    ctx.fillStyle = '#f59e0b';
+    ctx.fillStyle = overload ? '#ec302d' : '#f59e0b';
     ctx.beginPath(); ctx.arc(52, 13, 3.5, 0, 2 * Math.PI); ctx.fill();
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1.25;
@@ -571,6 +602,117 @@ function shadeArcletFace(y) {
   shade.addColorStop(1, '#10172200');
   ctx.fillStyle = shade;
   ctx.fillRect(-20, -20, 40, 40);
+  ctx.restore();
+}
+
+// 蒸汽先于球体绘制，喷口由头壳遮住，右侧避开提醒圆点。
+function drawSteam(x, side, age) {
+  if (age <= 0 || age >= 1330) return;
+  ctx.save();
+  ctx.translate(x, 17);
+  ctx.scale(side, 1);
+  const rise = 1 - (1 - age / 1330) ** 2.4;
+  if (age < 630) {
+    const stream = ctx.createLinearGradient(0, 2, 6, -6);
+    stream.addColorStop(0, '#ff622a');
+    stream.addColorStop(.45, '#ffd691');
+    stream.addColorStop(1, '#fff');
+    ctx.globalAlpha = Math.min(1, age / 85, (630 - age) / 380);
+    ctx.strokeStyle = stream;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-1, 6);
+    ctx.quadraticCurveTo(1, 0, 2 + 9 * rise, -12 * rise);
+    ctx.stroke();
+  }
+  for (const [lag, offset, scale] of [[0, 0, 1.12], [120, 2, .75], [240, 3, .56]]) {
+    if (age <= lag) continue;
+    const progress = (age - lag) / (1330 - lag);
+    const spread = 1 - (1 - progress) ** 2.4;
+    const radius = (1.15 + 3.38 * Math.min(1, progress * 2)) * scale;
+    ctx.save();
+    ctx.translate(1.7 + 9.2 * spread, (offset - 12) * spread);
+    ctx.rotate(-.37 + progress * .68);
+    ctx.scale(radius, radius);
+    ctx.globalAlpha = Math.min(1, progress * 15, (1 - progress) / .6);
+    const cloud = ctx.createLinearGradient(0, 0, 0, 1);
+    cloud.addColorStop(0, '#fff');
+    cloud.addColorStop(1, age < 410 ? '#ffdab4' : '#c1d3e4');
+    ctx.fillStyle = cloud;
+    ctx.shadowBlur = 4;
+    ctx.shadowColor = '#395c8d88';
+    ctx.beginPath();
+    ctx.moveTo(-1.21, .28);
+    ctx.bezierCurveTo(-1.58, -.17, -1.28, -.8, -.68, -.7);
+    ctx.bezierCurveTo(-.58, -1.44, .64, -1.36, .72, -.67);
+    ctx.bezierCurveTo(1.54, -.65, 1.56, .48, .83, .56);
+    ctx.bezierCurveTo(.84, 1.09, -.08, 1.26, -.4, .81);
+    ctx.bezierCurveTo(-.98, 1.14, -1.44, .69, -1.21, .28);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawOverloadFace() {
+  const y = activeProfile().visorY;
+  shadeArcletFace(y);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.translate(32, y);
+  ctx.lineCap = ctx.lineJoin = 'round';
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.scale(side, 1);
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = '#ff2807';
+    ctx.strokeStyle = '#ff3416';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(22, -2);
+    ctx.lineTo(22, 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(3.4, 1.1);
+    ctx.lineTo(14.3, -5);
+    ctx.quadraticCurveTo(14.8, 3.1, 4, 2.6);
+    ctx.closePath();
+    ctx.stroke();
+    const lens = ctx.createLinearGradient(0, -3, 0, 2.7);
+    lens.addColorStop(0, '#ff4019');
+    lens.addColorStop(1, '#ffd264');
+    ctx.fillStyle = lens;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff4bd';
+    ctx.beginPath();
+    ctx.moveTo(5, 1.8);
+    ctx.lineTo(13, -2.6);
+    ctx.quadraticCurveTo(12, 2.2, 5, 1.8);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#fff2d6';
+  ctx.beginPath();
+  ctx.roundRect(-5.3, 5, 10.6, 3.2, [2.8, 2.8, .7, .7]);
+  ctx.fill();
+  ctx.fillStyle = '#74372d';
+  for (const x of [-2.6, 0, 2.6]) ctx.fillRect(x, 5, .45, 3.2);
+  ctx.translate(-15.4, -13.5);
+  ctx.rotate(-.23);
+  ctx.beginPath();
+  for (let i = 0; i < 4; i++) {
+    ctx.moveTo(-1, -3.6);
+    ctx.quadraticCurveTo(-.76, -.88, -3.66, -.94);
+    ctx.rotate(Math.PI / 2);
+  }
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = '#fff9ee';
+  ctx.stroke();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#ed3520';
+  ctx.stroke();
   ctx.restore();
 }
 

@@ -16,6 +16,7 @@ function mountPhotos() {
   const copy = text => attempt(async () => { await navigator.clipboard.writeText(text); feedback('已复制。', 'success'); });
   let summary, anchorId, tab = 0, savedScroll = 0, returnFocus;
   let pageVersion = 0, detailVersion = 0, more = false, offset = 0, detailTimer;
+  let pageJob = 0, composing = false;
   function element(tag, cls, text) {
     const node = document.createElement(tag);
     node.className = cls;
@@ -113,14 +114,13 @@ function mountPhotos() {
     if (await operation('export', key, {}, '正在导出 Excel…')) feedback('已导出核对报表。', 'success');
   }
   function back() {
-    pageVersion++;
+    cancelPage();
     detailVersion++;
-    clearTimeout(detailTimer);
     root.hidden = true;
     workspace.hidden = false;
     results.replaceChildren();
     side.replaceChildren();
-    list.scrollTop = savedScroll;
+    paintTasks(savedScroll);
     if (!anchorId) release(anchorId);
     (returnFocus?.isConnected && returnFocus.getClientRects().length ? returnFocus : renderedRows.get(anchorId)?.row || $('#analyze')).focus({ preventScroll: true });
     summary = null;
@@ -243,8 +243,7 @@ function mountPhotos() {
     $('#task-search-clear').hidden = true;
     $('#photos-empty span').textContent = mobile ? '暂无可关联的已解密手机日志' : '暂无可关联的 NAS 日志';
     $('#photos-dir').textContent = mobile ? '选择已解密目录…' : '选择已解压目录…';
-    render();
-    list.scrollTop = 0;
+    render(true, 0);
     searchBox.focus();
   }
   function candidate(task) {
@@ -275,8 +274,7 @@ function mountPhotos() {
     $('#photos-return').hidden = $('#photos-manual').hidden = true;
     root.hidden = !original.detail;
     workspace.hidden = original.detail;
-    render();
-    list.scrollTop = original.scroll;
+    render(true, original.scroll);
     (original.detail ? $('#photos-link') : renderedRows.get(original.key)?.row)?.focus({preventScroll: true});
   }
   function confirmChoice(task, pick) {
@@ -301,16 +299,16 @@ function mountPhotos() {
     const detail = visible();
     const position = detail && { tab, page: pages.value, query: search.value, top: results.scrollTop };
     if (detail) {
-      clearTimeout(detailTimer);
+      cancelPage();
       root.hidden = true;
       workspace.hidden = false;
-      list.scrollTop = savedScroll;
+      paintTasks(savedScroll);
     }
     const data = await operation('load', key, { ids: entries.map(t => t.id), ...extra }, '正在核对相册备份');
     if (detail && cases.has(key)) {
       root.hidden = false;
       workspace.hidden = true;
-      if (!data) $('#photos-link').focus();
+      if (!data) { refreshPage(position.top); $('#photos-link').focus(); }
     }
     if (!data) return;
     const basePhone = extra.keep_phone ?? (entries.length === 1 ? phone(entries[0]) : Boolean(extra.phone));
@@ -337,6 +335,7 @@ function mountPhotos() {
       workspace.hidden = true;
       root.hidden = false;
     }
+    composing = false;
     tab = index;
     search.value = position?.query || '';
     devices.replaceChildren(...summary.devices.map(d => new Option(d.label, d.id)));
@@ -467,10 +466,45 @@ function mountPhotos() {
     return node;
   }
   // 请求只传筛选项与页位置。快速切换设备时，较早返回的明细不能写进新列表。
+  function cancelPage() {
+    clearTimeout(detailTimer);
+    detailTimer = null;
+    pageVersion++;
+    more = false;
+    if (pageJob) request('photos_cancel', {job: pageJob}).catch(console.error);
+    pageJob = 0;
+    results.inert = false;
+    results.removeAttribute('aria-busy');
+  }
   async function fetchPage(version) {
     more = false;
-    const data = await attempt(() => request('photos_page', { case: anchorId, tab, query: search.value, page: pages.value, offset }));
+    const id = ++sequence;
+    pageJob = id;
+    let data;
+    try {
+      data = await request('photos_page', { case: anchorId, tab, query: search.value, page: pages.value, offset, job: id });
+    } catch (error) {
+      if (version !== pageVersion) return;
+      if (!offset) {
+        clearDetail();
+        results.replaceChildren(element('div', 'photo-empty', '读取失败，请重新搜索或切换范围重试'));
+        $('#photos-total').textContent = '';
+      }
+      feedbackError(error);
+      return;
+    } finally {
+      if (pageJob === id) {
+        pageJob = 0;
+        results.inert = false;
+        results.removeAttribute('aria-busy');
+      }
+    }
     if (version !== pageVersion || !data) return;
+    // 首批数据到达后再换页，等待期间保留上一屏，避免闪白和误点过期明细。
+    if (!offset) {
+      results.replaceChildren();
+      results.scrollTop = 0;
+    }
     $('#photos-total').textContent = count(data.total) + ' 项';
     if (!data.total) { results.append(element('div', 'photo-empty', '当前范围没有匹配的记录')); return; }
     if (data.headers) {
@@ -494,29 +528,40 @@ function mountPhotos() {
   }
   function refreshPage(top = 0) {
     restoreTop = top;
-    clearTimeout(detailTimer);
-    detailTimer = null;
-    pageVersion++;
-    clearDetail();
+    cancelPage();
     offset = 0;
-    more = false;
-    results.replaceChildren();
-    results.scrollTop = 0;
-    $('#photos-total').textContent = '';
     const notes = pages.value === '判定依据';
     search.disabled = notes;
     for (const [i, node] of [...$('#photos-stats').children].entries()) node.ariaPressed = String(pages.value === '文件明细' && i === tab);
     if (notes) {
+      clearDetail();
+      results.replaceChildren();
+      results.scrollTop = 0;
+      $('#photos-total').textContent = '';
       results.append(...summary.notes.map(s => element('p', 'photo-note', s)));
       results.scrollTop = top;
       return;
     }
+    holdPage();
     fetchPage(pageVersion);
   }
   results.onscroll = () => {
     if (more && results.scrollTop + results.clientHeight >= results.scrollHeight - 120) fetchPage(pageVersion);
   };
-  search.oninput = () => { clearTimeout(detailTimer); detailTimer = setTimeout(refreshPage, 150); };
+  function holdPage() {
+    clearDetail();
+    results.inert = true;
+    results.setAttribute('aria-busy', 'true');
+  }
+  function searchPage() {
+    if (!search.value.trim()) return refreshPage();
+    cancelPage();
+    holdPage();
+    detailTimer = setTimeout(refreshPage, 45);
+  }
+  search.addEventListener('compositionstart', () => { composing = true; cancelPage(); });
+  search.addEventListener('compositionend', () => { composing = false; searchPage(); });
+  search.oninput = event => { if (!composing && !event?.isComposing) searchPage(); };
   pages.onchange = () => { search.value = ''; refreshPage(); };
   $('#photos-back').onclick = back;
   $('#photos-link').onclick = e => linkMenu(anchorId, e.currentTarget);
@@ -525,7 +570,7 @@ function mountPhotos() {
   $('#photos-copy').onclick = () => copy([summary.label, summary.coverage, ...summary.notes].join('\n'));
   $('#photos-notes').onclick = () => { pages.value = pages.value === '判定依据' ? '文件明细' : '判定依据'; pages.onchange(); };
   wide.onchange = () => {
-    if (!visible()) return;
+    if (!visible() || results.inert) return;
     const current = results.querySelector('.photo-row[aria-expanded=true]') || results.querySelector('.photo-row');
     clearDetail();
     if (wide.matches) current?.click();
@@ -533,6 +578,8 @@ function mountPhotos() {
   document.addEventListener('keydown', event => {
     if (!visible() || event.defaultPrevented || event.isComposing || $('dialog[open]')) return;
     if (event.key === 'Escape') {
+      // 可定制下拉列表的键盘事件会冒泡到页面，先让 WebView 关闭列表。
+      if (CSS.supports('selector(:open)') && $('#photos select:open')) return;
       event.preventDefault();
       if (!taskMenu.hidden) closeTaskMenu();
       else if (search.value) { search.value = ''; refreshPage(); }

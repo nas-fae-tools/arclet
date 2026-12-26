@@ -24,6 +24,8 @@ fn uglink_url(value: &str) -> Option<reqwest::Url> {
     .then_some(url)
 }
 
+// 每份报告只拼装一次这些章节，按体积优化。逐条证据输出和转义仍按速度优化。
+#[cfg_attr(not(debug_assertions), optimize(size))]
 pub fn device(html: &mut String, data: &Structured) {
     html.push_str(r#"<section id="device-info" class="device-overview" aria-label="设备信息"><dl class="device-primary">"#);
     for (label, value, missing, class) in [
@@ -57,6 +59,7 @@ pub fn device(html: &mut String, data: &Structured) {
     html.push_str("</dl></section>");
 }
 
+#[cfg_attr(not(debug_assertions), optimize(size))]
 pub fn attention(
     html: &mut String,
     scan: &crate::analyzer::Scan,
@@ -136,6 +139,8 @@ fn metric(html: &mut crate::report::Html<'_>, value: &structured::Cell) {
         e(&value.text)
     );
 }
+
+#[cfg_attr(not(debug_assertions), optimize(size))]
 pub fn disks(html: &mut crate::report::Html<'_>, data: &Structured) {
     if !data.disks.is_empty() {
         html.push_str(r#"<section class="report-section"><div class="metric-heading metric-heading-section"><h2 id="disksec">磁盘与 SMART 信息</h2><p class="metric-note" data-search-ignore>红色为 SMART 指标提醒；累计值不能直接代表本次故障。点击盘位可复制原始信息。</p></div>"#);
@@ -318,6 +323,8 @@ fn fill(template: &str, values: &[&str]) -> String {
     }
     out
 }
+
+#[cfg_attr(not(debug_assertions), optimize(size))]
 pub fn system(html: &mut crate::report::Html<'_>, data: &Structured) {
     let d = &data.device;
     let basic = fill(

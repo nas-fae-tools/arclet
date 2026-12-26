@@ -2,9 +2,15 @@
 use crate::{Desktop, ball, desktop};
 use serde_json::Value;
 use std::{cell::RefCell, path::Path, ptr::null_mut, time::Duration};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    System::{
+        Power::{
+            HPOWERNOTIFY, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
+        },
+        SystemServices::GUID_POWER_SAVING_STATUS,
+    },
     UI::{
         Shell::{
             DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING,
@@ -24,6 +30,7 @@ struct Tray {
     normal: HICON,
     alert: HICON,
     shell_ready: u32,
+    power_notifications: HPOWERNOTIFY,
     alert_generation: u64,
     alerting: bool,
     menu_open: bool,
@@ -88,6 +95,13 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         normal: load_icon(NORMAL),
         alert: load_icon(ALERT),
         shell_ready: unsafe { RegisterWindowMessageW(windows_sys::core::w!("TaskbarCreated")) },
+        power_notifications: unsafe {
+            RegisterPowerSettingNotification(
+                hwnd,
+                &GUID_POWER_SAVING_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+        },
         alert_generation: 0,
         alerting: false,
         menu_open: false,
@@ -114,6 +128,9 @@ unsafe extern "system" fn window_proc(
             if let Some(tray) = state.borrow_mut().take() {
                 unsafe {
                     Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
+                    if tray.power_notifications != 0 {
+                        UnregisterPowerSettingNotification(tray.power_notifications);
+                    }
                     DestroyIcon(tray.alert);
                     DestroyIcon(tray.normal);
                 }
@@ -122,6 +139,23 @@ unsafe extern "system" fn window_proc(
         unsafe {
             RemoveWindowSubclass(hwnd, Some(window_proc), id);
             drop(Box::from_raw(reference as *mut AppHandle));
+        }
+    } else if matches!(
+        message,
+        WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOMPOSITIONCHANGED
+            | WM_POWERBROADCAST
+            | WM_TIMECHANGE
+    ) {
+        let app = unsafe { &*(reference as *const AppHandle) };
+        if message == WM_TIMECHANGE
+            || (message == WM_POWERBROADCAST && w as u32 == PBT_APMRESUMEAUTOMATIC)
+        {
+            app.state::<crate::tickets::Tickets>().wake();
+        }
+        if message != WM_TIMECHANGE {
+            let _ = app.emit("system-material-changed", ());
         }
     } else if message == CALLBACK {
         let app = unsafe { (&*(reference as *const AppHandle)).clone() };

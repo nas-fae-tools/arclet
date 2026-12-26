@@ -1,10 +1,12 @@
 use std::{
     cell::{Cell, RefCell},
     path::Path,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
+use fragile::Sticky;
 use nasdiag_tauri::analyzer::is_archive;
+use windows::Win32::Foundation::{RPC_E_DISCONNECTED, RPC_E_WRONG_THREAD};
 use windows::Win32::System::Ole::IOleWindow;
 use windows::{
     Win32::{
@@ -36,32 +38,42 @@ struct Selection {
     setup_error: RefCell<Option<windows::core::Error>>,
 }
 
-#[implement(IFileDialogEvents)]
-struct DialogEvents {
+struct DialogState {
     dialog: IFileOpenDialog,
-    selection: Rc<Selection>,
+    selection: Selection,
+}
+
+// Show 在窗口线程持有对话框。COM 可能在别的线程释放事件对象，不能让它持有对话框本身。
+#[implement(IFileDialogEvents, Agile = false)]
+struct DialogEvents {
+    state: Sticky<Weak<DialogState>>,
 }
 
 impl IFileDialogEvents_Impl for DialogEvents_Impl {
     fn OnFolderChange(&self, _: Ref<IFileDialog>) -> windows::core::Result<()> {
-        if self.selection.window.get() != HWND::default() {
+        let state = self
+            .state
+            .try_with(Weak::upgrade)
+            .map_err(|_| RPC_E_WRONG_THREAD)?
+            .ok_or(RPC_E_DISCONNECTED)?;
+        if state.selection.window.get() != HWND::default() {
             return Ok(());
         }
         unsafe {
-            let window = self.dialog.cast::<IOleWindow>()?.GetWindow()?;
+            let window = state.dialog.cast::<IOleWindow>()?.GetWindow()?;
             if SetWindowSubclass(
                 window,
                 Some(confirm_selection),
                 1,
-                self as *const Self as usize,
+                Rc::as_ptr(&state) as usize,
             )
             .as_bool()
             {
-                self.selection.window.set(window);
+                state.selection.window.set(window);
             } else {
                 let error = windows::core::Error::from_thread();
-                self.selection.setup_error.replace(Some(error.clone()));
-                self.dialog.Close(error.code())?;
+                state.selection.setup_error.replace(Some(error.clone()));
+                state.dialog.Close(error.code())?;
             }
         }
         Ok(())
@@ -146,8 +158,8 @@ unsafe extern "system" fn confirm_selection(
     data: usize,
 ) -> LRESULT {
     unsafe {
-        // Show 同步持有事件订阅。WM_NCDESTROY 或 Show 返回后会解除子类化。
-        let events = &*(data as *const DialogEvents_Impl);
+        // Show 同步持有 DialogState，WM_NCDESTROY 或 Show 返回后先解除子类化再释放它。
+        let events = &*(data as *const DialogState);
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(window, Some(confirm_selection), id);
             events.selection.window.set(HWND::default());
@@ -217,10 +229,13 @@ unsafe fn show(owner: HWND) -> windows::core::Result<Vec<String>> {
             pszName: w!("日志包"),
             pszSpec: w!("*.tgz;*.tgz*.temp;*.tar.gz;*.zip;*.xlog"),
         }])?;
-        let selection = Rc::new(Selection::default());
-        let events: IFileDialogEvents = DialogEvents {
+        let state = Rc::new(DialogState {
             dialog: dialog.clone(),
-            selection: selection.clone(),
+            selection: Selection::default(),
+        });
+        let selection = &state.selection;
+        let events: IFileDialogEvents = DialogEvents {
+            state: Sticky::new(Rc::downgrade(&state)),
         }
         .into();
         let cookie = dialog.Advise(&events)?;

@@ -999,7 +999,7 @@ fn normalize_targets(mut targets: Vec<Deletion>) -> Vec<Deletion> {
 
 impl Engine {
     pub fn drag_file(&self, id: &str) -> Result<DragFile, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let task = state
             .tasks
             .iter()
@@ -1112,7 +1112,7 @@ impl Engine {
         let mut targets = self.snapshot_deletions(candidates, &check, root.is_some())?;
         if !empty_customers.is_empty() {
             let existing: HashSet<_> = targets.iter().map(|target| key(&target.path)).collect();
-            let state = self.state.lock().unwrap().clone();
+            let state = self.lock_state().clone();
             let results = ResultIndex::new(&state);
             empty_customers.retain(|entry| {
                 !protected(&state, &self.data, &entry.path)
@@ -1169,7 +1169,7 @@ impl Engine {
                 return Ok(false);
             }
             {
-                let state = self.state.lock().unwrap();
+                let state = self.lock_state();
                 if protected(&state, &self.data, path) || pending_archive(&state, path) {
                     return Err("文件正在使用或位于受保护的目录，请检查相关任务。");
                 }
@@ -1207,9 +1207,7 @@ impl Engine {
         let sources = candidates.iter().any(|candidate| !candidate.result);
         if let [id] = ids {
             let mobile = self
-                .state
-                .lock()
-                .unwrap()
+                .lock_state()
                 .tasks
                 .iter()
                 .find(|task| task.id == *id && task.mobile_log())
@@ -1431,9 +1429,7 @@ impl Engine {
             .filter(|_| root.is_none() && include_results)
         {
             let sources: HashSet<_> = self
-                .state
-                .lock()
-                .unwrap()
+                .lock_state()
                 .tasks
                 .iter()
                 .filter(|task| {
@@ -1462,7 +1458,7 @@ impl Engine {
             }
         }
         // 旧记录与磁盘身份的核验不占用任务锁，执行前用实时状态再次核对保护范围。
-        let state = self.state.lock().unwrap().clone();
+        let state = self.lock_state().clone();
         if let Some(root) = root
             && !state
                 .config
@@ -1869,7 +1865,7 @@ impl Engine {
         if root.is_none() {
             client_downloads(&self.data, &mut customers);
         }
-        let mut live = self.state.lock().unwrap();
+        let mut live = self.lock_state();
         live.deleting = true;
         let state = live.clone();
         drop(live);
@@ -2024,7 +2020,7 @@ impl Engine {
         }
         let delete_ms = delete_started.elapsed().as_secs_f64() * 1000.;
         // 只把已成功删除的目标合入最新状态，不能覆盖并发完成的其它分析。
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let mut removed = Vec::new();
         let mut changed_rows = false;
         state.tasks.retain_mut(|task| {
@@ -2087,7 +2083,7 @@ impl Engine {
         let save = if !changed_rows && removed.is_empty() {
             Ok(())
         } else {
-            self.persist(&state)
+            self.persist(&mut state)
         };
         for id in removed {
             (self.event)(json!({"event":"removed","data":id}));
@@ -2101,7 +2097,7 @@ impl Engine {
 
     fn cleanup_client_files(&self, customers: &mut HashSet<String>) -> ClientFiles {
         let mut files = client_downloads(&self.data, customers);
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         for task in &state.tasks {
             if !task.directory
                 && let Some(directory) = Path::new(&task.source).parent()
@@ -2151,7 +2147,7 @@ impl Engine {
                 // 结果直接从可核验的登记分页，默认范围不再为找到结果遍历整个磁盘。
                 let mut ids = Vec::new();
                 if config.cleanup_kinds.contains(&CleanupKind::Results) {
-                    let state = self.state.lock().unwrap();
+                    let state = self.lock_state();
                     ids = state
                         .tasks
                         .iter()
@@ -2196,9 +2192,7 @@ impl Engine {
                 )?;
                 // 登记结果还需结合任务时间核对，实际删除前重新检查保留期。
                 let expired_outputs: HashSet<_> = self
-                    .state
-                    .lock()
-                    .unwrap()
+                    .lock_state()
                     .tasks
                     .iter()
                     .filter(|task| {
@@ -2271,7 +2265,7 @@ impl Engine {
     pub fn archive_preview(&self, ids: &[String], path: Option<&str>) -> Result<Value, String> {
         let _job = self.read_job()?;
         let mut operations = self.file_operations.lock().unwrap();
-        let state = self.state.lock().unwrap().clone();
+        let state = self.lock_state().clone();
         let directory = paths::local_path(&state.config.archive_dir)
             .map_err(|_| "请先在目录管理中设置可访问的归档文件夹。")?;
         if !directory.is_dir() {
@@ -2416,7 +2410,7 @@ impl Engine {
                 failures.push("已取消归档。".into());
                 break;
             }
-            if self.state.lock().unwrap().config.archive_dir != directory {
+            if self.lock_state().config.archive_dir != directory {
                 return Err("归档设置已变化，请重新确认。".into());
             }
             match self.archive_one(&item, Path::new(&directory)) {
@@ -2443,7 +2437,7 @@ impl Engine {
                 Some(file)
             };
         if let Some(prior) = &item.resume {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             if !state
                 .archives
                 .get(&record_key)
@@ -2454,7 +2448,7 @@ impl Engine {
                 return Err("无法核对待完成归档，已保留文件。".into());
             }
         } else {
-            check_archive(&self.state.lock().unwrap(), &self.data, source, directory)?;
+            check_archive(&self.lock_state(), &self.data, source, directory)?;
             let target_parent = dest.parent().ok_or("无效的归档位置。")?;
             let _directory = pin_parents(target_parent)?;
             fs::create_dir(target_parent)
@@ -2507,7 +2501,7 @@ impl Engine {
                 }
             };
             // 复制及磁盘刷新仅持文件操作互斥和父链/文件句柄，发布映射前复核并发变化。
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             if state.config.archive_dir != directory.to_string_lossy()
                 || check_archive(&state, &self.data, source, directory).is_err()
                 || self.archive_cancel.load(Ordering::SeqCst)
@@ -2536,7 +2530,7 @@ impl Engine {
                     task.suppress_auto_open = true;
                 }
             }
-            if let Err(error) = self.persist(&state) {
+            if let Err(error) = self.persist(&mut state) {
                 state.tasks = old_tasks;
                 state.archives.remove(&record_key);
                 let _ = mark_deleted(&copy);
@@ -2553,7 +2547,7 @@ impl Engine {
         // 先持有已登记副本读句柄，再按原包句柄删除，避免按可被替换的路径操作。
         let _target = pin_parents(dest)?;
         let copy = open(dest, false, FILE_SHARE_READ)?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.config.archive_dir != directory.to_string_lossy()
             || protected(&state, &self.data, source)
             || identity(&copy)?
@@ -2573,7 +2567,7 @@ impl Engine {
             drop(file);
         }
         state.archives.get_mut(&record_key).unwrap().complete = true;
-        if let Err(error) = self.persist(&state) {
+        if let Err(error) = self.persist(&mut state) {
             state.archives.get_mut(&record_key).unwrap().complete = false;
             return Err(error);
         }
@@ -2585,7 +2579,7 @@ impl Engine {
 struct DeletionGuard<'a>(&'a Engine);
 impl Drop for DeletionGuard<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().deleting = false;
+        self.0.lock_state().deleting = false;
         self.0.ready.notify_all();
     }
 }

@@ -4,6 +4,9 @@ const windowHandle = window.__TAURI__.window.getCurrentWindow();
 const $ = selector => document.querySelector(selector);
 const progress = $('#update-progress');
 const status = $('#update-message');
+$('#minimize').onclick = () => windowHandle.minimize();
+$('#maximize').onclick = () => windowHandle.toggleMaximize();
+$('#close').onclick = () => windowHandle.close();
 let working = false, candidate = null;
 function render(state) {
   candidate = state.candidate;
