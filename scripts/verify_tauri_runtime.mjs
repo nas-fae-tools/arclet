@@ -627,6 +627,12 @@ async function verifyTicketExclusions(settings) {
   const checkSelection = () => settings.evaluate("[...document.querySelectorAll('#ticket-excluded [aria-pressed=true]')].map(button => button.textContent)");
   assert.deepEqual(await checkSelection(), ['A1', 'C']);
   assert.deepEqual((await settings.evaluate(command('snapshot'))).config.ticket_excluded_shifts, ['A1', 'C']);
+  const colors = await settings.evaluate(`['A1', 'A'].map(shift => {
+    const style = getComputedStyle(document.querySelector('[data-shift=' + shift + ']'));
+    return [style.backgroundColor, style.color];
+  })`);
+  assert.deepEqual(colors[0], ['rgb(29, 95, 193)', 'rgb(255, 255, 255)']);
+  assert.notEqual(colors[1][0], colors[0][0]);
   await settings.evaluate("save({ticket_mode:'same_shift'})");
   assert.ok(await settings.evaluate("document.querySelector('#ticket-excluded-row').hidden"));
   await settings.evaluate("save({ticket_mode:'smart'})");
@@ -2438,29 +2444,16 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await settings.evaluate("document.querySelector('[data-tab=about]').click()");
   assert.equal(await settings.evaluate("document.querySelectorAll('#about img').length"), 0);
   await settings.screenshot('03-settings.png');
-  const project = await settings.evaluate(`(async () => {
+  const project = await settings.evaluate(`(() => {
     const content = document.querySelector('.settings-content');
-    const clipboard = navigator.clipboard;
-    const notice = document.querySelector('#notice');
-    const previous = notice.textContent;
-    const kind = notice.dataset.kind;
-    let copied;
-    try {
-      clipboard.writeText = async text => { copied = text; };
-      await document.querySelector('#copy-repo').onclick();
-      return [copied, document.querySelector('#notice').textContent,
-        document.querySelector('#project-feedback').dataset.hint,
-        content.scrollHeight - content.clientHeight];
-    } finally {
-      delete clipboard.writeText;
-      notice.textContent = previous;
-      if (kind === undefined) delete notice.dataset.kind;
-      else notice.dataset.kind = kind;
-    }
+    const repo = document.querySelector('#project-repo');
+    const feedback = document.querySelector('#project-feedback');
+    return [repo.textContent, repo.dataset.hint, feedback.textContent, feedback.dataset.hint,
+      content.scrollHeight - content.clientHeight];
   })()`);
-  assert.deepEqual(project.slice(0, 3), ['https://github.com/nas-fae-tools/arclet', '仓库地址已复制', '在 GitHub 上提交问题或功能建议']);
-  assert.ok(project[3] <= 2, '关于页溢出 ' + project[3]);
-  results.push('关于页项目链接、模拟剪贴板复制、反馈提示和默认窗口布局');
+  assert.deepEqual(project.slice(0, 4), ['nas-fae-tools/arclet', 'https://github.com/nas-fae-tools/arclet', '提交问题与建议', '在 GitHub 上提交问题或功能建议']);
+  assert.ok(project[4] <= 2, '关于页溢出 ' + project[4]);
+  results.push('关于页项目链接、反馈提示和默认窗口布局');
   results.push('主窗口目录管理入口直接打开对应设置页');
   await settings.evaluate("document.getElementById('view-logs').click()");
   const logs = await connect('logs');

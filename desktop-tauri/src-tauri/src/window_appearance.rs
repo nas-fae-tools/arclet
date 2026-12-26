@@ -165,7 +165,14 @@ fn transparency_allowed() -> bool {
 pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
     if !matches!(
         window.label(),
-        "main" | "settings" | "logs" | "update" | "cloud" | "cloud-history" | "ticket-roster"
+        "main"
+            | "settings"
+            | "logs"
+            | "update"
+            | "cloud"
+            | "cloud-history"
+            | "ticket-badge"
+            | "ticket-roster"
     ) {
         return false;
     }
