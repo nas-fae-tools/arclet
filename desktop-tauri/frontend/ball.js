@@ -296,7 +296,9 @@ function reportStatus() {
   else if (duty.available && duty.self_online === true) {
     state = ['gap', 'smart_gap', 'alone'].includes(duty.reason) ? 'information' : 'reception';
   }
-  setArtwork(state, Boolean(working), hasWarning || Boolean(authorizations.length), transfer);
+  // 只在本人在线并达到接待差值提醒时显示超负荷。离线领先、仅本人在线和建议上线仍是普通提示。
+  const overloaded = state === 'information' && duty.self_online && ['gap', 'smart_gap'].includes(duty.reason);
+  setArtwork(overloaded ? 'overload' : state, Boolean(working), hasWarning || Boolean(authorizations.length), transfer);
   const lines = [];
   // 先放需要处理的异常，再给每个活动任务保留一行。空间紧张时先收起文件名。
   if (authorization) lines.push({

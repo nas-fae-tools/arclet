@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 const noop = () => {};
 const gradient = () => ({ addColorStop: noop });
-const context = new Proxy({ createRadialGradient: gradient }, {
+const context = new Proxy({ createRadialGradient: gradient, createLinearGradient: gradient }, {
   get: (target, key) => target[key] ?? noop,
 });
 const canvas = { width: 256, height: 256, getContext: () => context };
@@ -62,6 +62,45 @@ vm.runInContext(source + `
   transition = null;
   fireIdleTimer();
   assert.equal(idleMotion.kind, 'hop');
+  setArtwork('overload', false, false, null);
+  transition = null;
+  assert.equal(idleMotion, null);
+  const burst = idleTimer;
+  setArtwork('overload', false, false, null);
+  assert.equal(idleTimer, burst, '刷新工单状态不会推迟喷气');
+  fireIdleTimer();
+  assert.equal(idleMotion.kind, 'steam');
+  assert.ok(sampleIdlePose(215).scaleY < 1);
+  setHoverArtwork(true);
+  assert.ok(sampleIdlePose(110).scaleY > 1);
+  draw(900);
+  sampleIdlePose(1650);
+  assert.equal(idleMotion, null);
+  assert.ok(idleTimer, '两次喷气之间等待计时器');
+  setArtworkVisible(false);
+  assert.equal(idleTimer, 0);
+  setHoverArtwork(false);
+  setArtworkVisible(true);
+  fireIdleTimer();
+  setArtwork('reception', false, false, null);
+  assert.equal(idleMotion, null, '接待量回落应立即停止喷气');
+  setArtwork('overload', false, false, null);
+  transition = null;
+  media.matches = true;
+  fireIdleTimer();
+  assert.equal(idleMotion, null, '减少动画已生效时，挂起的计时器不能重新启动喷气');
+  media.matches = false;
+  media.change();
+  fireIdleTimer();
+  media.matches = true;
+  draw(960);
+  assert.equal(idleMotion, null);
+  assert.equal(animation, 0, '减少动画时应显示静态超负荷形象');
+  media.matches = false;
+  setArtwork('idle', false, false, null);
+  transition = null;
+  fireIdleTimer();
+  assert.equal(idleMotion.kind, 'hop');
   media.matches = true;
   media.change();
   assert.equal(idleMotion, null);
@@ -69,4 +108,4 @@ vm.runInContext(source + `
   draw(1000);
 `, sandbox);
 
-console.log('Arclet idle motion: timer, online idle, all three poses, work interruption and reduced motion passed.');
+console.log('Arclet idle motion: timer, online idle, all three poses, overload, work interruption and reduced motion passed.');

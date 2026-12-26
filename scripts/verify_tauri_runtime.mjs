@@ -2726,10 +2726,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await bubble.screenshot('ball-duty.png');
   await ball.evaluate("duty = {...duty, reason:'smart_gap', badge_detail:['接待 7','均值 4.1','多 2.9'], fact:'建议挂起'}; reportStatus()");
   await waitBubble(true, /在线.*均值 4.1多 2.9建议挂起$/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'overload');
   assert.equal(await bubble.evaluate("document.querySelector('main').childElementCount"), 4);
   await bubble.screenshot('ball-duty-alert.png');
-  await ball.evaluate("duty = {...duty, self_online:false, fact:''}; reportStatus()");
+  await ball.evaluate("duty = {...duty, reason:'gap'}; reportStatus()");
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'overload');
+  await ball.evaluate("duty = {...duty, reason:'alone', fact:'仅你在线'}; reportStatus()");
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'information');
+  await ball.evaluate("duty = {...duty, reason:'smart_gap', self_online:false, fact:''}; reportStatus()");
   await waitBubble(true, /离线.*均值 4.1多 2.9$/);
+  assert.equal(await ball.evaluate('ball.dataset.state'), 'information');
+  results.push('在线接待达到差值阈值时小弧进入超负荷，独自在线和离线领先时仅提示');
   assert.equal(await bubble.evaluate("[...document.querySelectorAll('main > div')].every(row => row.scrollWidth <= row.clientWidth)"), true);
   await ball.evaluate("duty = {...duty, reason:'resume', resume_tied:true, badge_detail:['接待 7','均值 7','持平'], fact:'建议上线'}; reportStatus()");
   await waitBubble(true, /持平建议上线/);
