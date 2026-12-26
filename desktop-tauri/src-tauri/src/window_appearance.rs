@@ -160,7 +160,57 @@ fn transparency_allowed() -> bool {
             .is_ok_and(|value| value != 0)
 }
 
-// 同步命令在窗口线程执行。只有 DWM 和 WebView2 都成功后，页面才移除实色底板。
+// 系统临时窗口材质在失焦时会变实色，无法用于不抢焦点的气泡和名单。
+// 仅在已支持系统亚克力的版本尝试按窗口合成，接口不可用时仍走标准 DWM。
+fn set_acrylic(hwnd: HWND, enabled: bool) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::core::{BOOL, s, w};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        color: u32,
+        animation: u32,
+    }
+    #[repr(C)]
+    struct Attribute {
+        key: u32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    type SetAttribute = unsafe extern "system" fn(HWND, *mut Attribute) -> BOOL;
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACRYLIC_BLUR_BEHIND: u32 = 4;
+
+    // 借用进程已加载的 user32，调用期间两块数据都在当前窗口线程的栈上。
+    unsafe {
+        let module = GetModuleHandleW(w!("user32.dll"));
+        if module.is_null() {
+            return false;
+        }
+        let Some(address) = GetProcAddress(module, s!("SetWindowCompositionAttribute")) else {
+            return false;
+        };
+        let set =
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetAttribute>(address);
+        let mut policy = AccentPolicy {
+            state: if enabled { ACRYLIC_BLUR_BEHIND } else { 0 },
+            flags: 0,
+            // 原生颜色按 ABGR 排列。最通透时也为深色桌面保留浅色衬底。
+            color: 0x80ff_fbf8,
+            animation: 0,
+        };
+        let mut attribute = Attribute {
+            key: WCA_ACCENT_POLICY,
+            data: &raw mut policy,
+            size: size_of::<AccentPolicy>(),
+        };
+        set(hwnd, &raw mut attribute) != 0
+    }
+}
+
+// 同步命令在窗口线程执行。只有原生合成和 WebView2 都成功后，页面才移除实色底板。
 #[tauri::command]
 pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
     if !matches!(
@@ -177,17 +227,23 @@ pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
     ) {
         return false;
     }
-    let enabled = enabled && transparency_allowed();
     let build = windows_version::OsVersion::current().build;
-    let Some((attribute, value)) = backdrop(build, enabled) else {
+    let Ok(hwnd) = window.hwnd() else {
         return false;
     };
-    let Ok(hwnd) = window.hwnd() else {
+    let hwnd = hwnd.0 as HWND;
+    let enabled = enabled
+        && build >= 22000
+        && transparency_allowed()
+        && window
+            .set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)))
+            .is_ok();
+    let Some((attribute, value)) = backdrop(build, enabled) else {
         return false;
     };
     let set = |key: i32, value: i32| unsafe {
         DwmSetWindowAttribute(
-            hwnd.0 as HWND,
+            hwnd,
             key as u32,
             (&raw const value).cast(),
             size_of::<i32>() as u32,
@@ -197,19 +253,14 @@ pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
         set(DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
     }
-    if !set(attribute, value) || !enabled {
-        return false;
-    }
-    if window
-        .set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)))
-        .is_err()
-    {
-        if let Some((key, off)) = backdrop(build, false) {
-            set(key, off);
+    if attribute == DWMWA_SYSTEMBACKDROP_TYPE {
+        // 两种背景不能叠加。关闭、切换主题或进入节电模式时也要清掉窗口合成策略。
+        if enabled && set(attribute, DWMSBT_NONE) && set_acrylic(hwnd, true) {
+            return true;
         }
-        return false;
+        set_acrylic(hwnd, false);
     }
-    true
+    set(attribute, value) && enabled
 }
 
 #[test]
@@ -664,7 +715,7 @@ pub fn scale_content(window: &WebviewWindow) {
     let (width, height) = match window.label() {
         "main" => (600.0, 360.0),
         "settings" => (580.0, 350.0),
-        "update" => (480.0, 420.0),
+        "update" => (480.0, 450.0),
         "cloud" => (480.0, 120.0),
         _ => return,
     };
@@ -722,7 +773,7 @@ pub fn scale_content(window: &WebviewWindow) {
     if window.set_zoom(factor).is_err() {
         return;
     }
-    if matches!(window.label(), "main" | "settings") {
+    if matches!(window.label(), "main" | "settings" | "update") {
         // 自绘标题栏模拟系统固定大小，缩放只应用于正文。
         if window
             .eval(format!(

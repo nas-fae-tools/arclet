@@ -36,9 +36,15 @@
 }
 
 @media (forced-colors: none) {
-  /* 所有原生材质窗口只在最外层染色，正文与标题栏透出同一层 DWM 背景。 */
+  /* 原生材质只在最外层染色。深色桌面会透过窗口，次级文字也需要足够的对比度。 */
   html[data-material] body[data-palette="system"] {
-    background: linear-gradient(155deg, #ffffff24, #ffffff00 55%), rgb(240 247 255 / var(--frost-tint, 28%));
+    --ink: #101c2c;
+    --muted: #2d3d52;
+    --success: #064b36;
+    --danger: #a50f18;
+    --warning: #784208;
+    --action-ink: #063e87;
+    background: linear-gradient(155deg, #ffffff16, #ffffff00 55%), rgb(240 247 255 / var(--frost-tint, 28%));
   }
   [data-palette="system"] {
     --builtin-page: #fff;

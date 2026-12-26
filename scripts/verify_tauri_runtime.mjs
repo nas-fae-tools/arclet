@@ -176,6 +176,29 @@ async function verifyDefaultBackground(page, expected) {
     ? ['rgba(0, 0, 0, 0)', 'rgba(240, 247, 255, 0.28)', 'rgba(0, 0, 0, 0)']
     : Array(3).fill('rgb(255, 255, 255)'));
 }
+async function verifyMaterialPicker(page, selector) {
+  const input = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const select = await page.evaluate(`(() => {
+    const field = ${input};
+    const { x, y, width, height } = field.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2, value: field.value, custom: CSS.supports('appearance: base-select') };
+  })()`);
+  if (!select.custom) return;
+  const point = { x: select.x, y: select.y, button: 'left', clickCount: 1 };
+  await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', ...point});
+  await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', ...point});
+  assert.equal(await page.evaluate(`(() => {
+    const field = ${input};
+    const picker = getComputedStyle(field, '::picker(select)');
+    return field.matches(':open') && picker.backdropFilter !== 'none'
+      && field.selectedOptions[0].checkVisibility() && picker.backgroundColor.startsWith('rgba(');
+  })()`), true, selector + ' 展开时应能看到已选项和半透明列表');
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.send('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  }
+  assert.equal(await page.evaluate(input + ".matches(':open')"), false);
+  assert.equal(await page.evaluate(input + '.value'), select.value);
+}
 async function verifySettingsAppearance(settings, main) {
   const material = await main.evaluate(hasMaterial);
   await verifyDefaultBackground(main, material);
@@ -314,6 +337,9 @@ async function verifySettingsAppearance(settings, main) {
     // 圣诞节：12-25 展示，12-24/12-26 回退默认
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25')");
     await waitBall("images.idle?.src.includes('holidays/christmas/idle.webp') && images.idle.naturalWidth === 256");
+    await main.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-25'); document.querySelector('#empty img').decode()");
+    assert.equal(await main.evaluate("document.querySelector('#empty img').src"), await ball.evaluate('images.idle.src'));
+    await main.evaluate('window.__nasdiagSetHolidayTestDate(null)');
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-24')");
     await waitBall("images.idle?.src.endsWith('/floating-ball/idle.webp')");
     await ball.evaluate("window.__nasdiagSetHolidayTestDate('2026-12-26')");
@@ -342,6 +368,7 @@ async function verifySettingsAppearance(settings, main) {
 
   await settings.evaluate("document.querySelector('[data-tab=general]').click()");
   assert.deepEqual(await settings.evaluate("['#close-mode', '#task-order', '#open-mode'].map(id => document.querySelector(id).offsetWidth)"), [144, 144, 144]);
+  if (material) await verifyMaterialPicker(settings, '#analysis-limit');
   await settings.evaluate("document.querySelector('[data-tab=tickets]').click()");
   assert.equal(await settings.evaluate("document.querySelector('#ticket-mode').offsetWidth"), 144);
   results.push('八套内置主题 4×2 紧凑预览、筛选、暗夜模式禁用背景控件、专属悬浮球、圣诞/春节完整周期与高对比度回退');
@@ -424,14 +451,22 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   await change('background', join(output, '01-empty.png'));
   for (const page of [settings, main]) {
     await wait(page, "document.documentElement.hasAttribute('data-theme-image')");
-    assert.equal(await page.evaluate(hasMaterial), false);
+    assert.equal(await page.evaluate(hasMaterial), material);
   }
+  assert.equal(await settings.evaluate("$('#theme-frost').checkVisibility()"), true);
+  await settings.evaluate("invoke('appearance_change', {action:'opacity', opacity:0})");
+  for (const page of [settings, main]) {
+    await wait(page, "getComputedStyle(document.body, '::before').opacity === '0'");
+    await verifyDefaultBackground(page, material);
+  }
+  await settings.evaluate("invoke('appearance_change', {action:'opacity', opacity:100})");
   await change('restore-background');
   for (const page of [settings, main]) {
     await wait(page, "!document.documentElement.hasAttribute('data-theme-image')");
+    assert.equal(await page.evaluate("getComputedStyle(document.body, '::before').backgroundImage"), 'none');
     await verifyDefaultBackground(page, material);
   }
-  results.push('自定义背景优先于默认材质，移除图片后主窗和设置恢复一致');
+  results.push('主窗和设置的自定义背景不透明度与默认材质独立调节、同步和恢复');
   const checked = await change('preview',sample);
   assert.equal(checked.manifest.name,'潮汐微光');
   assert.equal(checked.ball_upgrade, null);
@@ -492,6 +527,8 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   const ball = await connect('ball');
   await ball.evaluate("['idle','offline','reception','information','update'].forEach(prepareFrames)");
   await wait(ball,"['idle','offline-04','reception-04','information-04','update-ready'].every(key => images[key].src.includes('nasdiag-theme.localhost/ball-'+key) && images[key].naturalWidth === 256)");
+  const themedEmpty = "$('#empty img').src.includes('nasdiag-theme.localhost/ball-idle') && $('#empty img').naturalWidth === 256";
+  await wait(main, themedEmpty);
   ball.ws.close();
   const duplicate = await change('preview',sample);
   assert.equal(duplicate.duplicate,'潮汐微光');
@@ -554,8 +591,10 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
     && images['working-07']?.src.includes('nasdiag-theme.localhost/ball-working-07')`);
   await settings.evaluate("document.querySelector('[data-ball=default]').click()");
   await wait(legacyBall, "images.idle?.src.endsWith('/idle.webp') && images.idle.naturalWidth === 256");
+  await wait(main, "$('#empty img').src.endsWith('/idle.webp') && $('#empty img').naturalWidth === 256");
   await settings.evaluate("document.querySelector('[data-ball=follow]').click()");
   await wait(legacyBall, "images.idle?.src.includes('nasdiag-theme.localhost/ball-idle')");
+  await wait(main, themedEmpty);
   const upgradedFile = join(output, 'legacy-upgraded.ugtheme');
   const incompleteFile = join(output, 'legacy-incomplete.ugtheme');
   const colorFile = join(output, 'legacy-color-only.ugtheme');
@@ -1233,6 +1272,26 @@ async function verifyPhotoAudit(main) {
   await waitFor("document.querySelector('.photo-row')?.innerText.includes('目标外跳过')");
   await waitFor("innerWidth < 760 || !!document.querySelector('#photos-side .photo-detail')");
   await main.screenshot('photos-list.png');
+  if (await main.evaluate(hasMaterial)) {
+    await verifyMaterialPicker(main, '#photos-page');
+    assert.equal(await main.evaluate("$('#photos').hidden"), false, 'Esc 关闭分类列表时应留在相册核对页');
+    await main.evaluate("$('#photos-filter').click()");
+    assert.ok(await main.evaluate(`(() => {
+      const dialog = $('#photos-options');
+      const color = getComputedStyle(dialog).backgroundColor;
+      const controls = [$('#photos-page'), $('#photos-device'), $('#photos-form select')];
+      return dialog.matches(':modal') && getComputedStyle($('.app-window')).filter.includes('blur(')
+        && color.startsWith('rgba(') && Number.parseFloat(color.split(',').at(-1)) < .75
+        && controls.every(field => getComputedStyle(field).appearance !== 'base-select'
+          || getComputedStyle(field, '::picker-icon').alignSelf === 'center');
+    })()`), '核对范围应透出窗口底色、虚化下方明细，三个下拉箭头均居中');
+    await main.screenshot('photos-filter.png');
+    await verifyMaterialPicker(main, '#photos-form select');
+    assert.equal(await main.evaluate("$('#photos-options').open"), true);
+    await main.evaluate("$('#photos-dismiss').click()");
+    assert.equal(await main.evaluate("getComputedStyle($('.app-window')).filter"), 'none');
+    results.push('相册核对范围透色、下拉选择与退出后恢复清晰');
+  }
   assert.equal(await main.evaluate(`(() => {
     const search = $('#photos-search'), results = $('#photos-list'), row = results.querySelector('.photo-row');
     search.dispatchEvent(new CompositionEvent('compositionstart'));
@@ -2068,7 +2127,10 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     "&& version.getBoundingClientRect().right <= document.querySelector('.title-actions').getBoundingClientRect().left; })()";
   for (let i = 0; i < 60 && !await main.evaluate(versionVisible); i++) await delay(50);
   assert.equal(await main.evaluate(versionVisible), true);
+  await main.evaluate("document.querySelector('#empty img').decode()");
+  assert.ok(await main.evaluate("$('#empty img').src.endsWith('/idle.webp') && !$('#empty img').draggable"));
   await main.screenshot('01-empty.png');
+  results.push('主窗空态显示静态悬浮球');
   const drag = (event, paths = []) => main.evaluate(`window.__TAURI__.event.emit(
     'main-file-drop', ${JSON.stringify({ type: event, paths })}
   )`);
@@ -2105,6 +2167,21 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok(report.includes('nasdiag-tauri-report://locate-source/' + ids[1]));
   assert.ok(report.includes('href="https://ug.link/synthetic-uglink" target="_blank" rel="noopener noreferrer"'));
   for (const text of ['id="photos"', 'href="#photos"', '相册备份核对', '查重命中 1 次']) assert.ok(!report.includes(text), '诊断报告出现相册核对内容：' + text);
+  const smartPoint = await main.evaluate(`(() => {
+    const {x, y, width, height} = list.querySelector('.smart-reminder.media').getBoundingClientRect();
+    return {x: x + width / 2, y: y + height / 2};
+  })()`);
+  const smartColors = `[...list.querySelectorAll('.smart-reminder.media, .smart-reminder.media svg')]
+    .map(node => getComputedStyle(node).color)`;
+  const danger = await main.evaluate("getComputedStyle(list.querySelector('.state.failed')).color");
+  const [red, green, blue] = danger.match(/\d+/g).map(Number);
+  assert.ok(red > green && red > blue, '默认主题的故障状态应为红色');
+  assert.deepEqual(await main.evaluate(smartColors), [danger, danger]);
+  await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...smartPoint});
+  assert.equal(await main.evaluate("list.querySelector('.smart-reminder.media').matches(':hover')"), true);
+  assert.deepEqual(await main.evaluate(smartColors), [danger, danger]);
+  await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: 5});
+  results.push('SMART 硬盘告警图标和文字在常态、悬停时均显示红色');
   assert.deepEqual(await main.evaluate(`(() => {
     const reminder = list.querySelector('.smart-reminder');
     reminder.focus();
@@ -2165,11 +2242,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     const keyboard = !selected.size && !batch.querySelector('.task-check').checked;
     $('#selection').click();
     const cases = [['固件','firmware'],['Windows','windows'],['macOS','macos'],['Linux','linux'],['安卓','android'],['iOS','ios'],['鸿蒙','harmony'],['安卓／鸿蒙','mobile'],['播放器','player'],['Web','web'],['','archive']];
-    const kinds = await Promise.all(cases.map(async ([log_type, expected]) => {
-      const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5}};
+    cases.push(['', 'folder', {directory:true}], ['', 'txt', {kind:'flashing_link'}]);
+    const kinds = await Promise.all(cases.map(async ([log_type, expected, extra]) => {
+      const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5},...extra};
       const {row} = createTaskRow(task,'',[],null);
       const img = row.querySelector('img'); await img.decode();
-      return row.dataset.fileDrag === expected && img.src.endsWith('/'+expected+'.png') && img.naturalWidth >= 64;
+      return row.dataset.fileDrag === (task.directory ? undefined : expected)
+        && img.src.endsWith('/'+expected+'.png') && img.naturalWidth === img.naturalHeight && img.naturalWidth >= 64;
     }));
     const blocked = [{directory:true},{state:'deferred'},{source_incomplete:true},{cloudId:'loading',dragReady:false}]
       .every(fields => !canStartDrag({signature:{size:5},...fields}));

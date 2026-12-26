@@ -578,6 +578,8 @@ function mountPhotos() {
   document.addEventListener('keydown', event => {
     if (!visible() || event.defaultPrevented || event.isComposing || $('dialog[open]')) return;
     if (event.key === 'Escape') {
+      // 可定制下拉列表的键盘事件会冒泡到页面，先让 WebView 关闭列表。
+      if (CSS.supports('selector(:open)') && $('#photos select:open')) return;
       event.preventDefault();
       if (!taskMenu.hidden) closeTaskMenu();
       else if (search.value) { search.value = ''; refreshPage(); }

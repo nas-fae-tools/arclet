@@ -80,7 +80,7 @@
   function syncBackground(frost = state?.preferences.frost ?? 0) {
     const current = ++revision;
     const enabled = materialWindow && frost > 0 && root.dataset.palette === 'system'
-      && !state?.manifest && !root.hasAttribute('data-theme-image') && !forced.matches;
+      && !state?.manifest && !forced.matches;
     if (!enabled) root.removeAttribute('data-material');
     // 原生窗口保持隐藏，等合成结果和最终底色一致后再放行首帧。快速切换只展示最后一次选择。
     painted = painted.catch(console.error).then(async () => {
@@ -162,6 +162,20 @@
     syncBackground();
     const frameSettings = resolveArtwork();
     window.dispatchEvent(new CustomEvent('theme-artwork', { detail: frameSettings }));
+    const empty = document.querySelector('#empty img');
+    if (empty) {
+      // 空态只取当前角色的待机帧。仅提供独立空态插画的旧主题仍可使用自己的图片。
+      const standalone = !forced.matches && preferences.ball !== 'default'
+        && !assets.includes('ball-idle') && assets.includes('empty-analysis');
+      const source = standalone ? localAsset('empty-analysis') : frameSettings.sources('idle');
+      if (empty.getAttribute('src') !== source) {
+        empty.onerror = () => {
+          empty.onerror = null;
+          empty.src = 'assets/floating-ball/idle.webp';
+        };
+        empty.src = source;
+      }
+    }
     const emptyMonitor = document.querySelector('#watch-art');
     if (emptyMonitor) {
       emptyMonitor.hidden = forced.matches || !assets.includes('empty-monitor');
@@ -170,7 +184,7 @@
     }
     // 默认主题没有替换图标。离开自定义主题时恢复一次原图，之后无需监听任务列表的增删。
     const restore = imageKeys.size > 0;
-    imageKeys = new Set(forced.matches ? [] : assets.filter(key => key.startsWith('icon-') || key === 'empty-analysis'));
+    imageKeys = new Set(forced.matches ? [] : assets.filter(key => key.startsWith('icon-')));
     observer.disconnect();
     additions.clear();
     if (restore || imageKeys.size) refreshImages(document);
@@ -185,13 +199,12 @@
   let imageKeys = new Set();
   function refreshImages(container) {
     const keys = imageKeys;
-    const selector = 'img[data-theme-original], #empty img, .titlebar > img, svg:has(use), [data-theme-icon], #add-folder svg, #change-archive svg';
+    const selector = '.titlebar > img, svg:has(use), [data-theme-icon], #add-folder svg, #change-archive svg';
     const graphics = container.querySelectorAll(selector);
     for (const graphic of container.matches?.(selector) ? [container, ...graphics] : graphics) {
       if (graphic instanceof HTMLImageElement) {
         graphic.dataset.themeOriginal ||= graphic.getAttribute('src');
-        const slot = graphic.closest('.titlebar') ? 'icon-window-logo' : 'empty-analysis';
-        const url = keys.has(slot) ? localAsset(slot) : graphic.dataset.themeOriginal;
+        const url = keys.has('icon-window-logo') ? localAsset('icon-window-logo') : graphic.dataset.themeOriginal;
         if (graphic.getAttribute('src') !== url) graphic.src = url;
         continue;
       }
@@ -345,7 +358,7 @@
     const opacity = document.querySelector('#theme-opacity');
     const backdropBar = document.querySelector('#appearance-backdrop-bar');
     const frost = document.querySelector('#theme-frost');
-    const system = status.preferences.theme === 'system' && !status.preferences.custom;
+    const system = status.preferences.theme === 'system';
     frost.parentElement.hidden = !system;
     frost.disabled = forced.matches;
     if (document.activeElement !== frost) frost.value = status.preferences.frost;

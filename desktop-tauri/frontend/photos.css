@@ -7,7 +7,9 @@
 #photos :is(button,select), .main-page .photo-summary button { min-height: 26px; padding: 0 5px; white-space: nowrap; gap: 5px; }
 #photos select { background: transparent; border-color: transparent; cursor: pointer; }
 #photos select:hover { background: var(--wash); }
-#photos option { background: var(--surface); color: var(--ink); }
+html:not([data-material]) #photos option { background: var(--surface); color: var(--ink); }
+html[data-material] #photos select { background: var(--control-fill); border-color: var(--control-border); }
+html[data-material] #photos select:enabled:hover { background: var(--control-hover); }
 #photos-page { width: 84px; font-weight: 600; }
 #photos-device { color: var(--muted); max-width: 46%; text-overflow: ellipsis; }
 .photo-sub, .photo-foot, .photo-line, #photos-stats { display: flex; align-items: center; gap: 4px; flex: none; }

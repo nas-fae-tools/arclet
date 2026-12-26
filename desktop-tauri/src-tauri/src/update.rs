@@ -700,10 +700,12 @@ fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
             tauri::WebviewUrl::App("update.html".into()),
         )
         .title("NAS诊断助手更新")
+        .decorations(false)
         .transparent(true)
-        .inner_size(480.0, 420.0)
-        .min_inner_size(400.0, 300.0)
-        .max_inner_size(720.0, 640.0)
+        // 标题栏移入客户区，为原有更新说明和操作区保留相同高度。
+        .inner_size(480.0, 450.0)
+        .min_inner_size(400.0, 330.0)
+        .max_inner_size(720.0, 670.0)
         .visible(false)
         .build()
         .map_err(|e| format!("无法打开更新窗口：{e}"))?
