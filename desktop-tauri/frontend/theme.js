@@ -347,7 +347,6 @@
     const frost = document.querySelector('#theme-frost');
     const system = status.preferences.theme === 'system' && !status.preferences.custom;
     frost.parentElement.hidden = !system;
-    opacity.parentElement.hidden = system;
     frost.disabled = forced.matches;
     if (document.activeElement !== frost) frost.value = status.preferences.frost;
     document.querySelector('#theme-frost-value').value = frost.value + '%';

@@ -170,7 +170,10 @@ async function verifySettingsAppearance(settings, main) {
   await verifyDefaultBackground(settings, material);
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
   for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 8; i++) await delay(50);
-  assert.equal(await settings.evaluate("document.querySelector('#theme-frost').valueAsNumber"), 72);
+  assert.deepEqual(await settings.evaluate(`['#theme-frost', '#theme-opacity'].map(selector => {
+    const input = document.querySelector(selector);
+    return [input.checkVisibility(), input.valueAsNumber];
+  })`), [[true, 72], [true, 100]]);
   for (const level of [0, 35, 72]) {
     const preview = await settings.evaluate(`(() => {
       const slider = document.querySelector('#theme-frost');

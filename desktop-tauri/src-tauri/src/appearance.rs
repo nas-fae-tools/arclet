@@ -819,7 +819,7 @@ pub async fn appearance_change(
                 store(&root, &preference)?;
             }
             "frost" => {
-                preference.frost = frost.filter(|n| *n <= 100).ok_or("磨砂强度超出范围。")?;
+                preference.frost = frost.filter(|n| *n <= 100).ok_or("背景模糊超出范围。")?;
                 store(&root, &preference)?;
             }
             "opacity" => {

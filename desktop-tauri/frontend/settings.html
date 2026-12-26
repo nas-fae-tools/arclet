@@ -55,17 +55,17 @@
             <button type="button" data-ball="follow" aria-pressed="true" data-hint="优先使用导入主题的悬浮球，内置主题使用小弧">跟随主题</button>
             <button type="button" data-ball="default" aria-pressed="false" data-hint="始终使用内置小弧形象">小弧</button>
           </div>
+          <div class="appearance-opacity-controls" id="frost-controls" hidden data-hint="默认 72%，调至 0% 关闭。需 Windows 11 开启透明效果。">
+            <label for="theme-frost">背景模糊</label>
+            <input type="range" id="theme-frost" min="0" max="100" value="72">
+            <output id="theme-frost-value" for="theme-frost">72%</output>
+          </div>
         </div>
         <div id="appearance-backdrop-bar" class="setting-row appearance-footer">
           <div class="appearance-background-actions">
             <span>背景图片</span>
             <button id="theme-pick" class="action-link" type="button">选择图片…</button>
             <button id="theme-restore" class="action-link" type="button" disabled>恢复主题背景</button>
-          </div>
-          <div class="appearance-opacity-controls" id="frost-controls" hidden data-hint="默认 72%，调至 0% 关闭。需 Windows 11 开启透明效果。">
-            <label for="theme-frost">磨砂强度</label>
-            <input type="range" id="theme-frost" min="0" max="100" value="72">
-            <output id="theme-frost-value" for="theme-frost">72%</output>
           </div>
           <div class="appearance-opacity-controls">
             <label for="theme-opacity">不透明度</label>

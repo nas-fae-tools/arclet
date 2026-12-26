@@ -771,6 +771,7 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 .appearance-ball-row > span { color: var(--muted); font-size: 12px; white-space: nowrap; }
 #ball-upgrade:not([hidden]) { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; }
 #ball-upgrade-copy { font-size: inherit; }
+#frost-controls { margin-inline-start: auto; }
 #ball-options { flex-wrap: nowrap; justify-content: flex-end; gap: 3px; }
 .settings-page .settings-content #ball-options button {
   min-height: 20px;
