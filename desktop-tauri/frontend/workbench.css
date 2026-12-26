@@ -764,7 +764,7 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 }
 .settings-page #appearance .appearance-ball-row {
   min-height: 24px;
-  padding-block: 2px;
+  padding: 2px 0;
   gap: 8px;
   border-top: 1px solid var(--line);
 }
