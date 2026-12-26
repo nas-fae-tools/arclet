@@ -14,6 +14,7 @@ mod mobile;
 mod notifications;
 mod report_open;
 mod session_store;
+mod task_menu;
 mod tickets;
 mod update;
 mod update_apply;
@@ -1039,6 +1040,8 @@ fn main() {
                 mobile::decode_account,
                 cloud::open_cloud,
                 core_request,
+                task_menu::prepare_task_menu,
+                task_menu::display_task_menu,
                 open_document,
                 select_inputs,
                 open_result,

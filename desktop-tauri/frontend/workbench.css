@@ -282,7 +282,6 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   padding: 0;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 100ms ease, visibility 100ms;
 }
 .main-page .task-actions button { width: var(--action-size); height: var(--action-size); }
 /* 只淡出按钮下的两行文字，让操作层直接透出当前行的主题和分组底色。 */
@@ -290,10 +289,10 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   --actions-width: calc(var(--action-count) * (var(--action-size) + var(--action-gap)) - var(--action-gap));
   mask-image: linear-gradient(to left, transparent var(--actions-width), black calc(var(--actions-width) + 20px));
 }
-.main-page .task-actions-visible .task-actions { visibility: visible; opacity: 1; }
+.main-page .task-actions-visible .task-actions { visibility: visible; opacity: 1; transition: opacity 100ms ease; }
 .main-page .task:not(.task-actions-visible) .task-actions { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
-  .main-page .task-actions { transition: none; }
+  .main-page .task-actions-visible .task-actions { transition: none; }
 }
 .main-page .task:has(.task-text :focus-visible) .task-actions { opacity: 0; pointer-events: none; }
 .main-page .task-actions button:not(:disabled):hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
@@ -314,6 +313,8 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
   z-index: 4;
 }
 .task-reason[hidden] { display: none; }
+.desktop-ui.task-popup, html:has(.task-popup) { background: transparent !important; }
+#task-menu.detached { display: none; }
 #task-menu { position: relative; z-index: 12; }
 #task-menu .task-menu-panel {
   background: var(--surface);
