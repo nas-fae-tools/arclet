@@ -1,11 +1,18 @@
 //! 主窗口只把已核验的单个本地文件交给 Windows，发送或上传由接收程序决定。
 use crate::{Desktop, cloud, update};
+use fragile::Sticky;
 use image::{
     RgbaImage,
     imageops::{self, FilterType},
 };
 use nasdiag_tauri::engine::DragFile;
-use std::{cell::Cell, os::windows::ffi::OsStrExt, sync::atomic::Ordering, time::Instant};
+use std::{
+    cell::Cell,
+    os::windows::ffi::OsStrExt,
+    rc::{Rc, Weak},
+    sync::atomic::Ordering,
+    time::Instant,
+};
 use tauri::{Manager, WebviewWindow};
 use windows::{
     Win32::{
@@ -53,14 +60,18 @@ impl Drop for DragSession {
     }
 }
 
-#[implement(IDropSource)]
+#[implement(IDropSource, Agile = false)]
 struct FileDropSource {
+    cursors: Sticky<Weak<DragCursors>>,
+}
+
+struct DragCursors {
     copy: Option<HCURSOR>,
     blocked: Option<HCURSOR>,
     previous: HCURSOR,
 }
 
-impl Drop for FileDropSource {
+impl Drop for DragCursors {
     fn drop(&mut self) {
         for cursor in [self.copy, self.blocked].into_iter().flatten() {
             unsafe {
@@ -179,10 +190,13 @@ impl IDropSource_Impl for FileDropSource_Impl {
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        let Ok(Some(cursors)) = self.cursors.try_with(Weak::upgrade) else {
+            return DRAGDROP_S_USEDEFAULTCURSORS;
+        };
         let cursor = if effect.contains(DROPEFFECT_COPY) {
-            self.copy
+            cursors.copy
         } else {
-            self.blocked
+            cursors.blocked
         };
         if let Some(cursor) = cursor {
             unsafe { SetCursor(Some(cursor)) };
@@ -224,7 +238,7 @@ fn gesture_held(window: &WebviewWindow, started: Instant) -> bool {
         } else {
             VK_RBUTTON
         };
-        GetForegroundWindow() == hwnd
+        GetForegroundWindow().0 == hwnd.0
             && GetAsyncKeyState(i32::from(button.0)) < 0
             && GetAsyncKeyState(i32::from(VK_ESCAPE.0)) >= 0
     }
@@ -259,10 +273,14 @@ fn start(
     if let Some(cursor) = blocked {
         unsafe { SetCursor(Some(cursor)) };
     }
-    let source: IDropSource = FileDropSource {
+    // 系统可能保留 COM 引用，光标仍应在 DoDragDrop 返回时由窗口线程恢复并释放。
+    let cursors = Rc::new(DragCursors {
         copy,
         blocked,
         previous,
+    });
+    let source: IDropSource = FileDropSource {
+        cursors: Sticky::new(Rc::downgrade(&cursors)),
     }
     .into();
     let mut effect = DROPEFFECT_NONE;

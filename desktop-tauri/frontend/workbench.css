@@ -1093,6 +1093,37 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 .log-page .log-content pre { flex: 1; min-height: 0; margin: 0; padding: 6px; overflow: auto; color: var(--ink); background: var(--page); border-color: var(--line); font: 12px/1.55 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .log-page .log-content pre:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 
+/* 桌面模糊交给 DWM。染色只铺一次，正文和浮层按阅读密度提高遮盖度。 */
+@media (forced-colors: none) {
+  html[data-material] body.desktop-ui[data-palette="system"] {
+    --control-fill: rgb(255 255 255 / 72%);
+    --control-border: rgb(32 55 81 / 16%);
+    --surface: rgb(250 252 255 / 97%);
+    --layer-shadow: 0 1px 4px #162b4614, 0 7px 18px #162b4624;
+    --selection: #dbeafb;
+    --wash: rgb(33 107 190 / 9%);
+    background: linear-gradient(155deg, #ffffff24, #ffffff00 55%), rgb(240 247 255 / 28%);
+  }
+  html[data-material] .desktop-ui :is(.app-window, .titlebar) { background: transparent; }
+  html[data-material] .task-search { border-bottom-color: rgb(32 55 81 / 36%); }
+  html[data-material] .task-search:focus-within { border-color: var(--input-focus); }
+  html[data-material] :is(#task-list:not(:empty), .photo-content, #cloud-rows:not(:empty), .setting-rows) {
+    background: rgb(255 255 255 / 48%);
+    border-radius: 8px;
+    box-shadow: inset 0 1px #ffffffb3, 0 1px 3px #18345810;
+  }
+  html[data-material] :is(.log-page .log-content pre, #update-notes) {
+    background: rgb(255 255 255 / 74%);
+    border-radius: 7px;
+  }
+  html[data-material] #appearance :is(.appearance-header, .appearance-footer) { background: #f7faffee; }
+  .theme-preview[data-palette="system"] .preview-window {
+    background-image: linear-gradient(125deg, #dbedff, #f6faff 60%, #e8e8fc);
+  }
+  html[data-material] #history-items { background: #fafcffc9; }
+  html[data-material] #history-items > :is(button:not(:hover, .active), div) { background: transparent; }
+}
+
 html[data-theme-image] .desktop-ui:is(.main-page, .settings-page:not(.cloud-page, .roster-page)) {
   --backdrop-scrim: color-mix(in srgb, var(--page) 78%, transparent);
 }

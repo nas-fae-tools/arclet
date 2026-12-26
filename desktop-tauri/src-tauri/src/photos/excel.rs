@@ -62,8 +62,10 @@ impl<'a> Sheet<'a> {
         headers: &[&str],
         cancel: &'a AtomicBool,
     ) -> Result<Self, String> {
-        let sheet = book.add_worksheet_with_constant_memory();
+        let sheet = book.add_worksheet_with_streaming().map_err(xerr)?;
         sheet.set_name(name).map_err(xerr)?;
+        // 流式写入首行时就固定了工作表布局，列宽和冻结窗格必须先全部设置完。
+        sheet.set_freeze_panes(1, 1).map_err(xerr)?;
         let header = Format::new()
             .set_bold()
             .set_background_color(0x285784)
@@ -82,13 +84,13 @@ impl<'a> Sheet<'a> {
             } else {
                 18
             };
+            sheet.set_column_width(col, width).map_err(xerr)?;
+        }
+        for (i, &label) in headers.iter().enumerate() {
             sheet
-                .set_column_width(col, width)
-                .map_err(xerr)?
-                .write_string_with_format(0, col, label, &header)
+                .write_string_with_format(0, i as u16, label, &header)
                 .map_err(xerr)?;
         }
-        sheet.set_freeze_panes(1, 1).map_err(xerr)?;
         Ok(Self {
             sheet,
             row: 1,
@@ -196,9 +198,13 @@ pub(super) fn export(
     if path.exists() {
         return Err("文件已存在，请使用新文件名导出。".into());
     }
-    let mut temp =
+    check_cancel(cancel)?;
+    let temp =
         tempfile::NamedTempFile::new_in(path.parent().ok_or("请选择导出目录。")?).map_err(error)?;
     let mut book = Workbook::new();
+    // 只写目标目录内这一份临时文件。所有工作表和 ZIP 尾部写完后才允许发布。
+    book.save_to_writer_start(temp.as_file().try_clone().map_err(error)?)
+        .map_err(xerr)?;
     let mut sheet = Sheet::new(&mut book, "核对汇总", &["项目", "内容"], cancel)?;
     sheet.write(&["设备".into(), r.label.clone()])?;
     sheet.write(&["日志覆盖".into(), r.coverage.clone()])?;
@@ -396,7 +402,8 @@ pub(super) fn export(
         sheet.finish()?;
     }
     check_cancel(cancel)?;
-    book.save_to_writer(temp.as_file_mut()).map_err(xerr)?;
+    book.save_to_writer_finish().map_err(xerr)?;
+    drop(book);
     check_cancel(cancel)?;
     temp.persist_noclobber(path)
         .map_err(|e| format!("无法保存报表，请换用可写目录或新文件名：{}", e.error))?;

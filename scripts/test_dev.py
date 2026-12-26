@@ -15,7 +15,7 @@ class DevelopmentEnvironmentTests(unittest.TestCase):
         self.root = Path(temporary.name)
         native = self.root / 'desktop-tauri/src-tauri'
         native.mkdir(parents=True)
-        (native / 'Cargo.toml').write_text('[package]\nrust-version = "1.97"\n')
+        (native / 'Cargo.toml').write_text('[package]\nrust-version = "1.101"\n')
         self.enterContext(patch.object(dev, 'ROOT', self.root))
         self.enterContext(patch.object(dev.platform, 'system', return_value='Windows'))
         self.enterContext(patch.object(dev.platform, 'machine', return_value='AMD64'))
@@ -36,7 +36,7 @@ class DevelopmentEnvironmentTests(unittest.TestCase):
     def inspect_tool(self, arguments):
         tool, *_ = arguments
         return {
-            'rustc': 'release: 1.99.0\nhost: x86_64-pc-windows-msvc',
+            'rustc': 'release: 1.101.0\nhost: x86_64-pc-windows-msvc',
             'cargo': 'ok',
             'node': 'v24.18.0',
             'npm.cmd': '11.16.0',
@@ -51,7 +51,7 @@ class DevelopmentEnvironmentTests(unittest.TestCase):
             self.assertEqual(dev.check_environment('installer')['ISCC'], 'ISCC')
 
     def test_doctor_rejects_unsupported_rust_and_inno(self):
-        for profile, tool, result in [('desktop', 'rustc', 'release: 1.96.0'),
+        for profile, tool, result in [('desktop', 'rustc', 'release: 1.100.0\nhost: x86_64-pc-windows-msvc'),
                                       ('installer', 'ISCC', '6.7.0')]:
             with self.subTest(tool=tool), patch.object(dev, 'resolve_tool', side_effect=lambda name: name), \
                  patch.object(dev, 'inspect', side_effect=lambda args: result if args[0] == tool else self.inspect_tool(args)):

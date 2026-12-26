@@ -90,6 +90,12 @@ fn rotations_outcomes_checks_and_workbook() {
             .read_to_string(&mut text)
             .unwrap();
         assert!(!text.contains("<f>"));
+        assert!(text.contains(r#"state="frozen""#));
+        assert!(text.contains("<cols>"));
+        if text.contains("=1+1.jpg") {
+            assert!(text.contains("<autoFilter "));
+            assert!(text.contains(r#"width="52."#));
+        }
         found |= text.contains("=1+1.jpg") && text.contains("1234567890123456789");
     }
     assert!(found);

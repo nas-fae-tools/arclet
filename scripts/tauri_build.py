@@ -178,6 +178,10 @@ def build_tauri(root: Path, *, installer=False, release_notes='', beta=None):
     subprocess.run([cargo, 'test', '--locked'], cwd=native, check=True, env=env)
     subprocess.run([cargo, 'clippy', '--locked', '--all-targets', '--', '-D', 'warnings'], cwd=native, check=True, env=env)
     bins = release_binaries(root)
+    # Cargo 的 trim-paths 只处理 Rust。MSVC 会把原生依赖的断言文件名编入程序，
+    # 按用户目录映射可同时覆盖 Cargo 缓存的长、短路径，交给 CL 解析带空格的目录。
+    flags = f'/experimental:deterministic "/pathmap:{Path.home()}=user"'
+    env['CL'] = (env.get('CL', '') + ' ' + flags).strip()
     subprocess.run([npm, 'exec', '--', 'tauri', 'build', '--no-bundle', '--', '--locked'], cwd=project, check=True, env=env)
     identity = json.loads(subprocess.check_output([bins / 'nasdiag-tauri.exe', '--build-info'], text=True, encoding='utf-8', timeout=10))
     if identity['version'] != display_version or identity['revision'] != revision or identity['channel'] != ('beta' if beta_key else 'stable'):

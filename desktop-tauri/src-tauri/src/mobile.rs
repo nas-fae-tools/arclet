@@ -244,7 +244,8 @@ pub fn restrict(window: &WebviewWindow) {
             return;
         };
         if let Ok(settings) = webview.Settings()
-            && let Ok(settings) = windows_core::Interface::cast::<ICoreWebView2Settings4>(&settings)
+            && let Ok(settings) =
+                webview2_core::Interface::cast::<ICoreWebView2Settings4>(&settings)
         {
             let _ = settings.SetIsPasswordAutosaveEnabled(false);
             let _ = settings.SetIsGeneralAutofillEnabled(false);
@@ -335,9 +336,9 @@ pub(crate) async fn web_session<T: serde::de::DeserializeOwned + Send + 'static>
     window
         .with_webview(move |view| unsafe {
             if let Ok(webview) = view.controller().CoreWebView2() {
-                let source = windows_core::HSTRING::from(script);
+                let source = webview2_core::HSTRING::from(script);
                 let _ = webview.ExecuteScript(
-                    windows_core::PCWSTR(source.as_ptr()),
+                    webview2_core::PCWSTR(source.as_ptr()),
                     &ExecuteScriptCompletedHandler::create(Box::new(move |_, value| {
                         let _ = send.send(serde_json::from_str::<T>(&value).ok());
                         Ok(())

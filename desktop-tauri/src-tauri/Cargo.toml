@@ -5,7 +5,7 @@ description = "NAS诊断助手"
 default-run = "nasdiag-tauri"
 autobins = false
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.101"
 
 [[bin]]
 name = "nasdiag-tauri"
@@ -18,38 +18,44 @@ test = false
 bench = false
 
 [build-dependencies]
-tauri-build = { version = "2.8.0", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = ["tray-icon"] }
-tokio = { version = "1", features = ["time", "macros", "fs"] }
+tauri = { version = "2.13.1", features = [] }
+tokio = { version = "1.55.0", features = ["time", "macros", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-opener = "2.7.3"
-tauri-plugin-single-instance = "2.5.3"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-global-shortcut = "2.4.1"
 winreg = "0.56.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "multipart", "stream", "rustls"] }
-base64 = "0.22"
+base64 = "0.23.1"
 ring = "0.17"
-sha2 = "0.10"
+sha2 = "0.11.3"
+digest-io = "0.1.0"
+hex = "0.4.3"
 semver = { version = "1", features = ["serde"] }
-serde_json = "1"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 regex = "1.13.2"
 aho-corasick = "1.1.5"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile = "3.27.0"
-rust_xlsxwriter = { version = "0.99.1", features = ["constant_memory"] }
+rust_xlsxwriter = { version = "0.107.0", features = ["streaming"] }
 flate2 = "1.1.11"
-tar = "0.4.46"
-zip = { version = "9.0.2", default-features = false, features = ["deflate"] }
+tar = "0.4.47"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
-windows = { version = "0.62.2", features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+fragile = { version = "3.0.0", default-features = false }
+windows = { version = "0.101.0", features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 webview2-com = "0.39.1"
-windows-core = "0.62.2"
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-core = "0.101.0"
+# WebView2 的 COM 接口仍由 windows-core 0.62 生成，须使用对应版本的接口和字符串类型。
+webview2-core = { package = "windows-core", version = "0.62.2" }
+windows-version = "0.1.7"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Power", "Win32_System_SystemServices", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "local-offset", "serde-well-known"] }
 
 [profile.release]
@@ -57,4 +63,5 @@ time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "loc
 codegen-units = 8
 lto = "thin"
 strip = true
+trim-paths = "object"
 panic = "abort"

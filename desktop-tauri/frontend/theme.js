@@ -4,7 +4,7 @@
   const root = document.documentElement;
   const forced = matchMedia('(forced-colors: active)');
   const builtin = {
-    // 沿用已保存的 system 标识，让旧默认主题直接切换到软件白底。
+    // 沿用已保存的 system 标识，原生材质不可用时使用浅色底板。
     // 保持 4 浅 + 4 深顺序，使 4 列画廊默认按两行整齐对齐。
     system: { name: '默认主题', mode: 'light' },
     'warm-paper': { name: '暖纸', mode: 'light' },
@@ -68,18 +68,33 @@
   };
   const solid = document.body.classList.contains('desktop-ui');
   const pixel = solid ? document.createElement('canvas').getContext('2d') : null;
+  const materialWindow = document.body.matches('.main-page, .settings-page, .log-page, .update-window, .cloud-history-page, .roster-page');
   let painted = Promise.resolve();
+  let revision = 0;
 
   function syncBackground() {
-    let color = null;
-    if (pixel) {
-      const background = getComputedStyle(document.body).backgroundColor;
-      root.style.backgroundColor = background;
-      pixel.fillStyle = background;
-      pixel.fillRect(0, 0, 1, 1);
-      color = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
-    }
-    painted = painted.catch(console.error).then(() => invoke('appearance_ready', { color }));
+    const current = ++revision;
+    const enabled = materialWindow && root.dataset.palette === 'system'
+      && !state?.manifest && !root.hasAttribute('data-theme-image') && !forced.matches;
+    if (!enabled) root.removeAttribute('data-material');
+    // 原生窗口保持隐藏，等合成结果和最终底色一致后再放行首帧。快速切换只展示最后一次选择。
+    painted = painted.catch(console.error).then(async () => {
+      if (current !== revision) return;
+      const material = materialWindow && await invoke('window_material', { enabled }).catch(() => false);
+      if (current !== revision) return;
+      root.toggleAttribute('data-material', material);
+      let color = null;
+      if (material) {
+        root.style.backgroundColor = 'transparent';
+      } else if (pixel) {
+        const background = getComputedStyle(document.body).backgroundColor;
+        root.style.backgroundColor = background;
+        pixel.fillStyle = background;
+        pixel.fillRect(0, 0, 1, 1);
+        color = [...pixel.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      }
+      await invoke('appearance_ready', { color });
+    });
     return painted;
   }
   const localAsset = key => `http://nasdiag-theme.localhost/${key}?r=${assetRevision}`;
@@ -137,8 +152,8 @@
     body.style.setProperty('--theme-image-opacity', String(preferences.opacity / 100));
     lastHoliday = detectHoliday();
     scheduleMidnightCheck();
-    syncBackground();
     root.toggleAttribute('data-theme-image', Boolean(background));
+    syncBackground();
     const frameSettings = resolveArtwork();
     window.dispatchEvent(new CustomEvent('theme-artwork', { detail: frameSettings }));
     const emptyMonitor = document.querySelector('#watch-art');
@@ -571,6 +586,9 @@
   });
   if (document.body.classList.contains('desktop-ui')) observer.observe(document.body, {childList: true, subtree: true});
   forced.addEventListener('change', apply);
+  if (materialWindow) listen('system-material-changed', () => {
+    if (state && root.dataset.palette === 'system') syncBackground();
+  }).catch(console.error);
   const recheckHoliday = () => {
     if (state && detectHoliday() !== lastHoliday) apply();
   };

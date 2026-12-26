@@ -1713,6 +1713,7 @@ fn show_cloud(app: &AppHandle, serial: Option<String>) -> Result<(), String> {
             .min_inner_size(480., 120.)
             .max_inner_size(560., 600.)
             .decorations(false)
+            .transparent(true)
             .visible(false)
             .build()
             .map_err(|e| format!("打开云端日志失败：{e}"))?
@@ -2200,6 +2201,7 @@ pub async fn cloud_request(
                 .owner(&caller)
                 .map_err(|e| format!("无法设置历史下拉窗口：{e}"))?
                 .decorations(false)
+                .transparent(true)
                 .resizable(false)
                 .shadow(false)
                 .focusable(false)

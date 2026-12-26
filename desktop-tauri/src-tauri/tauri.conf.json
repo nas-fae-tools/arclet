@@ -16,6 +16,7 @@
       "maxWidth": 1040,
       "maxHeight": 800,
       "decorations": false,
+      "transparent": true,
       "dragDropEnabled": false,
       "focus": false,
       "visible": false

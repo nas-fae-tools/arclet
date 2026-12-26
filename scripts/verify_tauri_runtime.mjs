@@ -134,7 +134,21 @@ async function waitSnapshot(cdp, condition) {
   while (Date.now() < until) { const snapshot = await cdp.evaluate(command('snapshot')); if (condition(snapshot)) return snapshot; await delay(50); }
   throw new Error('等待实际监控状态超时');
 }
+const hasMaterial = "document.documentElement.hasAttribute('data-material')";
+async function verifyDefaultBackground(page, expected) {
+  await page.evaluate('window.nasdiagThemeReady');
+  for (let i = 0; i < 60 && await page.evaluate(hasMaterial) !== expected; i++) await delay(50);
+  assert.equal(await page.evaluate(hasMaterial), expected);
+  const colors = await page.evaluate(`[document.documentElement, document.body, document.querySelector('.titlebar')]
+    .map(node => getComputedStyle(node).backgroundColor)`);
+  assert.deepEqual(colors, expected
+    ? ['rgba(0, 0, 0, 0)', 'rgba(240, 247, 255, 0.28)', 'rgba(0, 0, 0, 0)']
+    : Array(3).fill('rgb(255, 255, 255)'));
+}
 async function verifySettingsAppearance(settings, main) {
+  const material = await main.evaluate(hasMaterial);
+  await verifyDefaultBackground(main, material);
+  await verifyDefaultBackground(settings, material);
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
   for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 8; i++) await delay(50);
   const layout = await settings.evaluate(`(() => {
@@ -197,6 +211,7 @@ async function verifySettingsAppearance(settings, main) {
   // 暗夜模式下禁用背景图片与不透明度控件并给出说明
   await settings.evaluate("window.__TAURI__.core.invoke('appearance_change', { action: 'select', value: 'midnight' })");
   for (let i = 0; i < 30 && await settings.evaluate("document.body.dataset.palette") !== 'midnight'; i++) await delay(50);
+  assert.equal(await settings.evaluate(hasMaterial), false);
   assert.deepEqual(await settings.evaluate(`({
     pick: document.querySelector('#theme-pick').disabled,
     opacity: document.querySelector('#theme-opacity').disabled,
@@ -207,13 +222,15 @@ async function verifySettingsAppearance(settings, main) {
   assert.equal(await settings.evaluate("document.querySelector('#theme-opacity').disabled"), false);
 
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await verifyDefaultBackground(settings, material);
   assert.deepEqual(await settings.evaluate(`({
     swatch: getComputedStyle(document.querySelector('.theme-preview[data-palette="system"] .preview-window')).backgroundColor,
     title: document.querySelector('.theme-card .theme-name').textContent,
-    page: getComputedStyle(document.body).backgroundColor,
     mode: getComputedStyle(document.documentElement).colorScheme
-  })`), { swatch: 'rgb(255, 255, 255)', title: '默认主题', page: 'rgb(255, 255, 255)', mode: 'light' });
+  })`), { swatch: 'rgb(255, 255, 255)', title: '默认主题', mode: 'light' });
   await settings.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  for (let i = 0; i < 60 && await settings.evaluate(hasMaterial); i++) await delay(50);
+  assert.equal(await settings.evaluate(hasMaterial), false);
   assert.equal(await settings.evaluate(`(() => {
     const probe = document.createElement('span');
     probe.style.cssText = 'background-color: Canvas; forced-color-adjust: none';
@@ -224,6 +241,8 @@ async function verifySettingsAppearance(settings, main) {
     return matchMedia('(forced-colors: active)').matches && bodyColor === systemColor;
   })()`), true);
   await settings.send('Emulation.setEmulatedMedia', { features: [] });
+  await verifyDefaultBackground(settings, material);
+  results.push(material ? '默认主题跨窗口材质、强制颜色回退和恢复' : '默认主题跨窗口实色及强制颜色回退');
 
   // 验证四套内置配色共用小弧、圣诞节/春节完整周期与优先级规则
   if (main) {
@@ -347,6 +366,19 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   } else await copyFile(resolve('desktop-tauri/src-tauri/assets/theme-kit/tide.ugtheme'), sample);
   await settings.evaluate("$('#kit-close').click()");
   const change = (action,value,replace=false) => settings.evaluate(`invoke('appearance_change',${JSON.stringify({action,value,replace})})`);
+  await wait(main, "document.body.dataset.palette === 'system'");
+  const material = await main.evaluate(hasMaterial);
+  await change('background', join(output, '01-empty.png'));
+  for (const page of [settings, main]) {
+    await wait(page, "document.documentElement.hasAttribute('data-theme-image')");
+    assert.equal(await page.evaluate(hasMaterial), false);
+  }
+  await change('restore-background');
+  for (const page of [settings, main]) {
+    await wait(page, "!document.documentElement.hasAttribute('data-theme-image')");
+    await verifyDefaultBackground(page, material);
+  }
+  results.push('自定义背景优先于默认材质，移除图片后主窗和设置恢复一致');
   const checked = await change('preview',sample);
   assert.equal(checked.manifest.name,'潮汐微光');
   assert.equal(checked.ball_upgrade, null);
@@ -398,6 +430,7 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[3]) as template
   await wait(main, "document.querySelector('.task-search .theme-icon')?.naturalWidth > 0 && document.querySelector('#cloud .theme-icon')?.naturalWidth > 0");
   await wait(settings, "getComputedStyle(document.body).getPropertyValue('--theme-image').includes('settings-background')");
   assert.equal(await main.evaluate("getComputedStyle(document.body).backgroundColor"),'rgb(10, 29, 50)');
+  assert.equal(await main.evaluate(hasMaterial), false);
   await main.screenshot('62-theme-tide.png');
   await settings.evaluate("$('.theme-remove').click()");
   assert.equal(await settings.evaluate("$('#theme-confirm-text').textContent.includes('切回默认主题')"), true);
@@ -580,8 +613,17 @@ async function verifyTicketExclusions(settings) {
 async function verifyTicketPanels(ball) {
   // 隔离账号没有真实排班。复用即将退出的测试窗口加载打包页面，验证模拟值班数据的渲染。
   const origin = await ball.evaluate('location.origin');
+  // 页面加载完成时首次工单快照仍可能在路上。等真实空状态落地再注入模拟值班数据。
+  async function waitInitialState(page, condition) {
+    for (let i = 0; i < 80; i++) {
+      if (await page.evaluate(condition)) return;
+      await delay(50);
+    }
+    assert.fail('工单初始状态加载超时');
+  }
   await ball.send('Page.navigate', {url: `${origin}/ticket-badge.html`});
   const badge = await connect('ticket-badge');
+  await waitInitialState(badge, "document.querySelector('#badge').hasAttribute('aria-label')");
   const person = { name:'同事甲', shift:'A', count:6, online:true };
   const upcoming = { name:'同事乙', shift:'B1', starts:'18:00' };
   const view = { badge:'在线 3 · 接待 7 · 差 +2.9', badge_detail:['接待 7','均值 4.1','多 2.9'], reason:'smart_gap', fact:'建议挂起', people:[person], upcoming:[upcoming] };
@@ -617,6 +659,7 @@ async function verifyTicketPanels(ball) {
   await badge.send('Page.navigate', {url: `${origin}/ticket-roster.html`});
   badge.ws.close();
   const roster = await connect('ticket-roster');
+  await waitInitialState(roster, "!!document.querySelector('#status').textContent");
   await roster.evaluate(`render({view:${JSON.stringify(view)}})`);
   assert.match(await roster.evaluate("document.querySelector('#roster').textContent"), /同事甲.*6$/);
   assert.match(await roster.evaluate("document.querySelector('#next-roster').textContent"), /同事乙.*B1.*18:00/);
@@ -1292,7 +1335,7 @@ async function verifyBallWorkArtwork(ball) {
 }
 
 async function verifyBallTransferArtwork(ball) {
-  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty, desktopAlert})');
+  const original = await ball.evaluate('JSON.stringify({downloads, update, config, duty})');
   const cases = [
     ['0%', {stage:'下载中', received:0, total:100}, 'download', 0],
     ['50%', {stage:'下载中', received:50, total:100}, 'download', .5],
@@ -1398,7 +1441,7 @@ async function verifyBallTransferArtwork(ball) {
     })()`), 'paused');
   } finally {
     await ball.evaluate(`(() => {
-      ({downloads, update, config, duty, desktopAlert} = ${original});
+      ({downloads, update, config, duty} = ${original});
       tasks.delete('ball-feedback');
       stopCompletion();
       reportStatus();
@@ -2345,6 +2388,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('主窗口目录管理入口直接打开对应设置页');
   await settings.evaluate("document.getElementById('view-logs').click()");
   const logs = await connect('logs');
+  await verifyDefaultBackground(logs, await main.evaluate(hasMaterial));
   const logsPlacement = await verifyWindowCenter(logs, '运行日志窗口');
   await delay(100);
   const analysisLogs = await logs.evaluate("document.getElementById('text').textContent");
@@ -2404,7 +2448,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return { width: Math.round(width / scale), height: Math.round(height / scale) };
   })()`), { width: 64, height: 64 });
   // 隔离前面坏包测试的提醒，逐个验证本地失败、云端失败和授权状态。
-  await ball.evaluate('recentFailures.clear(); failedTasks.clear(); completedReport = null; desktopAlert = false; reportStatus()');
+  await ball.evaluate('ignoredFailures.clear(); failedTasks.clear(); completedReport = null; reportStatus()');
   assert.deepEqual(await ball.evaluate(`(() => {
     updateTask({id:'local-failure',state:'failed'});
     reportStatus();
@@ -2461,17 +2505,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await waitBubble(true, /正在解压.*排队 1/);
   await ball.evaluate("downloads = [{stage:'下载中', total:4, received:2, log:{name:'cloud.tgz'}}]; reportStatus()");
   await waitBubble(true, /正在下载.*50%.*正在解压.*排队 1/);
-  await ball.evaluate("desktopAlert = true; reportStatus()");
-  await waitBubble(true, /(日志包处理异常|处理失败 \d+ 份).*正在下载.*正在解压/);
-  await ball.evaluate("downloads.push({stage:'授权已过期'}); reportStatus()");
-  await waitBubble(true, /解密授权已过期，请重新登录.*(日志包处理异常|处理失败 \d+ 份).*正在下载\s*50%.*正在解压.*排队 1/);
+  await ball.evaluate("updateTask({id:'parallel-failure',state:'failed',source:'test.tgz'}); reportStatus()");
+  await waitBubble(true, /处理失败 1 份.*正在下载.*正在解压/);
+  await ball.evaluate("downloads.push({stage:'授权已过期',log:{id:'parallel-auth',name:'parallel.xlog'}}); reportStatus()");
+  await waitBubble(true, /解密授权已过期.*处理失败 1 份.*正在下载\s*50%.*正在解压.*排队 1/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('main > div').length"), 4);
   await bubble.screenshot('ball-parallel-warning.png');
   assert.equal(await ball.evaluate("requested === 'download' && warning"), true);
   await ball.evaluate(`for (let i=2;i<=4;i++) updateTask({id:'job'+i,state:'running',source:'task-'+i+'.tgz',stage:'正在扫描日志',elapsed_ms:500}); reportStatus()`);
   await waitBubble(true, /正在分析 4 份.*排队 1 份/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('main > div').length"), 4);
-  await ball.evaluate("desktopAlert = false; downloads = []; tasks.delete('bubble-waiting'); reportStatus()");
+  await ball.evaluate("failedTasks.delete('parallel-failure'); downloads = []; tasks.delete('bubble-waiting'); reportStatus()");
   await waitBubble(true, /task-4/);
   assert.equal(await bubble.evaluate("document.querySelectorAll('.job').length"), 4);
   await bubble.screenshot('ball-four-analyses.png');
@@ -2494,7 +2538,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.evaluate(`downloads = []; updateTask({id:'bubble-action-retry', state:'failed', source:'retry.tgz', time:1}); reportStatus()`);
   await waitBubble(true, /处理失败.*retry\.tgz.*重试分析/);
   await bubble.screenshot('ball-action-retry.png');
-  await ball.evaluate(`failedTasks.delete('bubble-action-retry'); recentFailures.delete('bubble-action-retry');
+  await ball.evaluate(`failedTasks.delete('bubble-action-retry');
     updateTask({id:'bubble-action-report', state:'running', source:'finished.tgz'});
     updateTask({id:'bubble-action-report', state:'succeeded', source:'finished.tgz', serial:'NAS-008', report:'fixture.html', completion_feedback:true});
     reportStatus()`);
@@ -3183,7 +3227,7 @@ exit 1`;
   await waitSnapshot(silent, state => state.tasks.some(task => task.id === alertId && task.state === 'failed'));
   await silent.evaluate(command('config', {config:{floating_ball:true}}));
   const rebuilt = await connect('ball');
-  const restoredAlert = "initialized && visible && desktopAlert && requested === 'warning'";
+  const restoredAlert = `initialized && visible && failedTasks.has(${JSON.stringify(alertId)}) && requested === 'warning'`;
   for (let i = 0; i < 60 && !await rebuilt.evaluate(restoredAlert); i++) await delay(50);
   assert.equal(await rebuilt.evaluate(restoredAlert), true, '重新开启应恢复托盘仍有效的坏包提醒');
   assert.deepEqual(await rebuilt.evaluate('window.__TAURI__.window.getCurrentWindow().outerPosition().then(p => [p.x,p.y])'), [moved.x, moved.y]);
@@ -3392,8 +3436,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   for (let i = 0; i < 60 && !await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1`); i++) await delay(50);
   assert.ok(await cloud.evaluate(`Math.abs(innerHeight - ${loginHeight}) * devicePixelRatio <= 1 && $('#filters').hidden`), JSON.stringify(await cloud.evaluate(`({height:innerHeight,initial:${loginHeight},filtersHidden:$('#filters').hidden,layoutWriting,layoutPending})`)));
   await cloud.send('Emulation.setEmulatedMedia', { features: [{name:'prefers-color-scheme', value:'dark'}] });
-  assert.deepEqual(await cloud.evaluate(`[getComputedStyle(document.body).backgroundColor,
-    getComputedStyle(document.querySelector('.titlebar')).backgroundColor]`), ['rgb(255, 255, 255)', 'rgb(255, 255, 255)']);
+  await verifyDefaultBackground(cloud, await expired.evaluate(hasMaterial));
   await cloud.send('Emulation.setEmulatedMedia', { features: [] });
   assert.equal(await cloud.evaluate("$('#folder').dataset.hint"), customerRoot);
   assert.equal(await cloud.evaluate("type.value"), '');
@@ -3407,6 +3450,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.ok(await cloud.evaluate(`innerHeight > ${loginHeight}`));
   await cloud.evaluate("window.historyTestHeight = innerHeight; recentToggle.click()");
   const cloudHistory = await connect('cloud-history');
+  await cloudHistory.evaluate('window.nasdiagThemeReady');
+  assert.equal(await cloudHistory.evaluate(hasMaterial), await cloud.evaluate(hasMaterial));
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);
@@ -3946,6 +3991,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await assert.rejects(readFile(recentTask.report), { code: 'ENOENT' });
   assert.ok(await readFile(recent));
   await waitSnapshot(expired, s => s.tasks.some(t => t.id === recentTask.id && !t.output && !t.report));
+  // 删除报告后，同设备仍有报告的任务会成为主行。展开历史，核实原任务仍可访问。
+  await expired.evaluate(`revealTask(${JSON.stringify(recentTask.id)})`);
   assert.equal(await expired.evaluate(`Boolean(document.getElementById(${JSON.stringify('task-' + recentTask.id)}))`), true);
   results.push('批量菜单仅显示可删范围，单独删除解压结果后保留原包和主窗口任务行');
   cloudHistory.ws.close();

@@ -500,10 +500,11 @@ pub(super) fn verify_installer(
     }
     let mut hash = Sha256::new();
     hash.update(header);
-    let bytes = std::io::copy(&mut (&mut *file).take(manifest.size), &mut hash)
+    let mut writer = digest_io::IoWrapper(hash);
+    let bytes = std::io::copy(&mut (&mut *file).take(manifest.size), &mut writer)
         .map_err(|_| "无法读取安装包以校验完整性。")?;
     if bytes + 2 != manifest.size
-        || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&manifest.sha256)
+        || !hex::encode(writer.0.finalize()).eq_ignore_ascii_case(&manifest.sha256)
     {
         return Err("安装包 SHA-256 或长度校验失败，未启动安装。".into());
     }
@@ -699,6 +700,7 @@ fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
             tauri::WebviewUrl::App("update.html".into()),
         )
         .title("NAS诊断助手更新")
+        .transparent(true)
         .inner_size(480.0, 420.0)
         .min_inner_size(400.0, 300.0)
         .max_inner_size(720.0, 640.0)
@@ -1033,7 +1035,7 @@ mod tests {
             channel: None,
             package: "1.1.1/UGREEN-NasDiag-1.1.1-Setup.exe".into(),
             size: bytes.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: hex::encode(Sha256::digest(bytes)),
             notes: "隔离更新\n说明".into(),
             sig: None,
             sig_v2: None,

@@ -56,7 +56,7 @@ pub fn main_memory_target(window: &WebviewWindow, hidden: bool) {
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
         ICoreWebView2_19,
     };
-    use windows_core::Interface;
+    use webview2_core::Interface;
     let _ = window.with_webview(move |view| unsafe {
         if let Ok(core) = view.controller().CoreWebView2()
             && let Ok(webview) = core.cast::<ICoreWebView2_19>()
@@ -122,6 +122,99 @@ pub fn hide_themed(window: &WebviewWindow) {
         frame.show = None;
     }
     let _ = window.hide();
+}
+
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+
+fn backdrop(build: u32, enabled: bool) -> Option<(i32, i32)> {
+    match build {
+        // Windows 11 21H2 只支持早期的 DWMWA_MICA_EFFECT 布尔属性。
+        ..22000 => None,
+        22000..22621 => Some((1029, i32::from(enabled))),
+        _ => Some((
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            if enabled {
+                DWMSBT_TRANSIENTWINDOW
+            } else {
+                DWMSBT_NONE
+            },
+        )),
+    }
+}
+
+fn transparency_allowed() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    let mut power = SYSTEM_POWER_STATUS::default();
+    (unsafe { GetSystemPowerStatus(&mut power) != 0 })
+        && power.SystemStatusFlag == 0
+        && RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|key| key.get_value::<u32, _>("EnableTransparency"))
+            .is_ok_and(|value| value != 0)
+}
+
+// 同步命令在窗口线程执行。只有 DWM 和 WebView2 都成功后，页面才移除实色底板。
+#[tauri::command]
+pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
+    if !matches!(
+        window.label(),
+        "main" | "settings" | "logs" | "update" | "cloud" | "cloud-history" | "ticket-roster"
+    ) {
+        return false;
+    }
+    let enabled = enabled && transparency_allowed();
+    let build = windows_version::OsVersion::current().build;
+    let Some((attribute, value)) = backdrop(build, enabled) else {
+        return false;
+    };
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let set = |key: i32, value: i32| unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0 as HWND,
+            key as u32,
+            (&raw const value).cast(),
+            size_of::<i32>() as u32,
+        ) >= 0
+    };
+    if enabled {
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, 0);
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    }
+    if !set(attribute, value) || !enabled {
+        return false;
+    }
+    if window
+        .set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)))
+        .is_err()
+    {
+        if let Some((key, off)) = backdrop(build, false) {
+            set(key, off);
+        }
+        return false;
+    }
+    true
+}
+
+#[test]
+fn windows_backdrop_versions_and_solid_fallback() {
+    assert_eq!(backdrop(19045, true), None);
+    assert_eq!(backdrop(22000, true), Some((1029, 1)));
+    assert_eq!(backdrop(22620, false), Some((1029, 0)));
+    assert_eq!(
+        backdrop(22621, true),
+        Some((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW))
+    );
+    assert_eq!(
+        backdrop(26100, false),
+        Some((DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE))
+    );
 }
 
 #[tauri::command]

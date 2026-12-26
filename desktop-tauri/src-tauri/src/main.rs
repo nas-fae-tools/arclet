@@ -412,7 +412,9 @@ async fn select_inputs(
                 let result = owner
                     .hwnd()
                     .map_err(|error| error.to_string())
-                    .and_then(analysis_picker::pick);
+                    .and_then(|handle| {
+                        analysis_picker::pick(windows::Win32::Foundation::HWND(handle.0))
+                    });
                 let _ = send.send(result);
             })
             .map_err(|error| format!("无法打开系统选择器：{error}"))?;
@@ -601,6 +603,7 @@ async fn open_auxiliary(
                 if settings { 720.0 } else { 800.0 },
             )
             .decorations(false)
+            .transparent(true)
             .visible(false)
             .build()
             .map_err(|e| format!("打开窗口失败：{e}"))?
@@ -663,6 +666,7 @@ fn shutdown(app: &tauri::AppHandle) {
     let engine = state.engine.clone();
     let app = app.clone();
     app.state::<cloud::Cloud>().stop();
+    app.state::<tickets::Tickets>().wake();
     let _ = app.run_on_main_thread(|| {
         ball_drop_target::unregister("main");
         ball::unwatch_foreground();
@@ -834,6 +838,9 @@ fn main() {
                     }
                 }
                 if event["event"] == "config" {
+                    if let Some(tickets) = handle.try_state::<tickets::Tickets>() {
+                        tickets.wake();
+                    }
                     let config = &event["data"];
                     if let Some(state) = handle.try_state::<Desktop>() {
                         state
@@ -962,6 +969,7 @@ fn main() {
                 appearance::appearance_change,
                 appearance::appearance_state,
                 window_appearance::appearance_ready,
+                window_appearance::window_material,
                 window_appearance::photo_layout,
                 diagnostics::export_diagnostics,
                 winui_recovery,
