@@ -1192,7 +1192,15 @@ async function verifyFailedPhones(main) {
       break;
     }
     await wait("$('#task-menu button.destructive:enabled')?.textContent === '删除日志包'");
-    await main.evaluate("$('#task-menu button.destructive').click();$('#delete-confirm [value=delete]').click()");
+    const popup = await connect('task-menu');
+    const menuId = await main.evaluate('taskPopup.id');
+    const ready = `current?.id === ${menuId} && document.hasFocus() && !!taskMenu.querySelector('button.destructive:enabled')`;
+    for (let i = 0; i < 100 && !await popup.evaluate(ready); i++) await delay(40);
+    assert.ok(await popup.evaluate(ready));
+    await popup.evaluate("taskMenu.querySelector('button.destructive').click()");
+    popup.ws.close();
+    await wait("$('#delete-confirm').open && document.activeElement.value === 'cancel'");
+    await main.evaluate("$('#delete-confirm [value=delete]').click()");
     await wait(`!$('${selector}')`);
     await assert.rejects(stat(join(output, 'SYNTHETIC0000002_' + id + '_Logs.zip')), {code:'ENOENT'});
   }
@@ -2338,14 +2346,46 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await delay(130);
   await main.screenshot('30-task-actions.png');
   await main.evaluate(`document.querySelector('[data-id="${ids[1]}"] [data-action=more]').click()`);
-  const deleteOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent === '${label}' || button.textContent.startsWith('${label}（'))`;
+  const menuOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent === '${label}' || button.textContent.startsWith('${label}（'))`;
   const waitDeleteMenu = async () => {
-    for (let i = 0; i < 120 && !await main.evaluate(`Boolean(${deleteOption('删除文件')})`); i++) await delay(50);
-    assert.equal(await main.evaluate(`Boolean(${deleteOption('删除文件')})`), true);
+    for (let i = 0; i < 120 && !await main.evaluate(`Boolean(${menuOption('删除文件')})`); i++) await delay(50);
+    assert.equal(await main.evaluate(`Boolean(${menuOption('删除文件')})`), true);
   };
   await waitDeleteMenu();
-  const menuGeometry = await main.evaluate(`(() => {
-    const row = document.querySelector('[data-id="${ids[1]}"]');
+  const popup = await connect('task-menu');
+  async function waitPopup() {
+    const id = await main.evaluate('taskPopup?.id');
+    assert.ok(id);
+    for (let i = 0; i < 100; i++) {
+      if (await popup.evaluate(`current?.id === ${id} && document.hasFocus() && Boolean(${menuOption('删除文件')})`)) return;
+      await delay(50);
+    }
+    throw new Error('任务弹窗未显示或删除选项未就绪');
+  }
+  async function closePopup() {
+    await popup.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))");
+    for (let i = 0; i < 100; i++) {
+      if (await main.evaluate('taskMenu.hidden && document.hasFocus()')) return;
+      await delay(30);
+    }
+    throw new Error('关闭弹窗后主窗口未恢复焦点');
+  }
+  async function checkAnchor() {
+    await waitPopup();
+    const button = await main.evaluate(`(async () => {
+      const pos = await currentWindow.innerPosition();
+      const rect = restoreMenuFocus.getBoundingClientRect();
+      return [pos.x + rect.right * devicePixelRatio, pos.y + (rect.bottom + 4) * devicePixelRatio, pos.y + innerHeight * devicePixelRatio];
+    })()`);
+    const menu = await popup.evaluate(`(async () => {
+      const pos = await window.__TAURI__.window.getCurrentWindow().innerPosition();
+      const rect = taskMenu.firstElementChild.getBoundingClientRect();
+      return [pos.x + rect.right * devicePixelRatio, pos.y + rect.top * devicePixelRatio, pos.y + rect.bottom * devicePixelRatio];
+    })()`);
+    assert.ok(Math.abs(menu[0] - button[0]) <= 2 && Math.abs(menu[1] - button[1]) <= 2 && menu[2] > button[2], JSON.stringify({button, menu}));
+  }
+  await checkAnchor();
+  const menuGeometry = await popup.evaluate(`(() => {
     const panel = document.querySelector('#task-menu > .task-menu-panel');
     const bounds = panel.getBoundingClientRect();
     const menuLabels = [...panel.querySelectorAll('button')].map(item => item.querySelector('.task-menu-label').textContent);
@@ -2361,16 +2401,37 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.ok(menuGeometry.width < 174, JSON.stringify(menuGeometry));
   assert.ok(Math.abs(menuGeometry.submenuLeft - menuGeometry.menuRight) < 2 && menuGeometry.submenuRight <= menuGeometry.viewport, JSON.stringify(menuGeometry));
   assert.deepEqual(menuGeometry.menuLabels, ['打开报告', '打开解压目录', '相册备份核对', '定位日志包', '重新分析', '相关日志', '复制', '归档原包…', '从列表移除', '删除文件']);
-  await main.screenshot('31-task-menu.png');
+  await popup.screenshot('31-task-menu.png');
+  await popup.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true }))");
+  await closePopup();
   assert.equal(await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     const more = row.querySelector('[data-action=more]');
-    const escape = () => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    escape(); escape();
     const restored = document.activeElement === more;
-    more.blur(); row.dispatchEvent(new PointerEvent('pointerleave'));
-    return restored && getComputedStyle(row.querySelector('.task-text')).clipPath === 'none';
+    row.dispatchEvent(new PointerEvent('pointerleave'));
+    const other = document.querySelector('[data-id="${ids[0]}"]');
+    other.dispatchEvent(new PointerEvent('pointerenter'));
+    const switched = getComputedStyle(row.querySelector('.task-actions')).visibility === 'hidden' && other.classList.contains('task-actions-visible');
+    other.dispatchEvent(new PointerEvent('pointerleave'));
+    const cleared = !list.querySelector('.task-actions-visible');
+    row.dispatchEvent(new PointerEvent('pointerenter'));
+    more.querySelector('svg').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, button:2, clientX:5, clientY:5}));
+    return restored && switched && cleared;
   })()`), true);
+  await checkAnchor();
+  // 拦截系统剪贴板写入，同时检查跨窗口操作时主 WebView 已拿回焦点。
+  await main.evaluate(`Object.defineProperty(navigator.clipboard, 'write', { configurable:true, value: async ([item]) => {
+    const focused = document.hasFocus();
+    window.menuCopy = [focused, await (await item.getType('text/plain')).text()];
+  }}) && true`);
+  try {
+    await popup.evaluate(`${menuOption('复制')}.click(); ${menuOption('复制源路径')}.click()`);
+    for (let i = 0; i < 100 && !await main.evaluate('!!window.menuCopy'); i++) await delay(40);
+    assert.deepEqual(await main.evaluate('window.menuCopy'), [true, good]);
+  } finally {
+    await main.evaluate('delete navigator.clipboard.write; delete window.menuCopy');
+  }
+  results.push('更多左右键均从按钮下方跨主窗口展开，切换行及移出列表后旧行操作按钮立即隐藏');
   assert.deepEqual(await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[1]}"]');
     const base = tasks.get(row.dataset.id);
@@ -2382,29 +2443,20 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
       return count;
     });
   })()`), [0, 0, 0, 0, 2]);
-  const pointerAnchors = await main.evaluate(`(async () => {
-    const row = document.querySelector('[data-id="${ids[1]}"]');
-    const right = innerWidth - 12, bottom = innerHeight - 12;
-    const points = [[12,12],[innerWidth / 2,30],[right,12],[12,bottom],[right,bottom]];
-    const result = [];
-    for (const [x,y] of points) {
-      row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, button:2, clientX:x, clientY:y}));
-      const panel = document.querySelector('#task-menu > .task-menu-panel');
-      const anchored = () => {
-        const bounds = panel.getBoundingClientRect();
-        const near = (a,b) => Math.abs(a-b) < 2;
-        return (near(bounds.left,x) || near(bounds.right,x)) && (near(bounds.top,y) || near(bounds.bottom,y))
-          && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
-      };
-      const before = anchored();
-      await new Promise(resolve => setTimeout(resolve, 75));
-      result.push(before && anchored());
-      closeTaskMenu();
-    }
-    return result;
-  })()`);
-  assert.deepEqual(pointerAnchors, [true, true, true, true, true]);
-  results.push('主列表鼠标菜单贴合光标，四角按可用空间翻转，异步菜单项加载后仍贴合光标');
+  const points = await main.evaluate('[[12,12], [innerWidth/2,30], [innerWidth-12,12], [12,innerHeight-12], [innerWidth-12,innerHeight-12]]');
+  for (const [x, y] of points) {
+    await main.evaluate(`document.querySelector('[data-id="${ids[1]}"]').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, button:2, clientX:${x}, clientY:${y}}))`);
+    await waitPopup();
+    assert.equal(await popup.evaluate(`(() => {
+      const bounds = taskMenu.firstElementChild.getBoundingClientRect();
+      const {left, top, pointer} = current.anchor;
+      const near = (a,b) => Math.abs(a-b) < 2;
+      return pointer && (near(bounds.left,left) || near(bounds.right,left)) && (near(bounds.top,top) || near(bounds.bottom,top))
+        && bounds.left >= 0 && bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+    })()`), true);
+    await closePopup();
+  }
+  results.push('任务行右键菜单在异步核验后仍贴合光标');
   const physicalMainSize = () => main.evaluate('window.__TAURI__.window.getCurrentWindow().innerSize()');
   const initialMainSize = await physicalMainSize();
   const noRightClipping = `(async () => {
@@ -2425,14 +2477,17 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await main.evaluate(`document.querySelector('[data-id="${ids[1]}"]').dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, clientX: innerWidth - 20, clientY: 140 }))`);
   await waitDeleteMenu();
-  const deleteGroup = deleteOption('删除文件');
-  const hoverPoint = await main.evaluate(`(() => {
+  await waitPopup();
+  // 在弹窗工作区右缘验证左翻，不依赖测试机的屏幕分辨率。
+  await popup.evaluate("current.anchor.left = innerWidth - 10; positionMenu()");
+  const deleteGroup = menuOption('删除文件');
+  const hoverPoint = await popup.evaluate(`(() => {
     const bounds = ${deleteGroup}.getBoundingClientRect();
     return { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
   })()`);
-  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 50 });
-  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hoverPoint });
-  const leftMenu = await main.evaluate(`(() => {
+  await popup.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 50 });
+  await popup.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...hoverPoint });
+  const leftMenu = await popup.evaluate(`(() => {
     const menu = document.querySelector('#task-menu');
     const parent = menu.firstElementChild;
     const submenu = menu.querySelector('.task-submenu:not([hidden])');
@@ -2443,10 +2498,10 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
       option: { x: bounds.right - 10, y: Math.min(${hoverPoint.y}, bounds.bottom - 5) } };
   })()`);
   assert.ok(leftMenu?.parentVisible && leftMenu.focusStayed && leftMenu.position, JSON.stringify(leftMenu));
-  await main.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...leftMenu.option });
-  assert.equal(await main.evaluate("Boolean(document.querySelector('.task-submenu:not([hidden]):hover'))"), true);
-  await main.screenshot('32-task-menu-left.png');
-  assert.deepEqual(await main.evaluate(`(() => {
+  await popup.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...leftMenu.option });
+  assert.equal(await popup.evaluate("Boolean(document.querySelector('.task-submenu:not([hidden]):hover'))"), true);
+  await popup.screenshot('32-task-menu-left.png');
+  assert.deepEqual(await popup.evaluate(`(() => {
     const menu = document.querySelector('#task-menu');
     const group = ${deleteGroup};
     group.focus();
@@ -2454,9 +2509,10 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     const focused = menu.querySelector('.task-submenu:not([hidden])').contains(document.activeElement);
     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     const restored = document.activeElement === group && !menu.querySelector('.task-submenu:not([hidden])');
-    document.querySelector('#task-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    return { focused, restored, closed: menu.hidden };
-  })()`), { focused: true, restored: true, closed: true });
+    return { focused, restored };
+  })()`), { focused: true, restored: true });
+  await main.evaluate("document.querySelector('#task-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
+  assert.equal(await main.evaluate('taskMenu.hidden'), true);
   await main.evaluate(`window.__TAURI__.window.getCurrentWindow().setSize(
     new window.__TAURI__.window.PhysicalSize(${initialMainSize.width}, ${initialMainSize.height}))`);
   for (let i = 0; i < 60 && (await physicalMainSize()).width !== initialMainSize.width; i++) await delay(50);
@@ -2464,17 +2520,18 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await delay(200);
   assert.equal(await main.evaluate(noRightClipping), true);
   results.push('真实 Windows 主窗口缩小及恢复，窄窗子菜单悬浮向左展开，键盘焦点恢复');
-  const failureMenu = await main.evaluate(`(() => {
+  await main.evaluate(`(() => {
     const row = document.querySelector('[data-id="${ids[0]}"]');
     row.focus();
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }));
-    const menu = document.querySelector('#task-menu');
-    const labels = [...menu.querySelectorAll('.task-menu-label')].map(item => item.textContent);
-    const assertMenuFocus = menu.contains(document.activeElement);
-    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    return { labels, restored: row === document.activeElement, focused: assertMenuFocus };
   })()`);
-  assert.ok(failureMenu.focused && failureMenu.restored);
+  await waitPopup();
+  const failureMenu = await popup.evaluate(`({
+    labels: [...taskMenu.querySelectorAll('.task-menu-label')].map(item => item.textContent),
+    focused: taskMenu.contains(document.activeElement)
+  })`);
+  await closePopup();
+  assert.ok(failureMenu.focused && await main.evaluate(`document.activeElement.dataset.id === '${ids[0]}'`));
   assert.ok(!failureMenu.labels.some(label => label.includes('失败原因')));
   assert.equal(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .state').textContent`), '失败');
   assert.equal(await main.evaluate(`document.querySelector('[data-id="${ids[0]}"] .task-error').textContent`), '· 日志包损坏');
@@ -2491,14 +2548,15 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 340, clientY: 135 }));
   })()`);
   await waitDeleteMenu();
-  await main.evaluate(`${deleteOption('删除文件')}.click()`);
-  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅源日志包')})`), true);
-  assert.equal(await main.evaluate(`Boolean(${deleteOption('仅解压结果（含报告）')})`), false);
-  assert.equal(await main.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
-  await main.screenshot('48-task-delete-source-only.png');
-  await main.evaluate(`${deleteOption('仅源日志包')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`);
-  await main.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
-  assert.equal(await main.evaluate("document.querySelector('#task-menu').hidden"), true);
+  await waitPopup();
+  await popup.evaluate(`${menuOption('删除文件')}.click()`);
+  assert.equal(await popup.evaluate(`Boolean(${menuOption('仅源日志包')})`), true);
+  assert.equal(await popup.evaluate(`Boolean(${menuOption('仅解压结果（含报告）')})`), false);
+  assert.equal(await popup.evaluate(`Boolean(${menuOption('源日志包和解压结果')})`), false);
+  await popup.screenshot('48-task-delete-source-only.png');
+  await popup.evaluate(`${menuOption('仅源日志包')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`);
+  await closePopup();
+  popup.ws.close();
   assert.ok(await readFile(bad));
   results.push('失败任务立即显示可用删除范围，Esc 退出后原包保留');
   await main.evaluate(`(() => {
@@ -4189,22 +4247,22 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     render();
     $('#delete-selected').click();
   })()`);
-  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
-  assert.equal(await expired.evaluate(`Boolean(${deleteOption('仅源日志包')})`), false);
-  assert.equal(await expired.evaluate(`Boolean(${deleteOption('源日志包和解压结果')})`), false);
+  for (let i = 0; i < 120 && !await expired.evaluate(`${menuOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`Boolean(${menuOption('仅源日志包')})`), false);
+  assert.equal(await expired.evaluate(`Boolean(${menuOption('源日志包和解压结果')})`), false);
   await expired.screenshot('47-task-delete-result-only.png');
   await expired.evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
   await rename(heldSource, recent);
   await expired.evaluate("$('#delete-selected').click()");
-  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('源日志包和解压结果')}?.disabled === false`); i++) await delay(50);
-  assert.equal(await expired.evaluate(`getComputedStyle(${deleteOption('源日志包和解压结果')}).display`), 'flex');
+  for (let i = 0; i < 120 && !await expired.evaluate(`${menuOption('源日志包和解压结果')}?.disabled === false`); i++) await delay(50);
+  assert.equal(await expired.evaluate(`getComputedStyle(${menuOption('源日志包和解压结果')}).display`), 'flex');
   await expired.screenshot('47-task-delete-menu.png');
   const enter = async () => {
     for (const type of ['keyDown', 'keyUp']) {
       await expired.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : '' });
     }
   };
-  await expired.evaluate(`${deleteOption('仅源日志包')}.focus()`);
+  await expired.evaluate(`${menuOption('仅源日志包')}.focus()`);
   await enter();
   assert.ok(await expired.evaluate("$('#delete-confirm').open && document.activeElement.value === 'cancel' && document.documentElement.hasAttribute('data-keyboard-navigation')"));
   await expired.screenshot('batch-delete-confirm.png');
@@ -4212,11 +4270,11 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   assert.ok(await expired.evaluate("!$('#delete-confirm').open"));
   assert.ok((await stat(recent)).isFile());
   await expired.evaluate("$('#delete-selected').click()");
-  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅源日志包')}?.disabled === false`); i++) await delay(50);
+  for (let i = 0; i < 120 && !await expired.evaluate(`${menuOption('仅源日志包')}?.disabled === false`); i++) await delay(50);
   results.push('批量删除原包时键盘焦点可见，连续 Enter 默认取消并保留原包');
   // 菜单打开后撤走原包，制造实际执行时的身份变化。日志必须早于错误提示可读取。
   await rename(recent, heldSource);
-  await expired.evaluate(`${deleteOption('仅源日志包')}.click()`);
+  await expired.evaluate(`${menuOption('仅源日志包')}.click()`);
   assert.equal(await expired.evaluate("$('#delete-confirm').open && document.activeElement.value === 'cancel'"), true);
   await expired.evaluate("$('#delete-confirm [value=delete]').click()");
   for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent.includes('所选文件已移除')"); i++) await delay(50);
@@ -4230,8 +4288,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   deletionLogs.ws.close();
   await rename(heldSource, recent);
   await expired.evaluate("$('#delete-selected').click()");
-  for (let i = 0; i < 120 && !await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
-  await expired.evaluate(`${deleteOption('仅解压结果（含报告）')}.click()`);
+  for (let i = 0; i < 120 && !await expired.evaluate(`${menuOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
+  await expired.evaluate(`${menuOption('仅解压结果（含报告）')}.click()`);
   for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent === '已删除 1 份解压结果。'"); i++) await delay(50);
   assert.equal(await expired.evaluate("$('#feedback-text').textContent"), '已删除 1 份解压结果。');
   assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);
