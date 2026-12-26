@@ -232,9 +232,12 @@ fn nonempty(values: &[&str]) -> bool {
 fn validate_info(info: &DiagnosticInfo) -> bool {
     nonempty(&[&info.category, &info.result, &info.advice])
 }
+
+// OnceLock 只初始化一次，按体积优化校验和编译，逐行匹配沿用 Release 的速度优化。
+#[cfg_attr(not(debug_assertions), optimize(size))]
 fn load() -> Result<BuiltinRules, String> {
     // 规则定义由 Rust 源码维护；旧版 JSON 不参与新版构建或运行。
-    // 校验和正则编译只执行一次，各任务仍单独保存结果，避免互相污染建议和计数。
+    // 各任务单独保存结果，避免互相污染建议和计数。
     let mut diagnostics = parameters::diagnostics();
     let memory = &mut diagnostics.memory;
     memory.source = memory.source.replace('\\', "/");
