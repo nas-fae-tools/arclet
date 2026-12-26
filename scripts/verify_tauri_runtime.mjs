@@ -3541,7 +3541,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await mkdir(missingRoot);
   await expired.evaluate(command('config', { config: {
     watch_dirs: [customerRoot, alternateRoot, missingRoot], cloud_download_dir: customerRoot, monitor_enabled: false, cleanup_enabled: false,
-    cloud_serial_history_limit: 7
+    // 隔离验收使用合成序列号，避免读取操作者的剪贴板。
+    cloud_serial_history_limit: 7, cloud_auto_clipboard: false
   } }));
   await rmdir(missingRoot);
   await expired.evaluate("window.__TAURI__.core.invoke('open_cloud', {serial:null})");
@@ -3772,6 +3773,38 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     noDownload: true, client: ['start', 5, ['pc']], player: ['start', 7, ['video']], latest: ['latest', 6, '']
   });
   results.push('真实 WebView 验证历史下拉和焦点。模拟云接口验证回车优先历史及勾选，其次下载筛选类型的最新日志，全部类型默认固件');
+  const clipboardFlow = await cloud.evaluate(`(async () => {
+    const original = request;
+    const serials = ['SYNTHETIC0000001', 'SYNTHETIC0000002'];
+    const queries = [];
+    let candidates = serials, finish, cancelled = false;
+    request = async (action, args) => {
+      if (action === 'clipboard_serials') return candidates;
+      if (action === 'query') {
+        queries.push(args.serial);
+        return new Promise(resolve => { finish = resolve; });
+      }
+      if (action === 'cancel_query') { cancelled = true; return; }
+      return original(action, args);
+    };
+    try {
+      $('#clear-serial').click();
+      await readClipboard(true);
+      const choices = suggestions.map(item => item.textContent);
+      suggestions[1].click();
+      candidates = [serials[1]];
+      await readClipboard(false);
+      customer.value = '合成客户';
+      const query = runningQuery.promise;
+      $('#clear-serial').click();
+      finish({ rows: [], epoch: 1 });
+      await query;
+      return { choices, queries, cancelled, cleared: !input.value && !customer.value && !queryResult
+        && !picks.size && $('#filters').hidden && $('#clear-serial').hidden };
+    } finally { request = original; }
+  })()`);
+  assert.deepEqual(clipboardFlow, { choices: ['SYNTHETIC0000001', 'SYNTHETIC0000002'],
+    queries: ['SYNTHETIC0000002'], cancelled: true, cleared: true });
   const flashingFlow = await cloud.evaluate(`(async () => {
     const original = request;
     const actions = [];

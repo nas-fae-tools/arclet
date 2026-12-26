@@ -253,6 +253,7 @@ fn config(old: LegacyConfig) -> Config {
             &["", "firmware", "client", "player"],
             defaults.cloud_list_type,
         ),
+        cloud_auto_clipboard: defaults.cloud_auto_clipboard,
         cloud_serial_history_limit: old
             .cloud_serial_history_limit
             .filter(|value| *value <= 10)

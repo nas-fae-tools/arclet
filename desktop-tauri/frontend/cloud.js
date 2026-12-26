@@ -12,6 +12,7 @@ const input = $('#serial'), customer = $('#customer'), type = $('#type'), from =
 const picks = new Set();
 let platform, rows = [], pending, sequence = 0, suggestions = [], busy = false;
 let lastDevice = '', handingOff = false;
+let clipboardRevision = 0, showingClipboard = false;
 // 与日志查询/下载意图分开；完整链接始终只在 Rust 内存中，WebView 不接收链接。
 let flashingIntent = null, flashingBusy = false, flashingLogin = false;
 async function confirmFlashing(text, accept = '确认') {
@@ -32,6 +33,8 @@ async function confirmFlashing(text, accept = '确认') {
 }
 function flashingControls() {
   const locked = flashingBusy || flashingLogin || handingOff;
+  $('#clipboard-serial').disabled = locked || Boolean(flashingIntent);
+  $('#clear-serial').disabled = locked;
   $('#refresh-query').disabled = locked || busy || Boolean(flashingIntent);
   input.readOnly = locked;
   customer.readOnly = locked;
@@ -258,7 +261,7 @@ function platformState(state) {
   platform = state;
   updatePath();
   recentToggle.hidden = !state.recent?.length;
-  if (recentToggle.hidden) closeSuggestions();
+  if (recentToggle.hidden && !showingClipboard) closeSuggestions();
   renderCloudAccount();
   resize();
   if (!signedIn && state.username && flashingLogin) {
@@ -344,6 +347,7 @@ function filters() {
   $('#filters').hidden = !serial;
   $('#date-presets').hidden = !serial;
   $('#refresh-query').hidden = !serial;
+  $('#clear-serial').hidden = !input.value;
   syncDatePresets();
   renderCloudAccount();
   return args;
@@ -499,6 +503,7 @@ function syncHistoryPopup(restoreFocus = false) {
 
 function closeSuggestions(restoreFocus = false) {
   if (recent.hidden) return;
+  showingClipboard = false;
   recent.hidden = true;
   recentToggle.setAttribute('aria-expanded', 'false');
   input.setAttribute('aria-expanded', 'false');
@@ -523,16 +528,19 @@ function highlightSuggestion(index) {
   syncHistoryPopup();
 }
 
-function showSuggestions(filter = '') {
-  if (recentToggle.hidden || handingOff || flashingBusy || flashingIntent) return;
+function showSuggestions(filter = '', candidates = null) {
+  if ((!candidates && recentToggle.hidden) || handingOff || flashingBusy || flashingLogin || flashingIntent) return;
+  showingClipboard = Boolean(candidates);
   const needle = filter.trim().toLowerCase();
-  suggestions = platform.recent.filter(serial => serial.toLowerCase().includes(needle)).map((serial, index) => {
+  const items = candidates ?? platform.recent.filter(serial => serial.toLowerCase().includes(needle));
+  suggestions = items.map((serial, index) => {
     const option = document.createElement('div');
     option.id = 'recent-option-' + index;
     option.setAttribute('role', 'option');
     option.textContent = option.title = serial;
     option.onpointerdown = event => event.preventDefault();
     option.onclick = () => {
+      if (candidates) return selectClipboardSerial(serial);
       input.value = serial;
       queuedEnter = null;
       closeSuggestions(true);
@@ -564,8 +572,10 @@ customer.onkeydown = event => {
 input.addEventListener('paste', () => {
   if (recent.hidden) setTimeout(() => queryLogs(filters()), 0);
 });
-input.oninput = async event => {
+async function serialChanged(clear = false) {
   if (flashingBusy || flashingLogin) return;
+  ++clipboardRevision;
+  if (showingClipboard) closeSuggestions();
   if (flashingIntent?.pendingSave) {
     const changed = input.value;
     input.value = flashingIntent.serial;
@@ -573,6 +583,10 @@ input.oninput = async event => {
     try { await request('flashing_discard'); } catch (error) { message(error); return; }
     flashingIntent = null;
     input.value = changed;
+  }
+  if (clear) {
+    customer.value = '';
+    updatePath();
   }
   const hadQuery = runningQuery || queryResult;
   ++sequence;
@@ -586,9 +600,19 @@ input.oninput = async event => {
   filters();
   selection();
   message();
+}
+input.oninput = async event => {
+  await serialChanged();
   if (!recent.hidden && !composing(event)) showSuggestions(input.value);
 };
 input.addEventListener('compositionend', () => { if (!recent.hidden) showSuggestions(input.value); });
+$('#clear-serial').onclick = () => {
+  closeSuggestions();
+  input.value = '';
+  input.focus();
+  serialChanged(true);
+};
+$('#clipboard-serial').onclick = () => readClipboard(false);
 $('#refresh-query').onclick = async () => {
   closeSuggestions();
   const result = await queryLogs(filters());
@@ -606,6 +630,8 @@ input.onkeydown = event => {
     if (!event.repeat) {
       if (!recent.hidden && suggestions[activeSuggestion]) {
         suggestions[activeSuggestion].click();
+      } else if (showingClipboard) {
+        highlightSuggestion(0);
       } else if (picks.size) {
         closeSuggestions();
         $('#download').click();
@@ -699,13 +725,41 @@ function syncConfig(config) {
 listen('core-event', ({ payload }) => {
   if (payload.event === 'config') syncConfig(payload.data);
 }).catch(message);
-function device(serial) {
+function selectClipboardSerial(serial) {
+  closeSuggestions(true);
+  input.focus();
+  const key = queryKey({ ...currentFilters(), serial });
+  if (queryResult?.key === key || runningQuery?.key === key) return;
+  device(serial, false);
+}
+async function readClipboard(automatic) {
+  const blocked = () => !platform || handingOff || flashingBusy || flashingLogin || flashingIntent
+    || (automatic && (picks.size || queuedEnter || pending));
+  if (blocked()) return;
+  closeSuggestions();
+  const revision = ++clipboardRevision;
+  const start = sequence;
+  try {
+    const candidates = await request('clipboard_serials', { automatic });
+    // 剪贴板可能由其他程序延迟提供，期间的输入、清空、切换和关闭优先。
+    if (revision !== clipboardRevision || start !== sequence || blocked()) return;
+    if (candidates.length === 1) return selectClipboardSerial(candidates[0]);
+    if (candidates.length > 1) {
+      input.focus();
+      showSuggestions('', candidates);
+    } else if (!automatic) message('剪贴板中未识别到 16 位序列号，请重新复制。');
+  } catch (error) {
+    if (!automatic && revision === clipboardRevision && start === sequence) message(error);
+  }
+}
+function device(serial, reset = true) {
+  ++clipboardRevision;
   if (input.value.trim().toLowerCase() !== serial.toLowerCase()) {
     customer.value = '';
     updatePath();
   }
   input.value = serial;
-  defaults();
+  if (reset) defaults();
   closeSuggestions();
   queuedEnter = null;
   queryLogs(filters());
@@ -725,6 +779,7 @@ listen('cloud-opened', event => {
   // 每次从隐藏态重开都回到最新默认日期与类型；窗口已可见时保留当前筛选。
   if (platform && event?.payload?.reset !== false && !handingOff && !flashingBusy && !flashingLogin && !flashingIntent) {
     defaults();
+    readClipboard(true);
   }
   input.focus();
   resize();
@@ -762,5 +817,6 @@ request('state').then(state => {
   platformState(state);
   defaults();
   if (state.serial) device(state.serial);
+  else if (!clipboardRevision && !sequence) readClipboard(true);
   input.focus();
 }).catch(message);

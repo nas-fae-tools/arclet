@@ -117,7 +117,7 @@ document.querySelectorAll('[data-tab]').forEach(button => {
 showTab(new URL(location.href).searchParams.get('tab') || 'general');
 let configWrites = Promise.resolve(), savingPatch;
 const mergeableSettings = new Set(['task_order', 'open_mode', 'close_mode', 'cloud_query_days',
-  'cloud_list_type', 'ticket_gap', 'cloud_serial_history_limit']);
+  'cloud_list_type', 'ticket_gap', 'cloud_serial_history_limit', 'cloud_auto_clipboard']);
 function placeSettingsError(control) {
   const error = $('#settings-error');
   const row = control?.closest('#watch-folders') || control?.closest('.setting-row, .folder-heading, #archive-row');
@@ -765,6 +765,7 @@ function renderCloudSettings(config) {
   $('#cloud-open-folder').disabled = !ready || !path || Boolean(unavailable);
   $('#cloud-days').value = config.cloud_query_days || 1;
   $('#cloud-type').value = config.cloud_list_type ?? '';
+  $('#cloud-auto-clipboard').checked = config.cloud_auto_clipboard ?? true;
   cloudHistory.render(config.cloud_serial_history_limit ?? 5);
 }
 const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, args });
@@ -822,6 +823,7 @@ $('#cloud-open-folder').onclick = () => {
 };
 $('#cloud-days').onchange = event => save({ cloud_query_days: Number(event.target.value) });
 $('#cloud-type').onchange = event => save({ cloud_list_type: event.target.value });
+$('#cloud-auto-clipboard').onchange = event => save({ cloud_auto_clipboard: event.target.checked });
 
 const cloudDirectoryButton = $('#cloud-directory');
 const directoryMenu = mountDirectoryMenu(cloudDirectoryButton, $('#cloud-directory-menu'), {
