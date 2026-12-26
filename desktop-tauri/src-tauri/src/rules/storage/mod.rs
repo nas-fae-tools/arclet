@@ -3,6 +3,7 @@ pub(crate) mod database;
 mod findings;
 pub(crate) mod health;
 pub(super) mod history;
+pub(crate) mod layout;
 pub(super) mod time;
 mod topology;
 mod usb;
@@ -20,6 +21,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Storage {
+    df: layout::LogDf,
     pub database: database::Database,
     pub groups: Vec<Group>,
     pub notice: String,
@@ -35,7 +37,7 @@ pub struct TimelineEvent {
     pub kind: &'static str,
     pub text: String,
 }
-pub(super) fn parent_disk(value: &str) -> String {
+pub(crate) fn parent_disk(value: &str) -> String {
     let value = value.trim_start_matches("/dev/").to_ascii_lowercase();
     if let Some(m) =
         crate::parser_regex!(r"^(sd[a-z]+)\d+$|^((?:nvme\d+n\d+|mmcblk\d+))p\d+$").captures(&value)
@@ -248,6 +250,7 @@ pub(super) fn collect(
     }
     timeline.sort_by_key(|event| std::cmp::Reverse(event.at));
     Ok(Storage {
+        df: history.df,
         database,
         groups,
         notice: String::new(),

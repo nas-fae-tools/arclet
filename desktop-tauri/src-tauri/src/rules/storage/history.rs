@@ -48,6 +48,7 @@ struct Slot {
 }
 #[derive(Default)]
 pub(in crate::rules) struct History {
+    pub(super) df: super::layout::LogDf,
     pub findings: Vec<super::findings::Finding>,
     boots: Vec<i128>,
     hosts: BTreeMap<u64, Vec<Event<String>>>,
@@ -523,6 +524,7 @@ impl History {
                     .iter()
                     .any(|prefix| filename.starts_with(prefix));
             let mut tree = Tree::default();
+            let mut df = super::layout::LogDf::default();
             let finder = super::findings::for_file(path);
             let mut pending_hosts = VecDeque::new();
             let mut last_dev = BTreeMap::new();
@@ -546,6 +548,9 @@ impl History {
                     return;
                 }
                 let at = times.nano(line);
+                if dev_source {
+                    df.observe(line, at);
+                }
                 if topology_source {
                     result
                         .topology
@@ -665,6 +670,7 @@ impl History {
             }) {
                 warnings.push(e);
             }
+            result.df.keep_latest(df);
             result.topology.flush(&mut tree);
             analyzer::check_cancel(logs.cancel)?;
         }

@@ -146,20 +146,16 @@ pub fn render(
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · 系统日志分析报告</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
 <header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div>
 {overview}
-<div id="report-details" class="report-details" hidden><dl><div><dt>分析对象</dt><dd>{}</dd></div><div><dt>日志目录</dt><dd id="folderPath">{}</dd></div><div><dt>过滤噪声</dt><dd>{} 行</dd></div></dl></div>
-<div class="report-insights"><div class="report-statistics"><div class="summary"><span><strong class="num">{}</strong><span>命中分类</span></span><span><strong class="num">{}</strong><span>命中规则</span></span><span><strong class="num">{issues}</strong><span>规则命中记录</span></span></div><div class="scan-meta">扫描 {} 个文件 · 耗时 {:.2} 秒</div></div><div class="report-secondary">{attention}<div class="report-actions"><button type="button" aria-controls="report-details" aria-expanded="false" onclick="toggleReportDetails(this)">查看详情</button><a href="{folder_link}" title="打开当前日志目录">打开日志目录</a>{source_action}<button type="button" onclick="copyText('folderPath')">复制路径</button></div></div></div></header>
+<div class="report-insights"><div class="report-statistics"><div class="summary"><span><strong class="num">{}</strong><span>命中分类</span></span><span><strong class="num">{}</strong><span>命中规则</span></span><span><strong class="num">{issues}</strong><span>规则命中记录</span></span></div><div class="scan-meta">扫描 {} 个文件 · 耗时 {:.2} 秒</div></div><div class="report-secondary">{attention}<div class="report-actions"><a href="{folder_link}" title="打开当前日志目录">打开日志目录</a>{source_action}<button type="button" data-path="{folder_path}" onclick="copyReportText(this.dataset.path)">复制路径</button></div></div></div></header>
 <div class="report-tools"><div class="chapter-bar"><nav class="toc" aria-label="报告章节"><a href="#device-info">设备信息</a>"##,
-        escape(&input.to_string_lossy()),
-        escape(&root.to_string_lossy()),
-        scan.ignored,
         categories.len(),
         scan.rules.len(),
         scan.files,
-        elapsed_ms as f64 / 1000.0
+        elapsed_ms as f64 / 1000.0,
+        folder_path = escape(&root.to_string_lossy()),
     );
     for (id, label, show) in [
-        ("disksec", "磁盘与SMART", !data.disks.is_empty()),
-        ("raidsec", "RAID 成员状态", !data.raids.is_empty()),
+        ("disksec", "存储与磁盘", !data.layout.is_empty()),
         ("diskdiag", "硬盘诊断", true),
         ("sysinfo", "系统信息", true),
     ] {

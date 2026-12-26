@@ -18,6 +18,7 @@ pub struct Database {
     pub disks: Vec<DiskHistory>,
     pub plans: Vec<Plan>,
     pub pools: Vec<Pool>,
+    pub caches: Vec<Cache>,
     pub volumes: Vec<Volume>,
     pub failures: usize,
 }
@@ -67,7 +68,14 @@ pub struct Pool {
     pub vg: String,
     pub level: String,
     pub devices: i64,
+    pub size: i64,
     pub disk_ids: Vec<i64>,
+}
+#[derive(Default, Debug)]
+pub struct Cache {
+    pub name: String,
+    pub pool_id: i64,
+    pub mode: String,
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
@@ -474,6 +482,7 @@ pub(super) fn read(
             vg: text(row, "vg_name").unwrap_or_default(),
             level: text(row, "level").unwrap_or_default(),
             devices: number(row, "raid_devices").unwrap_or_default(),
+            size: number(row, "vg_size").unwrap_or_default(),
             disk_ids: members
                 .as_array()
                 .into_iter()
@@ -482,6 +491,29 @@ pub(super) fn read(
                 .collect(),
         })
     });
+    if db.table_exists(None, "cache_pool").unwrap_or(false)
+        && db.table_exists(None, "cache_volume").unwrap_or(false)
+    {
+        let pools: BTreeMap<_, _> = query(&db, "cache_pool", logs.cancel, warnings, |row| {
+            Ok((
+                number(row, "id")?,
+                (text(row, "name")?, number(row, "pool_id")?),
+            ))
+        })
+        .into_iter()
+        .collect();
+        for (id, mode) in query(&db, "cache_volume", logs.cancel, warnings, |row| {
+            Ok((number(row, "cache_pool_id")?, text(row, "mode")?))
+        }) {
+            if let Some((name, pool_id)) = pools.get(&id) {
+                data.caches.push(Cache {
+                    name: name.clone(),
+                    pool_id: *pool_id,
+                    mode,
+                });
+            }
+        }
+    }
     data.volumes = query(&db, "volume", logs.cancel, warnings, |row| {
         let extra: Value =
             serde_json::from_str(&text(row, "extra").unwrap_or_default()).unwrap_or_default();
