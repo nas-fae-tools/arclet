@@ -396,7 +396,7 @@ impl<'a> Logs<'a> {
     }
 }
 
-fn source_name_is(path: &Path, expected: &str) -> bool {
+pub(super) fn source_name_is(path: &Path, expected: &str) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -600,11 +600,15 @@ pub struct Disk {
     pub nvme: bool,
     pub smart: Vec<Cell>,
     pub written: String,
+    pub media_errors: Option<u64>,
+    pub wear: Option<String>,
     pub raw_json: String,
     pub health: super::storage::health::Snapshot,
 }
 pub fn disk_row(info: DiskInfo, attrs: &[SmartAttr]) -> Disk {
-    let nvme = info.name.starts_with("nvme") || info.dev_name.starts_with("nvme");
+    let nvme = [&info.name, &info.dev_name]
+        .iter()
+        .any(|name| name.trim_start_matches("/dev/").starts_with("nvme"));
     let size = if info.size >= 1 << 40 {
         format!("{:.2} TB", info.size as f64 / (1_u64 << 40) as f64)
     } else if info.size >= 1 << 30 {
@@ -664,6 +668,22 @@ pub fn disk_row(info: DiskInfo, attrs: &[SmartAttr]) -> Disk {
         quote(&info.slot)
     );
     Disk {
+        media_errors: val("media_errors")
+            .or_else(|| val("media_and_data_integrity_errors"))
+            .filter(|v| *v >= 0.0)
+            .map(|v| v as u64),
+        // SATA 的厂商属性编号并不统一，仅展示语义明确的寿命百分比。
+        wear: attrs.iter().find_map(|a| {
+            let label = match a.name.to_ascii_lowercase().as_str() {
+                "percent_lifetime_remain" | "ssd_life_left" | "remaining_lifetime_perc" => {
+                    "剩余寿命"
+                }
+                "percent_lifetime_used" | "percentage_used" => "已用寿命",
+                _ => return None,
+            };
+            let value = a.value.as_u64().filter(|n| *n <= 100)?;
+            Some(format!("{label} {value}%"))
+        }),
         health: super::storage::health::snapshot(attrs, nvme),
         info,
         size,
@@ -682,6 +702,7 @@ pub struct Raid {
     pub total: usize,
     pub online: usize,
     pub status: String,
+    pub operation: String,
 }
 pub fn parse_mdstat(text: &str) -> Vec<Raid> {
     let (head, member, progress, status) = (
@@ -709,6 +730,20 @@ pub fn parse_mdstat(text: &str) -> Vec<Raid> {
             }
             if let Some(m) = status.captures(line) {
                 arr.status = m[1].into();
+            }
+            if let Some(m) = crate::parser_regex!(
+                r"(recovery|resync|reshape|check|repair)\s*=\s*(\d+(?:\.\d+)?%|PENDING|DELAYED)"
+            )
+            .captures(line)
+            {
+                let action = match &m[1] {
+                    "recovery" => "重建",
+                    "resync" => "同步",
+                    "reshape" => "重组",
+                    "check" => "校验",
+                    _ => "修复",
+                };
+                arr.operation = format!("{action} {}", &m[2]);
             }
         }
     }
@@ -743,6 +778,7 @@ pub struct Structured {
     pub blocks: Vec<(String, String)>,
     pub warnings: Vec<String>,
     pub storage: super::storage::Storage,
+    pub(crate) layout: Vec<super::storage::layout::Group>,
 }
 pub fn collect(root: &Path, scan: &mut Scan, cancel: &AtomicBool) -> Result<Structured, String> {
     let logs = Logs::new(root, cancel)?;
@@ -825,6 +861,7 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
         blocks,
         warnings,
         storage: super::storage::Storage::default(),
+        layout: Vec::new(),
     })
 }
 

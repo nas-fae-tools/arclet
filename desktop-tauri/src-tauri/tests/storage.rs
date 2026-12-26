@@ -21,6 +21,206 @@ CREATE TABLE disk_detection_plan(id INTEGER,name TEXT,is_default INTEGER,disk_de
 CREATE TABLE pool(id INTEGER,name TEXT,vg_name TEXT,level TEXT,raid_devices INTEGER,members TEXT);
 CREATE TABLE volume(pool_id INTEGER,name TEXT,mnt_point TEXT,lv_name TEXT,extra TEXT,lv_size INTEGER);
 ";
+
+#[test]
+fn storage_overview_groups_current_mounts_members_and_unfolded_smart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        ALTER TABLE pool ADD COLUMN vg_size INTEGER;
+        INSERT INTO pool VALUES(3,'pool3','ug_TEST_pool3','raid1',1,'[]',107374182400);
+        INSERT INTO volume VALUES(3,'volume7','/volume7','volume1','{"filesystem":"btrfs"}',53687091200);
+        INSERT INTO volume VALUES(3,'volume8','/volume8','volume2','{}',10737418240);
+    "#).unwrap();
+    drop(db);
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+        {"disk_info":{"name":"sda","slot":"ata1","used_for":"Unused"}},
+        {"disk_info":{"name":"sdb","slot":"ata2","used_for":"Storage Pool 3"},"smart_info":{"report":[{"id":197,"raw":4}]}},
+        {"disk_info":{"name":"nvme1n1","slot":"nvme1","used_for":"SSD Cache 2"},"smart_info":{"report":[{"name":"percentage_used","value":82},{"name":"unsafe_shutdowns","value":46}]}}
+    ]}}"#,
+    );
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 29.1G 0 disk\n├─mmcblk0p4 179:4 0 2G 0 part /rootfs\n└─mmcblk0p7 179:7 0 18.7G 0 part /overlay\n",
+    );
+    write(
+        root,
+        "cmd/df.log",
+        "Filesystem Type Size Used Avail Use% Mounted on\n/dev/mmcblk0p7 ext4 18G 16G 1G 95% /overlay\n/dev/mapper/ug_TEST_pool3-volume1\n btrfs 50G 40G 10G 80% /volume7\n/dev/mapper/ug_OTHER_pool4-volume2 10G 9G 1G 90% /volume8\n",
+    );
+    write(
+        root,
+        "cmd/ext_csd.log",
+        "[EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_A]: 0x03\n[EXT_CSD_DEVICE_LIFE_TIME_EST_TYP_B]: 0x00\n[PRE_EOL_INFO]: 0x02\n",
+    );
+    write(
+        root,
+        "mdstat.log",
+        "md9 : active raid1 sdb2[0]\n 100 blocks [1/1] [U]\n resync = 43.2%\n",
+    );
+    let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let section = html
+        .split_once(r#"id="disksec""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    let groups: Vec<_> = section.split(r#"class="storage-group""#).skip(1).collect();
+    assert_eq!(groups.len(), 4);
+    assert!(!section.contains("<details"));
+    assert!(groups[0].contains("系统盘 /dev/mmcblk0") && groups[0].contains("整盘 29.1 GB"));
+    assert!(
+        groups[0].contains("20–30%") && groups[0].contains("未知") && groups[0].contains("预警")
+    );
+    assert!(groups[0].contains("space-usage critical") && groups[0].contains("占用未采集"));
+    for key in [
+        "存储池3",
+        "池容量 100 GB",
+        "Basic",
+        "md9",
+        "sdb2（ata2）",
+        "同步 43.2%",
+        "存储空间7",
+        "存储空间8",
+        "space-usage warning",
+        "disk-hdd-1",
+        r#"class="bad">4"#,
+    ] {
+        assert!(groups[1].contains(key), "{key}");
+    }
+    assert_eq!(groups[1].matches("<progress").count(), 1);
+    assert!(
+        groups[2].contains("SSD缓存2")
+            && groups[2].contains("82%")
+            && groups[2].contains("storage-note")
+    );
+    assert!(groups[3].contains("未使用") && groups[3].contains("disk-hdd-0"));
+}
+
+#[test]
+fn embedded_df_uses_one_dated_snapshot_and_checks_the_current_device() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "cmd/lsblk.log",
+        "nvme1n1 259:0 0 119.2G 0 disk\n├─nvme1n1p4 259:1 0 2G 0 part /rootfs\n└─nvme1n1p7 259:2 0 109G 0 part /overlay\n└─ug_TEST_pool2-volume1 253:0 0 916G 0 lvm /home\n    /volume7\n",
+    );
+    write(
+        root,
+        "log/kern.log",
+        concat!(
+            "2026-10-08T10:00:00+08:00 TEST kernel: previous\ndf -lh\nFilesystem Size Used Avail Use% Mounted on\n",
+            "/dev/nvme1n1p4 2G 1G 1G 50% /rootfs\n",
+            "2026-10-09T10:00:00+08:00 TEST kernel: next\ndf -lh\nFilesystem Size Used Avail Use% Mounted on\n",
+            "/dev/nvme0n1p4 2G 1.4G 0.6G 70% /rootfs\nefivarfs 128K 64K 64K 50% /sys/firmware/efi/efivars\n",
+            "/dev/nvme1n1p7 107G 5.2G 97G 6% /overlay\n/dev/mapper/ug_TEST_pool2-volume1 901G 116G 786G 13% /volume7\n"
+        ),
+    );
+    let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let section = html
+        .split_once(r#"id="disksec""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(section.contains("2026-10-09 10:00") && section.contains("寿命未采集"));
+    assert_eq!(section.matches("<progress").count(), 2);
+    assert!(section.contains("可用 97 GB") && section.contains("可用 786 GB"));
+    assert!(!section.contains("70%") && !section.contains("50%"));
+}
+
+#[test]
+fn system_sata_wear_and_cache_use_explicit_attributes_and_pool_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(
+        "INSERT INTO pool VALUES(9,'pool4','vg','raid5',3,'[]');
+        CREATE TABLE cache_pool(id INTEGER,name TEXT,pool_id INTEGER);
+        CREATE TABLE cache_volume(cache_pool_id INTEGER,mode TEXT);
+        INSERT INTO cache_pool VALUES(8,'cachePool2',9);
+        INSERT INTO cache_volume VALUES(8,'writethrough');",
+    )
+    .unwrap();
+    drop(db);
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/sda4 2G 1G 1G 50% /rootfs\n/dev/sdc1 ext4 32G 12G 20G 38% /mnt/usb\n",
+    );
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+        {"disk_info":{"dev_name":"/dev/sda","size":68719476736},"smart_info":{"report":[{"name":"SSD_Life_Left","value":87}]}},
+        {"disk_info":{"name":"nvme0n1","used_for":"SSD Cache 2"}},
+        {"disk_info":{"name":"sdc","used_for":"External Storage"}}
+    ]}}"#,
+    );
+    let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let groups: Vec<_> = html.split(r#"class="storage-group""#).skip(1).collect();
+    assert!(groups[0].contains("整盘 64.0 GB") && groups[0].contains("剩余寿命 87%"));
+    assert!(groups[2].contains("SSD缓存2") && groups[2].contains("存储池4 · 直写"));
+    assert!(groups[3].contains("外部存储") && groups[3].contains("可用 20 GB"));
+}
+
+#[test]
+fn system_nvme_and_ambiguous_raid_keep_separate_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "cmd/lsblk.log",
+        "nvme1n1 259:0 0 119.2G 0 disk\n└─nvme1n1p4 259:1 0 2G 0 part /rootfs\n",
+    );
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/nvme1n1p4 2097152 1048576 1048576 50% /rootfs\n/dev/mapper/ug_X_pool9-volume2 10G 50K 10G 1% /volume7\n",
+    );
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+        {"disk_info":{"name":"nvme1n1"},"smart_info":{"report":[{"name":"percentage_used","value":15},{"name":"media_errors","value":2}]}},
+        {"disk_info":{"name":"sda","used_for":"Storage Pool 1"}},
+        {"disk_info":{"name":"sdb","used_for":"Storage Pool 2"}}
+    ]}}"#,
+    );
+    write(
+        root,
+        "mdstat.log",
+        "md1 : active raid5 sda2[0] sdb2[1]\n 100 blocks [3/2] [UU_]\n recovery = 12.3%\n",
+    );
+    let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let groups: Vec<_> = html.split(r#"class="storage-group""#).skip(1).collect();
+    assert!(
+        groups[0].contains("整盘 119.2 GB")
+            && groups[0].contains("15%")
+            && groups[0].contains("介质错误")
+            && groups[0].contains("可用 1 GB")
+    );
+    assert!(groups[3].contains("存储池9") && groups[3].contains("存储空间7"));
+    assert!(
+        groups[4].contains("归属待确认")
+            && groups[4].contains("重建 12.3%")
+            && groups[4].contains("#2 缺失")
+    );
+}
 #[test]
 fn database_preserves_missing_zero_original_status_nvme_names_and_complete_history() {
     let root = tempfile::tempdir().unwrap();

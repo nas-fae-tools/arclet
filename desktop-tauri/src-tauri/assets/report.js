@@ -28,13 +28,6 @@ document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
     });
   });
 });
-function toggleReportDetails(button){
-  var panel = document.getElementById('report-details');
-  var expanded = button.getAttribute('aria-expanded') === 'true';
-  panel.hidden = expanded;
-  button.setAttribute('aria-expanded', String(!expanded));
-  button.textContent = expanded ? '查看详情' : '收起详情';
-}
 // v2.2.1：按元素 id 复制文本（工单模板等），按钮文字短暂反馈
 // v2.3.48：反馈统一改为页面顶部浮动 toast——v2.3.47 把时间戳 span 当反馈目标，
 // 复制后单元格文字被替换成「✅ 已复制」，时间反而看不见了（用户反馈）；

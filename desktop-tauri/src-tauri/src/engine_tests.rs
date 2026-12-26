@@ -1918,7 +1918,7 @@ fn smart_alerts_match_report_and_restore_from_verified_history() {
         {"disk_info":{"name":"nvme0","serial":"n"},"smart_info":{"report":[{"id":5,"raw":9}]}},
         {"disk_info":{"name":"sda","slot":"ata1"},"smart_info":{"report":[{"id":5,"raw":0}]}},
         {"disk_info":{"name":"sdb","serial":"DISK-B","model":"A&B","label":"Hard Drive 2","slot":"ata2","dev_name":"/dev/sdb"},"smart_info":{"report":[{"id":5,"raw":393216,"raw_string":"0 (0 6)"},{"id":197,"raw_string":"2"},{"id":198,"raw":4}]}},
-        {"disk_info":{"name":"sdc","slot":"ata3"},"smart_info":{"report":[{"id":199,"raw":7}]}}
+        {"disk_info":{"name":"sdc","slot":"ata3","used_for":"Storage Pool 1"},"smart_info":{"report":[{"id":199,"raw":7}]}}
     ]);
     fs::write(
         root.join("sysinfo.json"),

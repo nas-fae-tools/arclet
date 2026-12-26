@@ -148,8 +148,29 @@ try {
     }
   })()`), true, '证据滚入视口后应高亮，复制和清空搜索保留完整原文');
   results.push('滚动到证据后高亮，复制全文并恢复原始展开状态');
-  assert.ok(await evaluate("document.querySelector('[aria-controls=report-details]').click(); !document.getElementById('report-details').hidden"));
-  results.push('查看详情可展开真实分析对象和目录');
+  assert.equal(await evaluate(`(() => {
+    if (document.querySelector('#report-details,[aria-controls=report-details]')) return false;
+    const button = document.querySelector('.report-actions button[data-path]');
+    const original = window.copyReportText;
+    let copied;
+    try {
+      window.copyReportText = value => { copied = value; };
+      button.click();
+      return !!copied && copied === button.dataset.path && !document.querySelector('.report-header').innerText.includes(copied)
+        && document.querySelector('.report-actions a').textContent === '打开日志目录';
+    } finally { window.copyReportText = original; }
+  })()`), true);
+  results.push('页首直接提供打开日志目录和复制路径操作');
+  assert.equal(await evaluate(`(() => {
+    const row = document.getElementById('disk-hdd-0');
+    const group = row.closest('.storage-group');
+    filterAll('SYNTHETIC-DISK-SN');
+    const visible = group && !row.closest('details') && row.getClientRects().length > 0
+      && document.querySelectorAll('.storage-group:not([hidden])').length === 1;
+    filterAll('');
+    return visible && document.querySelectorAll('.storage-group[hidden]').length === 0;
+  })()`), true);
+  results.push('按硬盘序列号过滤所属分组，SMART 指标直接显示，清空恢复全部存储组');
   const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
   assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
     ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));

@@ -25,10 +25,6 @@ h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid 
 .report-actions a:hover,.report-actions button:hover{color:var(--acc);background:#edf2f9}
 .report-actions a:active,.report-actions button:active{background:#e5ebf4}
 .report-actions a:focus-visible,.report-actions button:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
-.report-details{margin-top:12px;padding:10px 14px;background:#f5f6f8;border-radius:8px;font-size:12px;color:var(--muted)}
-.report-details dl{margin:0}
-.report-details dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;margin:4px 0}
-.report-details dd{margin:0;overflow-wrap:anywhere}
 .report-insights{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 20px;margin-top:4px}
 .report-statistics{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 20px;color:var(--muted)}
 .report-secondary{display:flex;align-items:baseline;justify-content:space-between;flex:1 1 auto;flex-wrap:wrap;gap:6px 20px}
@@ -244,5 +240,51 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 }
 
 /* 主列表的 SMART 提醒直接定位到报告中的首个异常盘位。 */
-.disk-table tr[id^="disk-hdd-"]:target { scroll-margin-top: 96px; animation: smart-focus 2.5s ease-out; }
+.disk-table tr[id^="disk-"]:target { scroll-margin-top: 96px; animation: smart-focus 2.5s ease-out; }
 @keyframes smart-focus { from { background: #ffdf913d; outline: 2px solid #d99522; } to { background: transparent; outline: 2px solid transparent; } }
+
+/* 同一池的空间和成员盘共同参与搜索，宽表只在池内滚动。 */
+.storage-group{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 14px;margin:10px 0;
+  background:var(--card);border:1px solid var(--line);border-radius:9px;font-size:13px;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+}
+.storage-group[hidden]{display:none}
+.storage-title,.raid-line,.space-label,.system-health,.space-usage>div{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;min-width:0}
+.storage-title{color:var(--muted)}
+.storage-title strong{color:var(--txt);font-size:15px}
+.storage-level,.raid-part{padding:2px 7px;font-size:12px;border-radius:4px}
+.storage-level{color:var(--acc);background:#e9f2ff}
+.storage-icon{display:grid;place-items:center;width:24px;height:21px;border-radius:5px;border:1px solid var(--acc);background:#eff6ff}
+.storage-icon:before{content:'';width:14px;height:11px;background:repeating-linear-gradient(90deg,var(--acc) 0 2px,transparent 2px 4px)}
+.storage-icon.system{border-style:dashed}
+.storage-icon.system:before{border-radius:2px;background:var(--acc)}
+.raid-line{margin-left:auto;gap:4px 8px}
+.raid-part{background:#f1f5f9}
+.raid-part.bad{background:#fff1f0}
+.storage-note{color:#a14b00;font-weight:600}
+.space-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(350px,45%);align-items:center;gap:5px 16px;flex:1 0 100%;min-width:0}
+.space-label{padding-left:12px}
+.space-label:before{content:'';width:14px;height:12px;align-self:flex-start;border:solid #cdd8e6;border-width:0 0 1px 1px;border-radius:0 0 0 3px}
+.space-label span,.space-usage span,.system-health{color:var(--muted);font-size:12px}
+.space-usage{--tone:var(--acc);min-width:0}
+.space-usage.warning{--tone:#b45700}
+.space-usage.critical{--tone:var(--bad)}
+.space-usage b{color:var(--tone);margin-left:auto}
+.space-usage progress{display:block;appearance:none;width:100%;height:6px;border:0;border-radius:5px;margin-top:4px;background:#e6ecf4;overflow:hidden}
+.space-usage progress::-webkit-progress-bar{background:#e6ecf4}
+.space-usage progress::-webkit-progress-value{background:var(--tone);border-radius:5px}
+.space-usage progress::-moz-progress-bar{background:var(--tone)}
+.system-health{flex-basis:100%;border-top:1px solid var(--line);padding-top:7px;gap:6px 24px}
+.system-health strong{color:var(--txt);margin-left:5px}
+.storage-group .table-scroll{flex:1 0 100%;min-width:0;margin:0}
+.storage-group .disk-table{margin:2px 0 0}
+.tauri-report .storage-group .disk-table :is(th,td){padding:6px 8px;vertical-align:middle}
+.storage-overview>.metric-note{margin:5px 0}
+@media(max-width:760px){
+  .storage-group{padding:10px;gap:8px}
+  .raid-line{margin-left:0}
+  .space-row{grid-template-columns:1fr}
+  .space-label{padding-left:2px}
+  .space-usage{padding-left:28px}
+}

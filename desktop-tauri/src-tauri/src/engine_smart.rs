@@ -77,9 +77,23 @@ fn unescape(text: &str) -> String {
 // 历史任务仅识别本程序的磁盘表，使用当时的标红结果，不拿当前目录里可能已更新的 sysinfo 替代。
 fn historical_table(html: &str) -> Option<Summary> {
     let (_, section) = html.split_once(r#"id="disksec""#)?;
-    let (table, _) = section.split_once("</table>")?;
+    let (table, _) = section.split_once("</section>").or_else(|| {
+        // 旧版单表可在表尾结束。新版章节不完整时不能恢复部分硬盘。
+        if section.contains(r#"class="storage-group""#) {
+            None
+        } else {
+            section.split_once("</table>")
+        }
+    })?;
     let mut summary = Summary::default();
-    for (index, row) in table.split(r#"<tr id="disk-hdd-"#).skip(1).enumerate() {
+    // 新版按存储池分表，页面顺序可能不同于 sysinfo。定位沿用行 ID 中的原始序号。
+    let mut rows = Vec::new();
+    for row in table.split(r#"<tr id="disk-hdd-"#).skip(1) {
+        let (index, row) = row.split_once('"')?;
+        rows.push((index.parse::<usize>().ok()?, row.split_once("</tr>")?.0));
+    }
+    rows.sort_by_key(|(index, _)| *index);
+    for (index, row) in rows {
         let (_, row) = row.split_once("</b><span hidden id=\"dkH")?;
         let (_, row) = row.split_once('>')?;
         let (raw, cells) = row.split_once("</span>")?;
@@ -113,7 +127,7 @@ fn historical(task: &Task, stopping: &AtomicBool) -> Option<Summary> {
     if file_operations::identity(&file).ok()?.report_info().ok()? != *expected {
         return None;
     }
-    // 磁盘表在报告前部，读到表尾就停，避免加载后面的整份日志证据。
+    // 新版一个章节有多张表，读到章节末尾再恢复，避免把第一张表误判成完整快照。
     let mut bytes = Vec::new();
     let mut reader = file.take(8 * 1024 * 1024);
     let mut chunk = [0; 32768];
@@ -124,6 +138,9 @@ fn historical(task: &Task, stopping: &AtomicBool) -> Option<Summary> {
         }
         let n = reader.read(&mut chunk).ok()?;
         if n == 0 {
+            if let Some(from) = start {
+                return historical_table(&String::from_utf8_lossy(&bytes[from..]));
+            }
             return Some(Summary::default());
         }
         let offset = bytes.len().saturating_sub(32);
@@ -136,8 +153,8 @@ fn historical(task: &Task, stopping: &AtomicBool) -> Option<Summary> {
         }
         if let Some(from) = start
             && bytes[from.max(offset)..]
-                .windows(8)
-                .any(|w| w == b"</table>")
+                .windows(10)
+                .any(|w| w == b"</section>")
         {
             return historical_table(&String::from_utf8_lossy(&bytes[from..]));
         }
