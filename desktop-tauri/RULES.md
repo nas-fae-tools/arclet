@@ -20,6 +20,8 @@
 | `rules/grouping.rs` | 普通与存储规则的统一问题归并、日期/定位边界及精确事件去重 |
 | `rules/storage/` | 只读 SQLite、历史 SMART、介质/CRC 规则、历史身份、时间锚与跨来源归并 |
 | `rules/storage/usb.rs` | 按采集来源及轮转拼接 USB 枚举，按注册和断开时刻查描述符 |
+| `rules/storage/system.rs` | 按启动和控制器识别 eMMC，合并寿命采样和异常证据。系统盘摘要优先关联已扫描的诊断，缺少对应规则时将系统分区恢复列为普通提示 |
+| `rules/storage/ups.rs` | 区分 USB 探测结果、NUT 设备快照和供电事件，仅输出白名单字段及可定位的来源 |
 | `rules/storage/topology.rs` | 汇总 lsblk、dm/bcache、挂载、UUID 和 blkid 证据，按报错时刻查卷组和成员盘 |
 | `analyzer.rs` | 安全解包、调用规则层、取消与报告写入 |
 | `report_sections.rs`、`report_storage.rs` | 将类型化结果渲染到现版报告类与交互 DOM |

@@ -94,14 +94,18 @@ fn historical_table(html: &str) -> Option<Summary> {
     }
     rows.sort_by_key(|(index, _)| *index);
     for (index, row) in rows {
-        let (_, row) = row.split_once("</b><span hidden id=\"dkH")?;
+        let (slot, row) = row.split_once(r#"<span hidden id="dkH"#)?;
         let (_, row) = row.split_once('>')?;
         let (raw, cells) = row.split_once("</span>")?;
         let info =
             serde_json::from_str(&format!("{{{}}}", unescape(raw).trim_end_matches(','))).ok()?;
         let mut info: DiskInfo = info;
-        let cols: Vec<_> = cells.split("<td>").collect();
-        info.label = unescape(cols.get(5)?.split_once("</td>")?.0);
+        // 合并盘位列后，显示文本可能是硬盘名或槽位。按独立属性恢复硬盘名，旧报告沿用原列。
+        info.label = if let Some((_, label)) = slot.split_once(r#"data-label=""#) {
+            unescape(label.split_once('"')?.0)
+        } else {
+            unescape(cells.split("<td>").nth(5)?.split_once("</td>")?.0)
+        };
         let metrics: Vec<_> = parser_regex!(r#"<span class="(bad|okraw)">([^<]*)</span>"#)
             .captures_iter(cells)
             .map(|c| Cell {
@@ -115,6 +119,16 @@ fn historical_table(html: &str) -> Option<Summary> {
         summary.add(index, &info, &metrics);
     }
     Some(summary)
+}
+#[test]
+fn historical_table_reads_legacy_disk_label_column() {
+    let html = r#"<section id="disksec"><table><tr id="disk-hdd-0"><td><b>ata2</b><span hidden id="dkH0">&quot;slot&quot;:&quot;ata2&quot;,</span></td>
+        <td>/dev/sdb</td><td>model</td><td>sn</td><td>1 TB</td><td>硬盘2</td><td>存储池1</td>
+        <td><span class="bad">5</span></td><td><span class="okraw">0</span></td>
+        <td><span class="okraw">0</span></td><td><span class="okraw">0</span></td></tr></table></section>"#;
+    let summary = historical_table(html).unwrap();
+    assert_eq!(summary.disks[0].label, "硬盘2");
+    assert_eq!(summary.disks[0].values[&5], "5");
 }
 fn historical(task: &Task, stopping: &AtomicBool) -> Option<Summary> {
     let expected = task

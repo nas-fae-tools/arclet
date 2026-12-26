@@ -317,17 +317,14 @@ unsafe extern "C" fn cancelled(context: *mut std::ffi::c_void) -> std::ffi::c_in
     let cancel = unsafe { &*context.cast::<AtomicBool>() };
     i32::from(cancel.load(Ordering::SeqCst))
 }
-pub(super) fn read(
+fn with_snapshot<T: Default>(
     logs: &Logs<'_>,
     path: &Path,
     warnings: &mut Vec<String>,
-) -> Result<Database, String> {
+    read: impl FnOnce(&Connection, &mut Vec<String>) -> Result<T, String>,
+) -> Result<T, String> {
     analyzer::check_cancel(logs.cancel)?;
     crate::paths::without_links(path)?;
-    let mut data = Database {
-        source: logs.evidence_path(path),
-        ..Database::default()
-    };
     // immutable 会跳过 WAL，不能用于有未检查点事务的采集库。此时复制 DB+WAL，
     // 让 SQLite 在临时目录重建 shm。打包程序的 Windows VFS 还受 MAX_PATH 限制，
     // 深层解包路径同样只读暂存；避免源文件可读却静默缺少整段 SMART 历史。
@@ -402,9 +399,9 @@ pub(super) fn read(
         Err(e) => {
             warnings.push(format!(
                 "{} 无法只读打开，数据库诊断未生成：{e}。请重新导出日志包。",
-                data.source
+                logs.evidence_path(path)
             ));
-            return Ok(data);
+            return Ok(T::default());
         }
     };
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
@@ -417,7 +414,51 @@ pub(super) fn read(
             std::ptr::from_ref(logs.cancel).cast_mut().cast(),
         );
     }
-    data.disks = query(&db, "disk", logs.cancel, warnings, |row| {
+    let result = read(&db, warnings);
+    analyzer::check_cancel(logs.cancel)?;
+    result
+}
+
+pub(super) fn read_tracking(
+    logs: &Logs<'_>,
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(i64, String, String)>, String> {
+    with_snapshot(logs, path, warnings, |db, warnings| {
+        let read = || -> rusqlite::Result<Vec<_>> {
+            let mut statement = db.prepare(
+                "SELECT id,CAST(ts AS TEXT),cusp FROM report_dbs WHERE event_id='remaining_life_of_emmc' AND ts IS NOT NULL AND typeof(cusp)='text'",
+            )?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.take_while(|_| !logs.cancel.load(Ordering::Relaxed))
+                .collect()
+        };
+        Ok(read().unwrap_or_else(|e| {
+            warnings.push(format!(
+                "tracking.db 无法读取 eMMC 寿命记录：{e}。请核对采集数据库。"
+            ));
+            Vec::new()
+        }))
+    })
+}
+
+pub(super) fn read(
+    logs: &Logs<'_>,
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Database, String> {
+    let mut data = with_snapshot(logs, path, warnings, |db, warnings| {
+        read_storage(db, logs, warnings)
+    })?;
+    data.source = logs.evidence_path(path);
+    Ok(data)
+}
+fn read_storage(
+    db: &Connection,
+    logs: &Logs<'_>,
+    warnings: &mut Vec<String>,
+) -> Result<Database, String> {
+    let disks = query(db, "disk", logs.cancel, warnings, |row| {
         Ok(DiskHistory {
             id: number(row, "id")?,
             model: text(row, "model")?,
@@ -429,7 +470,7 @@ pub(super) fn read(
             records: Vec::new(),
         })
     });
-    let records = query(&db, "disk_detection_result", logs.cancel, warnings, |row| {
+    let records = query(db, "disk_detection_result", logs.cancel, warnings, |row| {
         Ok((
             number(row, "disk_id")?,
             Record {
@@ -441,7 +482,8 @@ pub(super) fn read(
             text(row, "extra")?,
         ))
     });
-    let mut by_id: BTreeMap<_, _> = data.disks.into_iter().map(|d| (d.id, d)).collect();
+    let mut data = Database::default();
+    let mut by_id: BTreeMap<_, _> = disks.into_iter().map(|d| (d.id, d)).collect();
     for (id, mut record, extra) in records {
         analyzer::check_cancel(logs.cancel)?;
         if let Err(e) = parse_extra(&extra, &mut record) {
@@ -463,7 +505,7 @@ pub(super) fn read(
     for disk in &mut data.disks {
         disk.records.sort_by(|a, b| a.created.cmp(&b.created));
     }
-    data.plans = query(&db, "disk_detection_plan", logs.cancel, warnings, |row| {
+    data.plans = query(db, "disk_detection_plan", logs.cancel, warnings, |row| {
         Ok(Plan {
             id: number(row, "id")?,
             name: text(row, "name")?,
@@ -474,7 +516,7 @@ pub(super) fn read(
         })
     });
     data.plans.sort_by_key(|p| p.id);
-    data.pools = query(&db, "pool", logs.cancel, warnings, |row| {
+    data.pools = query(db, "pool", logs.cancel, warnings, |row| {
         let members: Value = serde_json::from_str(&text(row, "members")?).unwrap_or_default();
         Ok(Pool {
             id: number(row, "id")?,
@@ -494,7 +536,7 @@ pub(super) fn read(
     if db.table_exists(None, "cache_pool").unwrap_or(false)
         && db.table_exists(None, "cache_volume").unwrap_or(false)
     {
-        let pools: BTreeMap<_, _> = query(&db, "cache_pool", logs.cancel, warnings, |row| {
+        let pools: BTreeMap<_, _> = query(db, "cache_pool", logs.cancel, warnings, |row| {
             Ok((
                 number(row, "id")?,
                 (text(row, "name")?, number(row, "pool_id")?),
@@ -502,7 +544,7 @@ pub(super) fn read(
         })
         .into_iter()
         .collect();
-        for (id, mode) in query(&db, "cache_volume", logs.cancel, warnings, |row| {
+        for (id, mode) in query(db, "cache_volume", logs.cancel, warnings, |row| {
             Ok((number(row, "cache_pool_id")?, text(row, "mode")?))
         }) {
             if let Some((name, pool_id)) = pools.get(&id) {
@@ -514,7 +556,7 @@ pub(super) fn read(
             }
         }
     }
-    data.volumes = query(&db, "volume", logs.cancel, warnings, |row| {
+    data.volumes = query(db, "volume", logs.cancel, warnings, |row| {
         let extra: Value =
             serde_json::from_str(&text(row, "extra").unwrap_or_default()).unwrap_or_default();
         Ok(Volume {

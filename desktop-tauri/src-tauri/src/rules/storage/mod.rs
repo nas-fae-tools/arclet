@@ -4,8 +4,10 @@ mod findings;
 pub(crate) mod health;
 pub(super) mod history;
 pub(crate) mod layout;
+pub(crate) mod system;
 pub(super) mod time;
 mod topology;
+pub(crate) mod ups;
 mod usb;
 use super::grouping::Group;
 use crate::{
@@ -21,6 +23,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Storage {
+    pub(crate) system: system::System,
+    pub(crate) ups: ups::Ups,
     df: layout::LogDf,
     pub database: database::Database,
     pub groups: Vec<Group>,
@@ -28,6 +32,7 @@ pub struct Storage {
     pub findings: Vec<findings::Finding>,
     pub verdict: health::Verdict,
     pub snapshot_pci: BTreeMap<String, String>,
+    pub last_slots: BTreeMap<String, String>,
     pub timeline: Vec<TimelineEvent>,
 }
 pub struct TimelineEvent {
@@ -174,10 +179,18 @@ pub(super) fn collect(
     scan: &mut Scan,
     warnings: &mut Vec<String>,
 ) -> Result<Storage, String> {
-    let roots: BTreeSet<_> = logs
+    let mut roots: BTreeSet<_> = logs
         .primary_paths()
         .filter_map(|p| root_for(p, logs.root))
         .collect();
+    // 仅有分区快照和缓存库的精简日志也可能带一层解包目录。
+    if roots.is_empty() {
+        roots.extend(
+            logs.primary_paths()
+                .filter(|p| crate::structured::source_name_is(p, "lsblk.log"))
+                .filter_map(|p| capture_root(p.parent()?, logs.root)),
+        );
+    }
     if roots.len() > 1 {
         return Ok(Storage {
             notice: "发现多个采集目录，已省略硬盘诊断；请分别选择采集目录单独分析。".into(),
@@ -210,7 +223,9 @@ pub(super) fn collect(
         database::Database::default()
     };
     let times = time::Times::prepare(logs, &paths, warnings)?;
-    let history = History::collect(logs, &paths, &times, disks, &database, warnings)?;
+    let mut history = History::collect(logs, &paths, &times, disks, &database, warnings)?;
+    history.system.fallback(logs, root, warnings)?;
+    history.ups.collect(logs, root, warnings)?;
     let groups = super::grouping::collect(scan, &times, &history, logs.cancel)?;
     let snapshot_pci = disks
         .iter()
@@ -250,6 +265,9 @@ pub(super) fn collect(
     }
     timeline.sort_by_key(|event| std::cmp::Reverse(event.at));
     Ok(Storage {
+        last_slots: history.last_slots(),
+        system: history.system,
+        ups: history.ups,
         df: history.df,
         database,
         groups,

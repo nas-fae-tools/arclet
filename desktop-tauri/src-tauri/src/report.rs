@@ -195,7 +195,20 @@ pub fn render(
     for warning in &data.warnings {
         let _ = write!(html, r#"<p class="hint">{}</p>"#, escape(warning));
     }
-    crate::report_sections::disks(&mut html, data);
+    let mut rule_ids = vec![String::new(); scan.rules.len()];
+    for (ci, category) in categories.iter().enumerate() {
+        // 与下面渲染时使用的分类内序号一致，已归并的条目也占用序号。
+        for (ri, (idx, _)) in scan
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.rule.category == *category)
+            .enumerate()
+        {
+            rule_ids[idx] = format!("rule-{ci}-{ri}");
+        }
+    }
+    crate::report_sections::disks(&mut html, data, &rule_ids);
     crate::report_sections::system(&mut html, data);
     let mut apps_written = false;
     for (ci, category) in categories.iter().enumerate() {

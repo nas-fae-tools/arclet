@@ -64,12 +64,20 @@ fn disk_report_localizes_external_storage_pool_usage() {
 
     let result = analyzer::analyze(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
     let html = fs::read_to_string(result.report).unwrap();
-    for cells in [
-        "<td>硬盘1</td><td>存储池1</td>",
-        "<td>硬盘2</td><td>外部存储池1</td>",
-        "<td>硬盘3</td><td>外部存储池2</td>",
+    for (group, name, slot) in [
+        ("存储池1", "硬盘1", "ata1"),
+        ("外部存储池1", "硬盘2", "ata2"),
+        ("外部存储池2", "硬盘3", "ata3"),
     ] {
-        assert!(html.contains(cells), "报告缺少 {cells}");
+        let table = html
+            .split_once(&format!("<strong>{group}</strong>"))
+            .unwrap()
+            .1
+            .split_once("</table>")
+            .unwrap()
+            .0;
+        assert!(table.contains(&format!("<b>{name}</b><small>{slot}</small>")));
+        assert!(!table.contains("<th>用途</th>") && !table.contains("<th>硬盘名</th>"));
     }
     let (_, disk) = html.split_once("onclick=\"copyText('dkH1')\"").unwrap();
     let (_, copy) = disk.split_once(r#"<span hidden id="dkH1">"#).unwrap();
@@ -621,7 +629,7 @@ fn report_renders_real_device_and_original_editable_templates_and_raw_block_file
     let result = analyzer::analyze(dir.path(), &AtomicBool::new(false), |_| {}).unwrap();
     let html = fs::read_to_string(result.report).unwrap();
     for expected in [
-        ">TEST-SN</dd>",
+        ">TEST-SN</button></dd>",
         "固件版本：TEST-FIRMWARE",
         "设备SN: TEST-SN",
         "id=\"infoTemplateTabs\"",

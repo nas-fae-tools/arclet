@@ -48,6 +48,8 @@ struct Slot {
 }
 #[derive(Default)]
 pub(in crate::rules) struct History {
+    pub(super) system: super::system::System,
+    pub(super) ups: super::ups::Ups,
     pub(super) df: super::layout::LogDf,
     pub findings: Vec<super::findings::Finding>,
     boots: Vec<i128>,
@@ -92,6 +94,27 @@ fn pool_refs(db: &Database, pool: &str) -> Vec<String> {
     }
 }
 impl History {
+    // 阵列槽号与机箱盘位无关。只按同一 SN 的最近带时间记录回查，同一时刻有冲突则留空。
+    pub(super) fn last_slots(&self) -> BTreeMap<String, String> {
+        let mut latest = BTreeMap::<&str, (i128, &str)>::new();
+        for event in self.slots.values().flatten() {
+            let slot = &event.value;
+            if matches!(slot.serial.as_str(), "" | "-") {
+                continue;
+            }
+            let entry = latest.entry(&slot.serial).or_default();
+            if event.at > entry.0 {
+                *entry = (event.at, &slot.slot);
+            } else if event.at == entry.0 && entry.1 != slot.slot {
+                entry.1 = "";
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, (_, slot))| !slot.is_empty())
+            .map(|(sn, (_, slot))| (sn.to_owned(), slot.to_owned()))
+            .collect()
+    }
     pub fn snapshot_pci(&self, disk: &Disk) -> String {
         // 采集快照的 PCI 展示沿用现版最新枚举；它不能反过来成为历史报错的身份。
         let name = if disk.info.dev_name.is_empty() || disk.info.dev_name == "-" {
@@ -525,6 +548,8 @@ impl History {
                     .any(|prefix| filename.starts_with(prefix));
             let mut tree = Tree::default();
             let mut df = super::layout::LogDf::default();
+            let mut controllers = super::system::Controllers::default();
+            let storage_service = filename.starts_with("storage_serv.slog");
             let finder = super::findings::for_file(path);
             let mut pending_hosts = VecDeque::new();
             let mut last_dev = BTreeMap::new();
@@ -544,12 +569,26 @@ impl History {
                     .iter()
                     .any(|prefix| line.contains(prefix));
                 let slot_line = line.contains("slot[");
+                if storage_service && line.contains("EMMCRemainingLifeTask") {
+                    result.system.service(logs, path, n, line);
+                }
                 if !topology_source && !dev_line && !slot_line {
                     return;
                 }
                 let at = times.nano(line);
                 if dev_source {
                     df.observe(line, at);
+                    controllers.observe(
+                        &mut result.system,
+                        at,
+                        || logs.evidence(path, n, line),
+                        line,
+                    );
+                    if line.contains("upsmon") || line.contains("power-fail shutdown") {
+                        result
+                            .ups
+                            .event(line, || format!("{}:{n}", logs.evidence_path(path)));
+                    }
                 }
                 if topology_source {
                     result

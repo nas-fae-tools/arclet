@@ -2,6 +2,7 @@
 use crate::{
     analyzer::Evidence,
     report::{escape as e, mcu_class},
+    report_sections::copy_field,
     rules::storage::{
         Candidate, Identity, Storage,
         database::{self, Database, DiskHistory},
@@ -43,8 +44,8 @@ fn disk_summary(
         html,
         r#"<details class="fold-disk" data-report-search><summary class="disk-info"><span>硬盘#{}：{}</span><span class="dsub">{}（{}）</span><span class="dsub">{} {} 条</span>"#,
         disk.id,
-        e(&disk.model),
-        e(&disk.serial),
+        copy_field(&disk.model, "型号"),
+        copy_field(&disk.serial, "序列号"),
         e(&disk.size_text()),
         if max_detection_count.is_some() {
             "SMART检测"
@@ -97,6 +98,17 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
         }
         html.push_str("</div></div></details>");
     }
+    // 明细有显示上限，系统盘摘要所指向的行始终保留，以免产生无效跳转。
+    let linked: BTreeSet<_> = storage
+        .system
+        .disks
+        .values()
+        .flat_map(|disk| disk.alerts.values())
+        .filter_map(|(_, target)| match target {
+            crate::rules::storage::system::Target::Finding(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
     for (title, state, service) in [
         ("内核异常", false, false),
         ("SATA 链路状态", true, false),
@@ -106,9 +118,10 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
         let mut findings: Vec<_> = storage
             .findings
             .iter()
-            .filter(|f| f.state == state && (f.source_kind == "slog") == service)
+            .enumerate()
+            .filter(|(_, f)| f.state == state && (f.source_kind == "slog") == service)
             .collect();
-        findings.sort_by_key(|f| std::cmp::Reverse(f.at));
+        findings.sort_by_key(|(_, f)| std::cmp::Reverse(f.at));
         if findings.is_empty() {
             continue;
         }
@@ -119,11 +132,11 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
             findings.len()
         );
         let mut files = std::collections::BTreeMap::<&str, Vec<_>>::new();
-        for finding in findings {
+        for (index, finding) in findings {
             files
                 .entry(&finding.evidence.file)
                 .or_default()
-                .push(finding);
+                .push((index, finding));
         }
         let _ = write!(
             html,
@@ -143,15 +156,15 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
         html.push_str(r#"<div style="max-height:60vh;overflow-y:auto">"#);
         let mut shown = 0;
         for (source, mut findings) in files {
-            findings.sort_by_key(|f| std::cmp::Reverse(f.evidence.line_no));
+            findings.sort_by_key(|(_, f)| std::cmp::Reverse(f.evidence.line_no));
             let first = findings
                 .iter()
-                .map(|f| f.evidence.line_no)
+                .map(|(_, f)| f.evidence.line_no)
                 .min()
                 .unwrap_or(0);
             let last = findings
                 .iter()
-                .map(|f| f.evidence.line_no)
+                .map(|(_, f)| f.evidence.line_no)
                 .max()
                 .unwrap_or(0);
             let _ = write!(
@@ -162,15 +175,15 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
                 last,
                 findings.len()
             );
-            for finding in findings {
-                if shown >= 300 {
-                    break;
+            for (index, finding) in findings {
+                if shown >= 300 && !linked.contains(&index) {
+                    continue;
                 }
                 shown += 1;
                 let clock = crate::structured::timestamp(&finding.evidence.line);
                 let _ = write!(
                     html,
-                    r#"<div style="margin:6px 0;padding:6px 10px;border-left:3px solid {border};background:{background};border-radius:4px;font-size:12.5px"><b style="color:{text_color}">#{}</b> <span style="color:#6b7280">{} {}</span><br><span>{}</span></div>"#,
+                    r#"<div id="disk-finding-{index}" style="margin:6px 0;padding:6px 10px;border-left:3px solid {border};background:{background};border-radius:4px;font-size:12.5px"><b style="color:{text_color}">#{}</b> <span style="color:#6b7280">{} {}</span><br><span>{}</span></div>"#,
                     finding.evidence.line_no,
                     e(&clock),
                     e(&finding.title),
@@ -180,7 +193,9 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
             html.push_str("</div></details>");
         }
         if shown >= 300 {
-            html.push_str(r#"<p class="hint">明细仅展示最新 300 条，其余记录已计入总数。</p>"#);
+            html.push_str(
+                r#"<p class="hint">明细保留前 300 条及系统盘关联记录，其余记录已计入总数。</p>"#,
+            );
         }
         html.push_str("</div></div></div></details>");
     }
