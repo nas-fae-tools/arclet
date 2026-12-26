@@ -658,7 +658,10 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 }
 .settings-page .settings-content :is(select, input:not([type="checkbox"])):disabled { opacity: .65; }
 
-.settings-page .update-overview { min-height: 62px; }
+.settings-page .about-rows .setting-row { min-height: 32px; }
+.settings-page .about-rows .update-overview { min-height: 50px; }
+.settings-page .about-rows .project-actions { align-items: center; gap: 6px; }
+#copy-repo svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .settings-page .account-status { display: block; color: var(--muted); font-size: 12px; }
 .settings-page .update-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .settings-page #update-status { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
@@ -804,9 +807,9 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
 .appearance-background-actions > span,
 .appearance-opacity-controls > label { color: var(--muted); white-space: nowrap; }
 .appearance-background-actions button.action-link { padding-inline: 0; font-size: 12px; white-space: nowrap; }
-#theme-opacity { width: 104px; min-height: 0; padding: 0; border: 0; background: transparent; accent-color: var(--focus); }
+:is(#theme-opacity, #theme-frost) { width: 104px; min-height: 0; padding: 0; border: 0; background: transparent; accent-color: var(--focus); }
 #theme-opacity:disabled { opacity: .45; }
-#theme-opacity-value { min-width: 34px; text-align: end; color: var(--ink); font-variant-numeric: tabular-nums; }
+:is(#theme-opacity-value, #theme-frost-value) { min-width: 34px; text-align: end; color: var(--ink); font-variant-numeric: tabular-nums; }
 .theme-card { position: relative; min-width: 0; }
 .theme-card > button[data-theme] {
   display: grid;
@@ -1107,7 +1110,7 @@ html[data-theme-image] .appearance-controls:has(#ball-upgrade:not([hidden])) {
     --layer-shadow: 0 1px 4px #162b4614, 0 7px 18px #162b4624;
     --selection: #dbeafb;
     --wash: rgb(33 107 190 / 9%);
-    background: linear-gradient(155deg, #ffffff24, #ffffff00 55%), rgb(240 247 255 / 28%);
+    background: linear-gradient(155deg, #ffffff24, #ffffff00 55%), rgb(240 247 255 / var(--frost-tint, 28%));
   }
   html[data-material] .desktop-ui :is(.app-window, .titlebar) { background: transparent; }
   html[data-material] .task-search { border-bottom-color: rgb(32 55 81 / 36%); }

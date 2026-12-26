@@ -151,6 +151,25 @@ async function verifySettingsAppearance(settings, main) {
   await verifyDefaultBackground(settings, material);
   await settings.evaluate("document.querySelector('[data-tab=appearance]').click()");
   for (let i = 0; i < 60 && await settings.evaluate("document.querySelectorAll('.theme-swatch').length") < 8; i++) await delay(50);
+  assert.equal(await settings.evaluate("document.querySelector('#theme-frost').valueAsNumber"), 72);
+  for (const level of [0, 35, 72]) {
+    const preview = await settings.evaluate(`(() => {
+      const slider = document.querySelector('#theme-frost');
+      slider.value = ${level};
+      slider.dispatchEvent(new Event('input'));
+      slider.dispatchEvent(new Event('change'));
+      return document.body.style.getPropertyValue('--frost-tint');
+    })()`);
+    assert.equal(preview, (100 - level) + '%');
+    const saved = "window.__TAURI__.core.invoke('appearance_state').then(s => s.preferences.frost)";
+    for (let i = 0; i < 60 && await settings.evaluate(saved) !== level; i++) await delay(50);
+    assert.equal(await settings.evaluate(saved), level);
+    const tint = "document.body.style.getPropertyValue('--frost-tint')";
+    for (let i = 0; i < 60 && await main.evaluate(tint) !== preview; i++) await delay(50);
+    assert.equal(await main.evaluate(tint), preview);
+    if (level === 0) await verifyDefaultBackground(main, false);
+  }
+  await verifyDefaultBackground(main, material);
   const layout = await settings.evaluate(`(() => {
     const content = document.querySelector('.settings-content');
     const filters = document.querySelector('#theme-filters');
@@ -2397,6 +2416,29 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await settings.evaluate("document.querySelector('[data-tab=about]').click()");
   assert.equal(await settings.evaluate("document.querySelectorAll('#about img').length"), 0);
   await settings.screenshot('03-settings.png');
+  const project = await settings.evaluate(`(async () => {
+    const content = document.querySelector('.settings-content');
+    const clipboard = navigator.clipboard;
+    const notice = document.querySelector('#notice');
+    const previous = notice.textContent;
+    const kind = notice.dataset.kind;
+    let copied;
+    try {
+      clipboard.writeText = async text => { copied = text; };
+      await document.querySelector('#copy-repo').onclick();
+      return [copied, document.querySelector('#notice').textContent,
+        document.querySelector('#project-feedback').dataset.hint,
+        content.scrollHeight - content.clientHeight];
+    } finally {
+      delete clipboard.writeText;
+      notice.textContent = previous;
+      if (kind === undefined) delete notice.dataset.kind;
+      else notice.dataset.kind = kind;
+    }
+  })()`);
+  assert.deepEqual(project.slice(0, 3), ['https://github.com/nas-fae-tools/arclet', '仓库地址已复制', '在 GitHub 上提交问题或功能建议']);
+  assert.ok(project[3] <= 2, '关于页溢出 ' + project[3]);
+  results.push('关于页项目链接、模拟剪贴板复制、反馈提示和默认窗口布局');
   results.push('主窗口目录管理入口直接打开对应设置页');
   await settings.evaluate("document.getElementById('view-logs').click()");
   const logs = await connect('logs');

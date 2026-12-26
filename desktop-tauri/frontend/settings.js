@@ -70,6 +70,24 @@ settingsWindow.onCloseRequested(async event => {
   }
 });
 $('#view-logs').onclick = () => invoke('open_auxiliary', { label: 'logs' }).catch(notice);
+for (const button of [$('#project-repo'), $('#project-feedback'), $('#copy-repo')]) {
+  button.onclick = async () => {
+    if (button.ariaBusy === 'true') return;
+    button.ariaBusy = 'true';
+    try {
+      if (button.id === 'copy-repo') {
+        await navigator.clipboard.writeText($('#project-repo').dataset.hint);
+        notice('仓库地址已复制', 'success');
+      } else {
+        await invoke('open_project', { feedback: button.id === 'project-feedback' });
+      }
+    } catch (error) {
+      notice(button.id === 'copy-repo' ? '复制失败，请检查剪贴板权限后重试。' : error);
+    } finally {
+      button.removeAttribute('aria-busy');
+    }
+  };
+}
 function showTab(name) {
   if (!['general', 'appearance', 'folders', 'shortcuts', 'tickets', 'cloud', 'about'].includes(name)) return;
   const content = $('.settings-content');

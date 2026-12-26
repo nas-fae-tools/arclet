@@ -72,9 +72,14 @@
   let painted = Promise.resolve();
   let revision = 0;
 
-  function syncBackground() {
+  function previewFrost(level) {
+    // DWM 控制模糊半径；拖动时只调整遮罩，跨过零点才切换系统材质。
+    document.body.style.setProperty('--frost-tint', (100 - level) + '%');
+  }
+
+  function syncBackground(frost = state?.preferences.frost ?? 0) {
     const current = ++revision;
-    const enabled = materialWindow && root.dataset.palette === 'system'
+    const enabled = materialWindow && frost > 0 && root.dataset.palette === 'system'
       && !state?.manifest && !root.hasAttribute('data-theme-image') && !forced.matches;
     if (!enabled) root.removeAttribute('data-material');
     // 原生窗口保持隐藏，等合成结果和最终底色一致后再放行首帧。快速切换只展示最后一次选择。
@@ -150,6 +155,7 @@
     if (background) body.style.setProperty('--theme-image', `url("${background}")`);
     else body.style.removeProperty('--theme-image');
     body.style.setProperty('--theme-image-opacity', String(preferences.opacity / 100));
+    previewFrost(preferences.frost);
     lastHoliday = detectHoliday();
     scheduleMidnightCheck();
     root.toggleAttribute('data-theme-image', Boolean(background));
@@ -338,6 +344,13 @@
     const restore = document.querySelector('#theme-restore');
     const opacity = document.querySelector('#theme-opacity');
     const backdropBar = document.querySelector('#appearance-backdrop-bar');
+    const frost = document.querySelector('#theme-frost');
+    const system = status.preferences.theme === 'system' && !status.preferences.custom;
+    frost.parentElement.hidden = !system;
+    opacity.parentElement.hidden = system;
+    frost.disabled = forced.matches;
+    if (document.activeElement !== frost) frost.value = status.preferences.frost;
+    document.querySelector('#theme-frost-value').value = frost.value + '%';
     if (document.activeElement !== opacity) opacity.value = status.preferences.opacity;
     document.querySelector('#theme-opacity-value').value = opacity.value + '%';
     if (pick) pick.disabled = isMidnight;
@@ -563,6 +576,26 @@
     });
     document.querySelector('#theme-restore').onclick = () => queue(async () => { setState(await execute('restore-background')); });
     const opacity = document.querySelector('#theme-opacity');
+    const frost = document.querySelector('#theme-frost');
+    const level = document.querySelector('#theme-frost-value');
+    frost.oninput = () => {
+      const value = frost.valueAsNumber;
+      const wasOff = level.value === '0%';
+      level.value = value + '%';
+      previewFrost(value);
+      if (wasOff !== (value === 0)) syncBackground(value);
+    };
+    frost.onchange = () => {
+      const value = frost.valueAsNumber;
+      queue(async () => {
+        try { setState(await execute('frost', { frost: value })); }
+        catch (error) {
+          frost.value = state.preferences.frost;
+          apply();
+          throw error;
+        }
+      });
+    };
     opacity.oninput = () => {
       document.querySelector('#theme-opacity-value').value = opacity.value + '%';
       document.body.style.setProperty('--theme-image-opacity', String(Number(opacity.value) / 100));

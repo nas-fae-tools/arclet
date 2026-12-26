@@ -62,6 +62,11 @@
             <button id="theme-pick" class="action-link" type="button">选择图片…</button>
             <button id="theme-restore" class="action-link" type="button" disabled>恢复主题背景</button>
           </div>
+          <div class="appearance-opacity-controls" id="frost-controls" hidden data-hint="默认 72%，调至 0% 关闭。需 Windows 11 开启透明效果。">
+            <label for="theme-frost">磨砂强度</label>
+            <input type="range" id="theme-frost" min="0" max="100" value="72">
+            <output id="theme-frost-value" for="theme-frost">72%</output>
+          </div>
           <div class="appearance-opacity-controls">
             <label for="theme-opacity">不透明度</label>
             <input type="range" id="theme-opacity" min="0" max="100" value="100">
@@ -208,6 +213,13 @@
           </div>
         </div>
         <div class="setting-row"><label for="update-check">启动时检查更新</label><input id="update-check" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row settings-group-start"><span>项目仓库</span>
+          <div class="update-actions project-actions">
+            <button id="project-repo" type="button" class="action-link" data-hint="https://github.com/nas-fae-tools/arclet">nas-fae-tools/arclet <span aria-hidden="true">↗</span></button>
+            <button id="copy-repo" type="button" class="icon-button" data-hint="复制仓库地址" aria-label="复制仓库地址"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v1"/></svg></button>
+          </div>
+        </div>
+        <div class="setting-row"><span>问题反馈</span><button id="project-feedback" type="button" class="action-link" data-hint="在 GitHub 上提交问题或功能建议">提交问题与建议 <span aria-hidden="true">↗</span></button></div>
         <div class="setting-row settings-group-start"><span>运行日志</span><button id="view-logs" class="action-link">查看运行日志</button></div>
         <div class="setting-row"><span>诊断日志</span><button id="export-diagnostics" class="action-link">导出诊断日志…</button></div>
         <div class="setting-row" id="winui-recovery-row" hidden><span>WinUI 设置与历史</span><button id="winui-recovery" class="action-link" type="button">恢复 WinUI 数据…</button></div>

@@ -554,6 +554,68 @@ async fn open_result(
     .map_err(|e| format!("打开结果任务失败：{e}"))?
 }
 
+fn project_url(feedback: bool) -> tauri::Url {
+    let mut url = tauri::Url::parse("https://github.com/nas-fae-tools/arclet").unwrap();
+    if feedback {
+        url.set_path("/nas-fae-tools/arclet/issues/new");
+        let body = "### 问题描述或功能建议
+
+请描述遇到的问题或希望增加的功能。
+
+### 复现步骤
+
+1.
+2.
+3.
+
+### 预期结果
+
+
+### 实际结果
+
+
+### 运行环境
+
+- 软件版本：v{version}
+- 操作系统：Windows
+
+### 补充信息
+
+可附截图，请注意遮盖设备序列号、账号及其他敏感信息。"
+            .replace("{version}", update::build_version());
+        url.query_pairs_mut().append_pair("body", &body);
+    }
+    url
+}
+
+#[tauri::command]
+async fn open_project(caller: tauri::WebviewWindow, feedback: bool) -> Result<(), String> {
+    if caller.label() != "settings" {
+        return Err("请从关于与更新打开项目页面。".into());
+    }
+    // 仅允许固定的项目页面，网页不能传入任意外部地址。
+    caller
+        .app_handle()
+        .opener()
+        .open_url(project_url(feedback).to_string(), None::<&str>)
+        .map_err(|_| "无法打开 GitHub，请检查默认浏览器设置。".to_string())
+}
+
+#[test]
+fn project_links_use_fixed_repository_and_current_version() {
+    assert_eq!(
+        project_url(false).as_str(),
+        "https://github.com/nas-fae-tools/arclet"
+    );
+    let issue = project_url(true);
+    assert_eq!(issue.host_str(), Some("github.com"));
+    assert_eq!(issue.path(), "/nas-fae-tools/arclet/issues/new");
+    let (key, body) = issue.query_pairs().next().unwrap();
+    assert_eq!(key, "body");
+    assert!(body.contains("### 复现步骤\n\n1."));
+    assert!(body.contains(&["软件版本：v", update::build_version(), "\n"].concat()));
+}
+
 #[tauri::command]
 async fn open_auxiliary(
     app: tauri::AppHandle,
@@ -979,6 +1041,7 @@ fn main() {
                 open_result,
                 open_task_source,
                 file_drag::drag_task_file,
+                open_project,
                 open_auxiliary,
                 open_archive_folder,
                 runtime_logs,
