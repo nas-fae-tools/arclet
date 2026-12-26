@@ -538,18 +538,20 @@ async fn open_result(
             }
             Ok(())
         };
-        if smart == Some(true) {
-            let anchor = engine.smart_anchor(&id, &version)?;
+        let anchor = (smart == Some(true))
+            .then(|| engine.smart_anchor(&id, &version))
+            .transpose()?;
+        report_open::open(&path, version.clone(), anchor.as_deref(), verify, || {
+            let Some(anchor) = anchor.as_deref() else {
+                return shell();
+            };
             let mut url = tauri::Url::from_file_path(&path).map_err(|_| "无法定位报告文件。")?;
-            url.set_fragment(Some(&anchor));
+            url.set_fragment(Some(anchor));
             let browser = report_open::html_browser();
-            verify()?;
-            return app
-                .opener()
+            app.opener()
                 .open_url(url.to_string(), browser)
-                .map_err(|e| format!("无法定位 SMART 信息，请检查默认浏览器：{e}"));
-        }
-        report_open::open(&path, version.clone(), verify, shell)
+                .map_err(|e| format!("无法定位 SMART 信息，请检查默认浏览器：{e}"))
+        })
     })
     .await
     .map_err(|e| format!("打开结果任务失败：{e}"))?
