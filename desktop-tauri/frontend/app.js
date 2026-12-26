@@ -42,7 +42,10 @@ const normalizeSearch = value => value.normalize('NFKC').toLowerCase().replaceAl
 function matchesFilter(task) {
   if (taskFilter?.failures && !finalFailure(task)) return false;
   if (taskFilter && !taskFilter.failures && task.serial?.trim().toLowerCase() !== taskFilter.value) return false;
-  if (!searchTerms.length) return true;
+  return matchesTerms(task, searchTerms);
+}
+function matchesTerms(task, terms) {
+  if (!terms.length) return true;
   // 仅索引本地列表字段。任务事件替换对象，旧索引随对象释放，不访问日志或链接正文。
   let text = searchIndex.get(task);
   if (text === undefined) {
@@ -51,7 +54,7 @@ function matchesFilter(task) {
       task.output, task.report, task.client_archive?.[0], smartKeywords(task)].join('\n'));
     searchIndex.set(task, text);
   }
-  return searchTerms.every(term => term.startsWith('smart:')
+  return terms.every(term => term.startsWith('smart:')
     ? task.smart?.disks.some(d => Object.hasOwn(d.values, term.slice(6))) : text.includes(term));
 }
 const resultTime = task => task.extracted_at || task.time;
@@ -176,7 +179,6 @@ function updateCloud(state) {
 const newScope = () => ({ loaded: new Set(), folds: new Map(), scroll: 0 });
 function historyScope() {
   if (searchScope) return searchScope;
-  if (photos.choice) return photos.choice.scope;
   const key = taskFilter?.value || '';
   if (!scopes.has(key)) scopes.set(key, newScope());
   return scopes.get(key);
@@ -194,17 +196,17 @@ function taskPinned(task) {
 }
 function shownTasks(entries) {
   const order = config.task_order === 'oldest' ? -1 : 1;
-  const compare = photos.choice ? photos.compare : (a, b) => order * newest(a, b);
+  const compare = (a, b) => order * newest(a, b);
   if (listOrder !== order) { scopes.clear(); if (searchScope) searchScope = newScope(); list.scrollTop = 0; listOrder = order; }
   const scope = historyScope();
   const pinned = [], units = [], families = new Map();
   const matching = entries.filter(matchesFilter);
   searchMatches = searchTerms.length ? matching : null;
   $('#task-search-count').textContent = searchScope ? (historyReady ? matching.length + ' 项' : '搜索中…') : '';
-  for (const task of matching.sort(photos.choice ? photos.compare : newest)) {
+  for (const task of matching.sort(newest)) {
     if (taskPinned(task)) { pinned.push({task}); continue; }
     // 搜索按记录分页，不让同客户、同设备的最新一行遮住旧命中。
-    const key = searchScope || photos.choice || taskFilter?.failures ? task.id : taskGroup(task);
+    const key = searchScope || taskFilter?.failures ? task.id : taskGroup(task);
     if (!families.has(key)) {
       const unit = {task, newest: task, key, children: []};
       families.set(key, unit);
@@ -325,10 +327,6 @@ document.addEventListener('keydown', event => {
     if (!taskMenu.hidden) closeTaskMenu();
     else if (!monitorMenu.hidden) closeMonitor(true);
     else if ($('.task-reason:not([hidden])')) $('.task-reason:not([hidden])').hidden = true;
-    else if (photos.choice) {
-      if (searchBox.value) clearSearch();
-      else photos.cancelChoice();
-    }
     else if (selecting && !batchBusy) {
       $('#selection').click();
       $('#selection').focus();
@@ -436,7 +434,7 @@ const taskMenu = $('#task-menu');
 let menuTask = '', pointerRow = '', restoreMenuFocus;
 let lastFocusedTask = '';
 listen('ball-show-failures', () => {
-  if (photos.choice) photos.cancelChoice();
+  photos.cancelChoice();
   if (selecting && !batchBusy) $('#selection').click();
   if (searchBox.value) clearSearch();
   changeFilter('失败任务', true);
@@ -1148,8 +1146,7 @@ function createTaskRow(task, key, children, fold) {
     row.classList.toggle('task-history-child', !children.length);
   }
   const check = document.createElement('input');
-  check.type = photos.choice ? 'radio' : 'checkbox';
-  if (photos.choice) check.name = 'photo-input';
+  check.type = 'checkbox';
   check.className = 'task-check';
   check.hidden = !selecting;
   check.disabled = !selectable(task);
@@ -1266,7 +1263,7 @@ function createTaskRow(task, key, children, fold) {
     paintDuration(duration, timing);
     meta.append(duration);
   }
-  if (!photos.choice && !progress) smartReminder(task, fold?.open ? [] : children, row, meta);
+  if (!progress) smartReminder(task, fold?.open ? [] : children, row, meta);
   if (children.length) historyControls(task, children, key, fold, meta);
   if (!state.hasAttribute('tabindex')) state.dataset.hint = [time.dataset.hint, duration?.textContent].filter(Boolean).join(' ');
   text.append(meta);
@@ -1330,16 +1327,10 @@ function createTaskRow(task, key, children, fold) {
   row.oncontextmenu = event => { event.preventDefault(); openMenu(event); };
   const canOpen = ['report', 'folder', 'document'].includes(primary?.key);
   row.ondblclick = event => {
-    if (photos.choice && !event.target.closest('button')) photos.confirmChoice(task);
     if (!selecting && canOpen && !event.target.closest('button,input,.state,.history-toggle,.task-reason')) attempt(primary.run);
   };
   row.onkeydown = event => {
     if (event.isComposing || event.defaultPrevented) return;
-    if (photos.choice && event.key === 'Enter' && !event.repeat && !event.target.closest('button')) {
-      event.preventDefault();
-      photos.confirmChoice(task);
-      return;
-    }
     if (!selecting && event.target === row && event.key === 'Enter' && canOpen && !event.repeat) {
       event.preventDefault();
       attempt(primary.run);
@@ -1365,7 +1356,7 @@ function createTaskRow(task, key, children, fold) {
   row.style.setProperty('--action-count', actions.childElementCount);
   row.append(actions);
   return { row, state, duration, task, key, progress, photo: photos.result(task.id), children,
-    expanded: Boolean(fold?.open), selecting, choice: Boolean(photos.choice), check, kind,
+    expanded: Boolean(fold?.open), selecting, check, kind,
     groupButton: meta.querySelector('.history-select') };
 }
 function render(rebuild = true, targetTop, candidates) {
@@ -1373,7 +1364,7 @@ function render(rebuild = true, targetTop, candidates) {
   renderFrame = 0;
   fullRefresh = false;
   progressRows.clear();
-  const entries = candidates ?? (photos.choice ? listTasks().filter(photos.candidate) : listTasks());
+  const entries = candidates ?? listTasks();
   const current = candidates ? previousTasks : new Map(entries.map(task => [task.id, task]));
   const reorder = rebuild || current.size !== previousTasks.size
     || entries.some(task => orderChanged(task, previousTasks.get(task.id)));
@@ -1388,12 +1379,12 @@ function render(rebuild = true, targetTop, candidates) {
   updatePool();
   if (showPartialHistory && groupedRows.length) $('#drop-area').removeAttribute('aria-busy');
   const empty = historyReady && !groupedRows.length;
-  $('#photos-empty').hidden = !empty || !photos.choice || Boolean(searchScope);
-  $('#empty').hidden = !empty || Boolean(photos.choice || taskFilter || searchScope);
+  $('#empty').hidden = !empty || Boolean(taskFilter || searchScope);
   $('#device-empty').hidden = !empty || !taskFilter || Boolean(searchScope);
   $('#search-empty').hidden = !empty || !searchScope;
   list.hidden = !groupedRows.length;
   paintTasks(targetTop);
+  photos.refreshChoice();
   updateSelection();
 }
 function updatePool() {
@@ -1442,7 +1433,7 @@ function paintTasks(targetTop) {
     let record = renderedRows.get(id);
     if (!record || record.key !== key || record.children.length !== children.length
         || record.children !== children && children.some((child, i) => rowChanged(child, record.children[i]))
-        || record.expanded !== Boolean(fold?.open) || record.choice !== Boolean(photos.choice)
+        || record.expanded !== Boolean(fold?.open)
         || record.progress !== photos.running(id) || record.photo !== photos.result(id)
         || record.photo && record.selecting !== selecting || rowChanged(task, record.task)
         || !record.progress && Boolean(record.duration) !== Boolean((task.runs || task.elapsed_ms) && task.state !== 'waiting')) {
@@ -1519,7 +1510,6 @@ list.addEventListener('change', event => {
   if (!selecting || !event.target.matches('.task-check')) return;
   const id = event.target.closest('.task').dataset.id;
   if (!batchBusy) {
-    if (photos.choice) selected.clear();
     if (event.target.checked && selectable(previousTasks.get(id))) selected.add(id);
     else selected.delete(id);
   }
@@ -1531,13 +1521,6 @@ list.addEventListener('click', event => {
   event.target.closest('.task')?.querySelector('.task-check').click();
 });
 function updateSelection() {
-  $('#photos-confirm').hidden = !photos.choice;
-  if (photos.choice) {
-    $('#batch').hidden = true;
-    $('#photos-selection-count').textContent = '已选择 ' + selected.size + ' 项';
-    $('#photos-associate').disabled = selected.size !== 1;
-    return;
-  }
   $('#photos-selected').hidden = !selecting || selected.size !== 2 || !photos.pair(batchSelection());
   $('#photos-selected').disabled = batchBusy || photos.busy;
   $('#archive-selected').disabled = batchBusy || ![...selected].some(id => archivable(tasks.get(id)));

@@ -48,7 +48,7 @@ function mountPhotos() {
   const running = id => job?.inline && job.key === id ? job : null;
   const result = id => cases.get(id);
   function syncProgress() {
-    bar.hidden = !job || Boolean(running(job.key) && renderedRows.has(job.key));
+    bar.hidden = !job || Boolean(!visible() && running(job.key) && renderedRows.has(job.key));
     if (!bar.hidden) {
       bar.querySelector('span').textContent = job.stage;
       bar.querySelector('button').disabled = job.stopping;
@@ -82,6 +82,7 @@ function mountPhotos() {
   bar.querySelector('button').onclick = stop;
   async function operation(method, key, args, stage) {
     if (job) { feedback('请等待当前相册操作完成。'); return null; }
+    cancelChoice(false);
     const inline = method === 'load' || method === 'resume';
     job = { key, id: ++sequence, inline, stage, state: 'running', runs: 1, ids: args.ids || [] };
     taskTiming.set(job, performance.now());
@@ -114,6 +115,7 @@ function mountPhotos() {
     if (await operation('export', key, {}, '正在导出 Excel…')) feedback('已导出核对报表。', 'success');
   }
   function back() {
+    cancelChoice(false);
     cancelPage();
     detailVersion++;
     root.hidden = true;
@@ -172,7 +174,7 @@ function mountPhotos() {
   }
   function linkLabel(data) {
     if (data.inputs.length === 2) return data.linked ? '已关联手机日志 ▾' : '两端独立核对 ▾';
-    return data.inputs[0].phone ? '关联 NAS 日志' : '关联手机日志';
+    return data.inputs[0].phone ? '关联 NAS 日志 ▾' : '关联手机日志 ▾';
   }
   function menu(anchor, label, items, filename) {
     closeTaskMenu(false);
@@ -196,9 +198,10 @@ function mountPhotos() {
     if (job) return feedback('请等待当前相册操作完成。');
     const item = cases.get(key);
     const mobile = item.data.inputs.find(i => i.phone);
-    if (item.data.inputs.length === 1) return chooseLog(key);
+    if (choice?.anchor === anchor) return cancelChoice();
+    if (item.data.inputs.length === 1) return chooseLog(key, anchor);
     menu(anchor, '管理关联', [
-      [item.basePhone ? '更换 NAS 日志' : '更换手机日志', () => chooseLog(key), 'refresh'],
+      [item.basePhone ? '更换 NAS 日志' : '更换手机日志', () => chooseLog(key, anchor), 'refresh'],
       ['打开手机日志目录', () => request('photos_open_phone', { case: key }), 'folder'],
       ['移除关联', () => load([], { keep_phone: item.basePhone }, key), 'remove'],
     ], mobile.id ? tasks.get(mobile.id)?.source.split(/[\\/]/).pop() : mobile.name);
@@ -221,33 +224,17 @@ function mountPhotos() {
   }
   picker.querySelector('.scan-footer button').onclick = () => picker.close();
 
-  // 关联临时借用主列表。搜索范围、历史展开和滚动与原任务列表各自保存。
-  function chooseLog(key) {
-    const item = cases.get(key);
-    const mobile = !item.basePhone;
-    const origin = previousTasks.get(key);
-    if (visible() && detailTimer) refreshPage();
-    applySearch();
-    choice = { key, mobile, origin, scope: newScope(), detail: visible(), scroll: visible() ? savedScroll : list.scrollTop,
-      query: searchBox.value, terms: searchTerms, searchScope, taskFilter, placeholder: searchBox.placeholder };
-    searchBox.value = '';
-    searchBox.placeholder = mobile ? '搜索手机日志、序列号、企微名称' : '搜索 NAS 日志、序列号、企微名称';
-    searchTerms = [];
-    searchScope = taskFilter = null;
-    selecting = true;
-    selected.clear();
-    root.hidden = true;
-    workspace.hidden = false;
-    $('.monitor-wrap').hidden = $('.commands').hidden = true;
-    $('#photos-return').hidden = $('#photos-manual').hidden = false;
-    $('#task-search-clear').hidden = true;
-    $('#photos-empty span').textContent = mobile ? '暂无可关联的已解密手机日志' : '暂无可关联的 NAS 日志';
-    $('#photos-dir').textContent = mobile ? '选择已解密目录…' : '选择已解压目录…';
-    render(true, 0);
-    searchBox.focus();
-  }
-  function candidate(task) {
-    return eligible(task) && phone(task) === choice.mobile && !cases.get(choice.key).data.inputs.some(i => i.id === task.id);
+  const dropdown = $('#photos-confirm'), logSearch = $('#photos-log-search');
+  const logs = $('#photos-logs'), associate = $('#photos-associate');
+  function chooseLog(key, anchor) {
+    cancelChoice(false);
+    choice = { key, anchor, mobile: !cases.get(key).basePhone, origin: previousTasks.get(key) };
+    anchor.ariaExpanded = 'true';
+    logSearch.value = '';
+    dropdown.hidden = false;
+    refreshChoice();
+    logs.scrollTop = 0;
+    logSearch.focus({ preventScroll: true });
   }
   function rank(task) {
     const origin = choice.origin;
@@ -255,60 +242,120 @@ function mountPhotos() {
     if (origin?.customer?.trim() && customerKey(origin.customer) === customerKey(task.customer)) return 1;
     return 2;
   }
-  const compare = (a, b) => rank(a) - rank(b) || newest(a, b);
-  function cancelChoice() {
+  function candidate(task) {
+    return eligible(task) && phone(task) === choice.mobile && !cases.get(choice.key).data.inputs.some(i => i.id === task.id);
+  }
+  function placeChoice() {
+    if (!choice) return;
+    const bounds = choice.anchor.getBoundingClientRect();
+    if (!bounds.width) return cancelChoice(false);
+    if (list.contains(choice.anchor)) {
+      const viewport = list.getBoundingClientRect();
+      if (bounds.bottom <= viewport.top || bounds.top >= viewport.bottom) return cancelChoice(false);
+    }
+    const below = innerHeight - bounds.bottom - 8, above = bounds.top - 8;
+    dropdown.style.maxHeight = Math.floor(Math.min(420, Math.max(above, below))) + 'px';
+    positionTaskPanel(dropdown, bounds.right - dropdown.offsetWidth, bounds.bottom + 4, bounds.top - 4);
+  }
+  function refreshChoice() {
+    if (!choice) return;
+    // 候选来自完整任务投影，独立搜索，不受主列表的设备筛选或分组折叠影响。
+    const terms = normalizeSearch(logSearch.value).split(/\s+/).filter(Boolean);
+    const entries = [...previousTasks.values()].filter(task => candidate(task) && matchesTerms(task, terms));
+    entries.sort((a, b) => rank(a) - rank(b) || newest(a, b));
+    const checked = logs.querySelector(':checked')?.value;
+    const focused = logs.contains(document.activeElement);
+    logs.replaceChildren(...entries.map(task => {
+      const row = element('label', 'photo-log');
+      const radio = element('input', 'task-check');
+      radio.type = 'radio';
+      radio.name = 'photo-input';
+      radio.value = task.id;
+      radio.checked = task.id === checked;
+      const text = element('span', 'photo-text');
+      const meta = [task.log_type, task.customer, task.serial, taskDate.format(resultTime(task))].filter(Boolean);
+      text.append(element('strong', 'photo-truncate', task.source.split(/[\\/]/).pop()),
+        element('span', 'photo-muted photo-truncate', meta.join(' · ')));
+      row.title = [task.source, ...meta].join('\n');
+      row.append(radio, text);
+      const match = ['同序列号', '同客户'][rank(task)];
+      if (match) row.append(element('span', 'photo-match', match));
+      row.ondblclick = () => confirmChoice(task.id);
+      return row;
+    }));
+    const empty = $('#photos-empty');
+    empty.hidden = entries.length > 0;
+    empty.textContent = terms.length ? '没有匹配的日志' : choice.mobile ? '暂无可关联的已解密手机日志' : '暂无可关联的 NAS 日志';
+    const selectedLog = logs.querySelector(':checked');
+    associate.disabled = !selectedLog;
+    if (focused) (selectedLog || logSearch).focus({ preventScroll: true });
+    placeChoice();
+  }
+  function cancelChoice(restore = true) {
     if (!choice) return;
     closeTaskMenu(false);
-    clearTimeout(searchTimer);
-    const original = choice;
+    const { anchor } = choice;
     choice = null;
-    selecting = false;
-    selected.clear();
-    searchBox.value = original.query;
-    searchBox.placeholder = original.placeholder;
-    searchTerms = original.terms;
-    searchScope = original.searchScope;
-    taskFilter = original.taskFilter;
-    $('#task-search-clear').hidden = !searchBox.value;
-    $('.monitor-wrap').hidden = $('.commands').hidden = false;
-    $('#photos-return').hidden = $('#photos-manual').hidden = true;
-    root.hidden = !original.detail;
-    workspace.hidden = original.detail;
-    render(true, original.scroll);
-    (original.detail ? $('#photos-link') : renderedRows.get(original.key)?.row)?.focus({preventScroll: true});
+    dropdown.hidden = true;
+    logs.replaceChildren();
+    anchor.ariaExpanded = 'false';
+    if (restore) anchor.focus({ preventScroll: true });
   }
-  function confirmChoice(task, pick) {
-    if (!choice || (!pick && !candidate(task))) return;
+  function confirmChoice(id, pick) {
+    if (!choice) return;
+    const task = previousTasks.get(id);
+    if (!pick && !candidate(task)) return refreshChoice();
     const { key, mobile } = choice;
     cancelChoice();
     const extra = { keep_phone: !mobile };
     if (pick) Object.assign(extra, { pick, phone: mobile });
     load(task ? [task] : [], extra, key);
   }
-  $('#photos-return').prepend(icon('back'));
-  $('#photos-return').onclick = $('#photos-cancel').onclick = cancelChoice;
-  $('#photos-associate').onclick = () => confirmChoice(batchSelection()[0]);
+  logs.onchange = () => { associate.disabled = false; };
+  logs.onkeydown = event => {
+    if (event.key === 'Enter' && !event.repeat) confirmChoice(event.target.value);
+  };
+  logSearch.oninput = () => { refreshChoice(); logs.scrollTop = 0; };
+  associate.onclick = () => confirmChoice(logs.querySelector(':checked')?.value);
   $('#photos-manual').onclick = e => menu(e.currentTarget, '手动选择', [
     ['选择文件…', () => confirmChoice(null, 'file'), 'report'],
-    [$('#photos-dir').textContent, () => confirmChoice(null, 'dir'), 'folder'],
+    [choice.mobile ? '选择已解密目录…' : '选择已解压目录…', () => confirmChoice(null, 'dir'), 'folder'],
   ]);
-  $('#photos-file').onclick = () => confirmChoice(null, 'file');
-  $('#photos-dir').onclick = () => confirmChoice(null, 'dir');
+  document.addEventListener('pointerdown', event => {
+    if (choice && !dropdown.contains(event.target) && !taskMenu.contains(event.target)
+        && !choice.anchor.contains(event.target)) cancelChoice(false);
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (!choice || event.isComposing) return;
+    if (event.key === 'Escape' && taskMenu.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelChoice();
+    } else if (event.ctrlKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTaskMenu(false);
+      logSearch.select();
+    }
+  }, true);
+  window.addEventListener('blur', () => cancelChoice(false));
+  window.addEventListener('resize', placeChoice);
+  list.addEventListener('scroll', placeChoice);
+
   async function load(entries, extra = {}, key = (entries.find(t => !phone(t)) || entries[0])?.id || '') {
     if (job) return feedback('请等待当前相册操作完成。');
     const detail = visible();
-    const position = detail && { tab, page: pages.value, query: search.value, top: results.scrollTop };
+    const position = detail && { tab, page: pages.value, query: search.value, top: results.scrollTop,
+      file: results.querySelector('.photo-row[aria-expanded=true]')?.dataset.file };
     if (detail) {
       cancelPage();
-      root.hidden = true;
-      workspace.hidden = false;
-      paintTasks(savedScroll);
+      root.inert = true;
     }
     const data = await operation('load', key, { ids: entries.map(t => t.id), ...extra }, '正在核对相册备份');
-    if (detail && cases.has(key)) {
-      root.hidden = false;
-      workspace.hidden = true;
-      if (!data) { refreshPage(position.top); $('#photos-link').focus(); }
+    if (detail) {
+      root.inert = false;
+      if (!visible() || !cases.has(key)) return;
+      if (!data) { refreshPage(position.top, position.file); $('#photos-link').focus(); }
     }
     if (!data) return;
     const basePhone = extra.keep_phone ?? (entries.length === 1 ? phone(entries[0]) : Boolean(extra.phone));
@@ -356,7 +403,7 @@ function mountPhotos() {
       node.append(element('b', '', count(summary.counts[i])));
       return node;
     }));
-    refreshPage(position?.top);
+    refreshPage(position?.top, position?.file);
     $('#photos-back').focus({preventScroll:true});
   }
   async function apply(filter) {
@@ -456,6 +503,7 @@ function mountPhotos() {
   function fileNode(row) {
     const node = button('', () => detail(node, row.index), 'photo-row');
     node.ariaExpanded = 'false';
+    node.dataset.file = JSON.stringify([row.name, row.path]);
     const media = icon(row.kind === '视频' ? 'video' : row.kind === '动态照片' ? 'live' : 'picture');
     const text = element('span', 'photo-text');
     const path = row.path ? row.path.slice(0, row.path.lastIndexOf('/') + 1) : row.reason;
@@ -476,7 +524,7 @@ function mountPhotos() {
     results.inert = false;
     results.removeAttribute('aria-busy');
   }
-  async function fetchPage(version) {
+  async function fetchPage(version, file) {
     more = false;
     const id = ++sequence;
     pageJob = id;
@@ -519,14 +567,20 @@ function mountPhotos() {
       for (const cells of data.rows) body.insertRow().append(...cells.map(c => element('td', '', c)));
     } else {
       results.append(...data.rows.map(fileNode));
-      if (!offset && wide.matches) results.firstElementChild.click();
+      if (!offset && !file && wide.matches) results.firstElementChild.click();
     }
     offset += data.rows.length;
     more = offset < data.total;
-    if (more && results.scrollHeight <= results.clientHeight + restoreTop) fetchPage(version);
-    else if (restoreTop) { results.scrollTop = restoreTop; restoreTop = 0; }
+    if (more && results.scrollHeight <= results.clientHeight + restoreTop) return fetchPage(version, file);
+    if (file) {
+      // 关联后行号可能重排，仅在已恢复的范围内按文件名和路径找回原选择。
+      const match = [...results.querySelectorAll('.photo-row')].find(node => node.dataset.file === file);
+      if (match) match.click();
+      else if (wide.matches) results.firstElementChild.click();
+    }
+    if (restoreTop) { results.scrollTop = restoreTop; restoreTop = 0; }
   }
-  function refreshPage(top = 0) {
+  function refreshPage(top = 0, file) {
     restoreTop = top;
     cancelPage();
     offset = 0;
@@ -543,7 +597,7 @@ function mountPhotos() {
       return;
     }
     holdPage();
-    fetchPage(pageVersion);
+    fetchPage(pageVersion, file);
   }
   results.onscroll = () => {
     if (more && results.scrollTop + results.clientHeight >= results.scrollHeight - 120) fetchPage(pageVersion);
@@ -576,7 +630,7 @@ function mountPhotos() {
     if (wide.matches) current?.click();
   };
   document.addEventListener('keydown', event => {
-    if (!visible() || event.defaultPrevented || event.isComposing || $('dialog[open]')) return;
+    if (!visible() || root.inert || event.defaultPrevented || event.isComposing || $('dialog[open]')) return;
     if (event.key === 'Escape') {
       // 可定制下拉列表的键盘事件会冒泡到页面，先让 WebView 关闭列表。
       if (CSS.supports('selector(:open)') && $('#photos select:open')) return;
@@ -607,8 +661,7 @@ function mountPhotos() {
   }
   return {
     visible, eligible, pair, load, attach, pick, invalidate, result, running, stop, progress, syncProgress,
-    candidate, compare, confirmChoice, cancelChoice,
-    get choice() { return choice; },
+    refreshChoice, cancelChoice,
     get busy() { return Boolean(job); },
   };
 }

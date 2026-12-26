@@ -40,9 +40,27 @@ const SIZE: f64 = 64.0;
 #[derive(Default)]
 struct DutyOverlay {
     hovered: bool,
+    pinned: bool,
     drop_inside: bool,
     width: f64,
     people: usize,
+}
+
+impl DutyOverlay {
+    fn toggle_pin(&mut self) {
+        // 取消固定时鼠标仍在标记上，也要立即收起。
+        self.pinned = !self.pinned;
+        self.hovered = false;
+    }
+
+    fn expanded(&mut self, visible: bool) -> bool {
+        // 拖动、菜单和窗口切换只结束预览，固定状态保留到本次运行结束。
+        if !visible || self.drop_inside {
+            self.hovered = false;
+            return false;
+        }
+        self.hovered || self.pinned
+    }
 }
 
 #[derive(Default)]
@@ -588,14 +606,12 @@ fn place_overlay(window: &WebviewWindow, bounds: Bounds) {
 }
 
 fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
-    let (expanded, drop_inside, width, people) = {
+    let (expanded, pinned, drop_inside, width, people) = {
         let overlay = app.state::<Mutex<DutyOverlay>>();
         let mut overlay = overlay.lock().unwrap();
-        if !show || overlay.drop_inside || assistant::is_open(app) {
-            overlay.hovered = false;
-        }
         (
-            overlay.hovered && !assistant::is_open(app),
+            overlay.expanded(show && !assistant::is_open(app)),
+            overlay.pinned,
             overlay.drop_inside,
             overlay.width,
             overlay.people,
@@ -631,6 +647,7 @@ fn sync_badge(app: &AppHandle, ball: &WebviewWindow, show: bool) {
         );
         place_overlay(badge, header);
         show_badge = true;
+        let _ = badge.emit("ticket-roster-pinned", pinned);
         if let Some(panel) = panel.filter(|_| expanded) {
             roster = overlay(app, "ticket-roster");
             if let Some(window) = &roster {
@@ -692,6 +709,7 @@ pub(super) fn roster_action(
                 overlay.width = args["width"].as_f64().unwrap_or(72.).clamp(72., 210.);
                 overlay.people = args["people"].as_u64().unwrap_or(0).min(6) as usize;
             }
+            "roster" => overlay.toggle_pin(),
             "roster_hover" => {
                 overlay.hovered = true;
             }
@@ -1198,6 +1216,28 @@ mod tests {
             assert_eq!(ball.x - (bubble.x + bubble.width), px(1.));
             assert_eq!(badge.y - (bubble.y + bubble.height), px(3.));
         }
+    }
+
+    #[test]
+    fn roster_pin_survives_temporary_hiding_and_unpins_under_pointer() {
+        let mut overlay = DutyOverlay::default();
+        assert!(!overlay.expanded(true));
+        overlay.hovered = true;
+        assert!(overlay.expanded(true));
+        overlay.toggle_pin();
+        assert!(overlay.expanded(true));
+        assert!(!overlay.expanded(false));
+        overlay.drop_inside = true;
+        assert!(!overlay.expanded(true));
+        overlay.drop_inside = false;
+        assert!(overlay.expanded(true));
+        overlay.hovered = true;
+        overlay.toggle_pin();
+        assert!(!overlay.expanded(true));
+        overlay.hovered = true;
+        assert!(overlay.expanded(true));
+        assert!(!overlay.expanded(false));
+        assert!(!overlay.expanded(true));
     }
 
     #[test]
