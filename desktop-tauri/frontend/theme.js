@@ -68,7 +68,7 @@
   };
   const solid = document.body.classList.contains('desktop-ui');
   const pixel = solid ? document.createElement('canvas').getContext('2d') : null;
-  const materialWindow = document.body.matches('.main-page, .settings-page, .log-page, .update-window, .cloud-history-page, .badge-page');
+  const materialWindow = document.body.matches('.main-page, .settings-page, .log-page, .update-window, .cloud-history-page, .badge-page, .status-bubble');
   let painted = Promise.resolve();
   let revision = 0;
 

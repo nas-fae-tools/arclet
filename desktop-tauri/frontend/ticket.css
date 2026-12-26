@@ -16,8 +16,7 @@
 #badge[data-reminder="resume"] { color: var(--success); border-color: currentColor; }
 .roster-content { height: 100vh; overflow: auto; padding: 5px 7px; }
 @media (forced-colors: none) {
-  html[data-material] .badge-page { background: rgb(240 247 255 / var(--frost-tint, 28%)); }
-  html[data-material] :is(#badge, .roster-content) { background: rgb(250 252 255 / 32%); }
+  html[data-material] :is(#badge, .roster-content) { background: transparent; border-color: transparent; border-radius: 0; }
 }
 .duty-person { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 4px; min-height: 26px; }
 .duty-identity { display: flex; min-width: 0; align-items: baseline; white-space: nowrap; }

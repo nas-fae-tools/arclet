@@ -171,6 +171,7 @@ pub fn window_material(window: WebviewWindow, enabled: bool) -> bool {
             | "update"
             | "cloud"
             | "cloud-history"
+            | "ball-status"
             | "ticket-badge"
             | "ticket-roster"
     ) {

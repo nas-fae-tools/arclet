@@ -154,10 +154,22 @@ async function waitSnapshot(cdp, condition) {
   throw new Error('等待实际监控状态超时');
 }
 const hasMaterial = "document.documentElement.hasAttribute('data-material')";
+async function verifyContinuousMaterial(page) {
+  const panels = await page.evaluate(`(() => {
+    const selectors = '#task-list, .photo-content, #cloud-rows, .setting-rows, .log-content pre, #history-items, .status-bubble main';
+    return [...document.querySelectorAll(selectors)].filter(panel => {
+      const style = getComputedStyle(panel);
+      return style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.boxShadow !== 'none'
+        || style.borderTopWidth !== '0px' && style.borderTopColor !== 'rgba(0, 0, 0, 0)';
+    }).map(panel => panel.id || panel.className || panel.tagName);
+  })()`);
+  assert.deepEqual(panels, [], '原生模糊窗口的内容区应直接透出整窗材质');
+}
 async function verifyDefaultBackground(page, expected) {
   await page.evaluate('window.nasdiagThemeReady');
   for (let i = 0; i < 60 && await page.evaluate(hasMaterial) !== expected; i++) await delay(50);
   assert.equal(await page.evaluate(hasMaterial), expected);
+  if (expected) await verifyContinuousMaterial(page);
   const colors = await page.evaluate(`[document.documentElement, document.body, document.querySelector('.titlebar')]
     .map(node => getComputedStyle(node).backgroundColor)`);
   assert.deepEqual(colors, expected
@@ -2534,6 +2546,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   if (process.env.NASDIAG_NATIVE_BALL_CLOUD_TEST === '1') await verifyBallCloudShortcut(ball);
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
   const bubble = await connect('ball-status');
+  await bubble.evaluate('window.nasdiagThemeReady');
+  assert.equal(await bubble.evaluate(hasMaterial), await main.evaluate(hasMaterial));
+  if (await bubble.evaluate(hasMaterial)) await verifyContinuousMaterial(bubble);
   const bubbleVisible = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   const bubbleText = "document.querySelector('main').textContent";
   const waitBubble = async (visible, pattern) => {
@@ -3531,6 +3546,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   const cloudHistory = await connect('cloud-history');
   await cloudHistory.evaluate('window.nasdiagThemeReady');
   assert.equal(await cloudHistory.evaluate(hasMaterial), await cloud.evaluate(hasMaterial));
+  if (await cloudHistory.evaluate(hasMaterial)) await verifyContinuousMaterial(cloudHistory);
   const visibleHistory = "window.__TAURI__.window.getCurrentWindow().isVisible()";
   for (let i = 0; i < 80 && !await cloudHistory.evaluate(visibleHistory); i++) await delay(50);
   assert.equal(await cloudHistory.evaluate(visibleHistory), true);

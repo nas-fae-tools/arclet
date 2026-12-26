@@ -83,6 +83,9 @@ button:is([data-hover], [data-pressed]) canvas {
   left: -4px;
   transform: rotate(225deg);
 }
+/* 原生材质覆盖状态窗整个矩形，文字仍按原有内边距和可点击区域排版。 */
+html[data-material] .status-bubble main { background: transparent; box-shadow: none; border-radius: 0; }
+html[data-material] .status-bubble main::after { content: none; }
 .ball-status main > div { height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ball-status main { font-variant-numeric: tabular-nums; }
 .ball-status :is(.shift, .shift-online, .metrics, .primary, .detail, .job) {

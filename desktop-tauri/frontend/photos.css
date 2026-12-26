@@ -40,6 +40,7 @@
 #photos-time { margin-left: 8px; }
 .photo-muted, .photo-row .state { color: var(--muted); }
 .photo-detail { padding: 6px 12px; margin: 0 4px 4px 38px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 3%, var(--page)); user-select: text; overflow-wrap: anywhere; }
+html[data-material] .photo-detail { background: transparent; }
 #photos-side .photo-detail { padding: 10px 12px; margin: 0; background: transparent; }
 #photos-side .photo-detail > .photo-line:first-child { font-size: 14px; }
 .photo-path { display: grid; grid-template-columns: 78px minmax(0,1fr) 22px; gap: 7px; align-items: center; margin: 4px 0; }

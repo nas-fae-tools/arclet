@@ -36,6 +36,10 @@
 }
 
 @media (forced-colors: none) {
+  /* 所有原生材质窗口只在最外层染色，正文与标题栏透出同一层 DWM 背景。 */
+  html[data-material] body[data-palette="system"] {
+    background: linear-gradient(155deg, #ffffff24, #ffffff00 55%), rgb(240 247 255 / var(--frost-tint, 28%));
+  }
   [data-palette="system"] {
     --builtin-page: #fff;
     --builtin-surface: #f3f6fa;
