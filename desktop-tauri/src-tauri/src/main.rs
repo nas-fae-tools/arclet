@@ -5,6 +5,7 @@ mod appearance;
 mod ball;
 mod ball_drop_target;
 mod cloud;
+mod cloud_clipboard;
 mod desktop;
 mod diagnostics;
 mod file_drag;

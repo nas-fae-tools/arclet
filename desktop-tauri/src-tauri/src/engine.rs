@@ -267,6 +267,7 @@ pub struct Config {
     pub cloud_query_days: u32,
     pub cloud_list_type: String,
     pub cloud_serial_history_limit: u32,
+    pub cloud_auto_clipboard: bool,
     pub ticket_gap: u32,
     pub ticket_mode: String,
     pub ticket_resume: bool,
@@ -296,6 +297,7 @@ impl Default for Config {
             cloud_query_days: 1,
             cloud_list_type: String::new(),
             cloud_serial_history_limit: 5,
+            cloud_auto_clipboard: true,
             ticket_gap: 2,
             ticket_mode: "same_shift".into(),
             ticket_resume: false,
@@ -328,6 +330,7 @@ pub struct ConfigPatch {
     pub cloud_query_days: Option<u32>,
     pub cloud_list_type: Option<String>,
     pub cloud_serial_history_limit: Option<u32>,
+    pub cloud_auto_clipboard: Option<bool>,
     pub ticket_gap: Option<u32>,
     pub ticket_mode: Option<String>,
     pub ticket_resume: Option<bool>,
@@ -1154,6 +1157,9 @@ impl Engine {
         }
         if let Some(value) = patch.cloud_list_type {
             state.config.cloud_list_type = value;
+        }
+        if let Some(value) = patch.cloud_auto_clipboard {
+            state.config.cloud_auto_clipboard = value;
         }
         if let Some(value) = patch.cloud_serial_history_limit {
             state.config.cloud_serial_history_limit = value;

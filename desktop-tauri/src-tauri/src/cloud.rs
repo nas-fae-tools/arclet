@@ -2187,6 +2187,22 @@ pub async fn cloud_request(
             }
             Ok(result)
         }
+        "clipboard_serials" if caller.label() == "cloud" => {
+            if args["automatic"] == true
+                && !app
+                    .state::<Desktop>()
+                    .engine
+                    .configuration()
+                    .cloud_auto_clipboard
+            {
+                return Ok(json!([]));
+            }
+            // 其他应用可能延迟提供剪贴板数据，避免阻塞窗口和异步执行器。
+            let serials = tauri::async_runtime::spawn_blocking(crate::cloud_clipboard::read)
+                .await
+                .map_err(|_| "读取剪贴板失败，请手动粘贴序列号。")??;
+            Ok(json!(serials))
+        }
         "history_prepare" if caller.label() == "cloud" => {
             // 首次展开才创建 WebView；连续点击共用同一个原生下拉窗口。
             let _guard = cloud.history_window.lock().await;

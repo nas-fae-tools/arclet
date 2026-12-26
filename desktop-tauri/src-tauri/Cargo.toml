@@ -55,7 +55,7 @@ windows-core = "0.101.0"
 # WebView2 的 COM 接口仍由 windows-core 0.62 生成，须使用对应版本的接口和字符串类型。
 webview2-core = { package = "windows-core", version = "0.62.2" }
 windows-version = "0.1.7"
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_SystemServices", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "local-offset", "serde-well-known"] }
 
 [profile.release]

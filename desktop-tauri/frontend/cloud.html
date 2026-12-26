@@ -22,6 +22,8 @@
           <input id="serial" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="recent" aria-label="设备序列号" placeholder="粘贴即查，回车下载所选，默认最新固件" maxlength="128">
           <progress id="query-progress" aria-label="正在查询" hidden></progress>
           <div class="serial-actions">
+            <button id="clear-serial" type="button" aria-label="清空查询" data-hint="清空查询" hidden><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
+            <button id="clipboard-serial" type="button" aria-label="从剪贴板读取序列号" data-hint="从剪贴板读取序列号"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1.5"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h5"/></svg></button>
             <button id="refresh-query" type="button" aria-label="重新查询" data-hint="重新查询" hidden><svg aria-hidden="true"><use href="assets/symbols.svg#icon-refresh"/></svg></button>
             <button id="recent-toggle" type="button" aria-label="最近查询" data-hint="最近查询" aria-controls="recent" aria-expanded="false" hidden><span aria-hidden="true"></span></button>
           </div>
