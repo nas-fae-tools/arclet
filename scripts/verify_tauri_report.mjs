@@ -161,16 +161,31 @@ try {
     } finally { window.copyReportText = original; }
   })()`), true);
   results.push('页首直接提供打开日志目录和复制路径操作');
-  assert.equal(await evaluate(`(() => {
+  assert.equal(await evaluate(`(async () => {
     const row = document.getElementById('disk-hdd-0');
     const group = row.closest('.storage-group');
     filterAll('SYNTHETIC-DISK-SN');
     const visible = group && !row.closest('details') && row.getClientRects().length > 0
       && document.querySelectorAll('.storage-group:not([hidden])').length === 1;
-    filterAll('');
+    const original = window.copyReportText;
+    const copied = [];
+    try {
+      window.copyReportText = value => copied.push(value);
+      const [model, serial] = row.querySelectorAll('.disk-copy');
+      for (let frame = 0; frame < 30 && !serial.querySelector('mark.search-hit'); frame++) {
+        await new Promise(requestAnimationFrame);
+      }
+      model.click();
+      serial.querySelector('mark.search-hit').click();
+      const raw = JSON.parse('{' + row.querySelector('[hidden]').textContent.trim().replace(/,$/, '') + '}');
+      if (copied.length !== 2 || copied[0] !== raw.model || copied[1] !== raw.serial) return false;
+    } finally {
+      window.copyReportText = original;
+      filterAll('');
+    }
     return visible && document.querySelectorAll('.storage-group[hidden]').length === 0;
   })()`), true);
-  results.push('按硬盘序列号过滤所属分组，SMART 指标直接显示，清空恢复全部存储组');
+  results.push('按序列号过滤存储组，SMART 常显，型号和高亮的序列号分别复制原值，清空恢复全部存储组');
   const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
   assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
     ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));

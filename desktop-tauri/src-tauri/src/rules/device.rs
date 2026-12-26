@@ -699,28 +699,65 @@ pub struct Raid {
     pub name: String,
     pub level: String,
     pub members: Vec<(String, usize, bool)>,
+    pub special_members: BTreeMap<String, &'static str>,
     pub total: usize,
     pub online: usize,
     pub status: String,
     pub operation: String,
 }
+impl Raid {
+    pub fn up(&self) -> usize {
+        if self.status.is_empty() {
+            self.online
+        } else {
+            self.status.matches('U').count()
+        }
+    }
+    pub fn degraded(&self) -> bool {
+        self.status.contains('_')
+            || self.members.iter().any(|m| m.2)
+            || (self.online > 0 && self.online < self.total)
+    }
+    // 状态位、在线数、成员清单三者应相符，重建和替换期间不能通过数量反推缺盘。
+    pub(crate) fn matches_gaps(&self, missing: usize) -> bool {
+        self.online > 0
+            && missing > 0
+            && self.total.checked_sub(self.online) == Some(missing)
+            && self.members.len() == self.online
+            && self.operation.is_empty()
+            && self.special_members.is_empty()
+            && !self.members.iter().any(|m| m.2)
+            && (self.status.is_empty()
+                || (self.status.len() == self.total && self.up() == self.online))
+    }
+}
 pub fn parse_mdstat(text: &str) -> Vec<Raid> {
     let (head, member, progress, status) = (
         crate::parser_regex!(r"^(md\d+)\s*:\s*active\s+(\S+)\s+(.+)$"),
-        crate::parser_regex!(r"(\S+?)\[(\d+)\](\(F\))?"),
+        crate::parser_regex!(r"(\S+?)\[(\d+)\]((?:\([A-Z]\))*)"),
         crate::parser_regex!(r"\[\s*(\d+)/(\d+)\]"),
         crate::parser_regex!(r"\[([U_]+)\]"),
     );
     let mut out = Vec::<Raid>::new();
     for line in text.lines() {
         if let Some(m) = head.captures(line) {
+            let mut special_members = BTreeMap::new();
+            let members = member
+                .captures_iter(&m[3])
+                .map(|p| {
+                    if p[3].contains("(R)") {
+                        special_members.insert(p[1].into(), "替换中");
+                    } else if p[3].contains("(S)") {
+                        special_members.insert(p[1].into(), "热备");
+                    }
+                    (p[1].into(), p[2].parse().unwrap_or(0), p[3].contains("(F)"))
+                })
+                .collect();
             out.push(Raid {
                 name: m[1].into(),
                 level: m[2].to_uppercase(),
-                members: member
-                    .captures_iter(&m[3])
-                    .map(|m| (m[1].into(), m[2].parse().unwrap_or(0), m.get(3).is_some()))
-                    .collect(),
+                members,
+                special_members,
                 ..Raid::default()
             });
         } else if let Some(arr) = out.last_mut() {
@@ -771,6 +808,7 @@ pub fn parse_mdstat(text: &str) -> Vec<Raid> {
 pub struct Structured {
     pub device: Device,
     pub disks: Vec<Disk>,
+    pub(crate) skipped_disks: bool,
     pub raids: Vec<Raid>,
     pub memory: Option<crate::memory::Memory>,
     pub apps: crate::apps::Applications,
@@ -792,6 +830,7 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
     let mut warnings = logs.warnings.clone();
     let device = device(logs, &mut warnings)?;
     let mut disks = Vec::new();
+    let mut skipped_disks = false;
     if let Some(path) = logs
         .primary_paths()
         .find(|p| source_name_is(p, "sysinfo.json"))
@@ -814,10 +853,13 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
                             (Ok(info), Err(_)) if d["smart_info"]["report"].is_null() => {
                                 disks.push(disk_row(info, &[]))
                             }
-                            _ => warnings.push(
-                                "磁盘快照中存在字段类型错误，已省略该设备，其他设备继续展示。"
-                                    .into(),
-                            ),
+                            _ => {
+                                skipped_disks = true;
+                                warnings.push(
+                                    "磁盘快照中存在字段类型错误，已省略该设备，其他设备继续展示。"
+                                        .into(),
+                                );
+                            }
                         }
                     }
                 }
@@ -854,6 +896,7 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
     Ok(Structured {
         device,
         disks,
+        skipped_disks,
         raids,
         memory: None,
         apps: crate::apps::Applications::default(),

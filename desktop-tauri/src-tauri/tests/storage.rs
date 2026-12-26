@@ -75,18 +75,28 @@ fn storage_overview_groups_current_mounts_members_and_unfolded_smart() {
         .0;
     let groups: Vec<_> = section.split(r#"class="storage-group""#).skip(1).collect();
     assert_eq!(groups.len(), 4);
-    assert!(!section.contains("<details"));
-    assert!(groups[0].contains("系统盘 /dev/mmcblk0") && groups[0].contains("整盘 29.1 GB"));
+    assert!(groups[..3].iter().all(|g| !g.contains("<details")));
+    let summary = groups[3].split_once("</summary>").unwrap().0;
+    for key in [
+        "0x03</button>",
+        "0x00</button>",
+        "0x02</button>",
+        "95%",
+        "/overlay",
+    ] {
+        assert!(summary.contains(key), "{key}");
+    }
+    assert!(groups[3].contains("系统盘 /dev/mmcblk0") && groups[3].contains("整盘 29.1 GB"));
     assert!(
-        groups[0].contains("20–30%") && groups[0].contains("未知") && groups[0].contains("预警")
+        groups[3].contains("20–30%") && groups[3].contains("未知") && groups[3].contains("预警")
     );
-    assert!(groups[0].contains("space-usage critical") && groups[0].contains("占用未采集"));
+    assert!(groups[3].contains("space-usage critical") && groups[3].contains("占用未采集"));
     for key in [
         "存储池3",
         "池容量 100 GB",
         "Basic",
         "md9",
-        "sdb2（ata2）",
+        "<b>ata2</b>",
         "同步 43.2%",
         "存储空间7",
         "存储空间8",
@@ -94,15 +104,405 @@ fn storage_overview_groups_current_mounts_members_and_unfolded_smart() {
         "disk-hdd-1",
         r#"class="bad">4"#,
     ] {
-        assert!(groups[1].contains(key), "{key}");
+        assert!(groups[0].contains(key), "{key}");
     }
-    assert_eq!(groups[1].matches("<progress").count(), 1);
+    assert_eq!(groups[0].matches("<progress").count(), 1);
+    assert!(!groups[0].contains("已识别") && !section.contains("raid-members"));
+    assert!(groups[2].contains("已识别 1 块硬盘"));
     assert!(
-        groups[2].contains("SSD缓存2")
-            && groups[2].contains("82%")
-            && groups[2].contains("storage-note")
+        groups[1].contains("SSD缓存2")
+            && groups[1].contains("82%")
+            && groups[1].contains("storage-note")
     );
-    assert!(groups[3].contains("未使用") && groups[3].contains("disk-hdd-0"));
+    assert!(groups[2].contains("未使用") && groups[2].contains("disk-hdd-0"));
+}
+
+fn render_report(root: &Path) -> String {
+    let result = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    fs::read_to_string(result.report).unwrap()
+}
+
+#[test]
+fn system_summary_matches_controller_and_latest_sample_and_prioritizes_full_partition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk2 179:0 0 29.1G 0 disk\nmmcblk2p6 179:6 0 4G 0 part /ugreen\nmmcblk2p7 179:7 0 19G 0 part /overlay\n",
+    );
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/mmcblk2p7 19G 1G 17G 7% /overlay\n/dev/mmcblk2p6 4G 3.6G 400M 90% /ugreen\n",
+    );
+    write(
+        root,
+        "appLog/storage_serv.slog",
+        concat!(
+            "INFO 2026-12-26 17:35:49 [EMMCRemainingLifeTask] report info: {EventId:remaining_life_of_emmc Attr:map[chip_b:0x0a chip_a:0x03 emmc_sn:0x0861370e production_time:09/2025]}\n",
+            "INFO 2026-12-26 17:35:50 [EMMCRemainingLifeTask] report info: {EventId:remaining_life_of_emmc Attr:map[chip_a:bad]}\n",
+            "INFO 2026-12-22 17:35:49 [EMMCRemainingLifeTask] report info: {EventId:remaining_life_of_emmc Attr:map[chip_a:0x01 chip_b:0x01 emmc_sn:0x0861370e]}\n"
+        ),
+    );
+    let log = concat!(
+        "2026-12-26T17:00:00+08:00 TEST kernel: mmcblk2: mmc0:0001 SCA32G 29.1 GiB\n",
+        "2026-12-26T17:00:01+08:00 TEST kernel: mmc0: running CQE recovery\n",
+        "2026-12-26T17:00:02+08:00 TEST kernel: mmc2: running CQE recovery\n",
+        "2026-12-26T17:00:03+08:00 TEST kernel: EXT4-fs (mmcblk2p2): recovery complete\n",
+        "2026-12-26T17:00:04+08:00 TEST kernel: Linux version test\n",
+        "2026-12-26T17:00:05+08:00 TEST kernel: mmc0: running CQE recovery\n"
+    );
+    write(root, "log/kern.log", log);
+    write(root, "log/syslog", log);
+    let html = render_report(root);
+    let system = html.split_once(r#"class="system-disk""#).unwrap().1;
+    let (summary, details) = system.split_once("</summary>").unwrap();
+    for key in [
+        "SCA32G",
+        "0x03</button>",
+        "0x0a</button>",
+        "90–100%",
+        "CQE 恢复 1 条",
+        "文件系统恢复 1 条",
+        "/ugreen",
+        "90%",
+        "未采集",
+    ] {
+        assert!(summary.contains(key), "{key}");
+    }
+    assert!(!summary.contains("/overlay") && !summary.contains("0x01"));
+    assert_eq!(summary.matches("寿命范围").count(), 1);
+    let (disk_area, diagnostics) = system.split_once("</section>").unwrap();
+    assert!(
+        !disk_area.contains("running CQE recovery") && !disk_area.contains("recovery complete")
+    );
+    assert!(disk_area.contains("PRE_EOL") && disk_area.contains("超过预计寿命"));
+    for (label, expected) in [
+        ("CQE 恢复 1 条", "eMMC存储控制器触发CQE恢复"),
+        ("文件系统恢复 1 条", "系统分区文件系统恢复"),
+    ] {
+        let (before, _) = summary.split_once(label).unwrap();
+        let target = before
+            .rsplit_once(r##"href="#"##)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(target.starts_with("rule-"));
+        let item = diagnostics
+            .split_once(&format!(r#"id="{target}""#))
+            .unwrap()
+            .1
+            .split_once("</summary>")
+            .unwrap()
+            .0;
+        assert!(item.contains(expected), "{item}");
+    }
+    assert_eq!(
+        diagnostics
+            .matches("EXT4-fs (mmcblk2p2): recovery complete")
+            .count(),
+        1
+    );
+    assert!(!diagnostics.contains("⚠</span> 系统分区文件系统恢复"));
+    assert!(
+        details.contains("0x0861370e")
+            && details.contains("09/2025")
+            && details.contains("寿命历史 · 2 条采样")
+    );
+    write(
+        root,
+        "cmd/ext_csd.log",
+        "DEVICE_LIFE_TIME_EST_TYP_A: 0x04\nPRE_EOL_INFO: 0x01\n",
+    );
+    let html = render_report(root);
+    let summary = html
+        .split_once(r#"class="system-disk""#)
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    assert!(
+        summary.contains("0x04</button>")
+            && !summary.contains("0x03</button>")
+            && summary.contains("0x0a</button>")
+    );
+}
+
+#[test]
+fn system_alerts_link_to_the_matching_disk_evidence_or_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 29.1G 0 disk\nmmcblk0p7 179:7 0 19G 0 part /overlay\n",
+    );
+    write(
+        root,
+        "log/kern.log",
+        concat!(
+            "2026-12-26T17:00:00+08:00 TEST kernel: mmcblk0: mmc1:0001 SCA32G 29.1 GiB\n",
+            "2026-12-26T17:00:01+08:00 TEST kernel: Buffer I/O error on dev mmcblk0p7, logical block 11\n",
+            "2026-12-26T17:00:02+08:00 TEST kernel: Buffer I/O error on dev mmcblk2p7, logical block 12\n",
+            "2026-12-26T17:00:03+08:00 TEST kernel: mmc1: CRC error\n",
+        ),
+    );
+    let html = render_report(root);
+    let summary = html
+        .split_once(r#"class="system-alerts""#)
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap()
+        .0;
+    for (label, prefix, evidence) in [
+        (
+            "I/O 错误 1 条",
+            "disk-finding-",
+            "mmcblk0p7, logical block 11",
+        ),
+        ("CRC 错误 1 条", "rule-", "mmc1: CRC error"),
+    ] {
+        let before = summary.split_once(label).unwrap().0;
+        let target = before
+            .rsplit_once(r##"href="#"##)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(target.starts_with(prefix), "{summary}");
+        let item = html.split_once(&format!(r#"id="{target}""#)).unwrap().1;
+        let end = if prefix == "rule-" {
+            "</details>"
+        } else {
+            "</div>"
+        };
+        assert!(
+            item.split_once(end).unwrap().0.contains(evidence),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn system_tracking_fallback_is_read_only_and_does_not_cross_disks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lsblk = "mmcblk0 179:0 0 29.1G 0 disk\nmmcblk0p7 179:7 0 19G 0 part /overlay\n";
+    write(root, "cmd/lsblk.log", lsblk);
+    fs::create_dir(root.join("log_serv")).unwrap();
+    let path = root.join("log_serv/tracking.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(r#"CREATE TABLE report_dbs(id INTEGER,ts TEXT,event_id TEXT,cusp TEXT);
+    INSERT INTO report_dbs VALUES(1,'1798275600474','remaining_life_of_emmc','{"chip_a":"0x0B","chip_b":"0x00"}');"#).unwrap();
+    drop(db);
+    let original = fs::read(&path).unwrap();
+    let html = render_report(root);
+    assert!(html.contains("已超过预计寿命") && html.contains("tracking.db · report_dbs #1"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    write(
+        root,
+        "cmd/lsblk.log",
+        &[lsblk, "mmcblk1 179:9 0 32G 0 disk\n"].concat(),
+    );
+    assert!(!render_report(root).contains("已超过预计寿命"));
+}
+
+#[test]
+fn ups_uses_explicit_scans_and_only_displays_decoded_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "ups/ups_tool.log",
+        "2026-12-26 17:25:35 not usb ups, product: bda/423/2\n",
+    );
+    write(
+        root,
+        "appLog/ctl_serv.slog",
+        "2026-12-26 17:25:35 GET /ugreen/v1/hardware/ups/config\n",
+    );
+    assert!(!render_report(root).contains(r#"id="ups-info""#));
+    write(
+        root,
+        "appLog/ctl_serv.slog",
+        "ERROR 2026-12-26 17:33:50.973583 ups/ups.go:173 no usb ups insert, scan result:\nERROR 2026-12-26 17:25:35.211000 ups/ups.go:173 no usb ups insert, scan result:\n",
+    );
+    let html = render_report(root);
+    assert!(html.contains("未检测到 USB UPS") && html.contains("USB 检测 2026-12-26 17:33:50"));
+    assert!(!html.contains("UPS 需关注"));
+    assert!(!html.contains(r#"id="ups-info" data-report-search open"#));
+    write(
+        root,
+        "ups/upsc.log",
+        "device.model: UPS <test>\ndriver.name: snmp-ups\nups.status: OB LB\nbattery.runtime: 2520\nbattery.charge: 25\nups.load: 23\ninput.voltage: NaN\nother.field: ignored\n",
+    );
+    write(
+        root,
+        "log/syslog",
+        "2026-12-26T17:33:01+08:00 TEST upsmon[1]: UPS test on battery\n2026-12-26T17:34:01+08:00 TEST upsmon[1]: Executing automatic power-fail shutdown\n",
+    );
+    let html = render_report(root);
+    let ups = html
+        .split_once(r#"id="ups-info""#)
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    for text in [
+        "电池供电",
+        "电量低",
+        "42 分钟",
+        "25%",
+        "23%",
+        "UPS &lt;test&gt;",
+        "UPS 保护关机 1 条",
+        "ups-device",
+        "ups-metrics",
+        "ups-records",
+        "space-usage critical",
+        "data-report-search open",
+        "网络",
+        r#"<progress aria-label="电池电量""#,
+    ] {
+        assert!(ups.contains(text), "{text}");
+    }
+    for text in [
+        "NaN",
+        "ups.status",
+        "OB LB",
+        "ignored",
+        "battery.runtime",
+        "no usb ups insert",
+    ] {
+        assert!(!ups.contains(text), "{text}");
+    }
+}
+
+#[test]
+fn storage_matches_only_unambiguous_registered_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        INSERT INTO pool VALUES(5,'pool5','ug_TEST_pool5','raid5',3,'[{"disk_id":7},{"disk_id":1},{"disk_id":4}]');
+        INSERT INTO disk VALUES(1,'Model <B>','SN&B','hdd',107374182400,'','');
+        INSERT INTO disk VALUES(4,'C','SN-C','hdd',107374182400,'','');
+        INSERT INTO disk VALUES(7,'A','SN-A','hdd',107374182400,'','');
+        INSERT INTO disk_detection_result VALUES(1,1,'2026-10-01 09:30:00',0,6,'{}');
+    "#).unwrap();
+    drop(db);
+    write(
+        root,
+        "ugvolume.log",
+        "2026-10-01T11:01:00+08:00 NAS slot[ata8] disk[HDD]sdb sn[SN&B]\n",
+    );
+    let render = |members: &str, status: &str, extra: &str| {
+        write(
+            root,
+            "sysinfo.json",
+            &format!(
+                r#"{{"disk":{{"devices":[
+            {{"disk_info":{{"name":"sda","slot":"ata1","serial":"SN-A"}}}},
+            {{"disk_info":{{"name":"sdc","slot":"ata3","serial":"SN-C"}}}}{extra}]}}}}"#
+            ),
+        );
+        write(
+            root,
+            "mdstat.log",
+            &format!("md8 : active raid5 {members}\n 100 blocks {status}\n"),
+        );
+        let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+        let html = fs::read_to_string(report.report).unwrap();
+        html.split_once(r#"id="disksec""#)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let online = "sda2[0] sdc2[2]";
+    let degraded = "[3/2] [U_U]";
+    let html = render(online, degraded, "");
+    for value in [
+        "存储池5",
+        "<td>缺失</td>",
+        "历史 ata8",
+        "Model &lt;B&gt;</button>",
+        "SN&amp;B</button>",
+        "<td>—</td>".repeat(6).as_str(),
+        "最近一次历史 SMART 检测 2026-10-01 09:30:00 失败",
+        r#"class="registered bad""#,
+    ] {
+        assert!(html.contains(value), "{value}");
+    }
+    assert_eq!(html.matches(r#"<tr id="disk-hdd-"#).count(), 2);
+    assert!(!html.contains("Model <B>"));
+    assert_eq!(
+        html.split_once("</table>")
+            .unwrap()
+            .0
+            .matches("SN&amp;B</button>")
+            .count(),
+        1
+    );
+    let missing_two = render("sda2[0]", "[3/1] [U__]", "");
+    assert!(missing_two.contains("身份待确认"));
+    let present = r#",{"disk_info":{"name":"sdb","slot":"ata6","serial":"SN&B"}}"#;
+    for (members, status, extra, expected) in [
+        (online, degraded, present, "未在阵列"),
+        ("sda2[0] sdb2[1](F) sdc2[2]", degraded, present, "故障(F)"),
+        ("sda2[0] sdb2[3](S) sdc2[2]", degraded, present, "热备"),
+        ("sda2[0] sdc2[2](R)", degraded, "", "替换中"),
+        (
+            online,
+            degraded,
+            r#",{"disk_info":{"name":"sdb","serial":"SN&B","used_for":"Unused"}}"#,
+            "登记盘 · 当前未使用",
+        ),
+        (
+            online,
+            degraded,
+            r#",{"disk_info":{"serial":true}}"#,
+            "待确认",
+        ),
+        (online, "[3/2] [U_U]\n recovery = 13.5%", "", "待确认"),
+        (online, "[3/3] [UUU]", "", "待确认"),
+        (
+            online,
+            degraded,
+            r#",{"disk_info":{"name":"sdb","serial":"NEW","used_for":"Storage Pool 5"}}"#,
+            "待确认",
+        ),
+    ] {
+        let html = render(members, status, extra);
+        assert!(
+            !html.contains("<td>缺失</td>") && html.contains(expected),
+            "{expected}: {status}"
+        );
+    }
+    // 两个缺口且仅剩一块在线盘，能够确定缺失集合，但不能推断两块盘分别对应哪个逻辑位置。
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[{"disk_info":{"name":"sda","slot":"ata1","serial":"SN-A"}}]}}"#,
+    );
+    write(
+        root,
+        "mdstat.log",
+        "md8 : active raid5 sda2[0]\n 100 blocks [3/1] [U__]\n",
+    );
+    let html = render_report(root);
+    assert_eq!(html.matches("<td>缺失</td>").count(), 2);
+    assert!(html.contains("SN-C</button>") && html.contains("SN&amp;B</button>"));
 }
 
 #[test]
@@ -135,7 +535,8 @@ fn embedded_df_uses_one_dated_snapshot_and_checks_the_current_device() {
         .unwrap()
         .0;
     assert!(section.contains("2026-10-09 10:00") && section.contains("寿命未采集"));
-    assert_eq!(section.matches("<progress").count(), 2);
+    assert_eq!(section.matches("<progress").count(), 3);
+    assert!(section.contains(r#"已用 5.2 GB / 107 GB，可用 97 GB">/overlay"#));
     assert!(section.contains("可用 97 GB") && section.contains("可用 786 GB"));
     assert!(!section.contains("70%") && !section.contains("50%"));
 }
@@ -172,9 +573,9 @@ fn system_sata_wear_and_cache_use_explicit_attributes_and_pool_ids() {
     let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
     let html = fs::read_to_string(report.report).unwrap();
     let groups: Vec<_> = html.split(r#"class="storage-group""#).skip(1).collect();
-    assert!(groups[0].contains("整盘 64.0 GB") && groups[0].contains("剩余寿命 87%"));
-    assert!(groups[2].contains("SSD缓存2") && groups[2].contains("存储池4 · 直写"));
-    assert!(groups[3].contains("外部存储") && groups[3].contains("可用 20 GB"));
+    assert!(groups[3].contains("整盘 64.0 GB") && groups[3].contains("剩余寿命 87%"));
+    assert!(groups[1].contains("SSD缓存2") && groups[1].contains("存储池4 · 直写"));
+    assert!(groups[2].contains("外部存储") && groups[2].contains("可用 20 GB"));
 }
 
 #[test]
@@ -209,16 +610,16 @@ fn system_nvme_and_ambiguous_raid_keep_separate_evidence() {
     let html = fs::read_to_string(report.report).unwrap();
     let groups: Vec<_> = html.split(r#"class="storage-group""#).skip(1).collect();
     assert!(
-        groups[0].contains("整盘 119.2 GB")
-            && groups[0].contains("15%")
-            && groups[0].contains("介质错误")
-            && groups[0].contains("可用 1 GB")
+        groups[4].contains("整盘 119.2 GB")
+            && groups[4].contains("15%")
+            && groups[4].contains("介质错误")
+            && groups[4].contains("可用 1 GB")
     );
-    assert!(groups[3].contains("存储池9") && groups[3].contains("存储空间7"));
+    assert!(groups[2].contains("存储池9") && groups[2].contains("存储空间7"));
     assert!(
-        groups[4].contains("归属待确认")
-            && groups[4].contains("重建 12.3%")
-            && groups[4].contains("#2 缺失")
+        groups[3].contains("归属待确认")
+            && groups[3].contains("重建 12.3%")
+            && groups[3].contains("#2 缺失")
     );
 }
 #[test]
@@ -307,12 +708,13 @@ fn database_summary_warns_when_a_disk_reports_far_fewer_detections() {
     let html = fs::read_to_string(report.report).unwrap();
     assert_eq!(html.matches("检测次数远低于其他盘").count(), 1);
     let summary = html
-        .split_once("硬盘#2：SYNTHETIC-HDD")
+        .split_once("硬盘#2：")
         .unwrap()
         .1
         .split_once("</summary>")
         .unwrap()
         .0;
+    assert!(summary.contains("SYNTHETIC-HDD</button>"));
     assert!(summary.contains(r#"class="dbad">⚠ 检测次数远低于其他盘（最多 7 次）"#));
 }
 #[test]

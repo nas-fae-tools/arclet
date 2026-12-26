@@ -9,10 +9,16 @@ pub struct Group {
     pub level: String,
     pub size: String,
     pub system: bool,
+    pub device: String,
+    pub life: Option<BTreeMap<&'static str, String>>,
     pub health: Vec<(String, String)>,
     pub spaces: Vec<Space>,
     pub disks: Vec<(usize, usize)>, // 原快照索引、同类型盘位索引，分组排序不能改变历史定位链接。
     pub raids: Vec<usize>,
+    // 指向 storage_db 的登记记录，不能混入当前磁盘索引及 SMART 告警计数。
+    pub unseen: Vec<usize>,
+    pub other_usage: Vec<usize>, // 当前已识别、用途与登记池不同的磁盘快照索引。
+    pub suspected_missing: bool,
 }
 #[derive(Default)]
 pub struct Space {
@@ -88,7 +94,7 @@ struct Mount {
     usage: Option<Usage>,
 }
 
-fn bytes(size: i64) -> String {
+pub(crate) fn bytes(size: i64) -> String {
     if size <= 0 {
         return String::new();
     }
@@ -190,7 +196,7 @@ struct Snapshot {
     sizes: BTreeMap<String, String>,
     mounts: BTreeMap<String, Mount>,
     conflicts: BTreeSet<String>,
-    mmc: BTreeMap<String, String>,
+    mmc: BTreeMap<&'static str, String>,
 }
 impl Snapshot {
     fn lsblk(&mut self, text: &str) {
@@ -250,38 +256,21 @@ impl Snapshot {
     fn mmc(&mut self, text: &str) {
         for line in text.lines() {
             let fields = crate::parser_regex!(
-                r"(?i)(?:DEVICE_LIFE_TIME_EST_TYP_([AB])|PRE_EOL_INFO)\]?\s*[:=]\s*0x([0-9a-f]{1,2})\b"
+                r"(?i)(?:DEVICE_LIFE_TIME_EST_TYP_([AB])|PRE_EOL_INFO)\]?\s*[:=]\s*(0x[0-9a-f]{1,2})\b"
             );
             let Some(m) = fields.captures(line) else {
                 continue;
             };
-            let code = u8::from_str_radix(&m[2], 16).unwrap();
-            let (name, value) = if let Some(kind) = m.get(1) {
-                let value = match code {
-                    1..=10 => format!("{}–{}%", (code - 1) * 10, code * 10),
-                    11 => "已超过预计寿命".into(),
-                    _ => "未知".into(),
-                };
-                (
-                    format!("{} 类已用", kind.as_str().to_ascii_uppercase()),
-                    value,
-                )
-            } else {
-                (
-                    "预警状态".into(),
-                    match code {
-                        1 => "正常",
-                        2 => "预警",
-                        3 => "紧急",
-                        _ => "未知",
-                    }
-                    .into(),
-                )
+            let name = match m.get(1).map(|kind| kind.as_str()) {
+                Some("A" | "a") => super::system::LABELS[0],
+                Some(_) => super::system::LABELS[1],
+                None => super::system::LABELS[2],
             };
+            let value = m[2].to_string();
             self.mmc
                 .entry(name)
                 .and_modify(|old| {
-                    if *old != value {
+                    if !old.eq_ignore_ascii_case(&value) {
                         *old = "记录不一致".into();
                     }
                 })
@@ -379,7 +368,7 @@ fn space_name(name: &str) -> String {
         name.into()
     }
 }
-const UNKNOWN: &str = "归属待确认";
+pub(crate) const UNKNOWN: &str = "归属待确认";
 fn add_space(
     group: &mut Group,
     mount: &str,
@@ -435,6 +424,78 @@ fn disk_pool(data: &Structured, disk: &structured::Disk) -> String {
     }
 }
 
+// 登记成员与当前阵列做双向核对。旧盘、替换盘、热备盘和采集缺项都可能造成差集，
+// 只有在线成员逐一吻合、登记差集与缺口数相等时，才能确定缺失集合。逻辑缺口不对应物理盘位。
+fn registered_members(data: &Structured, group: &mut Group, pool: &super::database::Pool) {
+    let db = &data.storage.database;
+    let mut registered = BTreeSet::new();
+    let mut unique = !data.skipped_disks;
+    for id in &pool.disk_ids {
+        let Ok(index) = db.disks.binary_search_by_key(id, |d| d.id) else {
+            continue;
+        };
+        let sn = db.disks[index].serial.trim();
+        if matches!(sn, "" | "-") || !registered.insert(sn) {
+            continue;
+        }
+        let mut matches = data
+            .disks
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.info.serial.trim() == sn);
+        match (matches.next(), matches.next()) {
+            (None, _) => group.unseen.push(index),
+            (Some((idx, _)), None) => {
+                if !group.disks.iter().any(|(n, _)| *n == idx) {
+                    group.other_usage.push(idx);
+                }
+            }
+            _ => unique = false,
+        }
+        if db
+            .pools
+            .iter()
+            .any(|other| other.id != pool.id && other.disk_ids.contains(id))
+            || db
+                .disks
+                .iter()
+                .any(|other| other.id != *id && other.serial.trim() == sn)
+        {
+            unique = false;
+        }
+    }
+    let [index] = group.raids.as_slice() else {
+        return;
+    };
+    let raid = &data.raids[*index];
+    if !unique
+        || !raid.matches_gaps(group.unseen.len())
+        || group.disks.len() != raid.online
+        || !pool.level.eq_ignore_ascii_case(&raid.level)
+        || pool.devices != raid.total as i64
+        || pool.disk_ids.len() != raid.total
+        || registered.len() != raid.total
+    {
+        return;
+    }
+    let mut active = BTreeSet::new();
+    for (part, _, _) in &raid.members {
+        let parent = parent_disk(part);
+        let Some((idx, _)) = group
+            .disks
+            .iter()
+            .find(|(idx, _)| member_name(&data.disks[*idx]) == parent)
+        else {
+            return;
+        };
+        let sn = data.disks[*idx].info.serial.trim();
+        if !registered.contains(sn) || !active.insert(sn) {
+            return;
+        }
+    }
+    group.suspected_missing = true;
+}
+
 pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, String> {
     let db = &data.storage.database;
     let mut snap = snapshot(logs, data)?;
@@ -452,6 +513,7 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, 
         let name = format!("系统盘 /dev/{dev}");
         let group = groups.entry(name.clone()).or_default();
         group.system = true;
+        group.device = dev.clone();
         group.size = snap.sizes.get(dev).cloned().unwrap_or_default();
         group.level = if dev.starts_with("mmcblk") {
             "eMMC"
@@ -461,15 +523,21 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, 
             "系统磁盘"
         }
         .into();
+        // 寿命采样没有块设备名，设备清单或挂载关系显示多块 eMMC 时不能猜测归属。
         if dev.starts_with("mmcblk")
-            && snap
+            && !snap
                 .sizes
                 .keys()
-                .filter(|n| n.starts_with("mmcblk"))
-                .count()
-                <= 1
+                .chain(&systems)
+                .any(|n| n.starts_with("mmcblk") && n != dev)
         {
-            group.health.extend(snap.mmc.clone());
+            let mut codes = snap.mmc.clone();
+            if let Some(sample) = data.storage.system.samples.values().next_back() {
+                for (&label, raw) in &sample.codes {
+                    codes.entry(label).or_insert_with(|| raw.clone());
+                }
+            }
+            group.life = Some(codes);
         }
         device_groups.insert(dev.clone(), name);
     }
@@ -527,6 +595,9 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, 
         }
         if group.system {
             if disk.nvme {
+                if let Some(wear) = disk.smart.first().filter(|v| v.text != "-") {
+                    group.health.push(("已用寿命".into(), wear.text.clone()));
+                }
                 group.health.push((
                     "介质错误".into(),
                     disk.media_errors.map_or("未采集".into(), |n| n.to_string()),
@@ -612,6 +683,21 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, 
         };
         groups.entry(key.into()).or_default().raids.push(index);
     }
+    for pool in &db.pools {
+        crate::analyzer::check_cancel(logs.cancel)?;
+        let title = pool_name(&pool.name);
+        if !pool.disk_ids.is_empty()
+            && db
+                .pools
+                .iter()
+                .filter(|p| pool_name(&p.name) == title)
+                .count()
+                == 1
+            && let Some(group) = groups.get_mut(&title)
+        {
+            registered_members(data, group, pool);
+        }
+    }
     let mut result: Vec<_> = groups
         .into_iter()
         .map(|(title, mut group)| {
@@ -621,7 +707,7 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, 
         .collect();
     result.sort_by_key(|g| {
         let rank = if g.system {
-            0
+            6
         } else if g.title.starts_with("SSD缓存") {
             2
         } else if g.title == "未使用" {

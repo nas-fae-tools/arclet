@@ -426,6 +426,7 @@ pub(crate) fn evaluate(
         Ok(())
     })?;
     data.layout = storage::layout::collect(logs, &data)?;
+    storage::system::link_diagnostics(&mut data, scan);
     crate::analyzer::check_cancel(logs.cancel)?;
     Ok(data)
 }

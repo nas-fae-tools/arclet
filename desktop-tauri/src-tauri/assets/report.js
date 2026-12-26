@@ -129,7 +129,7 @@ function fallbackCopy(text){
     var nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       var node = walker.currentNode;
-      if (!node.parentElement.closest('[data-search-ignore], [hidden], button:not(.boot-time-copy), .evidence-preview')) nodes.push(node);
+      if (!node.parentElement.closest('[data-search-ignore], [hidden], button:not(.boot-time-copy):not(.disk-copy), .evidence-preview')) nodes.push(node);
     }
     return nodes;
   }
@@ -362,12 +362,64 @@ function fallbackCopy(text){
   layout();
 })();
 
+// 仅说明按钮控制浮层。鼠标悬停可预览，点击固定后允许在小屏内滚动对照表。
+document.querySelectorAll('.life-guide-toggle').forEach(function(button){
+  const guide = document.getElementById(button.getAttribute('aria-controls'));
+  let pinned = false, timer;
+  function close(){
+    clearTimeout(timer);
+    pinned = false;
+    guide.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+  }
+  function show(){
+    clearTimeout(timer);
+    guide.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    const anchor = button.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const above = anchor.top - 14, below = height - anchor.bottom - 14;
+    guide.style.maxHeight = '';
+    let left = Math.max(8, Math.min(width - guide.offsetWidth - 8, anchor.left));
+    let top = anchor.bottom + 6;
+    if (guide.offsetHeight > Math.max(above, below) && width - anchor.right >= guide.offsetWidth + 14) {
+      left = anchor.right + 6;
+      top = Math.max(8, Math.min(height - guide.offsetHeight - 8, anchor.top - guide.offsetHeight / 2));
+    } else {
+      guide.style.maxHeight = Math.max(above, below) + 'px';
+      if (guide.offsetHeight > below) top = anchor.top - guide.offsetHeight - 6;
+    }
+    guide.style.top = top + 'px';
+    guide.style.left = left + 'px';
+  }
+  function leave(){ if (!pinned) timer = setTimeout(close, 160); }
+  button.addEventListener('pointerenter', function(event){ if (event.pointerType === 'mouse') show(); });
+  button.addEventListener('pointerleave', leave);
+  guide.addEventListener('pointerenter', function(){ clearTimeout(timer); });
+  guide.addEventListener('pointerleave', leave);
+  button.addEventListener('click', function(){
+    if (pinned) return close();
+    pinned = true;
+    show();
+  });
+  document.addEventListener('click', function(event){
+    if (!button.contains(event.target) && !guide.contains(event.target)) close();
+  });
+  document.addEventListener('keydown', function(event){
+    if (!guide.hidden && (event.key === 'Escape' || event.key === 'Tab')) close();
+  });
+  window.addEventListener('scroll', close, {passive:true});
+  window.addEventListener('resize', close);
+  document.addEventListener('report-search-change', close);
+});
+
 // 关注入口、章节菜单和应用分类共用原生锚点，先恢复被搜索隐藏的跳转目标。
 (function(){
   var previous = null, timer = 0;
   document.addEventListener('click', function(event){
     var link = event.target.closest('a[href^="#"]');
-    if (!link || !link.closest('.report-attention, .report-tools, .app-category-link')) return;
+    if (!link || !link.closest('.report-attention, .report-tools, .app-category-link, .system-alerts, .ups-event')) return;
     var target = document.getElementById(link.hash.slice(1));
     if (!target) return;
     var input = document.getElementById('q');
