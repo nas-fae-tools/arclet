@@ -100,7 +100,9 @@ function fallbackCopy(text){
  */
 // 长证据只折叠展示；原始 pre 节点保留，搜索和复制始终读取完整原文。
 (function(){
-  document.querySelectorAll('.match > pre').forEach(function(raw){
+  function prepareEvidence(match){
+    var raw = match.querySelector(':scope > pre:not(.evidence-preview)');
+    if (!raw || raw.classList.contains('evidence-full')) return;
     raw.classList.add('evidence-full');
     var lines = raw.textContent.split('\n');
     if (lines.length <= 12) return;
@@ -121,13 +123,12 @@ function fallbackCopy(text){
     }
     raw.before(preview, extra);
     extra.append(summary, raw);
+    if (saved) saved.push({node:extra, open:false});
     extra.addEventListener('toggle', update);
     update();
-  });
-})();
+  }
 
-// 搜索单位与章节边界由生成器标注，避免只隐藏标题却留下表格。索引不含模板、说明和控件。
-(function(){
+  // 搜索始终索引完整原文，仅在接近阅读位置时构建长证据预览和高亮节点。
   var input = document.getElementById('q');
   var clear = document.getElementById('search-clear');
   var status = document.getElementById('report-search-status');
@@ -139,14 +140,24 @@ function fallbackCopy(text){
     }
     return nodes;
   }
+  var evidence = new Map(), nearby = new Set();
   var items = Array.from(document.querySelectorAll('[data-report-search]')).map(function(root){
     var nodes = textNodes(root);
-    return {root:root, nodes:nodes, text:(nodes.map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '')).toLowerCase()};
+    var text = nodes.map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '');
+    var ordinary = nodes.filter(function(node){
+      var block = node.parentElement.closest('.match');
+      if (!block) return true;
+      if (!evidence.has(block)) evidence.set(block, {root:root, nodes:[], marks:[]});
+      evidence.get(block).nodes.push(node);
+      return false;
+    });
+    return {root:root, nodes:ordinary, text:text.toLowerCase()};
   });
   var sections = Array.from(document.querySelectorAll('.report-section'));
   var saved = null;
   var timer, frame, composing = false, highlighted = [];
-  function highlight(node, root, query){
+  var current = '', pending = [], previousFrame = 0;
+  function highlight(node, root, query, marks){
       if (!node.isConnected) return;
       var text = node.nodeValue, lower = text.toLowerCase(), start = 0, index = lower.indexOf(query);
       if (index < 0) return;
@@ -165,21 +176,69 @@ function fallbackCopy(text){
       var wrapper = document.createElement('span');
       wrapper.append(fragment);
       node.replaceWith(wrapper);
-      highlighted.push([wrapper, node]);
+      marks.push([wrapper, node]);
       for (var parent = wrapper.parentElement; parent && parent !== root.parentElement; parent = parent.parentElement) {
         if (parent.tagName === 'DETAILS') parent.open = true;
       }
   }
-  function cancelSearch(){ clearTimeout(timer); cancelAnimationFrame(frame); }
+  function restore(marks){
+    marks.forEach(function(pair){ pair[0].replaceWith(pair[1]); });
+    marks.length = 0;
+  }
+  function paint(now){
+    frame = 0;
+    // 上一帧超预算时缩短本帧工作，先处理视口附近新进入的证据。
+    var until = performance.now() + (now - previousFrame > 20 ? 2 : 5);
+    previousFrame = now;
+    while (pending.length) {
+      var job = pending[pending.length - 1];
+      var item = job.item;
+      if (job.block && !nearby.has(job.block)) { pending.pop(); continue; }
+      while (job.index < item.nodes.length) {
+        highlight(item.nodes[job.index++], item.root, current, item.marks || highlighted);
+        if (performance.now() >= until) { frame = requestAnimationFrame(paint); return; }
+      }
+      pending.pop();
+    }
+  }
+  function queueEvidence(block){
+    var item = evidence.get(block);
+    if (current && !item.root.hidden) pending.push({item:item, block:block, index:0});
+  }
+  if ('IntersectionObserver' in window) {
+    var viewport = new IntersectionObserver(function(entries){
+      entries.forEach(function(entry){
+        var block = entry.target;
+        if (!entry.isIntersecting) {
+          nearby.delete(block);
+          restore(evidence.get(block).marks);
+        } else if (!nearby.has(block)) {
+          nearby.add(block);
+          prepareEvidence(block);
+          queueEvidence(block);
+        }
+      });
+      if (pending.length && !frame) frame = requestAnimationFrame(paint);
+    }, {rootMargin:'400px 0px'});
+    evidence.forEach(function(_, block){ viewport.observe(block); });
+  } else {
+    evidence.forEach(function(_, block){ prepareEvidence(block); nearby.add(block); });
+  }
+  function cancelSearch(){
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    frame = 0;
+    current = '';
+    pending.length = 0;
+  }
   window.filterAll = function(value){
     cancelSearch();
     var query = value.trim().toLowerCase(), count = 0;
     if (query && !saved) {
       saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search]')).map(function(node){return {node:node, open:node.open};});
     }
-    highlighted.forEach(function(pair){pair[0].replaceWith(pair[1]);});
-    highlighted = [];
-    var matches = [];
+    nearby.forEach(function(block){ restore(evidence.get(block).marks); });
+    current = query;
     // 先恢复章节，后查找原文；上一轮过滤产生的 hidden 不参与本轮索引。
     sections.forEach(function(section){section.hidden = false;});
     items.forEach(function(item){
@@ -189,7 +248,7 @@ function fallbackCopy(text){
       count++;
       if (query) {
         if (item.root.tagName === 'DETAILS') item.root.open = true;
-        matches.push(item);
+        pending.push({item:item, index:0});
       }
     });
     sections.forEach(function(section){
@@ -203,25 +262,24 @@ function fallbackCopy(text){
     input.closest('.report-search').classList.toggle('has-query', !!query);
     status.textContent = query ? (count ? '找到 ' + count + ' 项匹配内容（表格 / 诊断条目）' : '未找到匹配内容，请更换关键词或清空搜索。') : '搜索范围：磁盘、诊断条目与日志原文';
     document.dispatchEvent(new Event('report-search-change'));
-    // 单个条目也可能有数万条原文，以文本节点为单位分帧，下一次输入立即中止。
-    var i = 0, j = 0;
-    function paint(){
-      var until = performance.now() + 7;
-      while (i < matches.length) {
-        var item = matches[i];
-        while (j < item.nodes.length) {
-          highlight(item.nodes[j++], item.root, query);
-          if (performance.now() >= until) { frame = requestAnimationFrame(paint); return; }
-        }
-        i++; j = 0;
+    // 清空大表格高亮也要分帧。新搜索可以接管尚未恢复的部分，延续同一批原节点。
+    nearby.forEach(queueEvidence);
+    function resume(){
+      var until = performance.now() + 4;
+      while (highlighted.length) {
+        var pair = highlighted.pop();
+        pair[0].replaceWith(pair[1]);
+        if (performance.now() >= until) { frame = requestAnimationFrame(resume); return; }
       }
+      if (pending.length) paint(performance.now());
+      else frame = 0;
     }
-    if (query) paint();
+    resume();
   };
   function schedule(){
     cancelSearch();
     if (!input.value.trim()) return filterAll('');
-    timer = setTimeout(function(){filterAll(input.value);}, 150);
+    timer = setTimeout(function(){filterAll(input.value);}, 45);
   }
   input.addEventListener('compositionstart', function(){composing = true; cancelSearch();});
   input.addEventListener('compositionend', function(){composing = false; schedule();});

@@ -37,6 +37,7 @@ const customerKey = name => name?.trim().toLowerCase() || '';
 const searchBox = $('#task-search');
 const searchIndex = new WeakMap();
 let searchTerms = [], searchScope, composingSearch = false, searchTimer;
+let searchMatches, renderedSource;
 const normalizeSearch = value => value.normalize('NFKC').toLowerCase().replaceAll('/', '\\');
 function matchesFilter(task) {
   if (taskFilter?.failures && !finalFailure(task)) return false;
@@ -59,7 +60,7 @@ const list = $('#task-list');
 const hints = bindHints($('#main-hint'));
 // 提示的 Esc 处理须先于搜索框注册，防止按一次同时关闭提示和清空关键词。
 const toast = bindToast($('#feedback'));
-let fileDragGesture = null, fileDragInFlight = false;
+let fileDragGesture = null, fileDragInFlight = false, draggingRow = '';
 const fileDragControls = 'button,input,a,select,textarea,[data-action],.task-reason,.state[tabindex]';
 const typeIcons = new Map([
   ['固件', 'firmware'], ['Windows', 'windows'], ['PC', 'windows'], ['macOS', 'macos'], ['Linux', 'linux'],
@@ -76,7 +77,7 @@ function fileKind(task) {
 function canStartDrag(task) {
   if (task.directory || task.state === 'deferred' || task.source_incomplete || task.sourceIncomplete) return false;
   if (isDocument(task)) return !task.error;
-  return task.cloudId ? task.dragReady : Boolean(task.source_info || task.signature);
+  return task.cloudId ? task.dragReady : Boolean(task.dragReady || task.source_info || task.signature);
 }
 
 // 只在用户越过拖动阈值后启动系统拖放；批量勾选和键盘交互不参与。
@@ -102,8 +103,9 @@ window.addEventListener('pointermove', event => {
   fileDragInFlight = true;
   // 只交接行 ID 和展示类型，实际文件始终由核心按 ID 查找并固定。
   const {id, cloudId, fileDrag} = gesture.row.dataset;
+  draggingRow = id;
   attempt(() => invoke('drag_task_file', { id, cloudId: cloudId ?? null, kind: fileDrag }))
-    .finally(() => { fileDragInFlight = false; });
+    .finally(() => { fileDragInFlight = false; draggingRow = ''; taskViewport.schedule(); });
 }, true);
 for (const event of ['pointerup', 'pointercancel', 'blur']) {
   window.addEventListener(event, () => { fileDragGesture = null; }, true);
@@ -121,17 +123,18 @@ const cloudRequest = (action, args = {}) => invoke('cloud_request', { action, ar
 const openCloud = (serial = null) => invoke('open_cloud', { serial });
 const sourceKey = path => path.replaceAll('/', '\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '').replace(/\\+$/, '').toLowerCase();
 const identities = new Map(), transferById = new Map();
+function projectTask(task) {
+  const records = identities.get(sourceKey(task.source));
+  if (!records?.length) return withSerial(task);
+  const types = new Set(records.map(row => row.label).filter(Boolean));
+  if (task.log_type && task.log_type !== 'PC') types.add(task.log_type);
+  const projected = withSerial({ ...task, log_type: types.size === 1 ? [...types][0] : task.log_type }, records);
+  if (taskTiming.has(task)) taskTiming.set(projected, taskTiming.get(task));
+  return projected;
+}
 function listTasks() {
   const retrying = new Set(cloudTransfers.filter(row => row.task_id && !row.core && row.stage !== '已解密').map(row => row.task_id));
-  const core = [...tasks.values()].filter(task => !retrying.has(task.id)).map(task => {
-    const records = identities.get(sourceKey(task.source)) || [];
-    if (!records.length) return withSerial(task);
-    const types = new Set(records.map(row => row.label).filter(Boolean));
-    if (task.log_type && task.log_type !== 'PC') types.add(task.log_type);
-    const projected = withSerial({ ...task, log_type: types.size === 1 ? [...types][0] : task.log_type }, records);
-    if (taskTiming.has(task)) taskTiming.set(projected, taskTiming.get(task));
-    return projected;
-  });
+  const core = [...tasks.values()].filter(task => !retrying.has(task.id)).map(projectTask);
   const coreSources = new Set(core.map(task => sourceKey(task.source)));
   for (const row of cloudTransfers) {
     if (row.core || row.covered || row.source && (!row.local || row.stage === '已解密') && coreSources.has(sourceKey(row.source))) continue;
@@ -196,7 +199,8 @@ function shownTasks(entries) {
   const scope = historyScope();
   const pinned = [], units = [], families = new Map();
   const matching = entries.filter(matchesFilter);
-  $('#task-search-count').textContent = searchScope ? matching.length + ' 项' : '';
+  searchMatches = searchTerms.length ? matching : null;
+  $('#task-search-count').textContent = searchScope ? (historyReady ? matching.length + ' 项' : '搜索中…') : '';
   for (const task of matching.sort(photos.choice ? photos.compare : newest)) {
     if (taskPinned(task)) { pinned.push({task}); continue; }
     // 搜索按记录分页，不让同客户、同设备的最新一行遮住旧命中。
@@ -221,9 +225,8 @@ function shownTasks(entries) {
   for (const key of scope.folds.keys()) {
     if (!families.get(key)?.children.length && !pinned.some(({task}) => taskGroup(task) === key)) scope.folds.delete(key);
   }
-  for (const unit of units) {
-    if (scope.loaded.size < batchSize) scope.loaded.add(unit.key);
-  }
+  // 补齐历史时可能出现更靠前的文档、云端关联或旧搜索命中，保留已交互的组并补足首屏。
+  for (const unit of units.slice(0, batchSize)) scope.loaded.add(unit.key);
   moreUnits = units.filter(unit => !scope.loaded.has(unit.key));
   pageTails = [];
   return [...pinned, ...units.filter(unit => scope.loaded.has(unit.key)).flatMap(unit => {
@@ -237,24 +240,25 @@ function shownTasks(entries) {
 function priority(task) {
   return task.state === 'running' ? 0 : active(task) ? 1 : 2;
 }
+const taskViewport = mountTaskViewport(list, top => paintTasks(top));
 function loadHistory() {
   list.querySelectorAll('.task-reason:not([hidden])').forEach(tip => { tip.hidden = true; });
   const scope = historyScope();
-  const bounds = list.getBoundingClientRect();
+  const top = list.scrollTop, end = top + list.clientHeight + 64;
   let changed = false;
   for (const tail of pageTails) {
-    const row = list.querySelector('[data-id="' + CSS.escape(tail.id) + '"]');
-    const bottom = row?.getBoundingClientRect().bottom;
-    if (bottom > bounds.top && bottom <= bounds.bottom + 64) {
+    const bottom = taskViewport.bottom(tail.id);
+    if (bottom > top && bottom <= end) {
       scope.folds.get(tail.key).limit += batchSize;
       changed = true;
     }
   }
-  if (moreUnits.length && list.scrollHeight - list.scrollTop - list.clientHeight <= 64) {
+  if (moreUnits.length && taskViewport.height() <= end) {
     for (const unit of moreUnits.slice(0, batchSize)) scope.loaded.add(unit.key);
     changed = true;
   }
-  if (changed) render();
+  if (changed) render(true, undefined, cachedEntries());
+  else taskViewport.schedule();
 }
 list.addEventListener('scroll', loadHistory, { passive: true });
 function changeFilter(label = '', failures = false) {
@@ -265,22 +269,27 @@ function changeFilter(label = '', failures = false) {
   $('#device-empty span').textContent = failures ? '暂无失败任务' : '这个设备暂无本地日志';
   if (searchScope) searchScope = newScope();
   selected.clear();
-  render();
-  list.scrollTop = historyScope().scroll;
+  render(true, historyScope().scroll);
 }
 $('#clear-device-filter').onclick = () => changeFilter();
+function cachedEntries() {
+  return !renderFrame && renderedSource === tasks ? [...previousTasks.values()] : undefined;
+}
 function applySearch() {
   clearTimeout(searchTimer);
   const query = normalizeSearch(searchBox.value).trim().replace(/\bsmart\s*(5|197|198|199)\b/g, 'smart:$1').split(/\s+/).filter(Boolean);
   $('#task-search-clear').hidden = !searchBox.value;
   if (query.join(' ') === searchTerms.join(' ')) return;
   if (!searchScope) historyScope().scroll = list.scrollTop;
+  // 仅在投影未变化且所有旧条件都被新条件覆盖时缩小候选集。SMART 条件按属性匹配。
+  const narrower = searchMatches && searchTerms.every(old => query.some(term =>
+    term === old || (!term.startsWith('smart:') && !old.startsWith('smart:') && term.includes(old))));
+  const candidates = narrower && renderedSource === tasks ? searchMatches : cachedEntries();
   searchTerms = query;
   searchScope = query.length ? newScope() : null;
   closeTaskMenu(false);
   selected.clear();
-  render();
-  list.scrollTop = historyScope().scroll;
+  render(true, historyScope().scroll, candidates);
 }
 function scheduleSearch() {
   clearTimeout(searchTimer);
@@ -289,16 +298,12 @@ function scheduleSearch() {
   // 输入等待期间不能让旧勾选或已展开的批量菜单误操作上一组记录。
   if (selecting && selected.size) {
     closeTaskMenu(false);
-    for (const id of selected) {
-      const row = renderedRows.get(id)?.row;
-      if (!row) continue;
-      row.classList.remove('selected');
-      row.querySelector('.task-check').checked = false;
-    }
     selected.clear();
+    for (const record of renderedRows.values()) paintCheck(record);
     updateSelection();
   }
-  searchTimer = setTimeout(applySearch, 100);
+  if (previousTasks.size <= 200) applySearch();
+  else searchTimer = setTimeout(applySearch, 35);
 }
 function clearSearch() {
   searchBox.value = '';
@@ -348,7 +353,10 @@ function renderFilter(entries) {
   caption.dataset.hint = caption.textContent;
   $('#device-filter-bar').hidden = !taskFilter;
 }
+const iconTemplates = new Map();
 function icon(name) {
+  const template = iconTemplates.get(name);
+  if (template) return template.cloneNode(true);
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.dataset.themeIcon = name;
   svg.setAttribute('aria-hidden', 'true');
@@ -362,7 +370,8 @@ function icon(name) {
     use.setAttribute('href', `assets/symbols.svg#icon-${name}`);
     svg.append(use);
   }
-  return svg;
+  iconTemplates.set(name, svg);
+  return svg.cloneNode(true);
 }
 function feedback(text, kind) {
   if (closing && kind !== 'progress') return;
@@ -372,6 +381,12 @@ function feedback(text, kind) {
 }
 const feedbackError = error => feedback(error, 'error');
 async function attempt(action) { try { return await action(); } catch (error) { feedbackError(error); return null; } }
+async function runButton(button, action) {
+  if (button.hasAttribute('aria-busy')) return;
+  button.setAttribute('aria-busy', 'true');
+  try { await attempt(action); }
+  finally { button.removeAttribute('aria-busy'); }
+}
 const request = (method, args = {}) => invoke('core_request', { method, args });
 const fileOperations = mountFileOperations(request, feedback);
 const auxiliary = (label, section = null) => attempt(() => invoke('open_auxiliary', { label, section }));
@@ -595,7 +610,8 @@ function updateTaskHighlight() {
   const focusedRow = focus.closest('.task')?.dataset.id;
   const id = menuTask || (focus.matches(':focus-visible') ? focusedRow : '') || pointerRow || focusedRow;
   const row = id ? document.getElementById('task-' + id) : null;
-  if (row === highlighted && Boolean(menuTask) === row?.classList.contains('task-menu-target')) return;
+  if (row === highlighted && Boolean(menuTask) === row?.classList.contains('task-menu-target')
+      && !selecting === row?.classList.contains('task-actions-visible')) return;
   const affected = [highlighted, row];
   highlighted = row;
   for (const entry of affected) {
@@ -1027,14 +1043,18 @@ function inlineFailure(task) {
 
 // 只在行宽或内容变化时测量。折叠的原因仍保留自然宽度，扩宽窗口即可整段恢复。
 const failureLayout = new ResizeObserver(entries => {
+  // 批量读取所有宽度后再改折叠状态，避免每一行都触发一次同步布局。
+  const changes = [];
   for (const {target: meta, contentRect} of entries) {
     if (!meta.isConnected || !contentRect.width) continue;
     const reason = meta.querySelector('.task-error');
     const parts = [...meta.children].filter(part => part.getClientRects().length);
     const gap = parseFloat(getComputedStyle(meta).columnGap);
     const needed = parts.reduce((sum, part) => sum + part.getBoundingClientRect().width, gap * (parts.length - 1));
-    reason.classList.toggle('folded', needed > contentRect.width);
+    const folded = needed > contentRect.width;
+    if (reason.classList.contains('folded') !== folded) changes.push({reason, folded});
   }
+  for (const {reason, folded} of changes) reason.classList.toggle('folded', folded);
 });
 function positionTaskTip(tip, anchor) {
   const {left, top, bottom} = anchor.getBoundingClientRect();
@@ -1052,15 +1072,20 @@ const removedBeforeHistory = new Set();
 const progressRows = new Map();
 let fullRefresh = false;
 function scheduleRender(progress) {
+  searchMatches = null;
   if (!progress) fullRefresh = true;
   else progressRows.set(progress.id, progress);
   if (!renderFrame) renderFrame = requestAnimationFrame(() => {
     if (fullRefresh) return render(false);
     renderFrame = 0;
     // 阶段和字节变化不会改变排序、折叠或选择，只触碰对应行。
-    for (const [id, task] of progressRows) {
+    for (const [id, progress] of progressRows) {
+      const previous = previousTasks.get(id);
+      if (!previous || previous.cloudId !== progress.cloudId) continue;
+      const task = progress.cloudId ? progress : projectTask(progress);
+      previousTasks.set(id, task);
       const record = renderedRows.get(id);
-      if (!record || record.task.cloudId !== task.cloudId) continue;
+      if (!record) continue;
       record.task = task;
       record.state.textContent = taskStateText(task);
       if (record.duration) paintDuration(record.duration, task);
@@ -1076,6 +1101,7 @@ function orderChanged(task, previous) {
     || taskGroup(task) !== taskGroup(previous) || matchesFilter(task) !== matchesFilter(previous);
 }
 function rowChanged(task, previous) {
+  if (task === previous) return false;
   if (task.cloudId && (task.stage === '已解密 · 待登记') !== (previous.stage === '已解密 · 待登记')) return true;
   return Object.keys(task).some(key => key !== 'stage' && key !== 'elapsed_ms'
     && task[key] !== previous[key] && JSON.stringify(task[key]) !== JSON.stringify(previous[key]))
@@ -1099,6 +1125,11 @@ function taskStateText(task) {
   return '失败';
 }
 
+const taskDate = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
+});
+// 连续划过任务时只探测最后停留的行。键盘聚焦仍即时探测，真正打开前由核心重新核对。
+let locationTimer;
 function createTaskRow(task, key, children, fold) {
   // 只替换任务行的阶段和计时，队列状态、排序、自动打开逻辑仍由分析任务管理。
   const progress = photos.running(task.id);
@@ -1116,31 +1147,15 @@ function createTaskRow(task, key, children, fold) {
     row.dataset.group = key.replace('\0', ':');
     row.classList.toggle('task-history-child', !children.length);
   }
-  if (selecting) {
-    const check = document.createElement('input');
-    check.type = photos.choice ? 'radio' : 'checkbox';
-    if (photos.choice) check.name = 'photo-input';
-    check.className = 'task-check';
-    check.checked = selected.has(task.id);
-    check.disabled = !selectable(task);
-    check.setAttribute('aria-label', '选择 ' + task.source);
-    check.onchange = () => {
-      if (photos.choice) {
-        for (const id of selected) renderedRows.get(id)?.row.classList.remove('selected');
-        selected.clear();
-      }
-      if (!batchBusy && check.checked && selectable(task)) selected.add(task.id);
-      else if (!batchBusy) selected.delete(task.id);
-      check.checked = selected.has(task.id);
-      row.classList.toggle('selected', check.checked);
-      if (fold || children.length) render(false); else updateSelection();
-    };
-    row.append(check);
-    row.onclick = event => {
-      if (photos.choice && !event.target.closest('button,input')) check.click();
-      else if (!event.target.closest(fileDragControls) && !batchBusy && event.detail < 2) check.click();
-    };
-  }
+  const check = document.createElement('input');
+  check.type = photos.choice ? 'radio' : 'checkbox';
+  if (photos.choice) check.name = 'photo-input';
+  check.className = 'task-check';
+  check.hidden = !selecting;
+  check.disabled = !selectable(task);
+  check.checked = selected.has(task.id);
+  check.setAttribute('aria-label', '选择 ' + task.source);
+  row.append(check);
   const image = document.createElement('img');
   image.src = `assets/file-types/${kind}.png`;
   image.className = 'task-kind-icon';
@@ -1241,7 +1256,7 @@ function createTaskRow(task, key, children, fold) {
   const twoDigits = part => String(part).padStart(2, '0');
   const day = task.historical ? twoDigits(date.getMonth() + 1) + '-' + twoDigits(date.getDate()) + ' ' : '';
   time.textContent = '· ' + day + twoDigits(date.getHours()) + ':' + twoDigits(date.getMinutes());
-  time.dataset.hint = (isDocument(task) ? '生成时间 · ' : task.extracted_at ? '解压时间 · ' : '处理时间 · ') + date.toLocaleString('zh-CN');
+  time.dataset.hint = (isDocument(task) ? '生成时间 · ' : task.extracted_at ? '解压时间 · ' : '处理时间 · ') + taskDate.format(date);
   meta.append(time);
   let duration;
   if ((timing.runs || timing.elapsed_ms) && timing.state !== 'waiting') {
@@ -1273,8 +1288,9 @@ function createTaskRow(task, key, children, fold) {
     return button;
   }
   const primary = primaryTaskAction(task);
-  if (primary) button(primary.key, primary.label, primary.icon, () => attempt(primary.run));
-  const locate = task.cloudId ? null : button('locate', isDocument(task) ? '定位文档' : '定位日志包', 'locate', () => attempt(() => isDocument(task) ? openDocument(task, true) : invoke('open_task_source', { id: task.id })));
+  if (primary) button(primary.key, primary.label, primary.icon, event => runButton(event.currentTarget, primary.run));
+  const locate = task.cloudId ? null : button('locate', isDocument(task) ? '定位文档' : '定位日志包', 'locate',
+    event => runButton(event.currentTarget, () => isDocument(task) ? openDocument(task, true) : invoke('open_task_source', { id: task.id })));
   if (locate) locate.disabled = isDocument(task) ? Boolean(task.error) : true;
   function openMenu(event) { showTaskMenu(task, row, event, null); }
   const more = button('more', '更多', 'more', event => showTaskMenu(task, row, event, event.currentTarget));
@@ -1290,15 +1306,32 @@ function createTaskRow(task, key, children, fold) {
       locate.setAttribute('aria-label', location.label);
     }).catch(() => {}).finally(() => { probing = false; });
   }
-  row.addEventListener('pointerenter', () => { pointerRow = task.id; updateTaskHighlight(); probe(); });
-  row.addEventListener('pointerleave', () => { if (pointerRow === task.id) pointerRow = ''; updateTaskHighlight(); });
-  row.addEventListener('focusin', () => { updateTaskHighlight(); probe(); });
+  row.addEventListener('pointerenter', () => {
+    pointerRow = task.id;
+    updateTaskHighlight();
+    clearTimeout(locationTimer);
+    locationTimer = setTimeout(() => {
+      if (row.isConnected && pointerRow === task.id) probe();
+    }, 35);
+  });
+  row.addEventListener('pointerleave', () => {
+    if (pointerRow === task.id) {
+      pointerRow = '';
+      clearTimeout(locationTimer);
+    }
+    updateTaskHighlight();
+  });
+  row.addEventListener('focusin', () => {
+    if (pointerRow === task.id) clearTimeout(locationTimer);
+    updateTaskHighlight();
+    probe();
+  });
   row.addEventListener('focusout', () => queueMicrotask(updateTaskHighlight));
   row.oncontextmenu = event => { event.preventDefault(); openMenu(event); };
-  const canOpen = !selecting && ['report', 'folder', 'document'].includes(primary?.key);
+  const canOpen = ['report', 'folder', 'document'].includes(primary?.key);
   row.ondblclick = event => {
     if (photos.choice && !event.target.closest('button')) photos.confirmChoice(task);
-    if (canOpen && !event.target.closest('button,input,.state,.history-toggle,.task-reason')) attempt(primary.run);
+    if (!selecting && canOpen && !event.target.closest('button,input,.state,.history-toggle,.task-reason')) attempt(primary.run);
   };
   row.onkeydown = event => {
     if (event.isComposing || event.defaultPrevented) return;
@@ -1307,16 +1340,16 @@ function createTaskRow(task, key, children, fold) {
       photos.confirmChoice(task);
       return;
     }
-    if (event.target === row && event.key === 'Enter' && canOpen && !event.repeat) {
+    if (!selecting && event.target === row && event.key === 'Enter' && canOpen && !event.repeat) {
       event.preventDefault();
       attempt(primary.run);
       return;
     }
     if (event.target === row && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      const target = { ArrowUp: row.previousElementSibling, ArrowDown: row.nextElementSibling,
-        Home: list.firstElementChild, End: list.lastElementChild }[event.key];
-      target?.focus();
+      const index = Number(row.ariaPosInSet) - 1;
+      const next = {ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: visibleTasks.length - 1}[event.key];
+      if (visibleTasks[next]) revealTask(visibleTasks[next].id);
       return;
     }
     if (selecting && event.target === row && event.key === ' ') {
@@ -1331,24 +1364,40 @@ function createTaskRow(task, key, children, fold) {
   };
   row.style.setProperty('--action-count', actions.childElementCount);
   row.append(actions);
-  return { row, state, duration, task, key, progress, photo: photos.result(task.id), children, expanded: Boolean(fold?.open), selecting };
+  return { row, state, duration, task, key, progress, photo: photos.result(task.id), children,
+    expanded: Boolean(fold?.open), selecting, choice: Boolean(photos.choice), check, kind,
+    groupButton: meta.querySelector('.history-select') };
 }
-function render(rebuild = true) {
+function render(rebuild = true, targetTop, candidates) {
   cancelAnimationFrame(renderFrame);
   renderFrame = 0;
   fullRefresh = false;
   progressRows.clear();
-  const entries = photos.choice ? listTasks().filter(photos.candidate) : listTasks();
-  const current = new Map(entries.map(task => [task.id, task]));
+  const entries = candidates ?? (photos.choice ? listTasks().filter(photos.candidate) : listTasks());
+  const current = candidates ? previousTasks : new Map(entries.map(task => [task.id, task]));
   const reorder = rebuild || current.size !== previousTasks.size
     || entries.some(task => orderChanged(task, previousTasks.get(task.id)));
   if (reorder) {
     groupedRows = shownTasks(entries);
+    targetTop = taskViewport.reset(groupedRows, targetTop ?? list.scrollTop, targetTop === undefined && list.scrollTop > 0);
     renderFilter(entries);
   }
   previousTasks = current;
+  renderedSource = tasks;
   visibleTasks = groupedRows.map(({task}) => current.get(task.id));
-  const available = new Set(visibleTasks.map(task => task.id));
+  updatePool();
+  if (showPartialHistory && groupedRows.length) $('#drop-area').removeAttribute('aria-busy');
+  const empty = historyReady && !groupedRows.length;
+  $('#photos-empty').hidden = !empty || !photos.choice || Boolean(searchScope);
+  $('#empty').hidden = !empty || Boolean(photos.choice || taskFilter || searchScope);
+  $('#device-empty').hidden = !empty || !taskFilter || Boolean(searchScope);
+  $('#search-empty').hidden = !empty || !searchScope;
+  list.hidden = !groupedRows.length;
+  paintTasks(targetTop);
+  updateSelection();
+}
+function updatePool() {
+  const current = previousTasks;
   // 全选仍按可见行和分页范围；只有显式选择整组才纳入折叠的子行。
   selectionPool = [];
   if (selecting) {
@@ -1369,46 +1418,43 @@ function render(rebuild = true) {
     const eligible = new Set(selectionPool.map(task => task.id));
     for (const id of selected) if (!eligible.has(id)) selected.delete(id);
   }
-  if (showPartialHistory && groupedRows.length) $('#drop-area').removeAttribute('aria-busy');
-  const empty = historyReady && !groupedRows.length;
-  $('#photos-empty').hidden = !empty || !photos.choice || Boolean(searchScope);
-  $('#empty').hidden = !empty || Boolean(photos.choice || taskFilter || searchScope);
-  $('#device-empty').hidden = !empty || !taskFilter || Boolean(searchScope);
-  $('#search-empty').hidden = !empty || !searchScope;
-  list.hidden = !groupedRows.length;
+}
+function paintTasks(targetTop) {
+  const height = list.clientHeight;
+  const scroll = targetTop ?? list.scrollTop;
+  const top = Math.min(scroll, Math.max(0, taskViewport.height() - height));
   const focused = document.activeElement;
   const focusedTask = focused.closest('.task')?.dataset.id;
-  const scroll = list.scrollTop;
-  const viewport = reorder && scroll ? list.getBoundingClientRect() : null;
-  const anchor = viewport && document.elementFromPoint(viewport.left + 6, viewport.top + 2)?.closest('.task');
-  const anchorId = anchor?.dataset.id;
-  const anchorTop = anchor?.getBoundingClientRect().top;
+  const range = taskViewport.range(top, height, [focusedTask, menuTask, draggingRow, fileDragGesture?.row.dataset.id]);
+  const mounted = new Set(range.map(item => item.id));
   for (const [id, record] of renderedRows) {
-    if (available.has(id)) continue;
-    failureLayout.unobserve(record.row.querySelector('.task-meta'));
+    if (mounted.has(id)) continue;
+    unobserveTask(record.row);
     record.row.remove();
     renderedRows.delete(id);
   }
   let next = list.firstElementChild;
   const folds = historyScope().folds;
-  for (const {task: entry, key, children = []} of groupedRows) {
-    const task = current.get(entry.id);
+  for (const {index, id, before, after} of range) {
+    const {key, children = []} = groupedRows[index];
+    const task = previousTasks.get(id);
     const fold = folds.get(key);
-    let record = renderedRows.get(task.id);
+    let record = renderedRows.get(id);
     if (!record || record.key !== key || record.children.length !== children.length
-        || children.some((child, i) => child !== record.children[i] && rowChanged(child, record.children[i]))
-        || record.expanded !== Boolean(fold?.open) || record.selecting !== selecting
-        || record.progress !== photos.running(task.id) || record.photo !== photos.result(task.id)
-        || rowChanged(task, record.task)
+        || record.children !== children && children.some((child, i) => rowChanged(child, record.children[i]))
+        || record.expanded !== Boolean(fold?.open) || record.choice !== Boolean(photos.choice)
+        || record.progress !== photos.running(id) || record.photo !== photos.result(id)
+        || record.photo && record.selecting !== selecting || rowChanged(task, record.task)
         || !record.progress && Boolean(record.duration) !== Boolean((task.runs || task.elapsed_ms) && task.state !== 'waiting')) {
       const oldRow = record?.row;
       record = createTaskRow(task, key, children, fold);
-      renderedRows.set(task.id, record);
+      renderedRows.set(id, record);
       if (oldRow) {
         if (next === oldRow) next = record.row;
-        failureLayout.unobserve(oldRow.querySelector('.task-meta'));
+        unobserveTask(oldRow);
         oldRow.replaceWith(record.row);
       }
+      taskViewport.observe(record.row);
     } else if (!record.progress && record.task !== task) {
       record.task = task;
       const text = taskStateText(task);
@@ -1416,11 +1462,25 @@ function render(rebuild = true) {
       if (record.duration && task.state !== 'running') paintDuration(record.duration, task);
     }
     const {row} = record;
-    row.classList.toggle('selected', selected.has(task.id));
-    const groupButton = row.querySelector('.history-select');
-    if (groupButton) groupButton.textContent = selected.has(task.id) && children.every(t => !selectable(t) || selected.has(t.id)) ? '取消整组' : '选择整组';
-    const check = row.querySelector('.task-check');
-    if (check) check.checked = selected.has(task.id);
+    if (record.groupButton) record.groupButton.disabled = !historyReady;
+    if (record.selecting !== selecting) {
+      record.selecting = selecting;
+      record.check.hidden = !selecting;
+      if (record.groupButton) record.groupButton.hidden = !selecting;
+      if (!selecting && canStartDrag(task)) row.dataset.fileDrag = record.kind;
+      else delete row.dataset.fileDrag;
+    }
+    if (row.ariaPosInSet !== String(index + 1)) row.ariaPosInSet = String(index + 1);
+    if (row.ariaSetSize !== String(groupedRows.length)) row.ariaSetSize = String(groupedRows.length);
+    if (record.before !== before) {
+      row.style.marginTop = before ? before + 'px' : '';
+      record.before = before;
+    }
+    if (record.after !== after) {
+      row.style.marginBottom = after ? after + 'px' : '';
+      record.after = after;
+    }
+    paintCheck(record);
     if (task.decodeLogin) row.querySelector('.task-login').disabled = decodeLogins.has(task.cloudId);
     if (row !== next) list.insertBefore(row, next);
     next = row.nextElementSibling;
@@ -1431,16 +1491,45 @@ function render(rebuild = true) {
       : focused.matches('.task-check') ? '.task-check' : focused.matches('.state') ? '.state[tabindex]' : null;
     (selector && row?.querySelector(selector) || row || $('#selection')).focus({ preventScroll: true });
   }
-  // 列表刷新可能重建同一 ID 的行；旧菜单的选项和位置不再对应当前行。
   if (!taskMenu.hidden && !restoreMenuFocus?.isConnected) closeTaskMenu(false);
-  const anchorRow = renderedRows.get(anchorId)?.row;
-  if (anchorRow) list.scrollTop += anchorRow.getBoundingClientRect().top - anchorTop;
-  else if (list.scrollTop !== scroll) list.scrollTop = scroll;
+  if (targetTop !== undefined) list.scrollTop = top;
   updateTaskHighlight();
   syncDurationTimer();
   photos.syncProgress();
+}
+function unobserveTask(row) {
+  taskViewport.remove(row);
+  failureLayout.unobserve(row.querySelector('.task-meta'));
+}
+function paintCheck({task, row, check, groupButton, children}) {
+  const checked = selected.has(task.id);
+  row.classList.toggle('selected', checked);
+  if (check.checked !== checked) check.checked = checked;
+  if (groupButton && selecting) {
+    const label = checked && children.every(t => !selectable(t) || selected.has(t.id)) ? '取消整组' : '选择整组';
+    if (groupButton.textContent !== label) groupButton.textContent = label;
+  }
+}
+function syncSelection() {
+  updatePool();
+  for (const record of renderedRows.values()) paintCheck(record);
   updateSelection();
 }
+list.addEventListener('change', event => {
+  if (!selecting || !event.target.matches('.task-check')) return;
+  const id = event.target.closest('.task').dataset.id;
+  if (!batchBusy) {
+    if (photos.choice) selected.clear();
+    if (event.target.checked && selectable(previousTasks.get(id))) selected.add(id);
+    else selected.delete(id);
+  }
+  for (const record of renderedRows.values()) paintCheck(record);
+  updateSelection();
+});
+list.addEventListener('click', event => {
+  if (!selecting || batchBusy || event.detail >= 2 || event.target.closest(fileDragControls)) return;
+  event.target.closest('.task')?.querySelector('.task-check').click();
+});
 function updateSelection() {
   $('#photos-confirm').hidden = !photos.choice;
   if (photos.choice) {
@@ -1449,7 +1538,7 @@ function updateSelection() {
     $('#photos-associate').disabled = selected.size !== 1;
     return;
   }
-  $('#photos-selected').hidden = !selecting || !photos.pair(batchSelection());
+  $('#photos-selected').hidden = !selecting || selected.size !== 2 || !photos.pair(batchSelection());
   $('#photos-selected').disabled = batchBusy || photos.busy;
   $('#archive-selected').disabled = batchBusy || ![...selected].some(id => archivable(tasks.get(id)));
   $('#delete-selected').disabled = batchBusy || !selected.size;
@@ -1460,7 +1549,7 @@ function updateSelection() {
   const allLoaded = loaded.length > 0 && loaded.every(task => selected.has(task.id));
   $('#select-all').textContent = allLoaded ? '取消全选' : loaded.length < selectionPool.length ? '全选已加载' : '全选';
   $('#select-all').disabled = batchBusy || !loaded.length;
-  $('#select-matches').hidden = !allLoaded || selected.size === selectionPool.length;
+  $('#select-matches').hidden = !historyReady || !allLoaded || selected.size === selectionPool.length;
   $('#select-matches').textContent = `选择全部 ${selectionPool.length} 项`;
   $('#select-matches').disabled = $('#selection').disabled = batchBusy;
   $('#selection').dataset.hint = selecting ? '退出多选（Esc）' : '选择多个任务';
@@ -1537,14 +1626,31 @@ async function loadInitialHistory() {
       return;
     }
     if (!current()) return;
-    const snapshot = await request('initialize', {defer_documents: true});
+    const snapshot = await request('initialize', {defer_documents: true, paged: true});
     if (!current()) return;
-    for (const task of snapshot.tasks) {
-      if (!tasks.has(task.id) && !removedBeforeHistory.has(task.id)) rememberTask(task);
-    }
+    const merge = page => {
+      for (const task of page.tasks) {
+        if (!tasks.has(task.id) && !removedBeforeHistory.has(task.id)) rememberTask(task);
+      }
+    };
+    merge(snapshot);
     if (!receivedDocuments) documents = snapshot.documents || [];
     if (!receivedConfig) config = snapshot.config;
     if (!receivedMonitor) monitor = snapshot.monitor;
+    let cursor = snapshot.cursor;
+    if (cursor) {
+      area.removeAttribute('aria-busy');
+      render();
+      renderMonitor();
+      recordStartup('first', started);
+      // 后续页只合并未被事件更新或删除的记录。首屏可交互，补齐前不提供跨页全选。
+      while (cursor && current()) {
+        const page = await request('history_page', {cursor});
+        if (!current()) return;
+        merge(page);
+        cursor = page.cursor;
+      }
+    }
     removedBeforeHistory.clear();
     historyReady = true;
     showPartialHistory = false;
@@ -1617,13 +1723,13 @@ async function event(message) {
   }
   else if (message.event === 'monitor_status') { receivedMonitor = true; monitor = message.data; renderMonitor(); }
 }
-$('#check-monitor').onclick = () => auxiliary('settings', 'folders');
+$('#check-monitor').onclick = event => runButton(event.currentTarget, () => auxiliary('settings', 'folders'));
 const photos = mountPhotos();
 $('#photos-selected').onclick = () => photos.load(batchSelection());
 $('#analyze').oncontextmenu = event => { event.preventDefault(); photos.pick(); };
-$('#pick-input').onclick = $('#analyze').onclick = () => choose('mixed', true);
-$('#settings').onclick = () => auxiliary('settings');
-$('#cloud').onclick = () => attempt(() => openCloud());
+$('#pick-input').onclick = $('#analyze').onclick = event => runButton(event.currentTarget, () => choose('mixed', true));
+$('#settings').onclick = event => runButton(event.currentTarget, () => auxiliary('settings'));
+$('#cloud').onclick = event => runButton(event.currentTarget, () => openCloud());
 (async () => {
   let received = false;
   await listen('cloud-state', ({ payload }) => { received = true; updateCloud(payload); });
@@ -1753,19 +1859,21 @@ completionMenu.querySelectorAll('[data-mode]').forEach(item => {
     });
   };
 });
-$('#selection').onclick = () => { selecting = !selecting; selected.clear(); render(); };
+$('#selection').onclick = () => {
+  selecting = !selecting;
+  selected.clear();
+  if (renderFrame || renderedSource !== tasks) return render();
+  updatePool();
+  paintTasks();
+  updateSelection();
+};
 function selectTasks(acrossPages) {
-  if (composingSearch || batchBusy) return;
+  if (composingSearch || batchBusy || (acrossPages && !historyReady)) return;
   applySearch();
   const loaded = visibleTasks.filter(selectable);
   if (!acrossPages && loaded.every(task => selected.has(task.id))) selected.clear();
   else for (const task of acrossPages ? selectionPool : loaded) selected.add(task.id);
-  for (const task of loaded) {
-    const row = renderedRows.get(task.id).row;
-    row.classList.toggle('selected', selected.has(task.id));
-    row.querySelector('.task-check').checked = selected.has(task.id);
-  }
-  render(false);
+  syncSelection();
 }
 $('#select-all').onclick = () => selectTasks(false);
 $('#select-matches').onclick = () => {

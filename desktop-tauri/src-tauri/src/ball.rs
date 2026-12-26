@@ -778,26 +778,44 @@ fn restore_position(app: &AppHandle, ball: &WebviewWindow) -> tauri::Result<()> 
     Ok(())
 }
 
-fn move_ball(
-    ball: &WebviewWindow,
+#[derive(Clone)]
+pub(super) struct Drag {
     origin: PhysicalPosition<i32>,
-    delta: (i32, i32),
-) -> tauri::Result<()> {
-    let x = origin.x.saturating_add(delta.0);
-    let y = origin.y.saturating_add(delta.1);
-    let half = SIZE * ball.scale_factor()? / 2.;
-    if let Some(monitor) = ball
-        .monitor_from_point(f64::from(x) + half, f64::from(y) + half)?
-        .or(ball.current_monitor()?)
-    {
-        let anchor = monitor.work_area().position;
-        let (width, height) = span(&monitor);
-        return ball.set_position(PhysicalPosition::new(
-            x.clamp(anchor.x, anchor.x + width),
-            y.clamp(anchor.y, anchor.y + height),
-        ));
+    monitor: Option<Monitor>,
+}
+
+impl Drag {
+    fn move_to(&mut self, ball: &WebviewWindow, delta: (i32, i32)) -> tauri::Result<()> {
+        let x = self.origin.x.saturating_add(delta.0);
+        let y = self.origin.y.saturating_add(delta.1);
+        // 缓存只在一次拖动内有效。中心点离开当前屏幕时重新查询工作区和 DPI。
+        let scale = match &self.monitor {
+            Some(monitor) => monitor.scale_factor(),
+            None => ball.scale_factor()?,
+        };
+        let half = SIZE * scale / 2.;
+        let (cx, cy) = (f64::from(x) + half, f64::from(y) + half);
+        if !self.monitor.as_ref().is_some_and(|monitor| {
+            let left = f64::from(monitor.position().x);
+            let top = f64::from(monitor.position().y);
+            (left..left + f64::from(monitor.size().width)).contains(&cx)
+                && (top..top + f64::from(monitor.size().height)).contains(&cy)
+        }) {
+            self.monitor = match ball.monitor_from_point(cx, cy)? {
+                Some(monitor) => Some(monitor),
+                None => ball.current_monitor()?,
+            };
+        }
+        if let Some(monitor) = &self.monitor {
+            let anchor = monitor.work_area().position;
+            let (width, height) = span(monitor);
+            ball.set_position(PhysicalPosition::new(
+                x.clamp(anchor.x, anchor.x + width),
+                y.clamp(anchor.y, anchor.y + height),
+            ))?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn save_position(app: &AppHandle, ball: &WebviewWindow) -> Result<(), String> {
@@ -856,23 +874,33 @@ pub async fn ball_action(
             cloud_shortcut::hide(&app);
             sync_badge(&app, &window, false);
             hide_status(&app);
-            *state.ball_origin.lock().unwrap() =
-                Some(window.outer_position().map_err(|e| e.to_string())?);
+            let drag = Drag {
+                origin: window.outer_position().map_err(|e| e.to_string())?,
+                monitor: window.current_monitor().ok().flatten(),
+            };
+            *state.ball_origin.lock().unwrap() = Some(drag);
         }
         "drag-move" => {
-            let origin = *state.ball_origin.lock().unwrap();
-            if let (Some(origin), Some(delta)) = (origin, delta) {
-                move_ball(&window, origin, delta).map_err(|e| format!("无法移动悬浮球：{e}"))?;
+            // 设置位置可能触发窗口事件，不能跨 WebView 调用持有拖动锁。
+            let drag = state.ball_origin.lock().unwrap().clone();
+            if let (Some(mut drag), Some(delta)) = (drag, delta) {
+                drag.move_to(&window, delta)
+                    .map_err(|e| format!("无法移动悬浮球：{e}"))?;
+                if let Some(active) = state.ball_origin.lock().unwrap().as_mut()
+                    && active.origin == drag.origin
+                {
+                    active.monitor = drag.monitor;
+                }
             }
         }
         "drag-end" | "drag-cancel" => {
-            let origin = state.ball_origin.lock().unwrap().take();
-            if let Some(origin) = origin {
+            let drag = state.ball_origin.lock().unwrap().take();
+            if let Some(drag) = drag {
                 if action == "drag-end" {
                     save_position(&app, &window).map_err(|e| format!("无法保存悬浮球位置：{e}"))?;
                 } else {
                     window
-                        .set_position(origin)
+                        .set_position(drag.origin)
                         .map_err(|e| format!("无法恢复悬浮球位置：{e}"))?;
                 }
             }

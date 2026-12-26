@@ -102,7 +102,9 @@ document.querySelectorAll('[data-tab]').forEach(button => {
   };
 });
 showTab(new URL(location.href).searchParams.get('tab') || 'general');
-let configWrites = Promise.resolve();
+let configWrites = Promise.resolve(), savingPatch;
+const mergeableSettings = new Set(['task_order', 'open_mode', 'close_mode', 'cloud_query_days',
+  'cloud_list_type', 'ticket_gap', 'cloud_serial_history_limit']);
 function placeSettingsError(control) {
   const error = $('#settings-error');
   const row = control?.closest('#watch-folders') || control?.closest('.setting-row, .folder-heading, #archive-row');
@@ -114,16 +116,25 @@ function save(patch, errorSelector = '#settings-error', control = document.activ
   if (!ready) return Promise.resolve();
   const update = ['retention_days', 'cleanup_kinds', 'cleanup_enabled'].some(key => key in patch)
     && Object.keys(patch).length === 1 ? renderCleanupSettings : render;
-  pendingSettings.push(patch);
   $(errorSelector).textContent = '';
+  // 只覆盖队尾尚未发出的同一偏好。目录、清理、并发等操作仍按原顺序逐次确认。
+  const keys = Object.keys(patch), last = pendingSettings.at(-1);
+  if (keys.length === 1 && mergeableSettings.has(keys[0]) && last && last !== savingPatch
+      && Object.keys(last).length === 1 && Object.hasOwn(last, keys[0])) {
+    Object.assign(last, patch);
+    update();
+    return configWrites;
+  }
+  pendingSettings.push(patch);
   configWrites = configWrites.then(async () => {
+    savingPatch = patch;
     try { config = await request('config', { config: patch }); }
     catch (error) {
       const message = errorSelector === '#settings-error' ? placeSettingsError(control) : $(errorSelector);
       message.textContent = String(error);
       if ('retention_days' in patch) $('#retention-days').value = Object.assign({}, config, ...pendingSettings.slice(1)).retention_days;
     }
-    finally { pendingSettings.shift(); update(); }
+    finally { savingPatch = null; pendingSettings.shift(); update(); }
   });
   update();
   return configWrites;

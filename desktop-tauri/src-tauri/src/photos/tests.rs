@@ -181,7 +181,7 @@ fn filtered_pages_and_evidence_revalidate_sources() {
     let file = source(dir.path(), "photo_serv.slog", &logs, false);
     let inputs = [Input::new(dir.path().to_owned(), false, None).unwrap()];
     let audit = input::load(&inputs, &RUN).unwrap();
-    let report = audit.report(Filter::default(), &RUN).unwrap();
+    let mut report = audit.report(Filter::default(), &RUN).unwrap();
     assert_eq!(report.counts, [65, 0, 65, 0, 0, 0, 65, 0]);
     assert_eq!(
         report.page(&json!({"offset":60}), &RUN).unwrap()["rows"]
@@ -190,6 +190,23 @@ fn filtered_pages_and_evidence_revalidate_sources() {
             .len(),
         5
     );
+    let query = json!({"query":"DCIM/", "tab":6});
+    assert_eq!(report.page(&query, &RUN).unwrap()["total"], 65);
+    let tail = report
+        .page(&json!({"query":"dcim/", "tab":6,"offset":60}), &RUN)
+        .unwrap();
+    assert_eq!(tail["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        report
+            .page(&json!({"query":"dcim/", "tab":1}), &RUN)
+            .unwrap()["total"],
+        0
+    );
+    assert_eq!(
+        report.page(&json!({"query":"/DCIM/1.jpg"}), &RUN).unwrap()["total"],
+        1
+    );
+    assert!(report.page(&query, &AtomicBool::new(true)).is_err());
     let scope = serde_json::from_value(
         json!({"start":"2026-01-02","end":"2026-01-02","keyword":"/DCIM/1.jpg","target":"/other"}),
     )

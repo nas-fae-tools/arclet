@@ -162,7 +162,13 @@
       if (!emptyMonitor.hidden) emptyMonitor.src = localAsset('empty-monitor');
       else emptyMonitor.removeAttribute('src');
     }
-    refreshImages(document);
+    // 默认主题没有替换图标。离开自定义主题时恢复一次原图，之后无需监听任务列表的增删。
+    const restore = imageKeys.size > 0;
+    imageKeys = new Set(forced.matches ? [] : assets.filter(key => key.startsWith('icon-') || key === 'empty-analysis'));
+    observer.disconnect();
+    additions.clear();
+    if (restore || imageKeys.size) refreshImages(document);
+    if (solid && imageKeys.size) observer.observe(body, {childList: true, subtree: true});
     const grid = document.querySelector('#theme-options');
     if (grid) renderSettings(grid, state);
   }
@@ -170,8 +176,9 @@
   const iconKeys = {
     'logo': 'window-logo', 'report': 'open-report', 'refresh': 'retry'
   };
+  let imageKeys = new Set();
   function refreshImages(container) {
-    const keys = new Set(forced.matches ? [] : state?.assets || []);
+    const keys = imageKeys;
     const selector = 'img[data-theme-original], #empty img, .titlebar > img, svg:has(use), [data-theme-icon], #add-folder svg, #change-archive svg';
     const graphics = container.querySelectorAll(selector);
     for (const graphic of container.matches?.(selector) ? [container, ...graphics] : graphics) {
@@ -584,7 +591,6 @@
       additions.clear();
     });
   });
-  if (document.body.classList.contains('desktop-ui')) observer.observe(document.body, {childList: true, subtree: true});
   forced.addEventListener('change', apply);
   if (materialWindow) listen('system-material-changed', () => {
     if (state && root.dataset.palette === 'system') syncBackground();

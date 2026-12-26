@@ -165,9 +165,14 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .main-page .empty img { width: 88px; height: 88px; object-fit: contain; }
 .main-page #empty strong { font-size: 16px; font-weight: 600; color: var(--ink); }
 .main-page #pick-input { font-size: 13px; padding: 2px 6px; }
-.main-page .commands .icon-button:not(:disabled):active { background: var(--control-pressed); }
+.main-page .commands .icon-button:not(:disabled):active,
+.main-page .task-actions button[aria-busy="true"],
+.main-page :is(#analyze, #pick-input, #cloud, #settings, #check-monitor)[aria-busy="true"] {
+  background: var(--control-pressed);
+}
+.main-page button[aria-busy="true"] { cursor: progress; }
 
-.main-page #task-list { min-height: 0; overflow: auto; }
+.main-page #task-list { min-height: 0; overflow: auto; overflow-anchor: none; }
 .main-page #drop-area:not([aria-busy]) .task-skeleton,
 .main-page #drop-area[aria-busy] #task-list { display: none; }
 .task-skeleton {
@@ -237,11 +242,11 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .smart-disk, .smart-foot { border-top: 1px solid var(--line); margin-top: 5px; padding-top: 4px; }
 .main-page .task-text { container-type: inline-size; }
 @container (max-width: 480px) {
-  .main-page .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) { gap: 4px; }
-  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-duration:not([data-running]) { display: none; }
+  .main-page .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) { gap: 4px; }
+  .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) .task-duration:not([data-running]) { display: none; }
 }
 @container (max-width: 410px) {
-  .task-meta:has(:is(.smart-reminder,.history-select,.history-failures,.photo-toggle)) .task-time { display: none; }
+  .task-meta:has(:is(.smart-reminder,.history-select:not([hidden]),.history-failures,.photo-toggle)) .task-time { display: none; }
 }
 .main-page .task:hover, [data-keyboard-navigation] .main-page .task:focus-within { background: var(--wash); }
 .main-page .task.task-menu-target { outline: 1px solid var(--focus); outline-offset: -1px; }
@@ -633,7 +638,7 @@ html:not([data-keyboard-navigation]) .desktop-ui :is(button, select, input[type=
 .desktop-ui .switch:checked::before { background: var(--page); transform: translateX(16px); }
 .desktop-ui .switch:disabled { cursor: default; opacity: .55; }
 /* 设置按钮的底色跟随窗口色调，菜单和确认框继续使用不透明表面。 */
-.main-page #settings:not(:disabled):hover,
+.main-page #settings:not(:disabled, [aria-busy]):hover,
 .settings-page .settings-content .icon-button:not(:disabled):hover {
   background: var(--control-hover);
 }

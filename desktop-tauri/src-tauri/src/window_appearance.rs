@@ -14,6 +14,8 @@ struct Frame {
     ready: bool,
     show: Option<bool>,
     hidden_since: Option<Instant>,
+    scale_pending: bool,
+    zoom: Option<(u32, f64)>,
 }
 
 // 只回收可从当前任务、值班状态重建的悬浮层。延时期间不持有旧窗口引用，
@@ -611,6 +613,45 @@ pub fn photo_layout(window: WebviewWindow, expanded: bool) -> Result<(), String>
     Ok(())
 }
 
+// 连续 WM_SIZE 共用一次待处理更新。回到窗口线程后才读取实际尺寸，最后一次拖动也会落地。
+pub fn schedule_scale(window: &tauri::Window) {
+    if !matches!(window.label(), "main" | "settings" | "cloud" | "update") {
+        return;
+    }
+    let Some(frames) = window.try_state::<FirstFrame>() else {
+        return;
+    };
+    let mut frames = frames.0.lock().unwrap();
+    let Some(frame) = frames.get_mut(window.label()) else {
+        return;
+    };
+    if !frame.ready || frame.scale_pending {
+        return;
+    }
+    frame.scale_pending = true;
+    drop(frames);
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(16)).await;
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let frames = ui.state::<FirstFrame>();
+            let mut frames = frames.0.lock().unwrap();
+            let Some(frame) = frames.get_mut(&label) else {
+                return;
+            };
+            if !std::mem::take(&mut frame.scale_pending) {
+                return;
+            }
+            drop(frames);
+            if let Some(target) = ui.get_webview_window(&label) {
+                scale_content(&target);
+            }
+        });
+    });
+}
+
 pub fn scale_content(window: &WebviewWindow) {
     let (width, height) = match window.label() {
         "main" => (600.0, 360.0),
@@ -632,11 +673,12 @@ pub fn scale_content(window: &WebviewWindow) {
             .is_some_and(|f| f.photo.is_some());
     let mut rect = RECT::default();
     // 以原生像素读取一次窗口尺寸，系统 DPI 与正文缩放分别处理。
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
     let factor = unsafe {
         if IsIconic(hwnd) != 0 {
             return;
         }
-        let scale = f64::from(GetDpiForWindow(hwnd)) / 96.0;
+        let scale = f64::from(dpi) / 96.0;
         let valid = if cloud {
             GetClientRect(hwnd, &mut rect)
         } else {
@@ -657,12 +699,38 @@ pub fn scale_content(window: &WebviewWindow) {
     if !(0.5..=3.0).contains(&factor) {
         return;
     }
-    let _ = window.set_zoom(factor);
+    let frames = window.state::<FirstFrame>();
+    let zoom = (dpi, factor);
+    if frames
+        .0
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .is_some_and(|frame| frame.ready && frame.zoom == Some(zoom))
+    {
+        return;
+    }
+    // WebView 调用可能重入窗口事件，不能跨调用持有窗口状态锁。
+    if window.set_zoom(factor).is_err() {
+        return;
+    }
     if matches!(window.label(), "main" | "settings") {
         // 自绘标题栏模拟系统固定大小，缩放只应用于正文。
-        let _ = window.eval(format!(
-            "document.querySelector('.titlebar')?.style.setProperty('zoom', '{}')",
-            1.0 / factor
-        ));
+        if window
+            .eval(format!(
+                "document.querySelector('.titlebar')?.style.setProperty('zoom', '{}')",
+                1.0 / factor
+            ))
+            .is_err()
+        {
+            return;
+        }
     }
+    frames
+        .0
+        .lock()
+        .unwrap()
+        .entry(window.label().into())
+        .or_default()
+        .zoom = Some(zoom);
 }

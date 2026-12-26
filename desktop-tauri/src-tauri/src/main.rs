@@ -18,7 +18,7 @@ mod update;
 mod update_apply;
 mod window_appearance;
 
-use nasdiag_tauri::engine::{ConfigPatch, Engine};
+use nasdiag_tauri::engine::{ConfigPatch, Engine, HistoryPages};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -35,13 +35,14 @@ use tauri_plugin_opener::OpenerExt;
 
 struct Desktop {
     engine: Arc<Engine>,
+    history: Mutex<HistoryPages>,
     logs: Arc<Mutex<VecDeque<String>>>,
     log_sequence: Arc<std::sync::atomic::AtomicU64>,
     exiting: AtomicBool,
     close_to_tray: AtomicBool,
     ball_enabled: AtomicBool,
     ball_menu: AtomicBool,
-    ball_origin: Mutex<Option<tauri::PhysicalPosition<i32>>>,
+    ball_origin: Mutex<Option<ball::Drag>>,
     mock_startup: AtomicBool,
     shortcut_lock: Mutex<()>,
     shell: Mutex<VecDeque<desktop::ShellRequest>>,
@@ -194,16 +195,31 @@ async fn core_request(
     tauri::async_runtime::spawn_blocking(move || match method.as_str() {
         "initialize" if args["defer_documents"] == true => {
             let start = Instant::now();
-            let snapshot = engine.history_snapshot(false);
+            let snapshot = if caller.label() == "main" && args["paged"] == true {
+                app.state::<Desktop>()
+                    .history
+                    .lock()
+                    .unwrap()
+                    .start(&engine)
+            } else {
+                engine.history_snapshot(false)
+            };
             engine.log_message(&format!(
                 "[启动] 读取任务和文档记录耗时 {} ms",
                 start.elapsed().as_millis()
             ));
             Ok(snapshot)
         }
+        "history_page" if caller.label() == "main" => app
+            .state::<Desktop>()
+            .history
+            .lock()
+            .unwrap()
+            .next(args["cursor"].as_u64().unwrap_or_default()),
         "initialize" | "snapshot" => Ok(engine.snapshot()),
         "startup_status" if caller.label() == "main" => {
             let stage = match args["stage"].as_str() {
+                Some("first") => "主窗口首批任务已显示",
                 Some("ready") => "主窗口列表已显示",
                 Some("slow") => "仍在读取历史记录，已结束占位",
                 Some("timeout") => "历史记录加载超时，可在主窗口重试",
@@ -894,6 +910,7 @@ fn main() {
             app.manage(tickets::Tickets::new(&data, isolated)?);
             app.manage(Desktop {
                 engine: engine.clone(),
+                history: Mutex::default(),
                 logs,
                 log_sequence,
                 exiting: AtomicBool::new(false),
@@ -1044,10 +1061,10 @@ fn main() {
             {
                 update::cancel_update(window.app_handle().clone());
             }
-            if matches!(
-                event,
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
-            ) && let Some(webview) = window.app_handle().get_webview_window(window.label())
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                window_appearance::schedule_scale(window);
+            } else if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. })
+                && let Some(webview) = window.app_handle().get_webview_window(window.label())
             {
                 window_appearance::scale_content(&webview);
             }

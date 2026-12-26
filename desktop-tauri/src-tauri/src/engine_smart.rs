@@ -147,9 +147,7 @@ impl Engine {
     pub fn restore_smart(&self, ids: &[String]) -> Result<(), String> {
         let _job = self.read_job()?;
         let pending: Vec<_> = self
-            .state
-            .lock()
-            .unwrap()
+            .lock_state()
             .tasks
             .iter()
             .filter(|t| {
@@ -178,7 +176,7 @@ impl Engine {
         if found.is_empty() || self.stopping.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         for (old, summary) in found {
             if let Some(task) = state.tasks.iter_mut().find(|t| {
                 t.id == old.id
@@ -192,14 +190,14 @@ impl Engine {
                 self.emit_task(task);
             }
         }
-        self.persist(&state)
+        self.persist(&mut state)
     }
     pub fn smart_anchor(
         &self,
         id: &str,
         info: &crate::paths::ReportInfo,
     ) -> Result<String, String> {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let disk = state
             .tasks
             .iter()

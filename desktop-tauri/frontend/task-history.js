@@ -28,14 +28,106 @@ function historyPriority(task) {
   if (task.state !== 'succeeded') return 4;
   return mobileTask(task) && task.output ? 2 : 3;
 }
+// 逻辑分页和 DOM 窗口分开。位置表使用实测行高，未出现过的行按普通任务高度估算。
+// 用行间外边距保留滚动空间，焦点、菜单和拖动中的行可以单独留在窗口之外。
+function mountTaskViewport(list, refresh) {
+  const normal = 42, buffer = 9;
+  const heights = new Map(), indices = new Map();
+  let ids = [], offsets = [0], frame = 0;
+  function measure() {
+    offsets = [0];
+    for (const id of ids) offsets.push(offsets.at(-1) + (heights.get(id) || normal));
+  }
+  function indexAt(y) {
+    let lo = 0, hi = ids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (offsets[mid + 1] <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function anchor(top) {
+    const index = indexAt(top);
+    return {id: ids[index], inset: top - offsets[index]};
+  }
+  function restore(position, fallback) {
+    const index = indices.get(position.id);
+    return index === undefined ? fallback : offsets[index] + position.inset;
+  }
+  function reset(entries, top, preserve) {
+    const position = anchor(top);
+    indices.clear();
+    ids = entries.map(({task}, index) => {
+      indices.set(task.id, index);
+      return task.id;
+    });
+    // 切入搜索或相册关联时保留原列表的实测高度，以便清空条件后准确恢复位置。
+    for (const id of heights.keys()) if (!indices.has(id) && !tasks.has(id)) heights.delete(id);
+    measure();
+    return preserve ? restore(position, top) : top;
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; refresh(); });
+  }
+  const observer = new ResizeObserver(entries => {
+    let resized = false;
+    for (const {target, borderBoxSize} of entries) {
+      if (target === list) { schedule(); continue; }
+      const height = borderBoxSize[0]?.blockSize;
+      const id = target.dataset.id;
+      if (!target.isConnected || !height || height === (heights.get(id) || normal)) continue;
+      if (height === normal) heights.delete(id);
+      else heights.set(id, height);
+      resized = true;
+    }
+    if (resized) {
+      const top = list.scrollTop;
+      const position = anchor(top);
+      measure();
+      refresh(restore(position, top));
+    }
+  });
+  observer.observe(list);
+  function range(top, height, pinned) {
+    const start = Math.max(0, indexAt(top) - buffer);
+    const end = Math.min(ids.length, indexAt(top + height) + buffer + 1);
+    const mounted = new Set();
+    for (let i = start; i < end; i++) mounted.add(i);
+    for (const id of pinned) if (indices.has(id)) mounted.add(indices.get(id));
+    const sorted = [...mounted].sort((a, b) => a - b);
+    return sorted.map((index, i) => ({
+      index, id: ids[index],
+      before: offsets[index] - offsets[i ? sorted[i - 1] + 1 : 0],
+      after: i === sorted.length - 1 ? offsets.at(-1) - offsets[index + 1] : 0,
+    }));
+  }
+  function reveal(id) {
+    const i = indices.get(id);
+    if (i === undefined) return;
+    const top = list.scrollTop;
+    if (offsets[i] < top) list.scrollTop = offsets[i];
+    else if (offsets[i + 1] > top + list.clientHeight) list.scrollTop = offsets[i + 1] - list.clientHeight;
+    refresh(list.scrollTop);
+  }
+  return {
+    reset, range, reveal, schedule,
+    has: id => indices.has(id),
+    bottom: id => offsets[indices.get(id) + 1],
+    height: () => offsets.at(-1),
+    observe: row => observer.observe(row, {box:'border-box'}),
+    remove: row => observer.unobserve(row),
+  };
+}
 function revealTask(id) {
-  const family = groupedRows.find(unit => unit.children?.some(task => task.id === id));
+  const family = !taskViewport.has(id) && groupedRows.find(unit => unit.children?.some(task => task.id === id));
   if (family) {
     const index = family.children.findIndex(task => task.id === id);
     const folds = historyScope().folds;
     folds.set(family.key, {open: true, limit: Math.max(index + 1, folds.get(family.key)?.limit || batchSize)});
     render();
   }
+  taskViewport.reveal(id);
   const row = renderedRows.get(id)?.row;
   row?.scrollIntoView({block: 'nearest'});
   row?.focus({preventScroll: true});
@@ -73,18 +165,17 @@ function historyControls(task, children, key, fold, meta) {
     if (!fold?.open) toggle.click();
     revealTask(failures[0].id);
   });
-  if (selecting) {
-    const group = control('选择整组', 'history-select', () => {
-      if (batchBusy) return;
-      const available = all.filter(selectable);
-      const clear = available.every(t => selected.has(t.id));
-      for (const t of available) {
-        if (clear) selected.delete(t.id); else selected.add(t.id);
-      }
-      render(false);
-    });
-    group.dataset.hint = '包含尚未展开的历史日志';
-  }
+  const group = control('选择整组', 'history-select', () => {
+    if (!selecting || batchBusy) return;
+    const available = all.filter(selectable);
+    const clear = available.every(t => selected.has(t.id));
+    for (const t of available) {
+      if (clear) selected.delete(t.id); else selected.add(t.id);
+    }
+    syncSelection();
+  });
+  group.hidden = !selecting;
+  group.dataset.hint = '包含尚未展开的历史日志';
 }
 
 const smartLabels = {5: '重映射扇区', 197: '待映射扇区', 198: '无法校正扇区', 199: '接口 CRC 错误'};

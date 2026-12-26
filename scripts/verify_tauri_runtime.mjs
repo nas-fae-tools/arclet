@@ -1174,8 +1174,20 @@ async function verifyPhotoAudit(main) {
   await waitFor("document.querySelector('.photo-row')?.innerText.includes('目标外跳过')");
   await waitFor("innerWidth < 760 || !!document.querySelector('#photos-side .photo-detail')");
   await main.screenshot('photos-list.png');
-  await main.evaluate("document.querySelector('#photos-stats button:last-child').click()");
-  await waitFor("!!document.querySelector('.photo-row')");
+  assert.equal(await main.evaluate(`(() => {
+    const search = $('#photos-search'), results = $('#photos-list'), row = results.querySelector('.photo-row');
+    search.dispatchEvent(new CompositionEvent('compositionstart'));
+    search.value = '没有这张照片';
+    search.dispatchEvent(new InputEvent('input', {isComposing:true}));
+    if (results.inert || !row.isConnected) return false;
+    search.dispatchEvent(new CompositionEvent('compositionend'));
+    if (!results.inert || !row.isConnected) return false;
+    search.value = '';
+    search.dispatchEvent(new InputEvent('input'));
+    $('#photos-stats button:last-child').click();
+    return results.inert && row.isConnected;
+  })()`), true, '相册输入法组合时保留当前列表，查询中保留旧内容并暂停其交互');
+  await waitFor("!$('#photos-list').inert && !!document.querySelector('.photo-row')");
   await main.evaluate("document.querySelector('.photo-row').click()");
   await waitFor("document.querySelector('.photo-detail')?.innerText.includes('/Photos/old/IMG_8642.HEIC')");
   await main.evaluate("document.querySelector('.photo-event button').click()");
@@ -2637,8 +2649,16 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('Windows WebView2 验证单击小弧直接恢复主窗口');
   for (let i = 0; i < 30 && (await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()")); i++) await delay(100);
   assert.equal(await main.evaluate("window.__TAURI__.window.getCurrentWindow().isMinimized()"), false);
-  await main.evaluate("document.querySelector('#settings').click()");
+  assert.equal(await main.evaluate(`(() => {
+    const button = $('#settings');
+    button.click();
+    return button.getAttribute('aria-busy') === 'true' && getComputedStyle(button).cursor === 'progress';
+  })()`), true, '点击设置应立即显示处理中状态');
   const themeSettings = await connect('settings');
+  // 复用的设置 WebView 可以在原生显示操作返回前连接，等本次打开请求完成再检查。
+  const openingSettings = "$('#settings').hasAttribute('aria-busy')";
+  for (let i = 0; i < 60 && await main.evaluate(openingSettings); i++) await delay(50);
+  assert.equal(await main.evaluate(openingSettings), false, '打开设置后清除处理中状态');
   assert.equal(await themeSettings.evaluate(`document.activeElement.id !== 'close' &&
     getComputedStyle(document.querySelector('#close')).backgroundColor === 'rgba(0, 0, 0, 0)'`), true,
     '重开设置时关闭按钮应清除焦点和悬停高亮');
@@ -2750,11 +2770,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   results.push('设置快速修改静默落盘，快捷键自动启停、合并编辑及无效组合保留已生效值');
 
   await reopened.evaluate("document.querySelector('[data-tab=tickets]').click()");
-  await reopened.evaluate(`(() => {
+  await reopened.evaluate('configWrites');
+  assert.deepEqual(await reopened.evaluate(`(() => {
     const decrease = document.querySelector('#ticket-gap-decrease');
     decrease.click();
     decrease.click();
-  })()`);
+    return [pendingSettings.length, pendingConfig().ticket_gap];
+  })()`), [1, 0], '同一偏好连续修改只提交最后的值');
   await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 0);
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '0');
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap-decrease').disabled"), true);
@@ -3925,7 +3947,30 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       $('#select-all').click();
       const scoped = selected.size === 1 && selected.has('fixture-4999');
       clearSearch();
-      return {valid, stable, invalidated, found, scoped, restored:scroll > 0 && list.scrollTop === scroll && !selected.size, searchMs, renderMs:rendered-start, selectedMs, eventMs};
+      const restored = scroll > 0 && list.scrollTop === scroll && !selected.size;
+      const first = renderedRows.get(busy.id).row;
+      $('#selection').click();
+      if (first !== renderedRows.get(busy.id).row) throw new Error('退出多选意外重建任务行');
+      const lastId = visibleTasks.at(-1).id;
+      if (renderedRows.has(lastId)) throw new Error('列表首屏仍挂载全部逻辑行');
+      const key = name => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:name, bubbles:true}));
+      first.focus({preventScroll:true});
+      key('End');
+      for (let i = 0; i < 30 && visibleTasks.length < 100; i++) await new Promise(requestAnimationFrame);
+      const last = document.activeElement;
+      if (last.dataset.id !== lastId || visibleTasks.length < 100 || list.childElementCount >= visibleTasks.length) {
+        throw new Error('End 未定位并加载下一页，或逻辑行未虚拟化');
+      }
+      key('ContextMenu');
+      if (taskMenu.hidden || menuTask !== lastId) throw new Error('键盘菜单目标错误');
+      list.scrollTop = 0;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (!last.isConnected) throw new Error('滚动移除了正在使用的菜单目标');
+      closeTaskMenu();
+      key('Home');
+      if (document.activeElement.dataset.id !== busy.id) throw new Error('Home 未恢复首行焦点');
+      return {valid, stable, invalidated, found, scoped, restored, searchMs, renderMs:rendered-start, selectedMs, eventMs};
     } finally {
       tasks = previous; cloudTransfers = transfers; documents = savedDocuments;
       selected.clear(); selecting = false; render();
@@ -3933,7 +3978,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   })()`);
   await writeFile(join(output,'batch-probe.json'), JSON.stringify(batchProbe));
   assert.ok(batchProbe.valid && batchProbe.invalidated && batchProbe.stable && batchProbe.found && batchProbe.scoped && batchProbe.restored, JSON.stringify(batchProbe));
-  results.push('合成 5000 条历史、100 次进度及勾选失效：全选跳过活动和云端行，进度更新保留焦点与滚动');
+  results.push('合成 5000 条历史、100 次进度、跨页多选、虚拟滚动、键盘菜单及焦点恢复');
   const heldSource = recent + '.held';
   await rename(recent, heldSource);
   await expired.evaluate(`(() => {

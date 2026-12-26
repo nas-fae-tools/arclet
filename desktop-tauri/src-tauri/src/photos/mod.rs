@@ -148,7 +148,7 @@ const UNKNOWN: &str = "未识别设备";
 struct Reading<'a>(&'a Engine);
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().photo_inputs.clear();
+        self.0.lock_state().photo_inputs.clear();
         self.0.ready.notify_all();
     }
 }
@@ -162,7 +162,7 @@ impl Engine {
             .file_operations
             .try_lock()
             .map_err(|_| "正在操作文件，请稍后再核对。")?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         // 重开摘要和更换关联也按当前任务登记复核，不能只相信旧目录仍存在。
         let task_input = |id: &String| -> Result<Input, String> {
             let task = state
