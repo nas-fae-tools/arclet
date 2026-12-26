@@ -192,6 +192,7 @@ fn sata_latest_complete_snapshot_and_recovery_preserve_all_existing_cases() {
     let missing = sata("20261007151353", HOST);
     let normal = sata("20261007151353", &format!("{HOST}\n{SATA}"));
     for (model, text, want) in [
+        ("DXP4800", missing.clone(), true),
         ("DXP4800 Plus", missing.clone(), true),
         ("DXP4800 Plus", format!("{old}{normal}"), false),
         ("DXP4800 Plus", format!("{normal}{old}"), false),
@@ -229,8 +230,15 @@ fn sata_latest_complete_snapshot_and_recovery_preserve_all_existing_cases() {
             ),
             false,
         ),
-        ("DXP4800", missing.clone(), false),
-        ("DXP4800 Pro", missing.clone(), false),
+        ("DXP4800 Pro", missing.clone(), true),
+        ("DXP4800", normal.clone(), false),
+        ("DXP4800 Pro", normal.clone(), false),
+        (
+            "DXP4800",
+            [sata("20261005151347", SATA), missing.clone()].concat(),
+            true,
+        ),
+        ("DXP4800S", missing.clone(), false),
     ] {
         let dir = tempfile::tempdir().unwrap();
         write(
@@ -248,7 +256,8 @@ fn sata_latest_complete_snapshot_and_recovery_preserve_all_existing_cases() {
         if let Some(r) = result {
             assert_eq!(r.count, 1);
             assert!(r.rule.keyword.major);
-            assert_eq!(r.matches[0].line_no, 2);
+            assert_eq!(r.rule.keyword.result, format!("{model} SATA 控制器未识别"));
+            assert_eq!(r.matches[0].line_no, text.lines().count() - 2);
             assert!(r.matches[0].context.iter().any(|l| l == HOST));
         }
     }

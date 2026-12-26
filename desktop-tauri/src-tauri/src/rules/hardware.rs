@@ -130,16 +130,17 @@ fn sata(
         add(
             scan,
             &rule.info,
+            format!("{model} {}", rule.info.result),
             format!("lspci / {}", rule.reference),
             vec![hit],
         );
     }
     Ok(())
 }
-fn add(scan: &mut Scan, rule: &DiagnosticInfo, term: String, hits: Vec<Evidence>) {
+fn add(scan: &mut Scan, rule: &DiagnosticInfo, result: String, term: String, hits: Vec<Evidence>) {
     let keyword = Keyword {
         term,
-        result: rule.result.clone(),
+        result,
         regex: false,
         context_lines: 0,
         context_direction: String::new(),
@@ -557,7 +558,13 @@ fn factory(
                 ]);
             }
         }
-        add(scan, rule, "/mnt/factory / ota_success".into(), events);
+        add(
+            scan,
+            rule,
+            rule.result.clone(),
+            "/mnt/factory / ota_success".into(),
+            events,
+        );
     }
     Ok(())
 }

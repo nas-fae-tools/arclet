@@ -19,14 +19,14 @@ pub(super) fn diagnostics() -> Diagnostics {
             above_template: "MCU版本：{version}；当前最新版本：{latest}。日志版本高于当前已知最新版本，请核对最新发布信息。".into(),
         },
         sata_controller: SataRule {
-            models: vec!["DXP4800 Plus".into()],
+            models: vec!["DXP4800".into(), "DXP4800 Plus".into(), "DXP4800 Pro".into()],
             present_terms: vec!["SATA controller".into(), "[0106]".into(), "[1b21:1164]".into()],
             reference: "SATA controller [0106] / ASM1164 [1b21:1164]".into(),
             info: DiagnosticInfo {
                     category: "系统日志".into(),
-                    result: "DXP4800 Plus SATA控制器未识别".into(),
+                    result: "SATA 控制器未识别".into(),
                     major: true,
-                    advice: "最新 lspci 清单缺少 SATA 控制器（预期 ASM1164 [1b21:1164]），会导致内置 SATA 机械硬盘无法识别。处理建议：正常关机并断开电源后，清洁 SATA Board 接口的金手指 PIN，重新连接后开机复核；若仍未恢复，联系售后进一步排查。".into(),
+                    advice: "最新 lspci 清单缺少 SATA 控制器（预期 ASM1164 [1b21:1164]），可能导致内置 SATA 硬盘全部无法识别。处理建议：正常关机并断开电源后，检查 SATA Board 与主板的连接，清洁接口金手指并重新连接，开机后复核硬盘识别情况。若仍未恢复，请联系售后进一步排查。".into(),
             },
         },
         factory_space: DiagnosticInfo {
