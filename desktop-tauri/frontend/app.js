@@ -1635,7 +1635,7 @@ async function loadInitialHistory() {
     };
     merge(snapshot);
     if (!receivedDocuments) documents = snapshot.documents || [];
-    if (!receivedConfig) config = snapshot.config;
+    if (!receivedConfig) applyConfig(snapshot.config);
     if (!receivedMonitor) monitor = snapshot.monitor;
     let cursor = snapshot.cursor;
     if (cursor) {
@@ -1715,9 +1715,8 @@ async function event(message) {
     scheduleRender();
   }
   else if (message.event === 'config') {
-    receivedConfig = true;
     const changedOrder = config.task_order !== message.data.task_order;
-    config = message.data;
+    applyConfig(message.data);
     renderMonitor();
     if (changedOrder) render();
   }
@@ -1945,7 +1944,15 @@ listen('closing', ({payload}) => {
   historyNotice('');
   feedback(payload || '正在取消任务并等待文件写入结束…', 'progress');
 });
+function applyConfig(value) {
+  config = value;
+  if (receivedConfig) return;
+  receivedConfig = true;
+  void attempt(readShellRequests);
+}
 async function readShellRequests() {
+  // 取出即出队。首批配置就绪前保留资源管理器请求，避免误判归档目录为空。
+  if (!receivedConfig) return;
   for (const action of await invoke('shell_requests')) {
     if (action.method === 'archive') await startArchive({ path: action.path });
   }

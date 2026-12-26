@@ -90,7 +90,26 @@ class CDP {
     if (reply.exceptionDetails) throw new Error(JSON.stringify(reply.exceptionDetails));
     return reply.result?.value;
   }
-  async screenshot(name) { const result = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }); await writeFile(join(output, name), Buffer.from(result.data, 'base64')); }
+  async screenshot(name) {
+    let { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    // CDP 只截取 WebView 图层。为预览图补浅色底，避免深色查看器透出黑底，原生材质另行验收。
+    if (await this.evaluate(hasMaterial)) {
+      data = await this.evaluate(`(async () => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,${data}';
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d', { alpha: false });
+        context.fillStyle = '#edf2f8';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0);
+        return canvas.toDataURL().split(',')[1];
+      })()`);
+    }
+    await writeFile(join(output, name), Buffer.from(data, 'base64'));
+  }
 }
 async function connect(label = 'main') {
   const until = Date.now() + 30000;
