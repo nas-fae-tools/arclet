@@ -33,5 +33,7 @@ badge.addEventListener('pointerenter', event => {
 badge.addEventListener('pointerleave', event => {
   if (event.pointerType === 'mouse') request('roster_leave').catch(console.error);
 });
+badge.onclick = () => request('roster').catch(console.error);
+listen('ticket-roster-pinned', ({ payload }) => { badge.ariaPressed = String(payload); }).catch(console.error);
 listen('ticket-state', ({ payload }) => refresh(payload)).catch(console.error);
 request('state').then(refresh).catch(console.error);

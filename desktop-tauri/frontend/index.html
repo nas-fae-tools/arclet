@@ -25,7 +25,6 @@
   </header>
   <div class="workspace">
     <div class="toolbar">
-      <button class="quiet-button" id="photos-return" hidden>返回</button>
       <div class="monitor-wrap">
         <button id="monitor" class="monitor" data-hint="正在读取监控状态" aria-expanded="false" aria-controls="monitor-menu" aria-haspopup="menu"><i class="dot paused" aria-hidden="true"></i><span>正在读取监控状态</span><svg aria-hidden="true"><use href="assets/symbols.svg#icon-chevron"/></svg></button>
         <div id="monitor-menu" class="popover command-menu" role="menu" aria-label="监控" hidden>
@@ -54,7 +53,6 @@
         <span id="task-search-count" role="status"></span>
         <button type="button" id="task-search-clear" class="icon-button" aria-label="清空搜索" data-hint="清空搜索（Esc）" hidden><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
       </div>
-      <button id="photos-manual" class="quiet-button" aria-haspopup="menu" hidden>手动选择 ▾</button>
       <div class="commands" aria-label="分析操作">
         <button id="cloud" class="icon-button" data-hint="云端日志" aria-label="云端日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-cloud"/></svg></button>
         <button id="selection" class="icon-button" aria-label="选择多个任务" data-hint="选择多个任务" aria-pressed="false"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-select"/></svg></button>
@@ -78,17 +76,8 @@
       </div>
       <div id="device-empty" class="empty" hidden><span>这个设备暂无本地日志</span></div>
       <div id="search-empty" class="empty" hidden><span>没有匹配的记录，试试其他关键词</span></div>
-      <div id="photos-empty" class="empty" hidden>
-        <span></span>
-        <div><button class="action-link" id="photos-file">选择文件…</button><button class="action-link" id="photos-dir">选择已解密目录…</button></div>
-      </div>
       <div id="task-list" role="list" aria-label="任务记录" hidden></div>
       <div class="drop-overlay" hidden>松开以加入本次任务</div>
-    </div>
-    <div id="photos-confirm" class="batch" hidden>
-      <span id="photos-selection-count" role="status"></span>
-      <button class="action-link" id="photos-cancel">取消</button>
-      <button class="primary" id="photos-associate" disabled>确认关联</button>
     </div>
     <div class="batch" id="batch" hidden>
       <button id="select-all" class="action-link">全选</button><span id="selection-count" role="status">已选择 0 项</span>
@@ -134,6 +123,15 @@
   <span class="toast-message" aria-hidden="true"></span><button id="feedback-log" class="action-link" type="button">查看运行日志</button><button class="icon-button toast-dismiss" type="button" aria-label="关闭提示"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
 </div>
 <p id="feedback-text" class="sr-only" role="status"></p>
+<section id="photos-confirm" class="popover" role="dialog" aria-label="选择关联日志" hidden>
+  <input type="search" id="photos-log-search" placeholder="搜索文件名、序列号、企微名称" aria-label="搜索候选日志" autocomplete="off">
+  <div id="photos-logs" role="radiogroup" aria-label="候选日志"></div>
+  <div id="photos-empty" role="status" hidden></div>
+  <div class="photo-line">
+    <button id="photos-manual" class="quiet-button" aria-haspopup="menu">手动选择 ▾</button>
+    <button class="primary" id="photos-associate" disabled>确认关联</button>
+  </div>
+</section>
 <div id="task-menu" hidden></div>
 <dialog id="delete-confirm" class="directory-dialog" aria-labelledby="delete-title" aria-describedby="delete-scope">
   <h2 id="delete-title" class="directory-dialog-header">删除任务文件</h2>

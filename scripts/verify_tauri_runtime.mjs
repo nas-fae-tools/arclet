@@ -732,28 +732,20 @@ async function verifyTicketPanels(ball) {
   assert.equal(await badge.evaluate("document.querySelector('#badge').dataset.reminder"), 'smart_gap');
   assert.deepEqual(await badge.evaluate(`(() => {
     const marker = document.querySelector('#badge');
-    marker.focus();
-    marker.click();
-    marker.click();
-    return [marker.getAttribute('role'), marker.tabIndex, document.activeElement === marker,
-      marker.onclick, marker.querySelector('i') === null];
-  })()`), ['status', -1, false, null, true]);
-  assert.equal(await badge.evaluate(`invoke('ticket_request', {action:'roster', args:{}})
-    .then(() => false, error => String(error).includes('未知工单操作'))`), true);
-  assert.deepEqual(await badge.evaluate(`(() => {
-    const marker = document.querySelector('#badge');
     const original = request;
     const actions = [];
     request = async action => actions.push(action);
     try {
       marker.dispatchEvent(new PointerEvent('pointerenter', {pointerType:'mouse'}));
+      marker.click();
       marker.dispatchEvent(new PointerEvent('pointerleave', {pointerType:'mouse'}));
+      marker.click();
       marker.dispatchEvent(new PointerEvent('pointerenter', {pointerType:'touch'}));
     } finally {
       request = original;
     }
     return actions;
-  })()`), ['roster_hover', 'roster_leave']);
+  })()`), ['roster_hover', 'roster', 'roster_leave', 'roster']);
   await badge.send('Page.navigate', {url: `${origin}/ticket-roster.html`});
   badge.ws.close();
   const roster = await connect('ticket-roster');
@@ -765,7 +757,7 @@ async function verifyTicketPanels(ball) {
   assert.equal(await roster.evaluate("document.querySelector('#next-duty').hidden"), true);
   assert.equal(await roster.evaluate("document.querySelectorAll('#roster [role=listitem]').length"), 2);
   roster.ws.close();
-  results.push('工单标记仅展示状态，保留鼠标悬停及无障碍详情，接班预告独立展示');
+  results.push('工单标记悬停预览与点击固定请求、无障碍详情，接班预告独立展示');
 }
 async function verifyCloudDirectory(settings) {
   await settings.evaluate("document.querySelector('[data-tab=cloud]').click()");
@@ -1272,6 +1264,16 @@ async function verifyPhotoAudit(main) {
   await waitFor("document.querySelector('.photo-row')?.innerText.includes('目标外跳过')");
   await waitFor("innerWidth < 760 || !!document.querySelector('#photos-side .photo-detail')");
   await main.screenshot('photos-list.png');
+  assert.ok(await main.evaluate(`(() => {
+    const link = $('#photos-link'), panel = $('#photos-confirm');
+    link.click();
+    const bounds = panel.getBoundingClientRect(), anchor = link.getBoundingClientRect();
+    return !panel.hidden && !$('#photos').hidden && $('.workspace').hidden
+      && document.activeElement === $('#photos-log-search') && bounds.width > 0
+      && bounds.bottom <= innerHeight && bounds.top >= anchor.bottom && Math.abs(bounds.right - anchor.right) < 1;
+  })()`), '关联面板应在当前明细页贴靠入口展开');
+  await main.evaluate("$('#photos-link').click()");
+  assert.ok(await main.evaluate("$('#photos-confirm').hidden && !$('#photos').hidden"));
   if (await main.evaluate(hasMaterial)) {
     await verifyMaterialPicker(main, '#photos-page');
     assert.equal(await main.evaluate("$('#photos').hidden"), false, 'Esc 关闭分类列表时应留在相册核对页');
@@ -1327,12 +1329,20 @@ async function verifyPhotoAudit(main) {
   assert.equal(await main.evaluate("document.querySelectorAll('.photo-summary').length"), 0);
   await main.evaluate("document.querySelector('.photo-toggle').click()");
   await waitFor("!!document.querySelector('.photo-summary')");
-  await main.evaluate("document.querySelector('.photo-summary .photo-line:last-child button:nth-child(2)').click()");
+  await main.evaluate(`(() => {
+    const link = $('.photo-summary .photo-line:last-child button:nth-child(2)');
+    link.scrollIntoView({ block: 'nearest' });
+    link.click();
+  })()`);
   await waitFor("!document.querySelector('#photos-confirm').hidden && !document.querySelector('#photos-empty').hidden");
   assert.ok(await main.evaluate(originalGeometry));
   await main.evaluate("document.querySelector('#photos-manual').click()");
   assert.match(await main.evaluate("document.querySelector('#task-menu').innerText"), /选择已解密目录/);
-  await main.evaluate("document.querySelector('#photos-cancel').click();document.querySelector('.photo-toggle').click()");
+  await main.evaluate(`(() => {
+    for (let i = 0; i < 2; i++) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}));
+  })()`);
+  assert.ok(await main.evaluate("$('#photos-confirm').hidden && !$('.workspace').hidden && !!$('.photo-summary')"));
+  await main.evaluate("$('.photo-toggle').click()");
   await waitFor(originalGeometry);
   results.push('核对与摘要保持原窗、仅查看明细切换宽屏、返回复原、需核查和关联保持原窗');
 }
