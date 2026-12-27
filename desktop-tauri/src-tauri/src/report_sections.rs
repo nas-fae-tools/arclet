@@ -178,11 +178,22 @@ fn metric(html: &mut crate::report::Html<'_>, value: &structured::Cell) {
 fn space_row(html: &mut crate::report::Html<'_>, space: &crate::rules::storage::layout::Space) {
     let _ = write!(
         html,
-        r#"<div class="space-row"><div class="space-label"><strong>{}</strong> <span>{}</span> <span>{}</span></div>"#,
+        r#"<div class="space-row"><div class="space-label"><strong>{}</strong> <span>{}</span> <span>{}</span>"#,
         e(&space.name),
         e(&space.fs),
         e(&space.mount)
     );
+    if let Some(usage) = &space.usage
+        && usage.historical
+    {
+        let _ = write!(
+            html,
+            "<span>容量 {}</span><span>历史快照 {}（UTC+8）</span>",
+            e(&space.size),
+            e(&usage.stamp)
+        );
+    }
+    html.push_str("</div>");
     if let Some(usage) = &space.usage {
         let tone = match usage.percent {
             90.. => "critical",
@@ -191,9 +202,15 @@ fn space_row(html: &mut crate::report::Html<'_>, space: &crate::rules::storage::
         };
         let _ = write!(
             html,
-            r#"<div class="space-usage {tone}"><div>已用 <strong>{}</strong> / {} <span>可用 {}</span><b>{}%</b></div><progress aria-label="{} 使用率" max="100" value="{}"></progress></div>"#,
-            e(&usage.used),
-            e(&space.size),
+            r#"<div class="space-usage {tone}"><div>已用 <strong>{}</strong>"#,
+            e(&usage.used)
+        );
+        if !usage.historical {
+            let _ = write!(html, " / {}", e(&space.size));
+        }
+        let _ = write!(
+            html,
+            r#" <span>可用 {}</span><b>{}%</b></div><progress aria-label="{} 使用率" max="100" value="{}"></progress></div>"#,
             e(&usage.available),
             usage.percent,
             e(&space.name),
@@ -358,6 +375,75 @@ fn missing_evidence(html: &mut crate::report::Html<'_>, data: &Structured, group
     }
     html.push_str("</details>");
 }
+fn disk_history(html: &mut crate::report::Html<'_>, data: &Structured, group: &layout::Group) {
+    let db = &data.storage.database;
+    let Some(first) = group.history.first() else {
+        return;
+    };
+    let latest = &db.disks[first.index];
+    let _ = write!(
+        html,
+        r#"<details class="disk-history"><summary>历史登记盘（{}）<span>{}"#,
+        group.history.len(),
+        e(&latest.serial)
+    );
+    if !latest.last_registered.is_empty() {
+        let stamp = database::human_time(&latest.last_registered);
+        let _ = write!(html, " · 最后登记 {}", e(stamp.get(..10).unwrap_or(&stamp)));
+    }
+    html.push_str("</span></summary>");
+    for entry in &group.history {
+        let disk = &db.disks[entry.index];
+        let state = match &entry.replacement {
+            Some(r) if r.confirmed => "已替换",
+            Some(_) => "疑似已替换",
+            None => "历史登记",
+        };
+        let _ = write!(
+            html,
+            r#"<div class="history-record"><div title="storage_db · disk_id {}"><strong>{}</strong> {} <span>{}</span> <b>{state}</b></div>"#,
+            disk.id,
+            copy_field(&disk.model, "型号"),
+            copy_field(&disk.serial, "序列号"),
+            e(&structured::dash(&layout::bytes(disk.size)))
+        );
+        if let Some((_, slot)) = data.storage.last_slots.get(disk.serial.trim()) {
+            let _ = write!(html, "<div>历史盘位 {}</div>", e(slot));
+        }
+        if let Some(last) = disk.records.last() {
+            let _ = write!(
+                html,
+                "<div>{}　最近一次 SMART 检测{}</div>",
+                e(&database::human_time(&last.created)),
+                e(&database::status_text(last.status))
+            );
+        }
+        if !disk.last_registered.is_empty() {
+            let _ = write!(
+                html,
+                "<div>{}　最后登记</div>",
+                e(&database::human_time(&disk.last_registered))
+            );
+        }
+        if let Some(new) = &entry.replacement {
+            let info = &data.disks[new.current].info;
+            let _ = write!(
+                html,
+                "<div>{}　{} 首次登记",
+                e(&database::human_time(&new.created)),
+                copy_field(&info.serial, "序列号")
+            );
+            let label = structured::disk_label(&info.label);
+            let position = if label == "-" { &info.slot } else { &label };
+            if !matches!(position.as_str(), "" | "-") {
+                let _ = write!(html, "（当前{}）", e(position));
+            }
+            html.push_str("</div>");
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</details>");
+}
 fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_ids: &[String]) {
     if data.layout.is_empty() {
         return;
@@ -368,10 +454,11 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
         .iter()
         .flat_map(|g| &g.spaces)
         .filter_map(|s| s.usage.as_ref())
+        .filter(|u| !u.historical)
         .map(|u| &u.stamp)
         .find(|s| !s.is_empty())
     {
-        let _ = write!(html, "用量取自日志快照，上文时间 {}（UTC+8）。", e(stamp));
+        let _ = write!(html, "最新用量快照上文时间 {}（UTC+8）。", e(stamp));
     }
     html.push_str("点击型号或序列号复制，点击盘位复制原始信息。SMART 红色为指标提醒，不安全断电为累计记录。</p></div>");
     let mut first_raid = true;
@@ -418,6 +505,7 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
             }
             disk_tables(html, data, group, group_idx);
             missing_evidence(html, data, group);
+            disk_history(html, data, group);
         }
         html.push_str("</div>");
     }
@@ -548,7 +636,7 @@ fn disk_tables(
                 html,
                 r#"<tr class="registered {tone}" id="disk-registered-{group_idx}-{idx}" title="型号、序列号和容量来自 storage_db 登记，历史盘位取自同一序列号的日志"><td>"#
             );
-            if let Some(slot) = data.storage.last_slots.get(disk.serial.trim()) {
+            if let Some((_, slot)) = data.storage.last_slots.get(disk.serial.trim()) {
                 let _ = write!(html, "历史 {}", e(slot));
             } else {
                 html.push_str("—");

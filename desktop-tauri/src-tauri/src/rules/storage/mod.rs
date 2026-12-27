@@ -32,7 +32,7 @@ pub struct Storage {
     pub findings: Vec<findings::Finding>,
     pub verdict: health::Verdict,
     pub snapshot_pci: BTreeMap<String, String>,
-    pub last_slots: BTreeMap<String, String>,
+    pub last_slots: BTreeMap<String, (i128, String)>,
     pub timeline: Vec<TimelineEvent>,
 }
 pub struct TimelineEvent {

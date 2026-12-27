@@ -70,6 +70,7 @@ pub struct Pool {
     pub devices: i64,
     pub size: i64,
     pub disk_ids: Vec<i64>,
+    pub ambiguous_members: bool,
 }
 #[derive(Default, Debug)]
 pub struct Cache {
@@ -516,21 +517,34 @@ fn read_storage(
         })
     });
     data.plans.sort_by_key(|p| p.id);
+    // 一些版本把热备单独登记。离线热备也不能当作已经退出阵列的旧盘。
+    let spares = if db.table_exists(None, "hot_spare").unwrap_or(false) {
+        query(db, "hot_spare", logs.cancel, warnings, |row| {
+            Ok((number(row, "pool_id")?, number(row, "disk_id")?))
+        })
+    } else {
+        Vec::new()
+    };
     data.pools = query(db, "pool", logs.cancel, warnings, |row| {
         let members: Value = serde_json::from_str(&text(row, "members")?).unwrap_or_default();
+        let members = members.as_array().map_or(&[][..], Vec::as_slice);
+        let disk_ids: Vec<_> = members
+            .iter()
+            .filter_map(|v| v["disk_id"].as_i64())
+            .collect();
+        let id = number(row, "id")?;
         Ok(Pool {
-            id: number(row, "id")?,
+            id,
             name: text(row, "name")?,
             vg: text(row, "vg_name").unwrap_or_default(),
             level: text(row, "level").unwrap_or_default(),
             devices: number(row, "raid_devices").unwrap_or_default(),
             size: number(row, "vg_size").unwrap_or_default(),
-            disk_ids: members
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v["disk_id"].as_i64())
-                .collect(),
+            ambiguous_members: members.len() != disk_ids.len()
+                || spares
+                    .iter()
+                    .any(|&(pool, disk)| pool == id || disk_ids.contains(&disk)),
+            disk_ids,
         })
     });
     if db.table_exists(None, "cache_pool").unwrap_or(false)

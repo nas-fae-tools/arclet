@@ -386,6 +386,181 @@ fn ups_uses_explicit_scans_and_only_displays_decoded_values() {
 }
 
 #[test]
+fn storage_separates_former_members_only_for_a_complete_array() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        INSERT INTO pool VALUES(1,'pool1','vg','raid5',4,'[{"disk_id":1},{"disk_id":2},{"disk_id":3},{"disk_id":4},{"disk_id":7}]');
+        INSERT INTO disk VALUES(1,'A','SN-A','hdd',100,'2024-09-23 16:36:13','');
+        INSERT INTO disk VALUES(2,'B','SN-B','hdd',100,'2024-09-23 16:36:13','');
+        INSERT INTO disk VALUES(3,'Old <C>','OLD&C','hdd',4000000000000,'2024-09-23 16:36:13','2025-05-08 09:01:03.613317535+08:00');
+        INSERT INTO disk VALUES(4,'D','SN-D','hdd',100,'2024-09-23 16:36:13','');
+        INSERT INTO disk VALUES(7,'C','SN-C','hdd',100,'2025-05-08 22:04:44.195396361+08:00','');
+        INSERT INTO disk_detection_result VALUES(1,3,'2025-05-07 09:54:29.091067262+08:00',1,1,'{}');
+    "#).unwrap();
+    drop(db);
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+        {"disk_info":{"name":"sda","slot":"ata1","serial":"SN-A"}},
+        {"disk_info":{"name":"sdb","slot":"ata2","serial":"SN-B"}},
+        {"disk_info":{"name":"sdc","slot":"ata3","label":"Hard Drive 3","serial":"SN-C"}},
+        {"disk_info":{"name":"sdd","slot":"ata4","serial":"SN-D"}}
+    ]}}"#,
+    );
+    let render = |members: &str, status: &str| {
+        write(
+            root,
+            "mdstat.log",
+            &format!("md1 : active raid5 {members}\n 100 blocks {status}\n"),
+        );
+        let html = render_report(root);
+        html.split_once(r#"id="disksec""#)
+            .unwrap()
+            .1
+            .split_once("</section>")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let full = "sda2[0] sdb2[1] sdc2[4] sdd2[3]";
+    let online = "[4/4] [UUUU]";
+    let html = render(full, online);
+    let (table, history) = html
+        .split_once(r#"<details class="disk-history">"#)
+        .unwrap();
+    assert_eq!(table.matches(r#"<tr id="disk-hdd-"#).count(), 4);
+    assert!(
+        !table.contains("OLD&amp;C")
+            && !html.contains("身份待确认")
+            && !html.contains("缺盘判断依据")
+    );
+    for text in [
+        "历史登记盘（1）",
+        "OLD&amp;C</button>",
+        "Old &lt;C&gt;</button>",
+        "3.64 TB",
+        "疑似已替换",
+        "2025-05-07 09:54",
+        "SMART 检测成功",
+        "2025-05-08 09:01",
+        "2025-05-08 22:04",
+        "SN-C",
+        "硬盘3",
+    ] {
+        assert!(history.contains(text), "{text}: {history}");
+    }
+    assert!(!history.contains("历史盘位 ata3"));
+    for (members, status) in [
+        (full, "[4/4] [UUUU]\n recovery = 20%"),
+        ("sda2[0] sdb2[1] sdc2[4](R) sdd2[3]", online),
+        ("sda2[0] sdb2[1] sdc2[4](S) sdd2[3]", online),
+        ("sda2[0] sdb2[1] sdc2[4](F) sdd2[3]", online),
+        ("sda2[0] sdb2[1] sdd2[3]", "[4/3] [UU_U]"),
+        (full, "[4/4] [UU_U]"),
+    ] {
+        let html = render(members, status);
+        assert!(html.contains("身份待确认") && !html.contains("历史登记盘"));
+    }
+    write(
+        root,
+        "ugvolume.log",
+        concat!(
+            "2025-05-08T09:01:00+08:00 NAS slot[ata3] disk[HDD]sdc sn[OLD&C]\n",
+            "2025-05-08T22:05:00+08:00 NAS slot[ata3] disk[HDD]sdc sn[SN-C]\n"
+        ),
+    );
+    let html = render(full, online);
+    assert!(
+        html.contains("历史盘位 ata3") && html.contains("已替换") && !html.contains("疑似已替换")
+    );
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO disk VALUES(8,'Earlier','EARLIER','hdd',100,'','2024-12-09 14:00:00');
+        UPDATE pool SET members=json_insert(members,'$[#]',json_object('disk_id',8));
+    "#,
+    )
+    .unwrap();
+    drop(db);
+    let html = render(full, online);
+    assert!(html.contains("历史登记盘（2）"));
+    assert!(html.find("OLD&amp;C</button>").unwrap() < html.find("EARLIER</button>").unwrap());
+    assert_eq!(html.matches("已替换").count(), 1);
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch("UPDATE disk SET last_register_at='2025-05-08 10:00:00+08:00' WHERE id=8;")
+        .unwrap();
+    drop(db);
+    let html = render(full, online);
+    assert!(html.contains("历史登记盘（2）") && !html.contains("已替换"));
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch("CREATE TABLE hot_spare(pool_id INTEGER,disk_id INTEGER); INSERT INTO hot_spare VALUES(1,8);").unwrap();
+    drop(db);
+    let html = render(full, online);
+    assert!(html.contains("身份待确认") && !html.contains("历史登记盘"));
+}
+
+#[test]
+fn storage_recovers_only_matching_historical_volume_usage() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "cmd/lsblk.log",
+        concat!(
+            "ug_TEST_pool1-volume1 253:0 0 10.9T 0 lvm /volume2/@docker/first\n",
+            "    /volume2/@docker/second\n    /home\n    /volume1\n",
+            "ug_TEST_pool2-volume1 253:1 0 900G 0 lvm /volume2\n",
+            "mmcblk0p4 179:4 0 2G 0 part /rootfs\n"
+        ),
+    );
+    write(
+        root,
+        "log/kern.log",
+        concat!(
+            "2026-12-14T17:52:43+08:00 NAS kernel: previous\nFilesystem Size Used Avail Use% Mounted on\n",
+            "/dev/mapper/ug_TEST_pool1-volume1 11T 8.2T 2.6T 76% /volume1\n",
+            "/dev/mapper/ug_TEST_pool2-volume1 885G 57G 829G 7% /volume2\n",
+            "2026-12-17T13:43:27+08:00 NAS kernel: latest\nFilesystem Size Used Avail Use% Mounted on\n",
+            "/dev/mmcblk0p4 2G 1.4G 461M 75% /rootfs\n",
+            "/dev/mapper/ug_OTHER_pool2-volume1 885G 20G 865G 3% /volume2\n"
+        ),
+    );
+    let html = render_report(root);
+    let section = html
+        .split_once(r#"id="disksec""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(section.contains("历史快照 2026-12-14 17:52"));
+    assert!(section.contains("8.2 TB") && section.contains("2.6 TB") && section.contains("76%"));
+    assert!(section.contains("75%") && section.contains("2026-12-17 13:43"));
+    assert!(!section.contains("57 GB") && !section.contains("865 GB"));
+    write(
+        root,
+        "log/kern.log.1",
+        concat!(
+            "2026-12-14T17:52:43+08:00 NAS kernel: conflict\nFilesystem Size Used Avail Use% Mounted on\n",
+            "/dev/mapper/ug_TEST_pool1-volume1 11T 8.5T 2.3T 79% /volume1\n"
+        ),
+    );
+    let html = render_report(root);
+    let section = html
+        .split_once(r#"id="disksec""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(!section.contains("历史快照") && section.contains("占用未采集"));
+}
+
+#[test]
 fn storage_matches_only_unambiguous_registered_members() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
