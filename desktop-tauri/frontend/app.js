@@ -199,45 +199,61 @@ function shownTasks(entries) {
   const compare = (a, b) => order * newest(a, b);
   if (listOrder !== order) { scopes.clear(); if (searchScope) searchScope = newScope(); list.scrollTop = 0; listOrder = order; }
   const scope = historyScope();
-  const pinned = [], units = [], families = new Map();
+  const pinned = [], families = new Map(), histories = new Map();
+  const single = searchScope || taskFilter?.failures;
   const matching = entries.filter(matchesFilter);
   searchMatches = searchTerms.length ? matching : null;
   $('#task-search-count').textContent = searchScope ? (historyReady ? matching.length + ' 项' : '搜索中…') : '';
   for (const task of matching.sort(newest)) {
     if (taskPinned(task)) { pinned.push({task}); continue; }
-    // 搜索按记录分页，不让同客户、同设备的最新一行遮住旧命中。
-    const key = searchScope || taskFilter?.failures ? task.id : taskGroup(task);
-    if (!families.has(key)) {
-      const unit = {task, newest: task, key, children: []};
-      families.set(key, unit);
-      units.push(unit);
-    } else {
-      // 排序按组内最新时间，主行优先保留可直接打开报告的固件任务。
-      const unit = families.get(key);
-      if (historyPriority(task) < historyPriority(unit.task)) {
-        unit.children.push(unit.task);
-        unit.task = task;
-      } else unit.children.push(task);
-    }
+    // 设备决定排序、分页和整组选择，平台只决定哪些历史行可以折叠。
+    const group = single ? task.id : taskGroup(task);
+    const key = single ? task.id : historyKey(task, group);
+    if (!families.has(group)) families.set(group, {key: group, newest: task, members: [], platforms: []});
+    const family = families.get(group);
+    family.members.push(task.id);
+    const unit = histories.get(key);
+    if (!unit) {
+      const head = {task, key, children: []};
+      histories.set(key, head);
+      family.platforms.push(head);
+    } else if (group.startsWith('customer:') && historyPriority(task) < historyPriority(unit.task)) {
+      // 缺少 SN 时，企微客户组沿用原有代表行优先级。
+      unit.children.push(unit.task);
+      unit.task = task;
+    } else unit.children.push(task);
   }
+  const units = [...families.values()];
   units.sort((a,b) => compare(a.newest,b.newest));
   pinned.sort((a,b) => priority(a.task) - priority(b.task) || order * newest(a.task,b.task));
   for (const key of scope.loaded) if (!families.has(key)) scope.loaded.delete(key);
   // 重新分析会暂时把主行移到队首，保留同组仍在查看的相册摘要和展开位置。
   for (const key of scope.folds.keys()) {
-    if (!families.get(key)?.children.length && !pinned.some(({task}) => taskGroup(task) === key)) scope.folds.delete(key);
+    if (!histories.get(key)?.children.length && !pinned.some(({task}) => historyKey(task, taskGroup(task)) === key)) scope.folds.delete(key);
   }
   // 补齐历史时可能出现更靠前的文档、云端关联或旧搜索命中，保留已交互的组并补足首屏。
   for (const unit of units.slice(0, batchSize)) scope.loaded.add(unit.key);
   moreUnits = units.filter(unit => !scope.loaded.has(unit.key));
   pageTails = [];
-  return [...pinned, ...units.filter(unit => scope.loaded.has(unit.key)).flatMap(unit => {
-    const fold = scope.folds.get(unit.key);
-    const children = unit.children.sort(compare);
-    const visible = fold?.open ? children.slice(0, fold.limit) : [];
-    if (visible.length && visible.length < children.length) pageTails.push({key:unit.key, id:visible.at(-1).id});
-    return [unit, ...visible.map(task => ({task, key:unit.key}))];
-  })];
+  const rows = [...pinned];
+  for (const family of units) {
+    if (!scope.loaded.has(family.key)) continue;
+    const {platforms, members} = family;
+    platforms.sort((a, b) => platformRank(a.task) - platformRank(b.task));
+    if (members.length > 1) platforms[0].members = members;
+    for (const unit of platforms) {
+      const {key, children} = unit;
+      const fold = scope.folds.get(key);
+      if (platforms.length > 1 || fold?.open) unit.group = family.key;
+      rows.push(unit);
+      children.sort(compare);
+      if (!fold?.open) continue;
+      const visible = children.slice(0, fold.limit);
+      if (visible.length < children.length) pageTails.push({key, id:visible.at(-1).id});
+      for (const task of visible) rows.push({task, key, group: family.key});
+    }
+  }
+  return rows;
 }
 function priority(task) {
   return task.state === 'running' ? 0 : active(task) ? 1 : 2;
@@ -810,7 +826,7 @@ function showTaskMenu(task, row, event, anchor) {
   const related = menuGroup('相关日志', 'related');
   if (task.serial?.trim()) menuButton('查看同设备日志', () => changeFilter(task.serial), false, related);
   const history = row.querySelector('.history-toggle[aria-expanded="false"]');
-  if (history) menuButton(task.serial ? '展开该设备的日志' : '展开该客户的日志', () => history.click(), false, related);
+  if (history) menuButton(task.serial ? '展开该平台的历史日志' : '展开该客户的日志', () => history.click(), false, related);
   menuButton('查询云端日志', () => openCloud(task.serial), false, related);
 
   const pcLog = ['Windows', 'macOS', 'Linux', 'PC'].includes(task.log_type);
@@ -1005,7 +1021,8 @@ function orderChanged(task, previous) {
   return !previous || resultTime(task) !== resultTime(previous)
     || taskPinned(task) !== taskPinned(previous) || priority(task) !== priority(previous)
     || historyPriority(task) !== historyPriority(previous) || finalFailure(task) !== finalFailure(previous)
-    || task.log_type !== previous.log_type || task.smart !== previous.smart || task.report !== previous.report
+    || task.source !== previous.source || task.log_type !== previous.log_type
+    || task.smart !== previous.smart || task.report !== previous.report
     || taskGroup(task) !== taskGroup(previous) || matchesFilter(task) !== matchesFilter(previous);
 }
 function rowChanged(task, previous) {
@@ -1038,7 +1055,7 @@ const taskDate = new Intl.DateTimeFormat('zh-CN', {
 });
 // 连续划过任务时只探测最后停留的行。键盘聚焦仍即时探测，真正打开前由核心重新核对。
 let locationTimer;
-function createTaskRow(task, key, children, fold) {
+function createTaskRow(task, {key, children = [], group, members}, fold) {
   // 只替换任务行的阶段和计时，队列状态、排序、自动打开逻辑仍由分析任务管理。
   const progress = photos.running(task.id);
   const timing = progress || task;
@@ -1051,9 +1068,9 @@ function createTaskRow(task, key, children, fold) {
   if (!selecting && canStartDrag(task)) row.dataset.fileDrag = kind;
   row.id = 'task-' + task.id;
   row.tabIndex = 0;
-  if (fold?.open) {
-    row.dataset.group = key.replace('\0', ':');
-    row.classList.toggle('task-history-child', !children.length);
+  if (group) {
+    row.dataset.group = group.replace('\0', ':');
+    row.classList.toggle('task-history-child', Boolean(fold?.open) && !children.length);
   }
   const check = document.createElement('input');
   check.type = 'checkbox';
@@ -1175,6 +1192,7 @@ function createTaskRow(task, key, children, fold) {
   }
   if (!progress) smartReminder(task, fold?.open ? [] : children, row, meta);
   if (children.length) historyControls(task, children, key, fold, meta);
+  if (members) groupSelection(meta, members);
   if (!state.hasAttribute('tabindex')) state.dataset.hint = [time.dataset.hint, duration?.textContent].filter(Boolean).join(' ');
   text.append(meta);
   if (progress || !selecting && photos.eligible(task)) photos.attach(task, text, meta);
@@ -1265,7 +1283,7 @@ function createTaskRow(task, key, children, fold) {
   };
   row.style.setProperty('--action-count', actions.childElementCount);
   row.append(actions);
-  return { row, state, duration, task, key, progress, photo: photos.result(task.id), children,
+  return { row, state, duration, task, key, group, members, progress, photo: photos.result(task.id), children,
     expanded: Boolean(fold?.open), selecting, check, kind,
     groupButton: meta.querySelector('.history-select') };
 }
@@ -1302,7 +1320,7 @@ function updatePool() {
   // 全选仍按可见行和分页范围；只有显式选择整组才纳入折叠的子行。
   selectionPool = [];
   if (selecting) {
-    const candidates = visibleTasks.concat(moreUnits.map(unit => current.get(unit.task.id)));
+    const candidates = visibleTasks.concat(moreUnits.flatMap(family => family.platforms.map(unit => current.get(unit.task.id))));
     const expanded = historyScope().folds;
     for (const {key, children} of groupedRows) {
       const fold = expanded.get(key);
@@ -1337,18 +1355,21 @@ function paintTasks(targetTop) {
   let next = list.firstElementChild;
   const folds = historyScope().folds;
   for (const {index, id, before, after} of range) {
-    const {key, children = []} = groupedRows[index];
+    const {key, children = [], group, members} = groupedRows[index];
     const task = previousTasks.get(id);
     const fold = folds.get(key);
     let record = renderedRows.get(id);
-    if (!record || record.key !== key || record.children.length !== children.length
+    if (!record || record.key !== key || record.group !== group
+        || record.members?.length !== members?.length
+        || record.members !== members && members.some((member, i) => member !== record.members[i])
+        || record.children.length !== children.length
         || record.children !== children && children.some((child, i) => rowChanged(child, record.children[i]))
         || record.expanded !== Boolean(fold?.open)
         || record.progress !== photos.running(id) || record.photo !== photos.result(id)
         || record.photo && record.selecting !== selecting || rowChanged(task, record.task)
         || !record.progress && Boolean(record.duration) !== Boolean((task.runs || task.elapsed_ms) && task.state !== 'waiting')) {
       const oldRow = record?.row;
-      record = createTaskRow(task, key, children, fold);
+      record = createTaskRow(task, groupedRows[index], fold);
       renderedRows.set(id, record);
       if (oldRow) {
         if (next === oldRow) next = record.row;
@@ -1402,12 +1423,12 @@ function unobserveTask(row) {
   taskViewport.remove(row);
   failureLayout.unobserve(row.querySelector('.task-meta'));
 }
-function paintCheck({task, row, check, groupButton, children}) {
+function paintCheck({task, row, check, groupButton, members}) {
   const checked = selected.has(task.id);
   row.classList.toggle('selected', checked);
   if (check.checked !== checked) check.checked = checked;
   if (groupButton && selecting) {
-    const label = checked && children.every(t => !selectable(t) || selected.has(t.id)) ? '取消整组' : '选择整组';
+    const label = members.every(id => !selectable(previousTasks.get(id)) || selected.has(id)) ? '取消整组' : '选择整组';
     if (groupButton.textContent !== label) groupButton.textContent = label;
   }
 }

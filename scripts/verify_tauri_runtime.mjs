@@ -1036,7 +1036,19 @@ async function verifyMonitoring(main, settings) {
   const selectedColors = await settings.evaluate(scopeButtons + ".filter(button => button.getAttribute('aria-pressed') === 'true').map(button => getComputedStyle(button).backgroundColor)");
   assert.equal(selectedColors.length, 3);
   assert.equal(new Set(selectedColors).size, 1);
+  const shiftColors = await settings.evaluate(`(() => {
+    const shift = document.querySelector('#ticket-excluded button').cloneNode(true);
+    shift.setAttribute('aria-pressed', 'true');
+    $('#ticket-excluded').append(shift);
+    const colors = [shift, $('#cleanup-kinds [aria-pressed=true]')].map(button => {
+      const style = getComputedStyle(button);
+      return [style.backgroundColor, style.color, style.borderColor];
+    });
+    shift.remove();
+    return colors;
+  })()`);
   assert.notEqual(selectedColors[0], 'rgba(0, 0, 0, 0)');
+  assert.deepEqual(shiftColors[0], shiftColors[1]);
   assert.ok(await settings.evaluate(scopeButtons + ".every(button => getComputedStyle(button, '::before').content === 'none')"));
   await settings.evaluate("$('#cleanup-next').scrollIntoView({block:'nearest'})");
   await settings.screenshot('55-directory-cleanup-scope.png');
@@ -2263,7 +2275,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     cases.push(['', 'folder', {directory:true}], ['', 'txt', {kind:'flashing_link'}]);
     const kinds = await Promise.all(cases.map(async ([log_type, expected, extra]) => {
       const task = {id:'icon-test',time:0,log_type,source:'example.zip',state:'succeeded',signature:{size:5},...extra};
-      const {row} = createTaskRow(task,'',[],null);
+      const {row} = createTaskRow(task, {key: ''}, null);
       const img = row.querySelector('img'); await img.decode();
       return row.dataset.fileDrag === (task.directory ? undefined : expected)
         && img.src.endsWith('/'+expected+'.png') && img.naturalWidth === img.naturalHeight && img.naturalWidth >= 64;
@@ -4075,6 +4087,38 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
   results.push('云端小窗宽 480，紧贴输入框和登录提示，验证路径、默认焦点、中文输入、Enter 和关闭后清空，输入法组合态用模拟事件');
 
+  const platformGroup = await expired.evaluate(`(() => {
+    const previous = tasks, transfers = cloudTransfers;
+    const entry = (id, log_type, time, state = 'succeeded') => ({
+      id, source: id + '.zip', serial: 'TEST000000000000', log_type, time, state
+    });
+    const phone = (id, prefix, time, state) => ({...entry(id, 'iOS', time, state),
+      source: 'TEST000000000000_user_iPhone_' + prefix + '-abcd-1234-9876-0123456789ab_2026-12-05_17_37_14_Logs.zip'});
+    const rows = [entry('firm','固件',5), entry('oldfirm','固件',1), entry('win','Windows',6),
+      entry('oldwin','Windows',2,'failed'), phone('ios','12345678',8,'failed'),
+      phone('older','12345678',3), phone('second','87654321',7)];
+    tasks = new Map(rows.map(task => [task.id, task]));
+    cloudTransfers = [];
+    render();
+    const ids = () => [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id);
+    const visible = ids();
+    list.querySelector('[data-id=win] .history-failures').click();
+    render();
+    const expanded = ids();
+    $('#selection').click();
+    list.querySelector('[data-id=firm] .history-select').click();
+    const selectedIds = batchSelection().map(task => task.id).sort();
+    $('#selection').click();
+    tasks = previous;
+    cloudTransfers = transfers;
+    render();
+    return {visible, expanded, selectedIds};
+  })()`);
+  assert.deepEqual(platformGroup, {
+    visible: ['firm','win','ios','second'], expanded: ['firm','win','oldwin','ios','second'],
+    selectedIds: ['firm','ios','older','oldfirm','oldwin','second','win']
+  });
+
   const customerGroup = await expired.evaluate(`(() => {
     const previous = tasks;
     const previousTransfers = cloudTransfers;
@@ -4114,7 +4158,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
     return { count, label, selectedGroup, documentIndependent: !document.getElementById('task-document-synthetic-runtime').dataset.group,
       expanded: [...list.querySelectorAll('[data-group]')].map(row => row.dataset.id) };
   })()`);
-  assert.deepEqual(customerGroup, { count: 3, label: '共 3 份 ▸', selectedGroup: ['a1','b1','n1'], documentIndependent: true, expanded: ['a1','b1','n1'] });
+  assert.deepEqual(customerGroup, { count: 3, label: '历史 2 份 ▸', selectedGroup: ['a1','b1','n1'], documentIndependent: true, expanded: ['a1','b1','n1'] });
   await expired.screenshot('42-customer-history.png');
   for (const opener of ["row.querySelector('[data-action=more]').click()", "row.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, clientX:150, clientY:144}))"]) {
     const expanded = await expired.evaluate(`(() => {
@@ -4123,7 +4167,7 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
       const row = list.querySelector('[data-id=a1]');
       ${opener};
       [...document.querySelectorAll('#task-menu > .task-menu-panel:first-child .task-menu-label')].find(item => item.textContent === '相关日志').closest('button').click();
-      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该设备的日志').closest('button').click();
+      [...document.querySelectorAll('.task-menu-label')].find(label => label.textContent === '展开该平台的历史日志').closest('button').click();
       return { visible: [...list.querySelectorAll('.task')].map(task => task.dataset.id),
         grouped: [...list.querySelectorAll('[data-group]')].map(task => task.dataset.id),
         filterHidden: $('#device-filter-bar').hidden };
