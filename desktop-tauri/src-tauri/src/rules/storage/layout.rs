@@ -17,8 +17,18 @@ pub struct Group {
     pub raids: Vec<usize>,
     // 指向 storage_db 的登记记录，不能混入当前磁盘索引及 SMART 告警计数。
     pub unseen: Vec<usize>,
+    pub history: Vec<HistoricalDisk>,
     pub other_usage: Vec<usize>, // 当前已识别、用途与登记池不同的磁盘快照索引。
     pub suspected_missing: bool,
+}
+pub struct HistoricalDisk {
+    pub index: usize,
+    pub replacement: Option<Replacement>,
+}
+pub struct Replacement {
+    pub current: usize,
+    pub created: String,
+    pub confirmed: bool,
 }
 #[derive(Default)]
 pub struct Space {
@@ -28,23 +38,25 @@ pub struct Space {
     pub size: String,
     pub usage: Option<Usage>,
 }
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Usage {
     pub used: String,
     pub available: String,
     pub percent: u32,
     pub stamp: String,
+    pub historical: bool,
 }
 
-// 部分固件把 df -lh 嵌在内核日志中，表格本身没有时间戳。复用历史扫描，按最近的
-// 上文时间选择整张表，避免从不同时间的记录拼出一张不存在的磁盘快照。
+// 启动时的 df 可能只有系统分区。每个挂载点只保留最新一行及其上文时间，
+// 同一时刻冲突则保留空值，避免回退到更早的设备或拼接不同表的列。
 #[derive(Default)]
 pub(crate) struct LogDf {
     context: i128,
-    stamp: String,
+    table_at: i128,
     at: i128,
     table: String,
     reading: bool,
+    rows: BTreeMap<String, (i128, Option<Mount>)>,
 }
 impl LogDf {
     pub(super) fn observe(&mut self, line: &str, at: i128) {
@@ -53,21 +65,10 @@ impl LogDf {
             self.reading = false;
         } else if line.starts_with("Filesystem") && line.contains("Use%") && line.contains("Avail")
         {
-            self.reading = self.context > 0 && self.context >= self.at;
-            if self.reading {
-                self.at = self.context;
-                self.table.clear();
-                self.stamp = time::OffsetDateTime::from_unix_timestamp_nanos(self.at)
-                    .ok()
-                    .and_then(|t| {
-                        t.to_offset(time::macros::offset!(+8))
-                            .format(time::macros::format_description!(
-                                "[year]-[month]-[day] [hour]:[minute]"
-                            ))
-                            .ok()
-                    })
-                    .unwrap_or_default();
-            }
+            self.finish_table();
+            self.table_at = self.context;
+            self.at = self.at.max(self.context);
+            self.reading = self.context > 0;
         } else if self.reading && !line.contains('%') && !line.starts_with("/dev/") {
             self.reading = false;
         }
@@ -80,10 +81,29 @@ impl LogDf {
             self.table.push('\n');
         }
     }
-    pub(super) fn keep_latest(&mut self, other: Self) {
-        if other.at > self.at && other.table.contains("/dev/") {
-            *self = other;
+    fn finish_table(&mut self) {
+        if self.table.is_empty() {
+            return;
         }
+        let mut rows = BTreeMap::new();
+        let mut conflicts = BTreeSet::new();
+        read_df(&self.table, &mut rows, &mut conflicts);
+        self.table.clear();
+        for (path, row) in rows {
+            let value = (!conflicts.contains(&path)).then_some(row);
+            let (at, previous) = self.rows.entry(path).or_default();
+            if self.table_at > *at {
+                *at = self.table_at;
+                *previous = value;
+            } else if self.table_at == *at && *previous != value {
+                *previous = None;
+            }
+        }
+    }
+    pub(super) fn finish_file(&mut self) {
+        self.finish_table();
+        self.context = 0;
+        self.reading = false;
     }
 }
 #[derive(Default, PartialEq, Eq)]
@@ -174,6 +194,7 @@ fn read_df(text: &str, mounts: &mut BTreeMap<String, Mount>, conflicts: &mut BTr
                 available,
                 percent,
                 stamp: String::new(),
+                historical: false,
             }),
         };
         if let Some(old) = mounts.get(*path)
@@ -203,10 +224,13 @@ impl Snapshot {
         let mut last: Option<(String, String)> = None;
         for line in text.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
+            // 同一逻辑卷的多个挂载点各占一行，/home 等中间行也属于上一设备。
             if let [path] = fields.as_slice()
-                && path.starts_with("/volume")
+                && path.starts_with('/')
             {
-                if let Some((device, size)) = &last {
+                if path.starts_with("/volume")
+                    && let Some((device, size)) = &last
+                {
                     self.mount(path, device, size);
                 }
                 continue;
@@ -335,19 +359,38 @@ fn snapshot(logs: &Logs<'_>, data: &Structured) -> Result<Snapshot, String> {
         .mounts
         .retain(|path, _| !result.conflicts.contains(path));
     let df = &data.storage.df;
-    if !standalone_df && !df.table.is_empty() {
-        let mut rows = BTreeMap::new();
-        read_df(&df.table, &mut rows, &mut result.conflicts);
-        for (path, mut row) in rows {
-            // 设备名可能随重启变化。当前挂载和设备都能对上才采用日志用量。
-            if let Some(current) = result.mounts.get_mut(&path)
-                && current.device == row.device
-                && current.usage.is_none()
-                && !result.conflicts.contains(&path)
-                && let Some(usage) = &mut row.usage
+    if !standalone_df {
+        for (path, current) in &mut result.mounts {
+            let Some((at, Some(row))) = df.rows.get(path) else {
+                continue;
+            };
+            // 仅具备卷组标识的数据卷可回看旧表。系统分区会轮换，短设备名可能复用。
+            let historical = *at < df.at;
+            if current.device != row.device
+                || historical
+                    && !(crate::parser_regex!(r"^/volume\d+$").is_match(path)
+                        && current.device.contains("_pool"))
             {
-                usage.stamp = df.stamp.clone();
-                *current = row;
+                continue;
+            }
+            // 历史 df 的总量经过取整，不能覆盖本次采集的卷容量和文件系统。
+            if !historical {
+                current.size.clone_from(&row.size);
+                current.fs.clone_from(&row.fs);
+            }
+            current.usage.clone_from(&row.usage);
+            if let Some(usage) = &mut current.usage {
+                usage.historical = historical;
+                usage.stamp = time::OffsetDateTime::from_unix_timestamp_nanos(*at)
+                    .ok()
+                    .and_then(|t| {
+                        t.to_offset(time::macros::offset!(+8))
+                            .format(time::macros::format_description!(
+                                "[year]-[month]-[day] [hour]:[minute]"
+                            ))
+                            .ok()
+                    })
+                    .unwrap_or_default();
             }
         }
     }
@@ -382,7 +425,9 @@ fn add_space(
         name,
         mount: mount.into(),
         fs: if row.fs.is_empty() { fs.into() } else { row.fs },
-        size: if row.size.is_empty() {
+        size: if row.size.is_empty()
+            || (!capacity.is_empty() && row.usage.as_ref().is_some_and(|u| u.historical))
+        {
             capacity
         } else {
             row.size
@@ -424,8 +469,8 @@ fn disk_pool(data: &Structured, disk: &structured::Disk) -> String {
     }
 }
 
-// 登记成员与当前阵列做双向核对。旧盘、替换盘、热备盘和采集缺项都可能造成差集，
-// 只有在线成员逐一吻合、登记差集与缺口数相等时，才能确定缺失集合。逻辑缺口不对应物理盘位。
+// 只有在线成员逐一吻合时才解释登记差集。阵列满员时额外登记属于历史记录，
+// 降级时差集必须恰好等于缺口数。阵列逻辑编号不能作为物理盘位。
 fn registered_members(data: &Structured, group: &mut Group, pool: &super::database::Pool) {
     let db = &data.storage.database;
     let mut registered = BTreeSet::new();
@@ -468,13 +513,18 @@ fn registered_members(data: &Structured, group: &mut Group, pool: &super::databa
         return;
     };
     let raid = &data.raids[*index];
-    if !unique
-        || !raid.matches_gaps(group.unseen.len())
+    let full = raid.online == raid.total;
+    let missing = if full { 0 } else { group.unseen.len() };
+    if group.unseen.is_empty()
+        || pool.ambiguous_members
+        || !unique
+        || !group.other_usage.is_empty()
+        || !raid.matches_members(missing)
         || group.disks.len() != raid.online
         || !pool.level.eq_ignore_ascii_case(&raid.level)
         || pool.devices != raid.total as i64
-        || pool.disk_ids.len() != raid.total
-        || registered.len() != raid.total
+        || pool.disk_ids.len() != registered.len()
+        || registered.len() != raid.online + group.unseen.len()
     {
         return;
     }
@@ -493,7 +543,85 @@ fn registered_members(data: &Structured, group: &mut Group, pool: &super::databa
             return;
         }
     }
-    group.suspected_missing = true;
+    if !full {
+        group.suspected_missing = true;
+        return;
+    }
+    group.history = historical_disks(data, group);
+    group.unseen.clear();
+}
+
+fn historical_disks(data: &Structured, group: &Group) -> Vec<HistoricalDisk> {
+    let db = &data.storage.database;
+    let slots = &data.storage.last_slots;
+    let mut old: Vec<_> = group
+        .unseen
+        .iter()
+        .map(|&index| {
+            (
+                structured::time_key(&db.disks[index].last_registered),
+                index,
+            )
+        })
+        .collect();
+    old.sort_by_key(|&(at, _)| std::cmp::Reverse(at));
+    let current: Vec<_> = group
+        .disks
+        .iter()
+        .filter_map(|&(idx, _)| {
+            let sn = data.disks[idx].info.serial.trim();
+            let disk = db.disks.iter().find(|d| d.serial.trim() == sn)?;
+            Some((idx, disk, structured::time_key(&disk.created)))
+        })
+        .collect();
+
+    // 登记时间只用于寻找一天内先后出现、双向唯一的候选。最后登记不是拔盘时间，
+    // 有更晚的旧盘检测记录时不能据此推断换盘，也不能用今天的盘位倒填旧盘。
+    let nearby = |last: i128, first: i128| {
+        last > 0 && first > last && first - last <= time::Duration::DAY.whole_nanoseconds()
+    };
+    let replacement = |last, index: usize| {
+        let disk = &db.disks[index];
+        let mut candidates = current.iter().filter(|(_, _, first)| nearby(last, *first));
+        let &(idx, new, first) = candidates.next()?;
+        if candidates.next().is_some()
+            || old
+                .iter()
+                .any(|&(at, other)| other != index && nearby(at, first))
+            || disk
+                .records
+                .iter()
+                .any(|r| structured::time_key(&r.created) >= first)
+        {
+            return None;
+        }
+        let old_slot = slots.get(disk.serial.trim());
+        let new_slot = slots.get(new.serial.trim());
+        let current_slot = data.disks[idx].info.slot.trim();
+        if old_slot.is_some_and(|(at, _)| *at >= first) {
+            return None;
+        }
+        let confirmed = match (old_slot, new_slot) {
+            (Some((before, from)), Some((after, to))) => {
+                if from != to || *after < first || !to.eq_ignore_ascii_case(current_slot) {
+                    return None;
+                }
+                nearby(*before, first) && *after - first <= time::Duration::DAY.whole_nanoseconds()
+            }
+            _ => false,
+        };
+        Some(Replacement {
+            current: idx,
+            created: new.created.clone(),
+            confirmed,
+        })
+    };
+    old.iter()
+        .map(|&(last, index)| HistoricalDisk {
+            index,
+            replacement: replacement(last, index),
+        })
+        .collect()
 }
 
 pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<Vec<Group>, String> {

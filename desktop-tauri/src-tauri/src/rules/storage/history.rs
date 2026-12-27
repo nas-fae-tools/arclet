@@ -95,7 +95,7 @@ fn pool_refs(db: &Database, pool: &str) -> Vec<String> {
 }
 impl History {
     // 阵列槽号与机箱盘位无关。只按同一 SN 的最近带时间记录回查，同一时刻有冲突则留空。
-    pub(super) fn last_slots(&self) -> BTreeMap<String, String> {
+    pub(super) fn last_slots(&self) -> BTreeMap<String, (i128, String)> {
         let mut latest = BTreeMap::<&str, (i128, &str)>::new();
         for event in self.slots.values().flatten() {
             let slot = &event.value;
@@ -112,7 +112,7 @@ impl History {
         latest
             .into_iter()
             .filter(|(_, (_, slot))| !slot.is_empty())
-            .map(|(sn, (_, slot))| (sn.to_owned(), slot.to_owned()))
+            .map(|(sn, (at, slot))| (sn.to_owned(), (at, slot.to_owned())))
             .collect()
     }
     pub fn snapshot_pci(&self, disk: &Disk) -> String {
@@ -547,7 +547,6 @@ impl History {
                     .iter()
                     .any(|prefix| filename.starts_with(prefix));
             let mut tree = Tree::default();
-            let mut df = super::layout::LogDf::default();
             let mut controllers = super::system::Controllers::default();
             let storage_service = filename.starts_with("storage_serv.slog");
             let finder = super::findings::for_file(path);
@@ -577,7 +576,7 @@ impl History {
                 }
                 let at = times.nano(line);
                 if dev_source {
-                    df.observe(line, at);
+                    result.df.observe(line, at);
                     controllers.observe(
                         &mut result.system,
                         at,
@@ -709,7 +708,7 @@ impl History {
             }) {
                 warnings.push(e);
             }
-            result.df.keep_latest(df);
+            result.df.finish_file();
             result.topology.flush(&mut tree);
             analyzer::check_cancel(logs.cancel)?;
         }

@@ -719,9 +719,8 @@ impl Raid {
             || (self.online > 0 && self.online < self.total)
     }
     // 状态位、在线数、成员清单三者应相符，重建和替换期间不能通过数量反推缺盘。
-    pub(crate) fn matches_gaps(&self, missing: usize) -> bool {
+    pub(crate) fn matches_members(&self, missing: usize) -> bool {
         self.online > 0
-            && missing > 0
             && self.total.checked_sub(self.online) == Some(missing)
             && self.members.len() == self.online
             && self.operation.is_empty()
