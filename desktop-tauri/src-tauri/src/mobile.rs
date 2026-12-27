@@ -34,6 +34,9 @@ pub(crate) struct Checkpoint {
     // 跟随结果编号持久化，重试下载或解压时仍能区分旧版整包结果。
     #[serde(default)]
     merge_ios: bool,
+    // 授权恢复和结果续传必须沿用提交时的通道。旧记录默认走原通道。
+    #[serde(default)]
+    pub(super) apple_tv: bool,
     pub(crate) archive: PathBuf,
     pub(crate) archive_identity: Option<paths::ReportInfo>,
     pub(crate) output: PathBuf,
@@ -353,12 +356,54 @@ pub(crate) async fn web_session<T: serde::de::DeserializeOwned + Send + 'static>
         .ok()?
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Channel {
+    Android,
+    Ios,
+    AppleTv,
+}
+
+impl Checkpoint {
+    fn channel(&self, ios: bool, local: bool) -> Channel {
+        if !ios {
+            Channel::Android
+        } else if !local && self.apple_tv {
+            Channel::AppleTv
+        } else {
+            Channel::Ios
+        }
+    }
+
+    // 两个通道都拒绝原包后，下一次手动重试从 iOS 重新开始。
+    fn switch_channel(&mut self) {
+        self.result_id.clear();
+        self.merge_ios = false;
+        self.apple_tv = !self.apple_tv;
+    }
+}
+
 enum DecodeError {
+    Rejected,
+    NoLogs(ZipStats),
     Authorization,
     Expired,
     Service(ServiceFailure),
     Message(String),
     InvalidZip(ZipStats, ZipIssue),
+}
+
+impl DecodeError {
+    fn fallback_reason(&self, cloud_ios: bool) -> Option<(ZipStats, &'static str)> {
+        if !cloud_ios {
+            return None;
+        }
+        match self {
+            Self::Rejected => Some((ZipStats::default(), "服务拒绝该日志格式或解密失败")),
+            Self::NoLogs(stats) => Some((*stats, "结果中没有非空日志")),
+            Self::InvalidZip(stats, ZipIssue::Empty) => Some((*stats, "空 ZIP")),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,11 +484,12 @@ fn upload_client() -> Result<Client, String> {
 // 不解压、不改写原包。临时文件随上传句柄关闭自动删除。
 fn upload_file(
     source: &Path,
-    ios: bool,
+    channel: Channel,
     canceled: impl Fn() -> bool,
 ) -> std::io::Result<(std::fs::File, bool)> {
     let file = std::fs::File::open(source)?;
-    if !ios || file.metadata()?.len() > LIMIT {
+    // Apple TV 与官方网页一致，提交完整 ZIP，结果无需再合并本地日志。
+    if channel != Channel::Ios || file.metadata()?.len() > LIMIT {
         return Ok((file, false));
     }
     let mut archive = zip::ZipArchive::new(file)?;
@@ -482,7 +528,7 @@ async fn upload(
     origin: &str,
     source: &Path,
     file: std::fs::File,
-    ios: bool,
+    channel: Channel,
     token: &str,
     progress: impl Fn(UploadProgress) + Clone + Send + 'static,
 ) -> Result<String, DecodeError> {
@@ -528,7 +574,14 @@ async fn upload(
         );
     let mut request = client.post(format!("{origin}/api/decodeFile")).multipart(
         multipart::Form::new()
-            .text("type", if ios { "1" } else { "0" })
+            .text(
+                "type",
+                match channel {
+                    Channel::Android => "0",
+                    Channel::Ios => "1",
+                    Channel::AppleTv => "2",
+                },
+            )
             .part("file", part),
     );
     request = request.header(
@@ -557,6 +610,24 @@ async fn upload(
     .await
 }
 
+fn rejected_log(body: &serde_json::Value) -> bool {
+    // 未知业务码也可能是限流或服务故障，只对明确的日志处理错误切换通道。
+    ["msg", "message"].iter().any(|key| {
+        let message = cloud::field(body, key);
+        [
+            "解密失败",
+            "不支持的日志格式",
+            "日志格式不支持",
+            "不支持的文件格式",
+            "文件格式不支持",
+            "不支持该日志格式",
+            "不支持此日志格式",
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
+    })
+}
+
 async fn upload_response(response: reqwest::Response) -> Result<String, DecodeError> {
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(DecodeError::Authorization);
@@ -566,7 +637,8 @@ async fn upload_response(response: reqwest::Response) -> Result<String, DecodeEr
             response.status().as_u16(),
         )));
     }
-    if !response.status().is_success() {
+    let success = response.status().is_success();
+    if !success && !matches!(response.status().as_u16(), 400 | 415 | 422) {
         return Err(DecodeError::Message(
             "解密服务返回上传错误，请重试。".into(),
         ));
@@ -576,7 +648,7 @@ async fn upload_response(response: reqwest::Response) -> Result<String, DecodeEr
         .map_err(|_| DecodeError::Message("无法读取解密服务的响应，请稍后重试。".into()))?;
     match cloud::field(&body, "code").as_str() {
         "1001" | "401" | "403" => Err(DecodeError::Authorization),
-        "0" => {
+        "0" if success => {
             let data = &body["data"];
             let id = if let Some(text) = data.as_str() {
                 text.to_owned()
@@ -590,11 +662,15 @@ async fn upload_response(response: reqwest::Response) -> Result<String, DecodeEr
                     id
                 }
             };
-            if id.is_empty() || id.len() > 256 {
+            if id.trim().is_empty() && rejected_log(&body) {
+                return Err(DecodeError::Rejected);
+            }
+            if id.trim().is_empty() || id.len() > 256 {
                 return Err(DecodeError::Message("解密服务未返回有效结果编号。".into()));
             }
             Ok(id)
         }
+        _ if rejected_log(&body) => Err(DecodeError::Rejected),
         _ => Err(DecodeError::Message(
             "解密服务无法处理此日志，请核对包类型或重试。".into(),
         )),
@@ -604,12 +680,13 @@ async fn upload_response(response: reqwest::Response) -> Result<String, DecodeEr
 async fn result(
     client: &Client,
     origin: &str,
-    root: &Path,
-    name: &str,
+    destination: (&Path, &str),
+    cloud_ios: bool,
     id: &str,
     token: &str,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(PathBuf, ZipStats), DecodeError> {
+    let (root, name) = destination;
     let mut url = Url::parse(&format!("{origin}/api/downloadFileById")).unwrap();
     url.query_pairs_mut()
         .append_pair("id", id)
@@ -652,6 +729,7 @@ async fn result(
         return Err(match cloud::field(&body, "code").as_str() {
             "1001" | "401" | "403" => DecodeError::Authorization,
             "404" | "410" => DecodeError::Expired,
+            _ if rejected_log(&body) => DecodeError::Rejected,
             _ => DecodeError::Message("解密服务未返回下载文件，请稍后重试。".into()),
         });
     }
@@ -702,6 +780,9 @@ async fn result(
         .map_err(|error| DecodeError::Message(format!("{error}（已接收 {received} 字节）")))?;
     if let Err(issue) = checked {
         return Err(DecodeError::InvalidZip(stats, issue));
+    }
+    if cloud_ios && !stats.has_log {
+        return Err(DecodeError::NoLogs(stats));
     }
     staging
         .as_file()
@@ -773,8 +854,10 @@ pub(super) async fn process(
     id: &str,
     source: &Path,
     ios: bool,
+    local: bool,
     service_unavailable: bool,
 ) -> Result<(), ProcessError> {
+    let cloud_ios = ios && !local;
     if !(client_zip::is_zip(source) || !ios && client_zip::is_xlog(source)) {
         return Err("iOS 支持 ZIP，安卓和鸿蒙支持 ZIP 或 XLOG。".into());
     }
@@ -801,6 +884,7 @@ pub(super) async fn process(
             log_failure(app, "结果接收", &ZipStats::default(), error);
         })?;
         match checked {
+            Ok(()) if cloud_ios && !stats.has_log && !checkpoint.output.is_dir() => None,
             Ok(()) => Some(stats),
             Err(issue) => {
                 log_failure(app, "结果接收", &stats, issue.message());
@@ -818,9 +902,6 @@ pub(super) async fn process(
         if service_unavailable {
             return Err(ProcessError::ServiceDeferred);
         }
-        if checkpoint.result_id.is_empty() {
-            check_source(app, id, source).await?;
-        }
         let root = source.parent().ok_or("原包所在目录无效。")?;
         let name = format!(
             "{}-decoded.zip",
@@ -829,25 +910,30 @@ pub(super) async fn process(
         let client = cloud::http_client(TRANSFER_TIMEOUT_SECS)?;
         let session = app.state::<DecodeSession>();
         let (revision, token, expired) = session.snapshot();
-        if token.is_empty() {
-            // 暂停当前任务，保留检查点，串行批次可以继续处理余下的日志。
-            cloud::transfer_stage(
-                app,
-                id,
-                if expired {
-                    LOGIN_EXPIRED
-                } else {
-                    LOGIN_REQUIRED
-                },
-            );
-            return Ok(());
-        }
         let mut reupload = false;
         loop {
-            if checkpoint.result_id.is_empty() {
-                if reupload {
-                    check_source(app, id, source).await?;
+            let channel = checkpoint.channel(ios, local);
+            let submitting = checkpoint.result_id.is_empty();
+            if submitting {
+                if Some(paths::report_info(source)?) != checkpoint.identity {
+                    return Err("原包已变化，请重新选择原包解密。".into());
                 }
+                check_source(app, id, source).await?;
+            }
+            if token.is_empty() {
+                // 暂停当前任务，保留检查点，串行批次可以继续处理余下的日志。
+                cloud::transfer_stage(
+                    app,
+                    id,
+                    if expired {
+                        LOGIN_EXPIRED
+                    } else {
+                        LOGIN_REQUIRED
+                    },
+                );
+                return Ok(());
+            }
+            let error = if submitting {
                 if cloud::transfer_canceled(app, id) {
                     return Err("已取消".into());
                 }
@@ -856,7 +942,7 @@ pub(super) async fn process(
                 let transfer_id = id.to_owned();
                 // 等待阻塞线程结束，确保取消返回时临时文件已停止写入。
                 let prepared = tauri::async_runtime::spawn_blocking(move || {
-                    upload_file(&path, ios, || {
+                    upload_file(&path, channel, || {
                         cloud::transfer_canceled(&handle, &transfer_id)
                     })
                 })
@@ -877,7 +963,7 @@ pub(super) async fn process(
                     ORIGIN,
                     source,
                     file,
-                    ios,
+                    channel,
                     &token,
                     move |progress| match progress {
                         UploadProgress::Bytes(sent, total) => {
@@ -894,67 +980,83 @@ pub(super) async fn process(
                         checkpoint.result_id = result;
                         checkpoint.merge_ios = merge_ios;
                         save(&checkpoint)?;
+                        continue;
                     }
-                    Err(DecodeError::Authorization) => {
-                        let saved = session.replace(app, revision, String::new(), true);
-                        cloud::transfer_stage(app, id, LOGIN_EXPIRED);
-                        saved?;
-                        return Ok(());
-                    }
-                    Err(DecodeError::Service(failure)) => {
-                        return Err(service_error(app, "提交解密", failure));
-                    }
-                    Err(DecodeError::Message(error)) => return Err(error.into()),
-                    Err(_) => return Err("解密服务未接受本次授权，请重新登录后重试。".into()),
+                    Err(error) => error,
                 }
+            } else {
+                cloud::transfer_stage(app, id, "获取结果");
+                let mut started = false;
+                match cloud::while_active(
+                    app,
+                    id,
+                    result(
+                        &client,
+                        ORIGIN,
+                        (root, &name),
+                        cloud_ios,
+                        &checkpoint.result_id,
+                        &token,
+                        |received, total| {
+                            if !started {
+                                started = true;
+                                cloud::transfer_stage(app, id, "下载结果");
+                            }
+                            cloud::transfer_progress(app, id, received, total);
+                        },
+                    ),
+                )
+                .await?
+                {
+                    Ok((archive, stats)) => {
+                        session.verified(app, revision);
+                        checkpoint.archive_identity = Some(paths::report_info(&archive)?);
+                        checkpoint.archive = archive;
+                        save(&checkpoint)?;
+                        archive_stats = Some(stats);
+                        break;
+                    }
+                    Err(error) => error,
+                }
+            };
+            if let Some((stats, reason)) = error.fallback_reason(cloud_ios) {
+                let stage = if checkpoint.apple_tv {
+                    "Apple TV 解密"
+                } else {
+                    "iOS 解密"
+                };
+                log_failure(app, stage, &stats, reason);
+                checkpoint.switch_channel();
+                save(&checkpoint)?;
+                if !checkpoint.apple_tv {
+                    return Err("iOS 和 Apple TV 通道均解密失败，请重试。".into());
+                }
+                cloud::transfer_stage(app, id, "尝试 Apple TV 解密");
+                reupload = false;
+                continue;
             }
-            cloud::transfer_stage(app, id, "获取结果");
-            let mut started = false;
-            match cloud::while_active(
-                app,
-                id,
-                result(
-                    &client,
-                    ORIGIN,
-                    root,
-                    &name,
-                    &checkpoint.result_id,
-                    &token,
-                    |received, total| {
-                        if !started {
-                            started = true;
-                            cloud::transfer_stage(app, id, "下载结果");
-                        }
-                        cloud::transfer_progress(app, id, received, total);
-                    },
-                ),
-            )
-            .await?
-            {
-                Ok((archive, stats)) => {
-                    session.verified(app, revision);
-                    checkpoint.archive_identity = Some(paths::report_info(&archive)?);
-                    checkpoint.archive = archive;
-                    save(&checkpoint)?;
-                    archive_stats = Some(stats);
-                    break;
-                }
-                Err(DecodeError::Authorization) => {
+            match error {
+                DecodeError::Authorization => {
                     let saved = session.replace(app, revision, String::new(), true);
                     cloud::transfer_stage(app, id, LOGIN_EXPIRED);
                     saved?;
                     return Ok(());
                 }
-                Err(DecodeError::Expired) if !reupload => {
+                DecodeError::Expired if !reupload => {
                     log_failure(app, "结果接收", &ZipStats::default(), "结果编号已失效");
                     checkpoint.result_id.clear();
                     save(&checkpoint)?;
                     reupload = true;
                 }
-                Err(DecodeError::Service(failure)) => {
-                    return Err(service_error(app, "获取结果", failure));
+                DecodeError::Service(failure) => {
+                    let stage = if submitting {
+                        "提交解密"
+                    } else {
+                        "获取结果"
+                    };
+                    return Err(service_error(app, stage, failure));
                 }
-                Err(DecodeError::InvalidZip(stats, issue)) => {
+                DecodeError::InvalidZip(stats, issue) => {
                     let error = if issue == ZipIssue::Empty {
                         "解密服务返回空 ZIP，请重试。".into()
                     } else {
@@ -963,12 +1065,17 @@ pub(super) async fn process(
                     log_failure(app, "结果接收", &stats, issue.message());
                     return Err(error.into());
                 }
-                Err(error) => {
+                error => {
                     let message = match error {
                         DecodeError::Message(message) => message,
+                        DecodeError::Rejected => {
+                            "解密服务无法处理此日志，请核对包类型或重试。".into()
+                        }
                         _ => "解密结果已失效或授权不可用，请重试。".into(),
                     };
-                    log_failure(app, "结果接收", &ZipStats::default(), &message);
+                    if !submitting {
+                        log_failure(app, "结果接收", &ZipStats::default(), &message);
+                    }
                     return Err(message.into());
                 }
             }
@@ -1033,6 +1140,78 @@ mod tests {
         io::{BufRead, BufReader, Cursor, Read},
         net::TcpListener,
     };
+
+    #[test]
+    fn only_cloud_ios_content_failures_switch_once_and_resume_on_the_correct_channel() {
+        for error in [
+            DecodeError::Rejected,
+            DecodeError::NoLogs(ZipStats::default()),
+            DecodeError::InvalidZip(ZipStats::default(), ZipIssue::Empty),
+        ] {
+            assert!(error.fallback_reason(true).is_some());
+            assert!(error.fallback_reason(false).is_none());
+        }
+        for error in [
+            DecodeError::Authorization,
+            DecodeError::Expired,
+            DecodeError::Service(ServiceFailure::NoResponse),
+            DecodeError::Service(ServiceFailure::Http(503)),
+            DecodeError::InvalidZip(ZipStats::default(), ZipIssue::Invalid),
+            DecodeError::Message("下载中断".into()),
+        ] {
+            assert!(error.fallback_reason(true).is_none());
+        }
+        assert!(rejected_log(&serde_json::json!({"msg":"日志解密失败"})));
+        assert!(rejected_log(
+            &serde_json::json!({"message":"不支持的日志格式"})
+        ));
+        assert!(!rejected_log(&serde_json::json!({"msg":"服务繁忙"})));
+
+        let mut legacy = serde_json::to_value(Checkpoint::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("apple_tv");
+        let mut checkpoint: Checkpoint = serde_json::from_value(legacy).unwrap();
+        assert_eq!(checkpoint.channel(true, false), Channel::Ios);
+        checkpoint.result_id = "ios-result".into();
+        checkpoint.merge_ios = true;
+        checkpoint.switch_channel();
+        assert!(checkpoint.result_id.is_empty() && !checkpoint.merge_ios);
+        checkpoint.result_id = "tv-result".into();
+        let mut resumed: Checkpoint =
+            serde_json::from_value(serde_json::to_value(checkpoint).unwrap()).unwrap();
+        assert_eq!(resumed.channel(true, false), Channel::AppleTv);
+        assert_eq!(resumed.result_id, "tv-result");
+        assert_eq!(resumed.channel(true, true), Channel::Ios);
+        assert_eq!(resumed.channel(false, false), Channel::Android);
+        resumed.switch_channel();
+        assert!(resumed.result_id.is_empty());
+        assert_eq!(resumed.channel(true, false), Channel::Ios);
+    }
+
+    #[tokio::test]
+    async fn explicit_log_rejection_respects_authorization_and_service_errors() {
+        let response = |status: u16, code: u32| {
+            let body = serde_json::json!({"code": code, "msg":"日志解密失败"});
+            tauri::http::Response::builder()
+                .status(status)
+                .body(body.to_string())
+                .unwrap()
+                .into()
+        };
+        for status in [200, 400, 415, 422] {
+            assert!(matches!(
+                upload_response(response(status, 1)).await,
+                Err(DecodeError::Rejected)
+            ));
+        }
+        assert!(matches!(
+            upload_response(response(200, 1001)).await,
+            Err(DecodeError::Authorization)
+        ));
+        assert!(matches!(
+            upload_response(response(503, 1)).await,
+            Err(DecodeError::Service(ServiceFailure::Http(503)))
+        ));
+    }
 
     #[tokio::test]
     async fn decode_response_deadline_starts_after_body_and_notifies_before_failure() {
@@ -1105,7 +1284,7 @@ mod tests {
             &origin,
             &input,
             std::fs::File::open(&input).unwrap(),
-            false,
+            Channel::Android,
             "test",
             |_| {},
         )
@@ -1117,8 +1296,8 @@ mod tests {
         let fetch = result(
             &client,
             &origin,
-            dir.path(),
-            "decoded.zip",
+            (dir.path(), "decoded.zip"),
+            false,
             "saved-id",
             "test",
             |_, _| {},
@@ -1150,7 +1329,7 @@ mod tests {
         }
         drop(zip.finish().unwrap());
         let original = std::fs::read(&input).unwrap();
-        let (file, merge_ios) = upload_file(&input, true, || false).unwrap();
+        let (file, merge_ios) = upload_file(&input, Channel::Ios, || false).unwrap();
         assert!(merge_ios);
         let mut filtered = zip::ZipArchive::new(file).unwrap();
         assert_eq!(filtered.len(), 3);
@@ -1168,9 +1347,16 @@ mod tests {
             assert_eq!(data, name);
         }
         assert_eq!(
-            upload_file(&input, true, || true).unwrap_err().kind(),
+            upload_file(&input, Channel::Ios, || true)
+                .unwrap_err()
+                .kind(),
             std::io::ErrorKind::Interrupted
         );
+        let (mut tv, merge) = upload_file(&input, Channel::AppleTv, || false).unwrap();
+        assert!(!merge);
+        let mut bytes = Vec::new();
+        tv.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, original);
         assert_eq!(std::fs::read(input).unwrap(), original);
     }
 
@@ -1185,15 +1371,24 @@ mod tests {
         .unwrap();
         zip.write_all(b"synthetic result").unwrap();
         let result_zip = zip.finish().unwrap().into_inner();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("metadata.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"{}").unwrap();
+        zip.start_file("empty.log", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let no_logs = zip.finish().unwrap().into_inner();
         let empty_zip = zip::ZipWriter::new(Cursor::new(Vec::new()))
             .finish()
             .unwrap()
             .into_inner();
-        for (name, ios) in [
-            ("ios.zip", true),
-            ("android.zip", false),
-            ("harmony.xlog", false),
+        for (name, channel) in [
+            ("ios.zip", Channel::Ios),
+            ("tv.zip", Channel::AppleTv),
+            ("android.zip", Channel::Android),
+            ("harmony.xlog", Channel::Android),
         ] {
+            let ios = channel != Channel::Android;
             let input = directory.path().join(name);
             let original = if name.ends_with(".zip") {
                 &result_zip
@@ -1207,8 +1402,9 @@ mod tests {
             let uploaded_bytes = original.to_vec();
             let zip = result_zip.clone();
             let empty = empty_zip.clone();
+            let metadata = no_logs.clone();
             let server = std::thread::spawn(move || {
-                for request in 0..3 {
+                for request in 0..4 {
                     let (mut stream, _) = listener.accept().unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(4)))
@@ -1238,11 +1434,15 @@ mod tests {
                         };
                         assert!(has(&uploaded_bytes));
                         assert!(has(name.as_bytes()));
-                        let kind = if ios { b"1" } else { b"0" };
+                        let kind = match channel {
+                            Channel::Android => b"0",
+                            Channel::Ios => b"1",
+                            Channel::AppleTv => b"2",
+                        };
                         assert!(has(
                             &[b"name=\"type\"\r\n\r\n".as_slice(), kind, b"\r\n"].concat()
                         ));
-                        if ios {
+                        if channel == Channel::Ios {
                             std::thread::sleep(Duration::from_secs(16));
                         }
                         let json = br#"{"code":0,"data":"result-1"}"#;
@@ -1252,7 +1452,11 @@ mod tests {
                         assert!(
                             first.starts_with("GET /api/downloadFileById?id=result-1&token=test ")
                         );
-                        let body = if request == 1 { &empty } else { &zip };
+                        let body = match request {
+                            1 => &empty,
+                            2 => &metadata,
+                            _ => &zip,
+                        };
                         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                         stream.write_all(body).unwrap();
                     }
@@ -1265,8 +1469,8 @@ mod tests {
                 &upload_http,
                 &origin,
                 &input,
-                upload_file(&input, ios, || false).unwrap().0,
-                ios,
+                upload_file(&input, channel, || false).unwrap().0,
+                channel,
                 "test",
                 move |update| {
                     progress.send(update).unwrap();
@@ -1290,8 +1494,8 @@ mod tests {
             let rejected = result(
                 &client,
                 &origin,
-                directory.path(),
-                &output_name,
+                (directory.path(), &output_name),
+                ios,
                 &id,
                 "test",
                 |_, _| {},
@@ -1309,12 +1513,33 @@ mod tests {
                     .exists()
             );
 
+            let metadata = result(
+                &client,
+                &origin,
+                (directory.path(), &output_name),
+                ios,
+                &id,
+                "test",
+                |_, _| {},
+            )
+            .await;
+            if ios {
+                assert!(matches!(metadata, Err(DecodeError::NoLogs(_))));
+                assert!(
+                    !directory
+                        .path()
+                        .join(format!("{name}-decoded (1).zip"))
+                        .exists()
+                );
+            } else {
+                assert!(metadata.is_ok());
+            }
             let mut downloaded = Vec::new();
             let (archive, _) = result(
                 &client,
                 &origin,
-                directory.path(),
-                &output_name,
+                (directory.path(), &output_name),
+                ios,
                 &id,
                 "test",
                 |bytes, total| downloaded.push((bytes, total)),
