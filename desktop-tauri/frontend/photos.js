@@ -8,7 +8,7 @@ function mountPhotos() {
   const wide = matchMedia('(min-width: 760px)');
   const visible = () => !root.hidden;
   // 云端标签可能补充或隐藏日志类型。与核心一样只接受本地已登记的手机解密结果。
-  const phone = task => Boolean(task.client_output_id) && ['iOS', '安卓', '鸿蒙', '安卓／鸿蒙'].includes((tasks.get(task.id) || task).log_type);
+  const phone = task => Boolean(task.client_output_id) && mobileTypes.has((tasks.get(task.id) || task).log_type);
   const eligible = task => task && !task.cloudId && task.state === 'succeeded' && !active(task) && task.output && (phone(task) || !task.client_output_id && task.report);
   const pair = entries => entries.length === 2 && entries.every(eligible) && phone(entries[0]) !== phone(entries[1]);
   const count = n => n.toLocaleString('zh-CN');
@@ -228,7 +228,7 @@ function mountPhotos() {
   const logs = $('#photos-logs'), associate = $('#photos-associate');
   function chooseLog(key, anchor) {
     cancelChoice(false);
-    choice = { key, anchor, mobile: !cases.get(key).basePhone, origin: previousTasks.get(key) };
+    choice = { key, anchor, mobile: !cases.get(key).basePhone };
     anchor.ariaExpanded = 'true';
     logSearch.value = '';
     dropdown.hidden = false;
@@ -236,14 +236,20 @@ function mountPhotos() {
     logs.scrollTop = 0;
     logSearch.focus({ preventScroll: true });
   }
-  function rank(task) {
-    const origin = choice.origin;
-    if (origin?.serial?.trim() && customerKey(origin.serial) === customerKey(task.serial)) return 0;
-    if (origin?.customer?.trim() && customerKey(origin.customer) === customerKey(task.customer)) return 1;
-    return 2;
+  function originSerial() {
+    const origin = previousTasks.get(choice.key);
+    return origin?.serial_conflict ? '' : customerKey(origin?.serial);
   }
-  function candidate(task) {
-    return eligible(task) && phone(task) === choice.mobile && !cases.get(choice.key).data.inputs.some(i => i.id === task.id);
+  function candidate(task, serial) {
+    if (!serial || !task || task.serial_conflict || customerKey(task.serial) !== serial) return false;
+    if (cases.get(choice.key).data.inputs.some(i => i.id === task.id)) return false;
+    if (!choice.mobile) return eligible(task) && !phone(task);
+    // 解密完成前只有传输记录。dragReady 表示原包已完整落地，关联仍须通过 eligible 校验。
+    if (task.cloudId) return task.dragReady && mobileTypes.has(task.log_type);
+    return phone(task) || mobileTask(task) && mobileTypes.has(task.log_type);
+  }
+  function selectable(task) {
+    return eligible(task) && phone(task) === choice.mobile;
   }
   function placeChoice() {
     if (!choice) return;
@@ -261,8 +267,9 @@ function mountPhotos() {
     if (!choice) return;
     // 候选来自完整任务投影，独立搜索，不受主列表的设备筛选或分组折叠影响。
     const terms = normalizeSearch(logSearch.value).split(/\s+/).filter(Boolean);
-    const entries = [...previousTasks.values()].filter(task => candidate(task) && matchesTerms(task, terms));
-    entries.sort((a, b) => rank(a) - rank(b) || newest(a, b));
+    const serial = originSerial();
+    const entries = [...previousTasks.values()].filter(task => candidate(task, serial) && matchesTerms(task, terms));
+    entries.sort((a, b) => selectable(b) - selectable(a) || newest(a, b));
     const checked = logs.querySelector(':checked')?.value;
     const focused = logs.contains(document.activeElement);
     logs.replaceChildren(...entries.map(task => {
@@ -271,21 +278,26 @@ function mountPhotos() {
       radio.type = 'radio';
       radio.name = 'photo-input';
       radio.value = task.id;
-      radio.checked = task.id === checked;
+      radio.disabled = !selectable(task);
+      radio.checked = !radio.disabled && task.id === checked;
       const text = element('span', 'photo-text');
-      const meta = [task.log_type, task.customer, task.serial, taskDate.format(resultTime(task))].filter(Boolean);
-      text.append(element('strong', 'photo-truncate', task.source.split(/[\\/]/).pop()),
-        element('span', 'photo-muted photo-truncate', meta.join(' · ')));
-      row.title = [task.source, ...meta].join('\n');
+      const detail = element('span', 'photo-muted photo-truncate');
+      const failed = finalFailure(task);
+      const status = choice.mobile && failed ? '解密失败' : taskStateText(task);
+      const color = failed ? 'failed' : active(task) ? 'running' : radio.disabled ? '' : 'succeeded';
+      if (task.log_type) detail.append(task.log_type + ' · ');
+      detail.append(element('span', 'state ' + color, status), ' · ' + taskDate.format(resultTime(task)));
+      if (task.customer) detail.append(' · ' + task.customer);
+      text.append(element('strong', 'photo-truncate', task.source.split(/[\\/]/).pop()), detail);
+      row.title = [task.source, detail.textContent, failed && taskReason(task)].filter(Boolean).join('\n');
       row.append(radio, text);
-      const match = ['同序列号', '同客户'][rank(task)];
-      if (match) row.append(element('span', 'photo-match', match));
-      row.ondblclick = () => confirmChoice(task.id);
+      if (!radio.disabled) row.ondblclick = () => confirmChoice(task.id);
       return row;
     }));
     const empty = $('#photos-empty');
     empty.hidden = entries.length > 0;
-    empty.textContent = terms.length ? '没有匹配的日志' : choice.mobile ? '暂无可关联的已解密手机日志' : '暂无可关联的 NAS 日志';
+    empty.textContent = !serial ? '未识别到唯一设备序列号，请手动选择日志' : terms.length ? '没有匹配的日志'
+      : choice.mobile ? '暂无该设备的手机日志' : '暂无该设备可关联的 NAS 日志';
     const selectedLog = logs.querySelector(':checked');
     associate.disabled = !selectedLog;
     if (focused) (selectedLog || logSearch).focus({ preventScroll: true });
@@ -304,7 +316,7 @@ function mountPhotos() {
   function confirmChoice(id, pick) {
     if (!choice) return;
     const task = previousTasks.get(id);
-    if (!pick && !candidate(task)) return refreshChoice();
+    if (!pick && (!candidate(task, originSerial()) || !selectable(task))) return refreshChoice();
     const { key, mobile } = choice;
     cancelChoice();
     const extra = { keep_phone: !mobile };

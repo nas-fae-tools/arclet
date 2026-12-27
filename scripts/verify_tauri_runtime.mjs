@@ -1292,6 +1292,41 @@ async function verifyPhotoAudit(main) {
       && document.activeElement === $('#photos-log-search') && bounds.width > 0
       && bounds.bottom <= innerHeight && bounds.top >= anchor.bottom && Math.abs(bounds.right - anchor.right) < 1;
   })()`), '关联面板应在当前明细页贴靠入口展开');
+  assert.ok(await main.evaluate(`(() => {
+    const original = previousTasks;
+    const origin = [...original.values()].find(task => photos.result(task.id));
+    const serial = 'SYNTHETIC0000001';
+    const ready = { id: 'ready', serial: serial.toLowerCase(), log_type: '安卓', source: 'ready.zip',
+      state: 'succeeded', client_output_id: 'output', output: 'decoded', time: 1 };
+    const failed = { id: 'failed', serial, log_type: 'iOS', source: 'failed.zip', cloudId: 'transfer',
+      dragReady: true, state: 'failed', cloudFailed: true, error: '合成失败原因', time: 2 };
+    const rows = () => [...document.querySelectorAll('#photos-logs input')];
+    try {
+      previousTasks = new Map([{ ...origin, serial, serial_conflict: false }, ready, failed,
+        { ...ready, id: 'other', serial: 'SYNTHETIC0000002' }, { ...ready, id: 'unknown', serial: '' },
+        { ...ready, id: 'conflict', serial_conflict: true }, { ...failed, id: 'partial', dragReady: false },
+        { ...failed, id: 'pending', state: 'waiting', cloudFailed: false, stage: '等待解密', time: 3 }
+      ].map(task => [task.id, task]));
+      photos.refreshChoice();
+      const [first, pending, failure] = rows();
+      if (rows().map(input => input.value).join() !== 'ready,pending,failed' || first.disabled
+          || !pending.disabled || !failure.disabled || !failure.closest('label').title.includes(failed.error)) return false;
+      failure.closest('label').dispatchEvent(new MouseEvent('dblclick'));
+      pending.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if ($('#photos-confirm').hidden || !$('#photos-associate').disabled) return false;
+      rows()[0].click();
+      if ($('#photos-associate').disabled) return false;
+      previousTasks.set(ready.id, { ...failed, id: ready.id });
+      $('#photos-associate').click();
+      if ($('#photos-confirm').hidden || !$('#photos-associate').disabled || !rows().every(input => input.disabled)) return false;
+      previousTasks.set(ready.id, ready);
+      photos.refreshChoice();
+      return rows()[0].value === ready.id && !rows()[0].disabled && $('#photos-associate').disabled;
+    } finally {
+      previousTasks = original;
+      photos.refreshChoice();
+    }
+  })()`), '只显示同设备已下载的手机日志，失败和等待任务应可见且无法关联');
   await main.evaluate("$('#photos-link').click()");
   assert.ok(await main.evaluate("$('#photos-confirm').hidden && !$('#photos').hidden"));
   if (await main.evaluate(hasMaterial)) {
