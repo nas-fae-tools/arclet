@@ -82,9 +82,9 @@ html[data-material] .photo-detail { background: transparent; }
   display: flex; align-items: center; gap: 8px; padding: 4px 7px; min-height: 48px;
   border-radius: 5px; color: var(--ink); cursor: pointer; font-size: 12px; line-height: 19px;
 }
-.photo-log:hover { background: var(--wash); }
+.photo-log:has(:enabled):hover { background: var(--wash); }
 .photo-log:has(:checked) { background: var(--selection); }
-.photo-log .photo-match { color: var(--accent); flex: none; }
+#photos-confirm .photo-log:has(:disabled) { cursor: default; }
 #photos-empty { text-align: center; padding: 12px 0; color: var(--muted); }
 #photos-confirm .photo-line { padding-top: 6px; border-top: 1px solid var(--line); }
 #photos-confirm button { min-height: 26px; padding: 0 8px; }
