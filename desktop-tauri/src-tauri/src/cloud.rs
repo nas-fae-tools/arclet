@@ -109,7 +109,11 @@ impl Transfer {
     fn progress(&mut self, received: u64, total: Option<u64>) {
         // 解密接口接收完原包后才开始处理，响应中的结果编号可能稍后才返回。
         if self.stage == "上传中" && received > 0 && total == Some(received) {
-            self.set_stage("解密中");
+            self.set_stage(if self.checkpoint.apple_tv {
+                "尝试 Apple TV 解密"
+            } else {
+                "解密中"
+            });
         } else {
             self.received = received;
             self.total = total;
@@ -1139,7 +1143,7 @@ pub(crate) fn transfer_progress(app: &AppHandle, id: &str, received: u64, total:
         row.progress(received, total);
         row.stage.clone()
     };
-    if stage == "解密中" {
+    if matches!(stage.as_str(), "解密中" | "尝试 Apple TV 解密") {
         cloud.publish(app);
         return;
     }
@@ -1236,6 +1240,7 @@ async fn transfer_batch(app: AppHandle, batch: Vec<Transfer>, pins: Vec<std::fs:
                     id,
                     &row.source,
                     row.log.label == "iOS",
+                    row.local,
                     service_unavailable,
                 )
                 .await
@@ -2417,6 +2422,7 @@ pub async fn cloud_request(
                             | "下载中"
                             | "上传中"
                             | "解密中"
+                            | "尝试 Apple TV 解密"
                             | "解密响应较慢"
                             | "获取结果"
                             | "下载结果"
@@ -2591,6 +2597,11 @@ mod tests {
         assert_eq!(row.received, 99);
         row.progress(100, Some(100));
         assert_eq!(row.stage, "解密中");
+        assert_eq!((row.received, row.total), (0, None));
+        row.checkpoint.apple_tv = true;
+        row.set_stage("上传中");
+        row.progress(100, Some(100));
+        assert_eq!(row.stage, "尝试 Apple TV 解密");
         assert_eq!((row.received, row.total), (0, None));
         row.set_stage("下载结果");
         row.progress(100, Some(100));

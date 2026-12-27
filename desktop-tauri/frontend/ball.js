@@ -11,6 +11,7 @@ let initialized = false, update = {};
 let assistantOpen = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
+  '尝试 Apple TV 解密': 'waiting',
   '下载中': 'down', '下载结果': 'down', '上传中': 'up', '解密中': 'waiting', '解密响应较慢': 'waiting', '获取结果': 'waiting',
   '核验中': 'verify', '解压中': 'extract',
 };

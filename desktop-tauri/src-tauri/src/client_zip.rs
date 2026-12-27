@@ -26,10 +26,11 @@ fn open(path: &Path) -> Result<zip::ZipArchive<File>, AnalysisError> {
 
 const MAX_ZIP_ENTRIES: usize = 100_000;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ZipStats {
     bytes: Option<u64>,
     entries: Option<usize>,
+    pub has_log: bool,
 }
 
 impl std::fmt::Display for ZipStats {
@@ -87,6 +88,15 @@ pub fn inspect_zip(path: &Path) -> (ZipStats, Result<(), ZipIssue>) {
                 return Err(ZipIssue::Invalid);
             }
             has_file |= entry.is_file();
+            if !stats.has_log && entry.is_file() && entry.size() > 0 {
+                stats.has_log = entry.name().is_ok_and(|name| {
+                    name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        ["txt", "log", "decoded"]
+                            .iter()
+                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                    })
+                });
+            }
         }
         if !has_file {
             return Err(ZipIssue::Empty);
