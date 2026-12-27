@@ -1056,7 +1056,7 @@ html[data-theme-image]:not([data-material]) .appearance-controls:has(#ball-upgra
   background: var(--selection);
 }
 @media (forced-colors: none) {
-  #ticket-excluded button[aria-pressed="true"] {
+  :is(#ticket-excluded, #cleanup-kinds) button[aria-pressed="true"] {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--on-accent);

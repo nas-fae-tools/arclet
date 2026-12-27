@@ -23,6 +23,22 @@ function withSerial(task, records = []) {
   if (taskTiming.has(task)) taskTiming.set(projected, taskTiming.get(task));
   return projected;
 }
+const platformOrder = ['固件', 'Windows', 'macOS', '安卓', '鸿蒙', 'iOS'];
+function historyPlatform(task) {
+  return firmware(task) ? '固件' : task.log_type || '其他';
+}
+function historyKey(task, group) {
+  if (!group.startsWith('device:')) return group;
+  const platform = historyPlatform(task);
+  // 只采用标准手机导出名中的 UUID 区分来源，型号、用户名和下载任务 ID 都不能标识手机。
+  const device = mobileTypes.has(platform) && task.source.split(/[\\/]/).pop().match(
+    /^[a-z\d]{16}_.+_([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})_\d{4}-\d\d-\d\d_\d\d_\d\d_\d\d(?:_logs)?(?: \(\d+\))?(?:-decoded)?(?: \(\d+\))?\.zip$/i);
+  return JSON.stringify([group, platform, device ? device[1].toLowerCase() : '']);
+}
+function platformRank(task) {
+  const index = platformOrder.indexOf(historyPlatform(task));
+  return index < 0 ? platformOrder.length : index;
+}
 function historyPriority(task) {
   if (firmware(task)) return task.state === 'succeeded' && task.report ? 0 : 1;
   if (task.state !== 'succeeded') return 4;
@@ -132,28 +148,27 @@ function revealTask(id) {
   row?.scrollIntoView({block: 'nearest'});
   row?.focus({preventScroll: true});
 }
+function historyControl(meta, label, action, click) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'action-link ' + action;
+  button.dataset.action = action;
+  button.textContent = label;
+  button.onclick = click;
+  meta.append(button);
+  return button;
+}
 function historyControls(task, children, key, fold, meta) {
-  const all = [task, ...children];
   const types = new Map();
-  const failures = all.filter(finalFailure);
-  for (const entry of all) {
-    const label = entry.log_type || (firmware(entry) ? '固件' : '其他');
+  const failures = children.filter(finalFailure);
+  for (const entry of children) {
+    const label = historyPlatform(entry);
     const counts = types.get(label) || {total: 0, failed: 0};
     counts.total++;
     if (finalFailure(entry)) counts.failed++;
     types.set(label, counts);
   }
-  const control = (label, action, click) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'action-link ' + action;
-    button.dataset.action = action;
-    button.textContent = label;
-    button.onclick = click;
-    meta.append(button);
-    return button;
-  };
-  const toggle = control('共 ' + all.length + ' 份 ' + (fold?.open ? '▾' : '▸'), 'history-toggle', () => {
+  const toggle = historyControl(meta, '历史 ' + children.length + ' 份 ' + (fold?.open ? '▾' : '▸'), 'history-toggle', () => {
     historyScope().folds.set(key, {open: !fold?.open, limit: fold?.limit ?? batchSize});
     render();
   });
@@ -161,13 +176,15 @@ function historyControls(task, children, key, fold, meta) {
   toggle.ariaExpanded = String(Boolean(fold?.open));
   toggle.dataset.hint = [task.serial || task.customer, ...[...types].map(([label, n]) =>
     label + ' ' + n.total + ' 份' + (n.failed ? '（失败 ' + n.failed + ' 份）' : ''))].filter(Boolean).join('\n');
-  if (failures.length) control('失败 ' + failures.length, 'history-failures', () => {
+  if (failures.length) historyControl(meta, '失败 ' + failures.length, 'history-failures', () => {
     if (!fold?.open) toggle.click();
     revealTask(failures[0].id);
   });
-  const group = control('选择整组', 'history-select', () => {
+}
+function groupSelection(meta, members) {
+  const group = historyControl(meta, '选择整组', 'history-select', () => {
     if (!selecting || batchBusy) return;
-    const available = all.filter(selectable);
+    const available = members.map(id => previousTasks.get(id)).filter(selectable);
     const clear = available.every(t => selected.has(t.id));
     for (const t of available) {
       if (clear) selected.delete(t.id); else selected.add(t.id);
@@ -175,7 +192,7 @@ function historyControls(task, children, key, fold, meta) {
     syncSelection();
   });
   group.hidden = !selecting;
-  group.dataset.hint = '包含尚未展开的历史日志';
+  group.dataset.hint = '包含组内所有平台和历史日志';
 }
 
 const smartLabels = {5: '重映射扇区', 197: '待映射扇区', 198: '无法校正扇区', 199: '接口 CRC 错误'};
