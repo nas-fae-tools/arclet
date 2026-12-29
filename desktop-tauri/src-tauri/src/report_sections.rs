@@ -523,11 +523,15 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
         .map(|u| &u.stamp)
         .find(|s| !s.is_empty())
     {
-        let _ = write!(html, "最新用量快照上文时间 {}（UTC+8）。", e(stamp));
+        let _ = write!(
+            html,
+            r#"<span class="storage-usage-time">最新用量快照上文时间 {}（UTC+8）。</span>"#,
+            e(stamp)
+        );
     }
     let combined = recovery::combined_history(data);
     recovery::heading(html, data, combined);
-    html.push_str("</p></div>");
+    html.push_str(r#"</p><div class="storage-switch" role="group" aria-label="存储与磁盘视图" hidden><button type="button" data-view="storage" aria-pressed="true">存储视图</button><button type="button" data-view="disks" aria-pressed="false">硬盘视图</button></div></div>"#);
     // 保留原分组索引，避免折叠历史卡片改变盘位、缓存和错误证据的锚点。
     let first_raid = data.layout.iter().find_map(|g| g.raids.first()).copied();
     if combined {
@@ -654,7 +658,7 @@ fn storage_card(
             space_row(html, space);
         }
         disk_tables(html, data, group, group_idx);
-        recovery::clues(html, data, group);
+        recovery::clues(html, data, group, group_idx);
         missing_evidence(html, data, group);
         disk_history(html, data, group);
     }
@@ -681,10 +685,14 @@ fn disk_tables(
         if rows.is_empty() && unseen.is_empty() {
             continue;
         }
+        let kind = if nvme { "nvme" } else { "hdd" };
         if group.historical_members_only() {
             html.push_str(r#"<div class="table-scroll"><table class="disktbl disk-table past-table" aria-label="历史 SMART 检测记录"><tr><th>历史盘位</th><th>本次状态</th><th>型号</th><th>序列号</th><th>容量</th><th>历史检测</th><th>检测温度</th>"#);
         } else {
-            html.push_str(r#"<div class="table-scroll"><table class="disktbl disk-table"><tr><th>盘位</th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>阵列状态</th><th>温度</th>"#);
+            let _ = write!(
+                html,
+                r#"<div class="table-scroll"><table class="disktbl disk-table" data-disk-kind="{kind}"><tr><th>盘位</th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>阵列状态</th><th>温度</th>"#
+            );
         }
         html.push_str("<th>通电时间</th>");
         let show_usage = group.title == layout::UNKNOWN;
@@ -697,7 +705,6 @@ fn disk_tables(
         for &(idx, i) in rows {
             let disk = &data.disks[idx];
             let info = &disk.info;
-            let kind = if nvme { "nvme" } else { "hdd" };
             let prefix = if nvme { "N" } else { "H" };
             let label = structured::disk_label(&info.label);
             let slot = structured::dash(&info.slot);
