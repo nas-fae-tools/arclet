@@ -26,13 +26,16 @@ pub struct Storage {
     pub(crate) system: system::System,
     pub(crate) ups: ups::Ups,
     df: layout::LogDf,
+    pub(crate) capture: layout::Capture,
+    pub(crate) archive: layout::Archive,
     pub database: database::Database,
     pub groups: Vec<Group>,
     pub notice: String,
     pub findings: Vec<findings::Finding>,
     pub verdict: health::Verdict,
     pub snapshot_pci: BTreeMap<String, String>,
-    pub last_slots: BTreeMap<String, (i128, String)>,
+    pub last_slots: history::SlotMap,
+    pub(crate) previous_slots: history::SlotMap,
     pub timeline: Vec<TimelineEvent>,
 }
 pub struct TimelineEvent {
@@ -264,8 +267,18 @@ pub(super) fn collect(
         );
     }
     timeline.sort_by_key(|event| std::cmp::Reverse(event.at));
+    let (last_slots, previous_slots) = history.slot_records(disks);
+    let archive = layout::Archive::collect(
+        &mut history,
+        &database,
+        !previous_slots.is_empty(),
+        logs.cancel,
+    )?;
     Ok(Storage {
-        last_slots: history.last_slots(),
+        archive,
+        capture: layout::Capture::default(),
+        last_slots,
+        previous_slots,
         system: history.system,
         ups: history.ups,
         df: history.df,

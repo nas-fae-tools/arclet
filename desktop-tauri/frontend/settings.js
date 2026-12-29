@@ -16,7 +16,7 @@ const hints = bindHints($('#settings-hint'));
 const feedbackPopup = $('#settings-feedback-popup');
 const toast = bindToast(feedbackPopup);
 
-// 现有错误与状态节点继续负责无障碍播报，浮层只负责呈现。
+// 操作回执用浮层，账号和表单错误留在对应设置项旁，切回页签仍可查看。
 const settingsFeedback = new MutationObserver(records => {
   for (const { target } of records) {
     const node = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
@@ -40,7 +40,7 @@ let startupAllowed = false;
 
 const settingsWindow = window.__TAURI__.window.getCurrentWindow();
 const ticketGap = bindStepper('ticket-gap', 'ticket_gap', 2, 100, '0 关闭接待差值提醒');
-const cloudHistory = bindStepper('cloud-history', 'cloud_serial_history_limit', 5, 10, '0 关闭历史建议', '#cloud-history-error');
+const cloudHistory = bindStepper('cloud-history', 'cloud_serial_history_limit', 5, 10, '0 关闭历史建议');
 
 let closing = false;
 const closeButton = $('#close');
@@ -433,6 +433,7 @@ function renderWatchFolders(paths = pendingConfig().watch_dirs) {
 function releaseDirectory(entry) {
   const job = entry.job;
   if (!job) return;
+  if (job.confirming) $('#cleanup-confirm').close('cancel');
   if (hints.owner === job.cancel || job.actions.contains(hints.owner)) hints.close();
   entry.job = null;
   clearTimeout(job.timer);
@@ -507,19 +508,19 @@ async function scanDirectory(entry, cleanup) {
     const choices = document.createElement('div'); choices.className = 'setting-toggle-group';
     choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', cleanup ? '清理类型' : '分析类型');
     const action = document.createElement('button'); action.className = 'action-link folder-submit';
+    if (cleanup) action.classList.add('destructive');
     const selected = new Set();
     const update = () => {
       const count = [...selected].reduce((sum, key) => sum + counts[key], 0);
-      action.textContent = cleanup ? `清理 ${count} 项` : `分析 ${count} 份`;
+      action.textContent = cleanup ? `删除 ${count} 项…` : `分析 ${count} 份`;
       action.disabled = !count;
-      action.dataset.hint = cleanup ? '立即删除所选类别的文件' : '立即加入分析队列';
+      action.dataset.hint = cleanup ? '核对目录和所选类别后删除' : '立即加入分析队列';
     };
-    const labels = cleanup ? { sources: '日志包', results: '解压结果', documents: '链接文档', empty: '空客户目录' } : { TGZ: 'TGZ', ZIP: 'ZIP' };
+    const labels = cleanup ? { sources: '日志包', results: '解压结果（含报告）', documents: '链接文档', empty: '空客户目录' } : { TGZ: 'TGZ', ZIP: 'ZIP' };
     for (const [key, label] of Object.entries(labels)) {
       if (!counts[key]) continue;
       const button = document.createElement('button');
       button.dataset.category = key;
-      if (key === 'results') button.dataset.hint = '解压结果包含其中的诊断报告';
       button.textContent = `${label} ${counts[key]}`;
       if (!cleanup || key === 'results' || key === 'empty') selected.add(key);
       button.setAttribute('aria-pressed', String(selected.has(key)));
@@ -532,7 +533,19 @@ async function scanDirectory(entry, cleanup) {
     }
     update();
     action.onclick = async () => {
-      if (!selected.size || job.busy || entry.job !== job) return;
+      if (!selected.size || job.busy || job.confirming || entry.job !== job) return;
+      if (cleanup) {
+        const dialog = $('#cleanup-confirm');
+        const scope = [...selected].map(key => labels[key] + ' ' + counts[key] + ' 项');
+        $('#cleanup-root').textContent = root;
+        $('#cleanup-scope').textContent = '将删除' + scope.join('、') + '。';
+        job.confirming = true;
+        dialog.returnValue = 'cancel';
+        dialog.showModal();
+        await new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+        job.confirming = false;
+        if (entry.job !== job || dialog.returnValue !== 'delete') return;
+      }
       job.busy = cancel.disabled = true;
       actions.hidden = true;
       directoryMessage(entry, cleanup ? '正在核对所选文件…' : '正在加入分析队列…');
@@ -586,10 +599,41 @@ const sourceForm = $('#update-source-form');
 const sourceInput = $('#update-source');
 const editSource = $('#edit-update-source');
 const sourceError = $('#update-source-error');
+function updateTime(seconds) {
+  const date = new Date(seconds * 1000);
+  const today = new Date(Date.now());
+  const clock = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (date.toDateString() === today.toDateString()) return '今天 ' + clock;
+  today.setDate(today.getDate() + 1);
+  if (date.toDateString() === today.toDateString()) return '明天 ' + clock;
+  return (date.getMonth() + 1) + '月' + date.getDate() + '日 ' + clock;
+}
+let lastUpdateState;
+function renderUpdateTime() {
+  const state = lastUpdateState;
+  if (!state) return;
+  const last = state.last_check ? '上次检查 ' + updateTime(state.last_check) : '';
+  const retry = state.retry_at ? updateTime(state.retry_at) + ' 重试' : '';
+  const message = state.state === 'available' ? '' : state.message;
+  const info = $('#update-status');
+  const summary = state.network_failed && state.state === 'error' ? '无法连接工具商店' : message;
+  info.textContent = [summary, retry || last].filter(Boolean).join(' · ') || '尚未检查更新';
+  info.title = [message, last, retry].filter(Boolean).join(' · ');
+  $('#update-reminder-time').textContent = state.remind_at > Date.now() / 1000 && state.automatic !== false
+    ? updateTime(state.remind_at) + ' 提醒' : '';
+}
+window.addEventListener('focus', renderUpdateTime);
+$('#view-update').onclick = () => invoke('open_update').catch(error => { sourceError.textContent = String(error); });
 function updateState(state) {
+  lastUpdateState = state;
   updateBusy = ['checking', 'downloading', 'verifying', 'waiting'].includes(state.state);
-  $('#update-status').textContent = state.message || '尚未检查更新';
-  $('#check-update').disabled = updateBusy || savingSource || state.state === 'unconfigured';
+  renderUpdateTime();
+  $('#available-update').hidden = !state.candidate || state.skipped;
+  if (state.candidate) {
+    const channel = state.candidate.channel === 'beta' ? 'Beta' : '正式版';
+    $('#available-version').textContent = '发现' + channel + ' v' + state.candidate.version;
+  }
+  $('#check-update').disabled = (updateBusy && state.state !== 'checking') || savingSource || state.state === 'unconfigured';
   renderBetaPreference();
   editSource.disabled = updateBusy || savingSource;
   sourceInput.disabled = updateBusy || savingSource;
@@ -857,8 +901,10 @@ cloudRequest('state').then(cloudAccount).catch(notice);
 
 const ticketRequest = (action, args = {}) => invoke('ticket_request', { action, args });
 
-function bindStepper(id, key, fallback, max, hint, errorSelector = '#settings-error') {
+function bindStepper(id, key, fallback, max, hint) {
   const input = $('#' + id);
+  const errorSelector = '#' + id + '-error';
+  const message = $(errorSelector);
   const decrease = $('#' + id + '-decrease');
   const increase = $('#' + id + '-increase');
   let editing = false, timer;
@@ -882,14 +928,15 @@ function bindStepper(id, key, fallback, max, hint, errorSelector = '#settings-er
     editing = false;
     if (next === null) {
       render(saved);
-      const message = errorSelector === '#settings-error' ? placeSettingsError(input) : $(errorSelector);
-      message.textContent = '请输入 0 到 ' + max + ' 的整数。';
-    } else if (next !== saved) {
-      if (errorSelector !== '#settings-error') $(errorSelector).textContent = '';
-      save({ [key]: next }, errorSelector, input);
-    } else {
-      render(saved);
+      input.setAttribute('aria-invalid', 'true');
+      message.textContent = '请输入 0 到 ' + max + ' 的整数，已恢复为 ' + saved + '。';
+      message.scrollIntoView({block: 'nearest'});
+      return;
     }
+    input.removeAttribute('aria-invalid');
+    message.textContent = '';
+    if (next !== saved) save({ [key]: next }, errorSelector, input);
+    else render(saved);
   }
   function step(delta, button) {
     const current = value() ?? pendingConfig()[key] ?? fallback;

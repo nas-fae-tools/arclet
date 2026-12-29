@@ -544,6 +544,21 @@
   const grid = document.querySelector('#theme-options');
   if (grid) {
     bindThemeTools();
+    // 吸顶筛选栏和吸底背景栏可能随宽度换行，按实际遮挡范围露出整张卡片。
+    const content = grid.closest('.settings-content');
+    const header = document.querySelector('.appearance-header');
+    const footer = document.querySelector('.appearance-footer');
+    grid.addEventListener('focusin', event => {
+      if (!event.target.matches(':focus-visible')) return;
+      const card = event.target.closest('.theme-card');
+      if (!card) return;
+      const top = header.getBoundingClientRect().bottom + 3;
+      const controls = document.querySelector('#ball-upgrade').hidden ? footer : footer.closest('.appearance-controls');
+      const bottom = controls.getBoundingClientRect().top - 3;
+      const bounds = card.getBoundingClientRect();
+      if (bounds.top < top) content.scrollTop += bounds.top - top;
+      else if (bounds.bottom > bottom) content.scrollTop += bounds.bottom - bottom;
+    });
     const filters = document.querySelector('#theme-filters');
     if (filters) {
       const buttons = () => [...filters.querySelectorAll('[data-theme-filter]:not([hidden])')];

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::fmt::Write;
 mod power;
+mod recovery;
 
 fn uglink_url(value: &str) -> Option<reqwest::Url> {
     let value = value.trim();
@@ -156,7 +157,7 @@ pub fn attention(
 }
 pub(crate) fn copy_field(value: &str, label: &str) -> String {
     if matches!(value.trim(), "" | "-") {
-        return "-".into();
+        return "—".into();
     }
     format!(
         r#"<button type="button" class="disk-copy" title="点击复制{label}" onclick="copyReportText(this.textContent)">{}</button>"#,
@@ -164,9 +165,19 @@ pub(crate) fn copy_field(value: &str, label: &str) -> String {
     )
 }
 fn cell(html: &mut crate::report::Html<'_>, text: &str) {
+    let text = if matches!(text.trim(), "" | "-") {
+        "—"
+    } else {
+        text
+    };
     let _ = write!(html, "<td>{}</td>", e(text));
 }
 fn metric(html: &mut crate::report::Html<'_>, value: &structured::Cell) {
+    // 任务列表恢复历史提醒时按四个 span 的顺序区分 SMART 指标，缺值也要保留位置。
+    if matches!(value.text.trim(), "" | "-" | "—") {
+        html.push_str(r#"<td><span class="okraw">—</span></td>"#);
+        return;
+    }
     let _ = write!(
         html,
         r#"<td><span class="{}">{}</span></td>"#,
@@ -175,42 +186,96 @@ fn metric(html: &mut crate::report::Html<'_>, value: &structured::Cell) {
     );
 }
 
-fn space_row(html: &mut crate::report::Html<'_>, space: &crate::rules::storage::layout::Space) {
+fn cache_label(html: &mut crate::report::Html<'_>, link: &layout::Binding, reverse: bool) {
+    html.push_str(r#"<span class="cache-label">"#);
+    if reverse {
+        if let Some(id) = link.space {
+            let _ = write!(html, r##"<a href="#space-{id}">{}</a>"##, e(&link.target));
+        } else {
+            let _ = write!(
+                html,
+                "{} · {} · 存储空间待确认",
+                e(&link.target),
+                e(&link.mode)
+            );
+        }
+    } else if let Some(cache) = &link.cache {
+        let _ = write!(
+            html,
+            r##"<a href="#cache-{}">{}</a>"##,
+            e(cache.trim_start_matches("SSD缓存")),
+            e(cache)
+        );
+    } else {
+        html.push_str("SSD缓存");
+    }
+    let _ = write!(html, " · <code>{}</code>", e(&link.kind));
+    if !link.historical.is_empty() {
+        let _ = write!(
+            html,
+            r#"<span title="历史 lsblk 设备树，时间为 UTC+8">历史 {}</span>"#,
+            e(&link.historical)
+        );
+    }
+    if !reverse || link.space.is_some() {
+        let _ = write!(html, " · {}", e(&link.mode));
+    }
+    html.push_str("</span>");
+    if !link.conflict.is_empty() {
+        let _ = write!(
+            html,
+            r#"<details class="cache-evidence"><summary>类型依据冲突</summary>{}</details>"#,
+            e(&link.conflict)
+        );
+    }
+}
+
+fn space_row(html: &mut crate::report::Html<'_>, space: &layout::Space) {
+    let anchor = space
+        .cache
+        .as_ref()
+        .and_then(|c| c.space)
+        .map_or_else(String::new, |id| format!(r#" id="space-{id}""#));
     let _ = write!(
         html,
-        r#"<div class="space-row"><div class="space-label"><strong>{}</strong> <span>{}</span> <span>{}</span>"#,
+        r#"<div class="space-row"{anchor}><div class="space-label"><strong>{}</strong> <span>{}</span> <span>{}</span>"#,
         e(&space.name),
         e(&space.fs),
         e(&space.mount)
     );
+    if let Some(cache) = &space.cache {
+        cache_label(html, cache, false);
+    }
     if let Some(usage) = &space.usage
         && usage.historical
     {
         let _ = write!(
             html,
-            "<span>容量 {}</span><span>历史快照 {}（UTC+8）</span>",
+            r#"<span class="past-volume"><span>容量 {}</span><span>历史快照 {}（UTC+8）</span></span>"#,
             e(&space.size),
             e(&usage.stamp)
         );
     }
     html.push_str("</div>");
     if let Some(usage) = &space.usage {
-        let tone = match usage.percent {
-            90.. => "critical",
-            80.. => "warning",
-            _ => "",
+        let (tone, label) = match usage.percent {
+            _ if usage.historical => ("past-usage", "当时已用"),
+            90.. => ("critical", "已用"),
+            80.. => ("warning", "已用"),
+            _ => ("", "已用"),
         };
         let _ = write!(
             html,
-            r#"<div class="space-usage {tone}"><div>已用 <strong>{}</strong>"#,
+            r#"<div class="space-usage {tone}"><div>{label} <strong>{}</strong>"#,
             e(&usage.used)
         );
         if !usage.historical {
             let _ = write!(html, " / {}", e(&space.size));
         }
+        let period = if usage.historical { "历史" } else { "" };
         let _ = write!(
             html,
-            r#" <span>可用 {}</span><b>{}%</b></div><progress aria-label="{} 使用率" max="100" value="{}"></progress></div>"#,
+            r#" <span>可用 {}</span><b>{}%</b></div><progress aria-label="{} {period}使用率" max="100" value="{}"></progress></div>"#,
             e(&usage.available),
             usage.percent,
             e(&space.name),
@@ -339,7 +404,7 @@ fn registered_state(group: &layout::Group) -> (&'static str, &'static str) {
     }
 }
 fn missing_evidence(html: &mut crate::report::Html<'_>, data: &Structured, group: &layout::Group) {
-    if group.unseen.is_empty() {
+    if group.unseen.is_empty() || group.historical_members_only() {
         return;
     }
     html.push_str(r#"<details class="missing-evidence"><summary>查看缺盘判断依据</summary>"#);
@@ -460,56 +525,140 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
     {
         let _ = write!(html, "最新用量快照上文时间 {}（UTC+8）。", e(stamp));
     }
-    html.push_str("点击型号或序列号复制，点击盘位复制原始信息。SMART 红色为指标提醒，不安全断电为累计记录。</p></div>");
-    let mut first_raid = true;
+    let combined = recovery::combined_history(data);
+    recovery::heading(html, data, combined);
+    html.push_str("</p></div>");
+    // 保留原分组索引，避免折叠历史卡片改变盘位、缓存和错误证据的锚点。
+    let first_raid = data.layout.iter().find_map(|g| g.raids.first()).copied();
+    if combined {
+        recovery::history_summary(html, data, None);
+        for (index, group) in data.layout.iter().enumerate() {
+            if group.historical {
+                storage_card(html, data, rule_ids, index, first_raid);
+            }
+        }
+        html.push_str("</details>");
+    }
     for (group_idx, group) in data.layout.iter().enumerate() {
-        html.push_str(r#"<div class="storage-group" data-report-search>"#);
-        if group.system {
-            power::system_disk(html, data, group, group_idx, rule_ids);
+        if group.historical {
+            if combined {
+                continue;
+            }
+            recovery::history_summary(html, data, Some(group));
+        }
+        storage_card(html, data, rule_ids, group_idx, first_raid);
+        if group.historical {
+            html.push_str("</details>");
+        }
+    }
+    html.push_str(r#"<p class="metric-note" data-search-ignore>RAID 在线/应有取自 mdstat.log，缺失位需结合成员盘核对。SMART 5、197、198 为介质指标，199 为接口 CRC 错误。NVMe 已用寿命 ≥80% 或备用空间低于阈值标红，累计写入按 512000 字节/单位换算。PCI 槽位取最新枚举。</p></section>"#);
+}
+
+fn storage_card(
+    html: &mut crate::report::Html<'_>,
+    data: &Structured,
+    rule_ids: &[String],
+    group_idx: usize,
+    first_raid: Option<usize>,
+) {
+    let group = &data.layout[group_idx];
+    let history = if group.historical {
+        " data-historical"
+    } else {
+        ""
+    };
+    let _ = write!(
+        html,
+        r#"<div class="storage-group" data-report-search{history}>"#
+    );
+    if group.system {
+        power::system_disk(html, data, group, group_idx, rule_ids);
+    } else {
+        let cache = group.title.starts_with("SSD缓存");
+        let anchor = if cache {
+            format!(
+                r#" id="cache-{}""#,
+                e(group.title.trim_start_matches("SSD缓存"))
+            )
         } else {
-            let _ = write!(
-                html,
-                r#"<div class="storage-title"><span class="storage-icon pool" aria-hidden="true"></span><strong>{}</strong>"#,
-                e(&group.title)
-            );
-            if !group.level.is_empty() {
-                let _ = write!(html, r#"<b class="storage-level">{}</b>"#, e(&group.level));
-            }
-            if !group.size.is_empty() {
-                let _ = write!(html, "<span>池容量 {}</span>", e(&group.size));
-            }
-            if group.raids.is_empty() && !group.disks.is_empty() {
-                let _ = write!(html, "<span>已识别 {} 块硬盘</span>", group.disks.len());
-            }
-            html.push_str("</div>");
+            String::new()
+        };
+        let _ = write!(
+            html,
+            r#"<div class="storage-title"{anchor}><span class="storage-icon pool" aria-hidden="true"></span><strong>{}</strong>"#,
+            e(&group.title)
+        );
+        // 缺少登记库时，独立的卷和盘位记录已在标题中标明历史来源。
+        if group.historical && (cache || !data.storage.database.pools.is_empty()) {
+            html.push_str(r#"<b class="past-label">仅历史记录</b>"#);
+        } else if group.historical_members_only() {
+            html.push_str(r#"<b class="past-label">历史硬盘记录</b>"#);
         }
-        for &idx in &group.raids {
-            if first_raid {
-                html.push_str(r#"<span id="raidsec"></span>"#);
-                first_raid = false;
-            }
-            raid_row(html, data, idx, group);
+        if !group.level.is_empty() {
+            let _ = write!(html, r#"<b class="storage-level">{}</b>"#, e(&group.level));
         }
-        for &idx in &group.other_usage {
-            let disk = &data.disks[idx];
-            let _ = write!(
-                html,
-                r#"<span class="storage-note">登记盘 · 当前{} · {}</span>"#,
-                e(&structured::disk_usage(&disk.info.used_for)),
-                copy_field(&disk.info.serial, "序列号")
-            );
+        if !group.size.is_empty() {
+            let label = if cache {
+                "缓存容量"
+            } else if group.historical || group.historical_members_only() {
+                "登记容量"
+            } else {
+                "池容量"
+            };
+            let _ = write!(html, "<span>{label} {}</span>", e(&group.size));
         }
-        if !group.system {
-            for space in &group.spaces {
-                space_row(html, space);
-            }
-            disk_tables(html, data, group, group_idx);
-            missing_evidence(html, data, group);
-            disk_history(html, data, group);
+        if group.raids.is_empty() && !group.disks.is_empty() {
+            let _ = write!(html, "<span>已识别 {} 块硬盘</span>", group.disks.len());
+        }
+        if group.historical_members_only() {
+            let _ = write!(html, "<span>登记 {} 块</span>", group.unseen.len());
+        }
+        if cache && group.cache_targets.is_empty() {
+            html.push_str(r#"<span class="cache-pending">存储空间、类型及模式待确认</span>"#);
         }
         html.push_str("</div>");
     }
-    html.push_str(r#"<p class="metric-note" data-search-ignore>RAID 在线/应有取自 mdstat.log，缺失位需结合成员盘核对。SMART 5、197、198 为介质指标，199 为接口 CRC 错误。NVMe 已用寿命 ≥80% 或备用空间低于阈值标红，累计写入按 512000 字节/单位换算。PCI 槽位取最新枚举。</p></section>"#);
+    let pending = group.cache_targets.iter().filter(|t| !t.observed).count();
+    for target in &group.cache_targets {
+        cache_label(html, target, true);
+        if !target.observed && pending != group.cache_targets.len() {
+            html.push_str(r#"<span class="cache-pending">运行状态待确认</span>"#);
+        }
+    }
+    if pending > 0 && pending == group.cache_targets.len() {
+        html.push_str(r#"<span class="cache-pending">运行状态待确认</span>"#);
+    }
+    if group.historical_members_only() {
+        recovery::group_status(html, data, group);
+    }
+    for &idx in &group.raids {
+        if first_raid == Some(idx) {
+            html.push_str(r#"<span id="raidsec"></span>"#);
+        }
+        raid_row(html, data, idx, group);
+    }
+    for &idx in &group.other_usage {
+        let disk = &data.disks[idx];
+        let _ = write!(
+            html,
+            r#"<span class="storage-note">登记盘 · 当前{} · {}</span>"#,
+            e(&structured::disk_usage(&disk.info.used_for)),
+            copy_field(&disk.info.serial, "序列号")
+        );
+    }
+    if !group.system {
+        if group.title == layout::PAST_DISKS {
+            recovery::slots(html, data);
+        }
+        for space in &group.spaces {
+            space_row(html, space);
+        }
+        disk_tables(html, data, group, group_idx);
+        recovery::clues(html, data, group);
+        missing_evidence(html, data, group);
+        disk_history(html, data, group);
+    }
+    html.push_str("</div>");
 }
 fn disk_tables(
     html: &mut crate::report::Html<'_>,
@@ -532,20 +681,13 @@ fn disk_tables(
         if rows.is_empty() && unseen.is_empty() {
             continue;
         }
-        html.push_str(r#"<div class="table-scroll"><table class="disktbl disk-table"><tr><th>盘位</th><th>设备</th>"#);
-        if nvme {
-            html.push_str("<th>PCI<br>物理槽位</th>");
+        if group.historical_members_only() {
+            html.push_str(r#"<div class="table-scroll"><table class="disktbl disk-table past-table" aria-label="历史 SMART 检测记录"><tr><th>历史盘位</th><th>本次状态</th><th>型号</th><th>序列号</th><th>容量</th><th>历史检测</th><th>检测温度</th>"#);
+        } else {
+            html.push_str(r#"<div class="table-scroll"><table class="disktbl disk-table"><tr><th>盘位</th><th>设备</th><th>型号</th><th>序列号</th><th>容量</th><th>阵列状态</th><th>温度</th>"#);
         }
-        html.push_str("<th>型号</th><th>序列号</th><th>容量</th>");
+        html.push_str("<th>通电时间</th>");
         let show_usage = group.title == layout::UNKNOWN;
-        if show_usage {
-            html.push_str("<th>用途</th>");
-        }
-        let show_state = (group.raids.len() == 1 && !show_usage) || !group.unseen.is_empty();
-        if show_state {
-            html.push_str("<th>阵列状态</th>");
-        }
-        html.push_str("<th>温度</th><th>通电时间</th>");
         if nvme {
             html.push_str("<th>已用寿命</th><th>可用备用空间</th><th>不安全断电<br>累计次数</th><th>累计写入</th>");
         } else {
@@ -559,37 +701,41 @@ fn disk_tables(
             let prefix = if nvme { "N" } else { "H" };
             let label = structured::disk_label(&info.label);
             let slot = structured::dash(&info.slot);
-            let primary = if label == "-" { &slot } else { &label };
+            let primary = if label == "-" && slot == "-" {
+                "—"
+            } else if label == "-" {
+                &slot
+            } else {
+                &label
+            };
             let _ = write!(
                 html,
-                r#"<tr id="disk-{kind}-{i}"><td class="disk-slot" data-label="{}" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" onclick="copyText('dk{prefix}{i}')"><b>{}</b>"#,
+                r#"<tr id="disk-{kind}-{i}"><td class="disk-slot" data-label="{}"><button type="button" title="点击复制该盘 sysinfo 原始信息（model/serial/size/name/dev_name/slot）" aria-label="复制 {} 的盘位原始信息" onclick="copyText('dk{prefix}{i}')"><b>{}</b>"#,
                 e(&label),
+                e(primary),
                 e(primary)
             );
-            if slot != "-" && &slot != primary {
+            if slot != "-" && slot != primary {
                 let _ = write!(html, "<small>{}</small>", e(&slot));
             }
             let _ = write!(
                 html,
-                r#"<span hidden id="dk{prefix}{i}">{}</span></td>"#,
+                r#"</button><span hidden id="dk{prefix}{i}">{}</span></td>"#,
                 e(&disk.raw_json)
             );
-            let _ = write!(
-                html,
-                "<td><code>{}</code></td>",
-                e(&structured::dash(&info.dev_name))
-            );
-            if nvme {
-                cell(
-                    html,
-                    &structured::dash(
-                        data.storage
-                            .snapshot_pci
-                            .get(&info.name)
-                            .map_or("", String::as_str),
-                    ),
-                );
+            html.push_str("<td>");
+            if matches!(info.dev_name.trim(), "" | "-") {
+                html.push_str("—");
+            } else {
+                let _ = write!(html, "<code>{}</code>", e(&info.dev_name));
             }
+            if nvme
+                && let Some(pci) = data.storage.snapshot_pci.get(&info.name)
+                && !matches!(pci.trim(), "" | "-")
+            {
+                let _ = write!(html, "<small>PCI {}</small>", e(pci));
+            }
+            html.push_str("</td>");
             let _ = write!(
                 html,
                 "<td>{}</td><td>{}</td>",
@@ -598,22 +744,27 @@ fn disk_tables(
             );
             cell(html, &disk.size);
             if show_usage {
-                cell(html, &structured::disk_usage(&info.used_for));
-            }
-            if show_state {
+                let _ = write!(
+                    html,
+                    "<td>待确认<small>用途：{}</small></td>",
+                    e(&structured::disk_usage(&info.used_for))
+                );
+            } else if group.raids.len() == 1 || !group.unseen.is_empty() {
                 let (tone, state) = member_state(data, group, disk);
                 let _ = write!(html, r#"<td class="{tone}">{state}</td>"#);
+            } else {
+                cell(html, "—");
             }
             for value in [
                 &if info.temperature > 0 {
                     format!("{}°C", info.temperature)
                 } else {
-                    "-".into()
+                    "—".into()
                 },
                 &if info.power_on_hours > 0 {
                     format!("{} h", info.power_on_hours)
                 } else {
-                    String::new()
+                    "—".into()
                 },
             ] {
                 cell(html, value);
@@ -632,26 +783,29 @@ fn disk_tables(
         }
         let (tone, state) = registered_state(group);
         for (idx, disk) in unseen {
+            if group.historical_members_only() {
+                recovery::row(html, data, group, group_idx, idx, disk);
+                continue;
+            }
             let _ = write!(
                 html,
                 r#"<tr class="registered {tone}" id="disk-registered-{group_idx}-{idx}" title="型号、序列号和容量来自 storage_db 登记，历史盘位取自同一序列号的日志"><td>"#
             );
             if let Some((_, slot)) = data.storage.last_slots.get(disk.serial.trim()) {
-                let _ = write!(html, "历史 {}", e(slot));
+                let _ = write!(html, "历史 {}", e(&slot.to_ascii_uppercase()));
             } else {
                 html.push_str("—");
             }
-            html.push_str("</td><td>—</td>");
-            if nvme {
-                cell(html, "—");
-            }
+            html.push_str("</td>");
+            recovery::unseen_status(html, data);
             let _ = write!(
                 html,
-                r#"<td>{}</td><td>{}</td><td>{}</td><td>{state}</td>"#,
+                r#"<td>{}</td><td>{}</td>"#,
                 copy_field(&disk.model, "型号（来源：storage_db 登记）"),
                 copy_field(&disk.serial, "序列号（来源：storage_db 登记）"),
-                e(&structured::dash(&layout::bytes(disk.size)))
             );
+            cell(html, &layout::bytes(disk.size));
+            cell(html, state);
             // 历史 SMART 记录只作判断依据，不能填入当前的温度、通电时间及四项指标。
             for _ in 0..6 {
                 cell(html, "—");

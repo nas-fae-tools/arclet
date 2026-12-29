@@ -79,7 +79,7 @@
     <section id="folders" hidden aria-labelledby="folders-title">
       <h2 id="folders-title" class="sr-only">目录管理</h2>
       <div class="setting-rows">
-        <div class="setting-row"><label for="monitor-enabled" data-hint="新增或变化的日志包将自动分析。已有日志包可手动扫描。">自动分析</label><input id="monitor-enabled" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row"><label for="monitor-enabled" data-hint="新增或变化的日志包将自动分析。已有日志包可手动扫描。">自动监控</label><input id="monitor-enabled" class="switch" type="checkbox" role="switch"></div>
       </div>
       <section class="directory-group settings-group-start" aria-labelledby="watch-heading">
         <div class="folder-heading">
@@ -137,7 +137,7 @@
           </div>
           <label id="shortcut-other-row" class="shortcut-other" hidden>其他按键<input id="shortcut-other" autocomplete="off" spellcheck="false"></label>
           <p id="shortcut-applied" role="status">当前组合：未启用</p>
-          <p id="shortcut-error" class="sr-only settings-feedback" role="alert" hidden></p>
+          <p id="shortcut-error" class="settings-notice" role="alert" hidden></p>
         </div>
         <div class="setting-row"><label for="shortcut-action">触发后</label><select id="shortcut-action"><option value="open">打开最新解压目录</option><option value="list">显示主窗口</option></select></div>
       </form>
@@ -146,15 +146,16 @@
       <div class="setting-rows">
         <div class="setting-row"><span id="ticket-account">未登录</span><div class="theme-commands"><button id="ticket-login" class="action-link" type="button">登录</button><button id="ticket-logout" class="action-link" type="button" hidden>退出登录</button></div></div>
         <div class="setting-row"><label for="ticket-remember">记住登录</label><input id="ticket-remember" class="switch" type="checkbox" role="switch"></div>
-        <p id="ticket-error" class="sr-only settings-feedback" role="status"></p>
+        <p id="ticket-error" class="settings-notice" role="status"></p>
         <div class="setting-row">
           <label for="ticket-gap" data-hint="0 关闭接待差值提醒，1–100 设置提醒阈值">接待差值提醒阈值</label>
           <div class="setting-stepper">
             <button type="button" id="ticket-gap-decrease" aria-label="减少接待差值阈值" disabled>−</button>
-            <input id="ticket-gap" type="number" min="0" max="100" step="1" inputmode="numeric" disabled>
+            <input id="ticket-gap" type="number" min="0" max="100" step="1" inputmode="numeric" aria-describedby="ticket-gap-error" disabled>
             <button type="button" id="ticket-gap-increase" aria-label="增加接待差值阈值" disabled>+</button>
           </div>
         </div>
+        <p id="ticket-gap-error" class="settings-notice" role="alert"></p>
         <div class="setting-row"><label for="ticket-resume">上线提醒</label><input id="ticket-resume" type="checkbox" class="switch" role="switch"></div>
         <div class="setting-row"><label for="ticket-mode">比较范围</label><select id="ticket-mode"><option value="smart">智能模式</option><option value="same_shift">同班次</option><option value="all_online">全部在线</option><option value="exclude_shifts">自定义排除</option></select></div>
         <div class="setting-row" id="ticket-excluded-row" hidden><span id="ticket-excluded-label">排除班次</span><div id="ticket-excluded" class="setting-toggle-group" role="group" aria-labelledby="ticket-excluded-label"></div></div>
@@ -162,12 +163,12 @@
     </section>
     <section id="cloud" hidden aria-label="日志平台">
       <div class="setting-rows">
-        <div class="setting-row"><div><span>日志平台账号</span><small class="account-status" id="cloud-account">未登录</small></div><div class="theme-commands"><button id="cloud-login" class="action-link">登录</button><button id="cloud-logout" class="action-link" hidden>退出登录</button></div></div>
+        <div class="setting-row"><div><span>日志平台账号</span><small class="account-status" id="cloud-account">未登录</small></div><div class="theme-commands"><button id="cloud-login" class="action-link" aria-label="登录日志平台">登录</button><button id="cloud-logout" class="action-link" aria-label="退出登录（日志平台）" hidden>退出登录</button></div></div>
         <div class="setting-row"><label for="cloud-remember">记住平台登录</label><input id="cloud-remember" class="switch" type="checkbox" role="switch"></div>
-        <p id="cloud-error" class="sr-only settings-feedback" role="status"></p>
-        <div class="setting-row settings-group-start"><div><span>日志解密</span><small class="account-status" id="decode-status">未登录</small></div><div class="theme-commands"><button id="decode-login" class="action-link">登录</button><button id="decode-logout" class="action-link" hidden>退出登录</button></div></div>
+        <p id="cloud-error" class="settings-notice" role="status"></p>
+        <div class="setting-row settings-group-start"><div><span>日志解密</span><small class="account-status" id="decode-status">未登录</small></div><div class="theme-commands"><button id="decode-login" class="action-link" aria-label="登录日志解密服务">登录</button><button id="decode-logout" class="action-link" aria-label="退出登录（日志解密服务）" hidden>退出登录</button></div></div>
         <div class="setting-row"><label for="decode-remember">记住解密登录</label><input id="decode-remember" class="switch" type="checkbox" role="switch" checked></div>
-        <p id="decode-error" class="sr-only settings-feedback" role="status"></p>
+        <p id="decode-error" class="settings-notice" role="status"></p>
         <div class="setting-row cloud-location settings-group-start">
           <div class="setting-description">
             <span id="cloud-location-label">默认下载位置</span>
@@ -179,16 +180,16 @@
           </div>
           <div id="cloud-directory-menu" class="popover" popover role="menu" aria-labelledby="cloud-location-label"></div>
         </div>
-        <p id="cloud-directory-error" class="sr-only settings-feedback" role="status"></p>
+        <p id="cloud-directory-error" class="settings-notice" role="status"></p>
         <div class="setting-row"><label for="cloud-days">默认查询范围</label><select id="cloud-days"><option value="1">近 1 天</option><option value="3">近 3 天</option><option value="7">近 7 天</option></select></div>
         <div class="setting-row"><label for="cloud-type">列表默认类型</label><select id="cloud-type"><option value="">全部类型</option><option value="firmware">固件</option><option value="client">客户端</option><option value="player">播放器</option></select></div>
         <div class="setting-row"><label for="cloud-auto-clipboard">打开云端日志时自动读取剪贴板</label><input id="cloud-auto-clipboard" class="switch" type="checkbox" role="switch"></div>
         <div class="setting-row"><label for="cloud-history">序列号历史数量</label><div class="setting-stepper">
           <button type="button" id="cloud-history-decrease" aria-label="减少序列号历史数量" disabled>−</button>
-          <input id="cloud-history" type="number" min="0" max="10" step="1" inputmode="numeric" disabled>
+          <input id="cloud-history" type="number" min="0" max="10" step="1" inputmode="numeric" aria-describedby="cloud-history-error" disabled>
           <button type="button" id="cloud-history-increase" aria-label="增加序列号历史数量" disabled>+</button>
         </div></div>
-        <p id="cloud-history-error" class="sr-only settings-feedback" role="status"></p>
+        <p id="cloud-history-error" class="settings-notice" role="alert"></p>
       </div>
     </section>
     <section id="about" hidden aria-labelledby="about-title">
@@ -201,11 +202,15 @@
             <button id="check-update" class="action-link" type="button">检查更新</button>
           </div>
         </div>
+        <div id="available-update" class="setting-row" hidden>
+          <span><span id="available-version"></span><span id="update-reminder-time" class="version"></span></span>
+          <button id="view-update" type="button" class="action-link">查看更新</button>
+        </div>
         <form id="update-source-form" class="setting-row" hidden>
           <input id="update-source" type="text" inputmode="url" aria-label="工具商店地址" spellcheck="false" autocomplete="off">
           <button id="save-update-source" class="action-link" type="submit">保存并检查</button>
         </form>
-        <p id="update-source-error" class="sr-only settings-feedback" role="alert"></p>
+        <p id="update-source-error" class="settings-notice" role="alert"></p>
         <div class="setting-row">
           <label for="receive-beta-updates">接收 Beta 更新</label>
           <div class="update-actions">
@@ -213,7 +218,7 @@
             <input id="receive-beta-updates" class="switch" type="checkbox" role="switch" aria-describedby="update-channel">
           </div>
         </div>
-        <div class="setting-row"><label for="update-check">启动时检查更新</label><input id="update-check" class="switch" type="checkbox" role="switch"></div>
+        <div class="setting-row"><label for="update-check" data-hint="启动时和运行期间约每 6 小时检查一次">自动检查更新</label><input id="update-check" class="switch" type="checkbox" role="switch"></div>
         <div class="setting-row settings-group-start"><span>项目仓库</span>
           <button id="project-repo" type="button" class="action-link" data-hint="https://github.com/nas-fae-tools/arclet">nas-fae-tools/arclet</button>
         </div>
@@ -224,11 +229,19 @@
         <p id="winui-recovery-error" class="sr-only settings-feedback" role="alert"></p>
       </div>
     </section>
-    <p id="settings-error" class="sr-only settings-feedback" role="alert"></p>
+    <p id="settings-error" class="settings-notice" role="alert"></p>
     <p id="notice" class="sr-only settings-feedback" role="status"></p>
   </main>
 <div id="settings-hint" class="settings-floating-tip" popover="manual" role="tooltip"></div>
 <div id="settings-feedback-popup" class="toast" popover="manual" aria-hidden="true"><span class="toast-message"></span></div>
+<dialog id="cleanup-confirm" class="directory-dialog" aria-labelledby="cleanup-title" aria-describedby="cleanup-root cleanup-scope">
+  <h2 class="directory-dialog-header" id="cleanup-title">删除所选文件</h2>
+  <div class="directory-dialog-body"><p id="cleanup-root"></p><p id="cleanup-scope"></p></div>
+  <form method="dialog" class="scan-footer">
+    <button value="cancel" autofocus>取消</button>
+    <button value="delete" class="destructive">确认删除</button>
+  </form>
+</dialog>
 <dialog id="winui-recovery-dialog" class="scan-dialog directory-dialog" aria-labelledby="winui-recovery-title">
   <header class="directory-dialog-header"><h2 id="winui-recovery-title">恢复 WinUI 数据</h2></header>
   <div class="directory-dialog-body">

@@ -417,7 +417,7 @@ function renderMonitor() {
   $('#monitor .dot').classList.toggle('warning', monitor.enabled && warning);
   $('#monitor .dot').classList.toggle('paused', !monitor.enabled || !folders.length || warning || initializing);
   $('#monitor').dataset.hint = folders.map(folder => `${folder.path}：${folder.error || (folder.mode === 'polling' ? '兼容轮询' : folder.state === 'ready' ? '原生监听已就绪' : '正在初始化')}`).join('\n') || '在目录管理中添加文件夹，启动时不会自动分析已有包。';
-  $('#toggle-monitor span:last-child').textContent = config.monitor_enabled ? '暂停监控' : '启用监控';
+  $('#toggle-monitor span:last-child').textContent = config.monitor_enabled ? '暂停监控' : '恢复监控';
   $('#toggle-monitor path').setAttribute('d', config.monitor_enabled ? 'M8 5v14m8-14v14' : 'M7 4l12 8-12 8Z');
   $('#toggle-monitor').disabled = !config.watch_dirs?.length;
   $('#scan-monitor').disabled = !config.watch_dirs?.length || !config.monitor_enabled;
@@ -478,16 +478,14 @@ function removeTask(task) {
 }
 async function taskDeleteOptions(entries, batch = false) {
   if (batch) {
-    const scopes = Object.fromEntries(entries.filter(task => !task.cloudId && !isDocument(task)).map(task => [task.id, [true, true]]));
-    const available = Object.keys(scopes).length ? await request('batch_options', { scopes }) : {};
+    const ids = entries.filter(task => !task.cloudId && !isDocument(task)).map(task => task.id);
+    const available = ids.length ? await request('batch_options', { task_ids: ids, include_paths: true }) : {};
     for (const task of entries) {
       if (!task.cloudId || !selectable(task)) continue;
-      const files = await cloudRequest('delete_options', {id: task.cloudId});
-      available[task.id] = [files.sources, files.results];
+      available[task.id] = await cloudRequest('delete_options', {id: task.cloudId});
     }
     return entries.filter(task => selected.has(task.id) && selectable(task)).map(task => {
-      const [sources, results] = available[task.id] || [false, false];
-      return {task, batch, sources, results, documents: isDocument(task) && !task.error};
+      return {task, batch, ...available[task.id], documents: isDocument(task) && !task.error};
     });
   }
   return Promise.all(entries.map(async task => ({
@@ -520,7 +518,7 @@ function deletionSummary(result) {
   if (result.deleted_results) parts.push(`${result.deleted_results} 份解压结果`);
   return `已删除 ${parts.join('、') || result.completed + ' 项'}。`;
 }
-function confirmSourceDeletion(plans) {
+function confirmFileDeletion(plans) {
   const dialog = $('#delete-confirm');
   const parts = [];
   const count = predicate => plans.filter(predicate).length;
@@ -530,11 +528,34 @@ function confirmSourceDeletion(plans) {
   if (sources) parts.push(sources + ' 项任务的原包');
   if (mobile) parts.push(mobile + ' 项任务的解密结果（含解密 ZIP 和目录）');
   if (results) parts.push(results + ' 项任务的解压结果（含报告）');
-  $('#delete-scope').textContent = '将删除 ' + parts.join('、') + '。';
+  const stop = plans.some(p => active(p.task)) ? '将先停止当前任务。' : '';
+  $('#delete-scope').textContent = stop + '将删除 ' + parts.join('、') + '。';
+  const details = dialog.querySelector('details');
+  const list = details.querySelector('ul');
+  list.replaceChildren();
+  // 预览路径不回传给删除接口，核心按任务 ID 重新核对归属和身份。
+  const paths = new Map();
+  for (const plan of plans) {
+    if (plan.sources) paths.set(plan.source_path, '原包');
+    if (plan.results) {
+      const label = mobileTask(plan.task) ? '解密结果' : '解压结果（含报告）';
+      for (const path of plan.result_paths) paths.set(path, label);
+    }
+  }
+  for (const [path, label] of paths) {
+    const item = document.createElement('li');
+    const kind = document.createElement('b');
+    kind.textContent = label;
+    item.append(kind, document.createElement('br'), path);
+    list.append(item);
+  }
+  details.open = plans.length === 1;
+  details.querySelector('summary').textContent = '路径明细（' + paths.size + ' 项）';
   dialog.returnValue = 'cancel';
   return new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(dialog.returnValue === 'delete'), {once: true});
     dialog.showModal();
+    dialog.querySelector('.directory-dialog-body').scrollTop = 0;
   });
 }
 // 已登记的解密任务由核心按任务 ID 处理，未登记的传输只能由云端模块按传输 ID 核实。
@@ -567,16 +588,19 @@ function removeSelected(entries) {
 async function runFileDeletion(entries, sources, results) {
   const batch = entries[0]?.batch;
   const plans = entries.filter(({task}) => !isDocument(task) && (!batch || selected.has(task.id) && selectable(task)))
-    .map(entry => ({task: entry.task, sources: sources && entry.sources, results: results && entry.results}))
+    .map(entry => ({...entry, sources: sources && entry.sources, results: results && entry.results}))
     .filter(p => p.sources || p.results);
   if (!plans.length) return feedback('选择已失效，请重新选择。');
   const mobile = plans.some(p => mobileTask(p.task));
-  if ((batch && sources || mobile) && !await confirmSourceDeletion(plans)) return;
-  if (batch || mobile) {
-    if (plans.some(({task}) => !selectable(task) || batch && !selected.has(task.id)
-      || previousTasks.get(task.id)?.cloudId !== task.cloudId)) return feedback('任务状态已变化，请重新选择删除范围。');
-    if (batch) return batchAction('删除', () => runMixedBatch(plans, false));
-  }
+  if (!await confirmFileDeletion(plans)) return;
+  const changed = plans.some(({task}) => {
+    const current = previousTasks.get(task.id);
+    return !current || current.cloudId !== task.cloudId || current.source !== task.source
+      || current.output !== task.output || current.runs !== task.runs
+      || ((batch || mobile) && !selectable(current)) || (batch && !selected.has(task.id));
+  });
+  if (changed) return feedback('任务状态已变化，请重新选择删除范围。');
+  if (batch) return batchAction('删除', () => runMixedBatch(plans, false));
   const plan = plans[0];
   const scope = {sources: plan.sources, results: plan.results};
   const outcome = plan.task.cloudId ? await cloudRequest('delete', {id: plan.task.cloudId, ...scope})
@@ -598,9 +622,9 @@ function addDeleteOptions(panel, entries) {
   for (const [label, sources, results] of options) {
     if (sources && !entries.some(entry => entry.sources) || results && !entries.some(entry => entry.results)) continue;
     const count = entries.filter(entry => sources && entry.sources || results && entry.results).length;
-    const title = entries[0].batch ? `${label}（${count} 项）${sources ? '…' : ''}` : label;
+    const title = entries[0].batch ? `${label}（${count} 项）…` : label + '…';
     const option = menuButton(title, () => runFileDeletion(entries, sources, results), false, panel);
-    if (sources) option.classList.add('destructive');
+    option.classList.add('destructive');
   }
 }
 
@@ -679,7 +703,7 @@ function showMobileDeletion(button, entries) {
   if (sources && results) {
     addDeleteOptions(menuGroup('删除文件', 'delete', button), entries);
   } else {
-    button.querySelector('.task-menu-label').textContent = sources ? '删除日志包' : '删除解密结果';
+    button.querySelector('.task-menu-label').textContent = sources ? '删除日志包…' : '删除解密结果…';
     button.onclick = () => {
       closeTaskMenu();
       attempt(() => runFileDeletion(entries, sources, results));
@@ -1482,12 +1506,14 @@ async function choose(kind, scan) {
   choosingInput = true;
   const caller = document.activeElement;
   $('#analyze').disabled = true;
+  $('#analyze-photos').disabled = true;
   try {
     const paths = await attempt(() => invoke('select_inputs', { kind }));
     if (paths?.length) await enqueue(paths, scan);
   } finally {
     choosingInput = false;
     $('#analyze').disabled = false;
+    $('#analyze-photos').disabled = false;
     if (document.activeElement === document.body && caller instanceof HTMLElement) {
       (caller.getClientRects().length ? caller : $('#analyze')).focus();
     }
@@ -1640,6 +1666,7 @@ $('#check-monitor').onclick = event => runButton(event.currentTarget, () => auxi
 const photos = mountPhotos();
 $('#photos-selected').onclick = () => photos.load(batchSelection());
 $('#analyze').oncontextmenu = event => { event.preventDefault(); photos.pick(); };
+$('#analyze-photos').onclick = photos.pick;
 $('#pick-input').onclick = $('#analyze').onclick = event => runButton(event.currentTarget, () => choose('mixed', true));
 $('#settings').onclick = event => runButton(event.currentTarget, () => auxiliary('settings'));
 $('#cloud').onclick = event => runButton(event.currentTarget, () => openCloud());
@@ -1846,6 +1873,16 @@ invoke('desktop_build_info').then(({version}) => {
   $('#main-version').textContent = 'v' + version;
 }).catch(console.error);
 const dropHint = $('.drop-overlay');
+const updateEntry = $('#main-update');
+updateEntry.onclick = () => attempt(() => invoke('open_update'));
+function renderUpdateEntry(state) {
+  const version = state.candidate?.version;
+  updateEntry.hidden = !version || state.skipped || state.automatic === false;
+  if (version) updateEntry.dataset.hint = '查看更新 v' + version;
+}
+listen('tauri-update', ({ payload }) => renderUpdateEntry(payload))
+  .then(() => invoke('update_status')).then(renderUpdateEntry).catch(console.error);
+window.addEventListener('online', () => invoke('update_online').catch(console.error));
 // 与 WinUI 一样，拖放保留输入本身，目录作为已解压日志交给核心校验。
 listen('main-file-drop', ({ payload }) => {
   dropHint.hidden = payload.type !== 'enter' || !payload.paths.length;

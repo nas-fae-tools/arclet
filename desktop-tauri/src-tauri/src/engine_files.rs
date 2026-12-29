@@ -296,6 +296,20 @@ struct DeleteCandidate {
     expected_directory: Option<String>,
 }
 
+// 确认框只展示核心实际找到的候选。旧版结果路径可能只存在于 WinUI 登记中。
+fn deletion_options(candidates: &[DeleteCandidate]) -> Value {
+    let source = candidates.iter().find(|c| !c.result).map(|c| &c.path);
+    let results: Vec<_> = candidates
+        .iter()
+        .filter(|c| c.result)
+        .map(|c| &c.path)
+        .collect();
+    json!({
+        "sources": source.is_some(), "results": !results.is_empty(),
+        "source_path": source, "result_paths": results
+    })
+}
+
 // 目录时间不能反映深层新增或替换。预览期间只保留一次性子树变更信号，
 // 不读取子文件；信号丢失、不可用或已触发均不得沿用这次确认。
 struct ResultWatch(isize);
@@ -1186,9 +1200,15 @@ impl Engine {
         };
         let sources = available(source);
         // 允许只剩一个结果，但仍存在的 ZIP 和目录必须全部可用，避免部分删除。
-        let results = available(archive).and_then(|zip| available(output).map(|dir| zip || dir));
-        if sources == Ok(true) || results == Ok(true) {
-            json!({"sources": sources == Ok(true), "results": results == Ok(true)})
+        let results = available(archive).and_then(|zip| available(output).map(|dir| (zip, dir)));
+        let (zip, dir) = results.as_ref().copied().unwrap_or_default();
+        if sources == Ok(true) || zip || dir {
+            let paths = [zip.then_some(archive.0), dir.then_some(output.0)];
+            json!({
+                "sources": sources == Ok(true), "results": zip || dir,
+                "source_path": (sources == Ok(true)).then_some(source.0),
+                "result_paths": paths.into_iter().flatten().collect::<Vec<_>>()
+            })
         } else {
             let reason = sources
                 .err()
@@ -1227,10 +1247,23 @@ impl Engine {
                 ));
             }
         }
-        Ok(json!({
-            "sources": sources,
-            "results": candidates.iter().any(|candidate| candidate.result)
-        }))
+        Ok(deletion_options(&candidates))
+    }
+
+    pub fn batch_delete_options(&self, ids: &[String]) -> Result<Value, String> {
+        let _job = self.read_job()?;
+        let candidates =
+            self.delete_candidates(ids, None, Vec::new(), [true, true], false, &|| Ok(()))?;
+        let mut groups = BTreeMap::<String, Vec<DeleteCandidate>>::new();
+        for mut candidate in candidates {
+            if let Some(owner) = candidate.owner.take() {
+                groups.entry(owner).or_default().push(candidate);
+            }
+        }
+        Ok(groups
+            .into_iter()
+            .map(|(id, files)| (id, deletion_options(&files)))
+            .collect())
     }
 
     /// 删除命令可能在身份校验、停止任务或实际删除时失败，返回前统一记录结果。

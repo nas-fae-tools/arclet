@@ -18,6 +18,7 @@ pub struct Database {
     pub disks: Vec<DiskHistory>,
     pub plans: Vec<Plan>,
     pub pools: Vec<Pool>,
+    pub pool_table_empty: bool,
     pub caches: Vec<Cache>,
     pub volumes: Vec<Volume>,
     pub failures: usize,
@@ -64,6 +65,7 @@ pub struct Plan {
 #[derive(Default, Debug)]
 pub struct Pool {
     pub id: i64,
+    pub created_at: i128,
     pub name: String,
     pub vg: String,
     pub level: String,
@@ -74,12 +76,22 @@ pub struct Pool {
 }
 #[derive(Default, Debug)]
 pub struct Cache {
-    pub name: String,
-    pub pool_id: i64,
+    pub array: Pool,
+    pub pool_id: Option<i64>,
+    pub version: String,
+    pub volumes: Vec<CacheVolume>,
+}
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct CacheVolume {
+    pub volume_id: Option<i64>,
+    pub version: String,
+    pub lv: String,
     pub mode: String,
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
+    pub id: Option<i64>,
+    pub created_at: i128,
     pub pool_id: i64,
     pub name: String,
     pub mount: String,
@@ -136,6 +148,29 @@ pub fn warnings(values: &BTreeMap<&str, Option<i64>>) -> Vec<String> {
         .collect()
 }
 impl Record {
+    pub fn nvme_metrics(&self) -> (Vec<crate::structured::Cell>, String) {
+        crate::structured::nvme_metrics(|key| {
+            self.values.get(key).copied().flatten().map(|v| v as f64)
+        })
+    }
+    fn measured(&self, nvme: bool) -> bool {
+        let keys = if nvme {
+            [
+                "percentage_used",
+                "available_spare",
+                "unsafe_shutdowns",
+                "data_units_written",
+            ]
+        } else {
+            ["realloc", "pending", "offline", "crc"]
+        };
+        keys.iter()
+            .any(|k| self.values.get(k).is_some_and(Option::is_some))
+            || nvme && self.values.contains_key("media_errors")
+            || self.values.get("poh").is_some_and(Option::is_some)
+            || !self.temperature.is_empty()
+    }
+
     pub fn number(&self, key: &str) -> String {
         self.values
             .get(key)
@@ -179,6 +214,16 @@ pub fn human_time(value: &str) -> String {
     value.to_string()
 }
 impl DiskHistory {
+    // 一行只使用一次检测。最近的失败记录可能只有状态，不能拿旧读数配上新时间。
+    pub fn last_sample(&self) -> Option<(usize, &Record)> {
+        let nvme = self.kind.eq_ignore_ascii_case("nvme");
+        self.records
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, record)| record.measured(nvme) && record_time(&record.created) > 0)
+    }
+
     pub fn size_text(&self) -> String {
         let size = if self.size >= 1 << 40 {
             format!("{:.1}TB", self.size as f64 / (1_u64 << 40) as f64)
@@ -227,6 +272,27 @@ pub(super) fn parse_extra(text: &str, record: &mut Record) -> Result<(), String>
     }
     let extra: Value = serde_json::from_str(text)
         .map_err(|_| "SMART 历史属性无法解析，已保留检测时间与状态。".to_string())?;
+    if let Some(log) = extra["nvme_smart_health_information_log"].as_object() {
+        for key in [
+            "percentage_used",
+            "available_spare",
+            "available_spare_threshold",
+            "unsafe_shutdowns",
+            "data_units_written",
+            "media_errors",
+            "power_on_hours",
+            "temperature",
+        ] {
+            if let Some(n) = log.get(key).and_then(Value::as_i64).filter(|n| *n >= 0) {
+                if key == "temperature" {
+                    record.temperature = n.to_string();
+                }
+                record
+                    .values
+                    .insert(if key == "power_on_hours" { "poh" } else { key }, Some(n));
+            }
+        }
+    }
     record
         .values
         .insert("errors", extra["error_count_total"].as_i64());
@@ -238,10 +304,12 @@ pub(super) fn parse_extra(text: &str, record: &mut Record) -> Result<(), String>
         let name = a["name"].as_str().unwrap_or("").to_string();
         let raw = &a["raw"];
         let number = raw.as_i64().or_else(|| raw["value"].as_i64());
-        let raw_text = raw
-            .as_i64()
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| raw["string"].as_str().unwrap_or("-").to_string());
+        let raw_text = raw["string"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| number.map(|n| n.to_string()))
+            .unwrap_or_else(|| "-".into());
         let key = attr_key(&name);
         if let Some(key) = key {
             record.values.insert(key, number);
@@ -263,15 +331,22 @@ pub(super) fn parse_extra(text: &str, record: &mut Record) -> Result<(), String>
             value: a["value"].as_i64().unwrap_or(0),
             worst: a["worst"].as_i64().unwrap_or(0),
             threshold: a["thresh"].as_i64().unwrap_or(0),
-            raw: if raw_text.is_empty() {
-                "-".into()
-            } else {
-                raw_text
-            },
+            raw: raw_text,
             warning,
         });
     }
     Ok(())
+}
+pub(super) fn record_time(value: &str) -> i128 {
+    if let Ok(stamp) = value.parse::<i64>() {
+        return i128::from(stamp)
+            * if value.len() <= 10 {
+                1_000_000_000
+            } else {
+                1_000_000
+            };
+    }
+    crate::structured::time_key(value)
 }
 fn text(row: &Row<'_>, column: &str) -> rusqlite::Result<String> {
     row.get::<_, Option<String>>(column)
@@ -454,6 +529,32 @@ pub(super) fn read(
     data.source = logs.evidence_path(path);
     Ok(data)
 }
+fn created_at(row: &Row<'_>) -> i128 {
+    let value =
+        text(row, "created_at").or_else(|_| number(row, "created_at").map(|n| n.to_string()));
+    value.map_or(0, |stamp| record_time(&stamp))
+}
+fn read_pool(row: &Row<'_>, size_column: &str) -> rusqlite::Result<Pool> {
+    let members: Value =
+        serde_json::from_str(&text(row, "members").unwrap_or_default()).unwrap_or_default();
+    let members = members.as_array().map_or(&[][..], Vec::as_slice);
+    let disk_ids: Vec<_> = members
+        .iter()
+        .filter_map(|v| v["disk_id"].as_i64())
+        .collect();
+    Ok(Pool {
+        id: row.get("id")?,
+        created_at: created_at(row),
+        name: text(row, "name")?,
+        vg: text(row, "vg_name").unwrap_or_default(),
+        level: text(row, "level").unwrap_or_default(),
+        devices: number(row, "raid_devices").unwrap_or_default(),
+        size: number(row, size_column).unwrap_or_default(),
+        ambiguous_members: members.len() != disk_ids.len(),
+        disk_ids,
+    })
+}
+
 fn read_storage(
     db: &Connection,
     logs: &Logs<'_>,
@@ -504,7 +605,7 @@ fn read_storage(
     }
     data.disks = by_id.into_values().collect();
     for disk in &mut data.disks {
-        disk.records.sort_by(|a, b| a.created.cmp(&b.created));
+        disk.records.sort_by_cached_key(|r| record_time(&r.created));
     }
     data.plans = query(db, "disk_detection_plan", logs.cancel, warnings, |row| {
         Ok(Plan {
@@ -526,47 +627,51 @@ fn read_storage(
         Vec::new()
     };
     data.pools = query(db, "pool", logs.cancel, warnings, |row| {
-        let members: Value = serde_json::from_str(&text(row, "members")?).unwrap_or_default();
-        let members = members.as_array().map_or(&[][..], Vec::as_slice);
-        let disk_ids: Vec<_> = members
+        let mut pool = read_pool(row, "vg_size")?;
+        pool.ambiguous_members |= spares
             .iter()
-            .filter_map(|v| v["disk_id"].as_i64())
-            .collect();
-        let id = number(row, "id")?;
-        Ok(Pool {
-            id,
-            name: text(row, "name")?,
-            vg: text(row, "vg_name").unwrap_or_default(),
-            level: text(row, "level").unwrap_or_default(),
-            devices: number(row, "raid_devices").unwrap_or_default(),
-            size: number(row, "vg_size").unwrap_or_default(),
-            ambiguous_members: members.len() != disk_ids.len()
-                || spares
-                    .iter()
-                    .any(|&(pool, disk)| pool == id || disk_ids.contains(&disk)),
-            disk_ids,
-        })
+            .any(|&(id, disk)| id == pool.id || pool.disk_ids.contains(&disk));
+        Ok(pool)
     });
-    if db.table_exists(None, "cache_pool").unwrap_or(false)
-        && db.table_exists(None, "cache_volume").unwrap_or(false)
-    {
-        let pools: BTreeMap<_, _> = query(db, "cache_pool", logs.cancel, warnings, |row| {
+    // query 失败与空表都会返回空向量。只有确认表可读且没有登记行，才能排除已删除的旧池。
+    data.pool_table_empty = data.pools.is_empty()
+        && db
+            .query_row(
+                "SELECT NOT EXISTS (SELECT id, name, members FROM pool)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+    if db.table_exists(None, "cache_pool").unwrap_or(false) {
+        data.caches = query(db, "cache_pool", logs.cancel, warnings, |row| {
+            // 缓存的 VG 可能覆盖整个数据池，只有阵列容量能用于展示缓存大小。
+            Ok(Cache {
+                array: read_pool(row, "array_size")?,
+                pool_id: row.get("pool_id").ok(),
+                version: text(row, "cache_version").unwrap_or_default(),
+                volumes: Vec::new(),
+            })
+        });
+    }
+    if db.table_exists(None, "cache_volume").unwrap_or(false) {
+        let volumes = query(db, "cache_volume", logs.cancel, warnings, |row| {
             Ok((
-                number(row, "id")?,
-                (text(row, "name")?, number(row, "pool_id")?),
+                row.get::<_, i64>("cache_pool_id")?,
+                CacheVolume {
+                    volume_id: row.get("volume_id").ok(),
+                    version: text(row, "cache_version").unwrap_or_default(),
+                    lv: text(row, "lv_name").unwrap_or_default(),
+                    mode: text(row, "mode").unwrap_or_default(),
+                },
             ))
-        })
-        .into_iter()
-        .collect();
-        for (id, mode) in query(db, "cache_volume", logs.cancel, warnings, |row| {
-            Ok((number(row, "cache_pool_id")?, text(row, "mode")?))
-        }) {
-            if let Some((name, pool_id)) = pools.get(&id) {
-                data.caches.push(Cache {
-                    name: name.clone(),
-                    pool_id: *pool_id,
-                    mode,
-                });
+        });
+        for (id, volume) in volumes {
+            let mut matches = data.caches.iter_mut().filter(|c| c.array.id == id);
+            if let Some(cache) = matches.next()
+                && matches.next().is_none()
+                && !cache.volumes.contains(&volume)
+            {
+                cache.volumes.push(volume);
             }
         }
     }
@@ -574,6 +679,8 @@ fn read_storage(
         let extra: Value =
             serde_json::from_str(&text(row, "extra").unwrap_or_default()).unwrap_or_default();
         Ok(Volume {
+            id: row.get("id").ok(),
+            created_at: created_at(row),
             pool_id: number(row, "pool_id")?,
             name: text(row, "name")?,
             mount: text(row, "mnt_point")?,

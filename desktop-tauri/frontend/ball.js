@@ -8,6 +8,7 @@ let completedReport = null, reportTimer = 0;
 let config = {}, monitor = {}, downloads = [], duty = {};
 let pointer = null, dragged = false, menu = false, draggingInput = false, acceptedInput = false, inputSequence = 0;
 let initialized = false, update = {};
+let updateReminder = null, reminderTimer = 0;
 let assistantOpen = false;
 let completionTimer = 0, progressWidth = 0;
 const transferStages = {
@@ -222,25 +223,45 @@ function updateTask(task) {
 }
 
 const noticeKey = (kind, id, revision) => JSON.stringify([kind, id, revision ?? '']);
-const noticeName = task => task.serial || task.name || task.source?.split(/[\\/]/).pop() || '日志';
+const filename = task => task.name || task.source?.split(/[\\/]/).pop() || '日志';
+const noticeName = task => task.serial || filename(task);
 const ignore = keys => ({ keys, label: keys.length === 1 ? '忽略' : `忽略当前 ${keys.length} 条` });
 const operationCard = (kind, id, title, detail, label, revision) => ({
   kind, id, title, detail, label, key: noticeKey(kind, id, revision),
 });
 
+const failureClock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit'});
+function failureTitle(task) {
+  const type = task.label || task.log_type || '';
+  const time = task.created?.match(/\d{2}:\d{2}/)?.[0] || (task.time
+    ? failureClock.format(task.time) : '');
+  return type + '处理失败' + (time ? ' · ' + time : '');
+}
 function failureNotices() {
   const cloud = downloads.filter(row => !row.hidden && !row.core && !row.covered && row.stage === '失败').map(row => {
-    const title = row.decode_service_error ? '解密服务异常' : '处理失败';
+    const title = row.decode_service_error ? '解密服务异常' : failureTitle(row.log);
     const detail = row.decode_service_error ? row.error : noticeName(row.log);
     const card = operationCard('cloud-retry', row.log.id, title, detail, '重试', row.failure_revision);
-    return { key: card.key, card: { ...card, dismiss: ignore([card.key]) } };
+    return { key: card.key, file: !row.decode_service_error && row.log.name, card: { ...card, dismiss: ignore([card.key]) } };
   });
   const local = [...failedTasks.values()].reverse().map(task => {
-    const card = operationCard('retry', task.id, '处理失败', noticeName(task),
+    const card = operationCard('retry', task.id, failureTitle(task), noticeName(task),
       /\.zip$/i.test(task.source) ? '重试解压' : '重试分析', `${task.time}:${task.runs}`);
-    return { key: card.key, card: task.directory || task.source_incomplete ? null : { ...card, dismiss: ignore([card.key]) } };
+    return { key: card.key, file: filename(task), card: task.directory || task.source_incomplete ? null : { ...card, dismiss: ignore([card.key]) } };
   });
-  return [...cloud, ...local];
+  const notices = [...cloud, ...local];
+  // 同一设备一分钟内可能有多份同类日志。忽略第一份后，下一份仍需保留文件名。
+  const seen = new Map();
+  for (const item of notices) {
+    if (!item.card || !item.file) continue;
+    const name = item.card.title + '\n' + item.card.detail;
+    const previous = seen.get(name);
+    if (previous) {
+      previous.card.detail = previous.file;
+      item.card.detail = item.file;
+    } else seen.set(name, item);
+  }
+  return notices;
 }
 
 function reportStatus() {
@@ -260,7 +281,7 @@ function reportStatus() {
   const retrying = active.find(task => task.waiting_retry);
   const installer = ['downloading', 'verifying'].includes(update.state);
   const preparingUpdate = update.state === 'waiting';
-  const availableUpdate = update.state === 'available' && update.candidate?.version;
+  const availableUpdate = !update.skipped && update.automatic !== false && update.candidate?.version;
   const queued = active.filter(task => task.state === 'waiting' && !task.waiting_retry).length;
   const unavailable = (monitor.folders || []).filter(folder => ['partial', 'unavailable'].includes(folder.state))
     .map(folder => noticeKey('monitor', folder.path, folder.state));
@@ -345,7 +366,6 @@ function reportStatus() {
   ].filter(Boolean).join(' · ');
   const seconds = task => Math.floor(((task.elapsed_ms || 0) + performance.now() - task.measured) / 1000);
   const stageName = task => task.stage === '正在解析设备、磁盘与硬件诊断' ? '正在诊断硬件' : task.stage || '正在分析';
-  const filename = task => task.source.split(/[\\/]/).pop();
   // 四行以内展示各自的阶段和计时。异常、传输占用空间时合并数量，不把并行任务计作排队。
   if (runningTasks.length > 1) {
     const summary = `正在分析 ${runningTasks.length} 份`;
@@ -369,7 +389,7 @@ function reportStatus() {
     }
   } else if (waiting) lines.push(statusLine('detail', waiting));
   if (!lines.length && state === 'complete') lines.push(statusLine('primary', '任务已完成'));
-  if (!lines.length && state === 'update') lines.push(statusLine('primary', '发现新版本 ' + availableUpdate), statusLine('detail', '右键悬浮球查看更新'));
+  if (!lines.length && state === 'update') lines.push(statusLine('primary', '发现新版本 v' + availableUpdate), statusLine('detail', '右键悬浮球查看更新'));
   let reminder = '';
   if (!lines.length && duty.available && !preparingUpdate
       && ['idle', 'offline', 'information', 'reception', 'warning', 'authorization'].includes(state)) {
@@ -401,13 +421,14 @@ function reportStatus() {
     operationCard('cloud-retry', row.log.id, row.stage, noticeName(row.log), '重试', row.error));
   const reportCard = completedReport && operationCard('report', completedReport.id, '分析完成',
     noticeName(completedReport), '打开报告', completedReport.time);
-  const activeKeys = new Set([...authorizations, ...failureCards, ...pendingCards, reportCard]
+  const updateCard = availableUpdate && updateReminder?.id === availableUpdate && !hasWarning && !authorizations.length && updateReminder;
+  const activeKeys = new Set([...authorizations, ...failureCards, ...pendingCards, reportCard, updateCard]
     .filter(Boolean).map(card => card.key).concat(unavailable));
   for (const key of dismissedActions) if (!activeKeys.has(key)) dismissedActions.delete(key);
   // 多份失败时悬停显示汇总；平时保留一张可逐项重试、忽略的操作卡。
   const showSummary = hoverReady && (failureCount > 1 || failureCount && !failureCards.length || visibleMonitor.length);
   const candidate = !showSummary && (authorization ? { ...authorization, dismiss: ignore([authorization.key]) }
-    : [...failureCards, ...pendingCards, reportCard].find(card => card && !dismissedActions.has(card.key)));
+    : [...failureCards, ...pendingCards, reportCard, updateCard].find(card => card && !dismissedActions.has(card.key)));
   const operation = visible && !assistantOpen && !pointer && !draggingInput && !menu && !preparingUpdate
     && !(busy || transfer) ? candidate : null;
   sendStatus(operation ? { action: operation, lines: [], textWidth: 218, reminder: '' }
@@ -477,7 +498,21 @@ listen('ball-file-drop', async ({ payload }) => {
     }
     else if (!wasVisible) restoreHover();
   });
-  await listen('tauri-update', ({ payload }) => { update = payload; reportStatus(); });
+  await listen('tauri-update', ({ payload }) => {
+    update = payload;
+    if (update.skipped || update.automatic === false || updateReminder?.id !== update.candidate?.version) {
+      clearTimeout(reminderTimer);
+      updateReminder = null;
+    }
+    reportStatus();
+  });
+  await listen('update-reminder', ({ payload: version }) => {
+    clearTimeout(reminderTimer);
+    updateReminder = operationCard('update', version, '发现新版本 v' + version,
+      update.candidate?.channel === 'beta' ? 'Beta 通道' : '正式通道', '查看更新', Date.now());
+    reportStatus();
+    reminderTimer = setTimeout(() => { updateReminder = null; reportStatus(); }, 8000);
+  });
   await listen('tauri-update-progress', ({ payload }) => {
     if (update.state === 'downloading') {
       update.bytes = Math.max(update.bytes || 0, payload);

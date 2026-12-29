@@ -49,6 +49,7 @@ button:is([data-hover], [data-pressed]) canvas {
 .status-bubble main[data-operation] { padding: 7px 9px; pointer-events: auto; }
 .status-bubble main[data-clickable] { pointer-events: auto; }
 .status-bubble .operation-line { display: flex; align-items: center; gap: 6px; }
+.status-bubble .operation-title strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-bubble .operation-line > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-bubble .operation-detail > span { color: var(--muted); font-size: 11px; }
 .status-bubble .operation-line button {
@@ -67,6 +68,7 @@ button:is([data-hover], [data-pressed]) canvas {
   stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round;
 }
 .status-bubble main[data-operation="report"] .operation-title svg { stroke: var(--success); }
+.status-bubble main[data-operation="update"] .operation-title svg { stroke: var(--accent); }
 .status-bubble .operation-detail { padding-left: 20px; }
 .ball-status main::after {
   content: "";

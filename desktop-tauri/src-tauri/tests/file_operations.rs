@@ -88,7 +88,10 @@ fn archive_preserves_report_and_rejects_occupied_destination() {
     assert_eq!(engine.result_path(&ids[0], true).unwrap(), output);
     assert_eq!(engine.snapshot()["tasks"][0]["source"], string(&actual));
     assert_eq!(engine.drag_file(&ids[0]).unwrap().path, actual);
-    assert_eq!(engine.task_delete_options(&ids).unwrap()["sources"], true);
+    let options = engine.task_delete_options(&ids).unwrap();
+    assert_eq!(options["sources"], true);
+    assert_eq!(options["source_path"], string(&actual));
+    assert_eq!(engine.batch_delete_options(&ids).unwrap()[&ids[0]], options);
     engine.shutdown();
     let restart = Engine::start(&data, |_| {}).unwrap();
     assert_eq!(restart.result_path(&ids[0], true).unwrap(), output);

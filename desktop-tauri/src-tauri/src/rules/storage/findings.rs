@@ -132,6 +132,21 @@ const KERNEL: &[Pattern] = &[
         expression: "(?i)Previous self-test completed.*error",
         state: false,
     },
+    Pattern {
+        title: "NVMe 响应超时或控制器复位",
+        expression: r"(?i)\bnvme\d+.*(?:timed? ?out|reset(?:ting)? controller)",
+        state: false,
+    },
+    Pattern {
+        title: "SATA 命令超时或链路复位",
+        expression: r"(?i)\bata\d+.*(?:timed? ?out|hard resetting link|soft resetting link)",
+        state: false,
+    },
+    Pattern {
+        title: "文件系统挂载失败",
+        expression: r"(?i)(?:failed to mount|mount.*(?:failed|failure)).*(?:/volume\d+|pool\d+|sd[a-z]+\d+|dm-\d+)|(?:/volume\d+|pool\d+).*mount.*failed",
+        state: false,
+    },
 ];
 const SERVICE: &[Pattern] = &[
     Pattern {
@@ -162,6 +177,16 @@ const SERVICE: &[Pattern] = &[
     Pattern {
         title: "RAID 无法组装（磁盘列表为空）",
         expression: "(?i)RaidAssemble.*error.*empty disk list",
+        state: false,
+    },
+    Pattern {
+        title: "RAID 组装失败",
+        expression: "(?i)RaidAssemble.*(?:error|fail)",
+        state: false,
+    },
+    Pattern {
+        title: "文件系统挂载失败",
+        expression: r"(?i)(?:failed to mount|mount.*(?:failed|failure)).*(?:/volume\d+|pool\d+)|(?:/volume\d+|pool\d+).*mount.*failed",
         state: false,
     },
     Pattern {
@@ -230,7 +255,7 @@ pub(super) struct Matcher {
     set: RegexSet,
     kind: &'static str,
 }
-pub(super) fn for_file(path: &std::path::Path) -> Option<&'static Matcher> {
+pub(super) fn for_file(path: &std::path::Path, recover: bool) -> Option<&'static Matcher> {
     static KERN: LazyLock<Matcher> = LazyLock::new(|| Matcher {
         patterns: KERNEL,
         set: set(KERNEL),
@@ -247,7 +272,12 @@ pub(super) fn for_file(path: &std::path::Path) -> Option<&'static Matcher> {
         kind: "slog",
     });
     let name = path.file_name()?.to_string_lossy();
-    if name.starts_with("kern.log") {
+    if name.starts_with("kern.log")
+        || recover
+            && ["syslog", "journal", "messages", "dmesg"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+    {
         Some(&KERN)
     } else if name.starts_with("syslog") {
         Some(&SMART)

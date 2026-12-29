@@ -1997,12 +1997,12 @@ fn mobile_delete_scopes_separate_original_and_decoded_zip() {
             .unwrap();
         assert_eq!(
             owner.0.task_delete_options(ids).unwrap(),
-            json!({"sources":true,"results":false})
+            json!({"sources":true,"results":false,"source_path":source,"result_paths":[]})
         );
         drop(held);
         assert_eq!(
             owner.0.task_delete_options(ids).unwrap(),
-            json!({"sources":true,"results":true})
+            json!({"sources":true,"results":true,"source_path":source,"result_paths":[archive,output]})
         );
         owner
             .0

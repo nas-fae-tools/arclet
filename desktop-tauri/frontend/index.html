@@ -14,6 +14,7 @@
   <header class="titlebar" data-tauri-drag-region="deep">
     <img src="assets/normal.png" width="16" height="16" alt="" draggable="false">
     <h1>NAS诊断助手<span id="main-version"></span></h1>
+    <button id="main-update" class="action-link" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12V2m-4 4 4-4 4 4M3 13.5h10"/></svg>有新版本</button>
     <div class="title-actions">
       <button id="settings" class="icon-button" data-hint="设置" aria-label="设置"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-settings"/></svg></button>
       <div class="caption-buttons">
@@ -56,7 +57,10 @@
       <div class="commands" aria-label="分析操作">
         <button id="cloud" class="icon-button" data-hint="云端日志" aria-label="云端日志"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-cloud"/></svg></button>
         <button id="selection" class="icon-button" aria-label="选择多个任务" data-hint="选择多个任务" aria-pressed="false"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-select"/></svg></button>
-        <button id="analyze" class="icon-button" data-hint="分析日志包或文件夹，右键核对相册备份" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
+        <div class="analysis-actions">
+          <button id="analyze" class="icon-button" data-hint="分析日志包或文件夹，右键核对相册备份" aria-label="分析日志包或文件夹"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-analyze"/></svg></button>
+          <button id="analyze-photos" class="icon-button" data-hint="相册备份核对" aria-label="相册备份核对" aria-haspopup="dialog" aria-controls="photos-picker"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
+        </div>
       </div>
     </div>
     <div id="device-filter-bar" class="device-filter-bar" hidden><span id="device-filter-caption"></span><button id="clear-device-filter" class="action-link">返回全部</button></div>
@@ -118,7 +122,7 @@
     <div class="scan-footer"><button type="reset" class="action-link">重置</button><button type="button" id="photos-dismiss">取消</button><button class="primary">应用</button></div>
   </form>
 </dialog>
-<dialog id="photos-picker" class="directory-dialog"><h2 class="directory-dialog-header"></h2><div id="photos-choices"></div><div class="scan-footer"><button>取消</button></div></dialog>
+<dialog id="photos-picker" class="directory-dialog" aria-labelledby="photos-picker-title"><h2 id="photos-picker-title" class="directory-dialog-header">相册备份核对</h2><div id="photos-choices"></div><div class="scan-footer"><button>取消</button></div></dialog>
 <div id="feedback" class="toast" popover="manual">
   <span class="toast-message" aria-hidden="true"></span><button id="feedback-log" class="action-link" type="button">查看运行日志</button><button class="icon-button toast-dismiss" type="button" aria-label="关闭提示"><svg aria-hidden="true"><use href="assets/symbols.svg#icon-close"/></svg></button>
 </div>
@@ -135,7 +139,10 @@
 <div id="task-menu" hidden></div>
 <dialog id="delete-confirm" class="directory-dialog" aria-labelledby="delete-title" aria-describedby="delete-scope">
   <h2 id="delete-title" class="directory-dialog-header">删除任务文件</h2>
-  <p class="directory-dialog-body" id="delete-scope"></p>
+  <div class="directory-dialog-body">
+    <p id="delete-scope"></p>
+    <details class="file-details"><summary>查看路径明细</summary><ul></ul></details>
+  </div>
   <form method="dialog" class="scan-footer">
     <button value="cancel" autofocus>取消</button>
     <button value="delete" class="destructive">确认删除</button>

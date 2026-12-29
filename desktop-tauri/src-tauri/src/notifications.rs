@@ -14,7 +14,8 @@ use windows_sys::Win32::{
     UI::{
         Shell::{
             DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING,
-            NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, RemoveWindowSubclass,
+            NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+            QUNS_ACCEPTS_NOTIFICATIONS, RemoveWindowSubclass, SHQueryUserNotificationState,
             SetWindowSubclass, Shell_NotifyIconW,
         },
         WindowsAndMessaging::*,
@@ -34,6 +35,7 @@ struct Tray {
     alert_generation: u64,
     alerting: bool,
     menu_open: bool,
+    update_notice: Option<String>,
 }
 thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
@@ -105,6 +107,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         alert_generation: 0,
         alerting: false,
         menu_open: false,
+        update_notice: None,
     };
     if !apply_icon(hwnd, &tray, NIM_ADD) {
         app.state::<Desktop>()
@@ -153,6 +156,7 @@ unsafe extern "system" fn window_proc(
             || (message == WM_POWERBROADCAST && w as u32 == PBT_APMRESUMEAUTOMATIC)
         {
             app.state::<crate::tickets::Tickets>().wake();
+            crate::update::resume(app);
         }
         if message != WM_TIMECHANGE {
             let _ = app.emit("system-material-changed", ());
@@ -162,6 +166,12 @@ unsafe extern "system" fn window_proc(
         match l as u32 {
             WM_LBUTTONUP => desktop::show_main(&app),
             WM_RBUTTONUP => tray_menu(hwnd, &app),
+            NIN_BALLOONUSERCLICK => {
+                let sent = TRAY.with(|state| state.borrow_mut().as_mut()?.update_notice.take());
+                if sent.is_some() && sent == crate::update::menu_version(&app) {
+                    desktop::menu_event(&app, "ball-update");
+                }
+            }
             _ => {}
         }
         return 0;
@@ -187,21 +197,29 @@ fn tray_menu(hwnd: HWND, app: &AppHandle) {
     }) {
         return;
     }
-    let enabled = app
-        .state::<Desktop>()
-        .engine
-        .configuration()
-        .monitor_enabled;
-    let toggle = if enabled {
-        windows_sys::core::w!("暂停自动分析")
+    let config = app.state::<Desktop>().engine.configuration();
+    let toggle = if config.monitor_enabled {
+        windows_sys::core::w!("暂停监控")
     } else {
-        windows_sys::core::w!("启用自动分析")
+        windows_sys::core::w!("恢复监控")
+    };
+    let flags = if config.watch_dirs.is_empty() {
+        MF_STRING | MF_GRAYED
+    } else {
+        MF_STRING
     };
     let command = unsafe {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, windows_sys::core::w!("打开主窗口"));
         AppendMenuW(menu, MF_STRING, 2, windows_sys::core::w!("设置…"));
-        AppendMenuW(menu, MF_STRING, 3, toggle);
+        AppendMenuW(menu, flags, 3, toggle);
+        if let Some(version) = crate::update::menu_version(app) {
+            let label: Vec<u16> = format!("查看更新 v{version}")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            AppendMenuW(menu, MF_STRING, 5, label.as_ptr());
+        }
         AppendMenuW(menu, MF_STRING, 4, windows_sys::core::w!("退出程序"));
         let mut point = POINT::default();
         GetCursorPos(&mut point);
@@ -229,6 +247,7 @@ fn tray_menu(hwnd: HWND, app: &AppHandle) {
         2 => "show-settings",
         3 => "toggle-monitor",
         4 => "exit",
+        5 => "ball-update",
         _ => return,
     };
     desktop::menu_event(app, action);
@@ -254,11 +273,30 @@ pub fn clear_alert(app: &AppHandle) {
     });
 }
 
-fn notify(app: &AppHandle, title: String, text: String, alert: bool) {
+// Windows 锁屏、全屏演示和切换用户时暂缓主动提醒。
+pub fn can_notify() -> bool {
+    let mut state = 0;
+    unsafe { SHQueryUserNotificationState(&mut state) == 0 && state == QUNS_ACCEPTS_NOTIFICATIONS }
+}
+
+pub fn update_available(app: &AppHandle, version: &str) {
+    notify(
+        app,
+        "NAS诊断助手".into(),
+        format!("发现新版本 v{version}，点击查看更新内容。"),
+        false,
+        Some(version.into()),
+    );
+}
+
+fn notify(app: &AppHandle, title: String, text: String, alert: bool, version: Option<String>) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let hwnd = main_hwnd(&handle);
         if alert && ball::foreground(&handle) {
+            return;
+        }
+        if version.is_some() && (version != crate::update::menu_version(&handle) || !can_notify()) {
             return;
         }
         let generation = TRAY.with(|state| {
@@ -289,6 +327,16 @@ fn notify(app: &AppHandle, title: String, text: String, alert: bool) {
                     .state::<Desktop>()
                     .engine
                     .log_message("Windows 通知未能发送，请检查系统通知设置。");
+            } else {
+                // 共用托盘图标，后续任务通知覆盖气泡时同时清除更新点击目标。
+                tray.update_notice = version;
+                if let Some(v) = tray.update_notice.clone() {
+                    // 记录下次提醒需要写文件，不能占用托盘所在的窗口线程。
+                    let app = handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        crate::update::mark_shown(&app, &v)
+                    });
+                }
             }
             alert.then_some(tray.alert_generation)
         });
@@ -312,7 +360,7 @@ fn notify(app: &AppHandle, title: String, text: String, alert: bool) {
 }
 
 pub fn info(app: &AppHandle, title: &str, text: &str) {
-    notify(app, title.into(), text.into(), false);
+    notify(app, title.into(), text.into(), false, None);
 }
 
 pub fn core_event(app: &AppHandle, event: &Value) {
@@ -347,6 +395,7 @@ pub fn core_event(app: &AppHandle, event: &Value) {
                 "日志包处理异常".into(),
                 format!("{name}\n{error}"),
                 true,
+                None,
             );
         }
         _ => {}

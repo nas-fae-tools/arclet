@@ -63,6 +63,12 @@ async function launch(tasks = [], transfers = []) {
   return {
     emit,
     errors,
+    expireReminder: async () => {
+      const timer = [...timers.values()].find(item => item.delay === 8000);
+      assert.ok(timer, '更新气泡应在 8 秒后收起');
+      timer.run();
+      await settle();
+    },
     rejectSave: () => { rejectSave = true; },
     task: task => emit('core-event', { event: 'task', data: task }),
     cloud: transfers => emit('cloud-state', { transfers }),
@@ -80,6 +86,25 @@ async function launch(tasks = [], transfers = []) {
     artwork: () => artwork,
   };
 }
+
+const updates = await launch();
+const available = { state: 'available', candidate: { version: '1.2.7' } };
+await updates.emit('tauri-update', available);
+assert.equal(updates.artwork().state, 'update');
+assert.equal(updates.status(), null);
+await updates.emit('update-reminder', '1.2.7');
+assert.equal(updates.status().action.kind, 'update');
+await updates.task({ id: 'busy', state: 'running', source: 'demo.tgz' });
+assert.equal(updates.status().action, undefined, '任务接管更新气泡');
+await updates.expireReminder();
+await updates.task({ id: 'busy', state: 'succeeded' });
+assert.equal(updates.status(), null);
+await updates.emit('tauri-update', { ...available, skipped: true });
+await updates.emit('update-reminder', '1.2.7');
+assert.equal(updates.status(), null);
+assert.equal(updates.artwork().state, 'idle');
+await updates.emit('tauri-update', { ...available, automatic: false });
+assert.equal(updates.artwork().state, 'idle');
 
 let app = await launch([bad]);
 await app.enter();

@@ -85,6 +85,14 @@ app.entries = [
   { task: { id: 'document-synthetic', kind: 'flashing_link' }, sources: false, results: false },
   { task: { id: 'rust-synthetic' }, sources: true, results: false },
 ];
+app.previousTasks = new Map(app.entries.map(({task}) => [task.id, task]));
+app.confirmFileDeletion = async plans => {
+  assert.deepEqual(Array.from(plans, plan => plan.task.id), ['rust-synthetic']);
+  return false;
+};
+await vm.runInContext('runFileDeletion(entries, true, false)', app);
+assert.equal(operations.length, 0);
+app.confirmFileDeletion = async () => true;
 await vm.runInContext('runFileDeletion(entries, true, false)', app);
 assert.equal(operations.length, 1);
 assert.equal(operations[0][0], 'task_delete');

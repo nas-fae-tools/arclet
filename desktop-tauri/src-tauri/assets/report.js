@@ -134,9 +134,12 @@ function fallbackCopy(text){
     return nodes;
   }
   var evidence = new Map(), nearby = new Set();
+  const histories = document.querySelectorAll('.storage-history');
   var items = Array.from(document.querySelectorAll('[data-report-search]')).map(function(root){
     var nodes = textNodes(root);
     var text = nodes.map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '');
+    const history = root.closest('.storage-history');
+    if (history) text += ' ' + Array.from(history.querySelector('.history-message').children, function(node){return node.textContent;}).join(' ');
     var ordinary = nodes.filter(function(node){
       var block = node.parentElement.closest('.match');
       if (!block) return true;
@@ -228,7 +231,7 @@ function fallbackCopy(text){
     cancelSearch();
     var query = value.trim().toLowerCase(), count = 0;
     if (query && !saved) {
-      saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search]')).map(function(node){return {node:node, open:node.open};});
+      saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search], .storage-history')).map(function(node){return {node:node, open:node.open};});
     }
     nearby.forEach(function(block){ restore(evidence.get(block).marks); });
     current = query;
@@ -243,6 +246,11 @@ function fallbackCopy(text){
         if (item.root.tagName === 'DETAILS') item.root.open = true;
         pending.push({item:item, index:0});
       }
+    });
+    // 聚合入口内仍按卡片筛选；整组未命中时连同提示栏一起隐藏。
+    histories.forEach(function(history){
+      history.hidden = !history.querySelector(':scope > .storage-group:not([hidden])');
+      if (query && !history.hidden) history.open = true;
     });
     sections.forEach(function(section){
       section.hidden = !!query && !section.querySelector('[data-search-persistent]') && !Array.from(section.querySelectorAll('[data-report-search]')).some(function(item){return !item.hidden;});
@@ -282,6 +290,11 @@ function fallbackCopy(text){
 })();
 
 (function(){
+  const compact = matchMedia('(max-width:600px)');
+  const origin = document.querySelector('.report-origin');
+  function fitHeading(){origin.open = !compact.matches;}
+  fitHeading();
+  compact.addEventListener('change', fitHeading);
   var nav = document.querySelector('nav.toc');
   if (!nav) return;
   var tools = nav.closest('.report-tools');
@@ -301,9 +314,17 @@ function fallbackCopy(text){
   more.addEventListener('click', function(){
     menu.hidden = !menu.hidden;
     more.setAttribute('aria-expanded', String(!menu.hidden));
-    if (!menu.hidden) menu.querySelector('a:not([hidden])').focus();
+    if (!menu.hidden) {
+      const overflow = menu.getBoundingClientRect().bottom + 8 - innerHeight;
+      if (overflow > 0) window.scrollBy({top:overflow, behavior:'instant'});
+      menu.querySelector('a:not([hidden])').focus();
+    }
   });
   menu.addEventListener('click', function(event){if (event.target.closest('a')) closeMenu();});
+  tools.addEventListener('focusout', function(event){
+    const next = event.relatedTarget;
+    if (next && !menu.contains(next) && !more.contains(next)) closeMenu();
+  });
   document.addEventListener('click', function(event){if (!menu.contains(event.target) && !more.contains(event.target)) closeMenu();});
   tools.addEventListener('keydown', function(event){if (event.key === 'Escape' && !menu.hidden) {closeMenu(); more.focus();}});
   function update(){
@@ -417,9 +438,23 @@ document.querySelectorAll('.life-guide-toggle').forEach(function(button){
 // 关注入口、章节菜单和应用分类共用原生锚点，先恢复被搜索隐藏的跳转目标。
 (function(){
   var previous = null, timer = 0;
+  // 报告内跳转和桌面直接打开带锚点的报告都要露出异常列，保留左侧两列及正文位置。
+  function revealMetric(row){
+    const metric = row?.querySelector('td > span.bad')?.closest('td');
+    if (!metric) return;
+    const scroller = row.closest('.table-scroll');
+    const left = row.cells[1].getBoundingClientRect().right;
+    const right = scroller.getBoundingClientRect().right;
+    const cell = metric.getBoundingClientRect();
+    if (cell.right > right) scroller.scrollLeft += cell.right - right;
+    else if (cell.left < left) scroller.scrollLeft -= left - cell.left;
+  }
+  function revealDisk(){revealMetric(document.querySelector('.disk-table tr:target'));}
+  window.addEventListener('hashchange', revealDisk);
+  window.addEventListener('pageshow', revealDisk);
   document.addEventListener('click', function(event){
     var link = event.target.closest('a[href^="#"]');
-    if (!link || !link.closest('.report-attention, .report-tools, .app-category-link, .system-alerts, .ups-event')) return;
+    if (!link || !link.closest('.report-attention, .report-tools, .app-category-link, .system-alerts, .ups-event, .cache-label, .past-table, .disk-clues')) return;
     var target = document.getElementById(link.hash.slice(1));
     if (!target) return;
     var input = document.getElementById('q');
@@ -430,17 +465,44 @@ document.querySelectorAll('.life-guide-toggle').forEach(function(button){
     target.classList.add('report-target');
     clearTimeout(timer);
     timer = setTimeout(function(){target.classList.remove('report-target');}, 1800);
-    if (target.tagName === 'TR') {
-      // 横向滚动只调整所属表格，正文滚动交给浏览器原生锚点与历史记录。
-      target.closest('.table-scroll').scrollLeft = 0;
-    }
+    if (target.tagName === 'TR') requestAnimationFrame(function(){revealMetric(target);});
   });
   var observer = new ResizeObserver(function(entries){
     entries.forEach(function(entry){
       entry.target.style.setProperty('--disk-pin-offset', entry.target.rows[0].cells[0].getBoundingClientRect().width + 'px');
     });
   });
-  document.querySelectorAll('.disk-table').forEach(function(table){observer.observe(table);});
+  // 首次过滤前按每列实际内容取最大宽度。切换搜索结果或改变可用宽度时，各组共用同一组列宽。
+  // 缺少数据库时仅有历史盘位表，也固定前两列，但不参与 12 列硬盘表的宽度计算。
+  document.querySelectorAll('.past-slots').forEach(table => observer.observe(table));
+  // 关闭的 details 无法测量列宽。首次绘制前同步展开测量，随后还原，保留深链接目标。
+  const collapsed = document.querySelectorAll('.storage-history:not([open])');
+  collapsed.forEach(history => history.open = true);
+  const tables = Array.from(document.querySelectorAll('.disk-table'));
+  const widths = [];
+  for (const table of tables) {
+    for (const cell of table.querySelectorAll('td')) {
+      if (cell.textContent === '—' || cell.querySelector('button b')?.textContent === '—') cell.classList.add('empty-value');
+    }
+  }
+  for (const table of tables) {
+    Array.from(table.rows[0].cells).forEach((cell, index) => {
+      const width = cell.getBoundingClientRect().width - 2 * parseFloat(getComputedStyle(cell).paddingLeft);
+      widths[index] = Math.max(widths[index] || 0, width / parseFloat(getComputedStyle(cell).fontSize));
+    });
+  }
+  for (const table of tables) {
+    const columns = document.createElement('colgroup');
+    for (const width of widths) {
+      const col = document.createElement('col');
+      col.style.width = 'calc(' + width + 'em + 2 * var(--disk-padding) + 1px)';
+      columns.append(col);
+    }
+    table.prepend(columns);
+    table.classList.add('aligned');
+    observer.observe(table);
+  }
+  collapsed.forEach(history => history.open = !!history.querySelector(':target'));
 })();
 
 // 模板切换只隐藏现有面板；选中背景独立移动，不重建编辑框或持久化用户填写的信息。

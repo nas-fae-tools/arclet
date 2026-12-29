@@ -605,6 +605,36 @@ pub struct Disk {
     pub raw_json: String,
     pub health: super::storage::health::Snapshot,
 }
+// 当前和历史快照共用 NVMe 阈值与写入量单位，历史记录不构造当前 Disk。
+pub(crate) fn nvme_metrics(val: impl Fn(&str) -> Option<f64>) -> (Vec<Cell>, String) {
+    let mut smart = Vec::new();
+    let pct = val("percentage_used");
+    let spare = val("available_spare");
+    let unsafe_sd = val("unsafe_shutdowns");
+    smart.push(pct.map_or_else(Cell::missing, |v| Cell {
+        text: format!("{}%", v as i64),
+        bad: v >= 80.0,
+    }));
+    smart.push(spare.map_or_else(Cell::missing, |v| Cell {
+        text: format!("{}%", v as i64),
+        bad: v < val("available_spare_threshold").unwrap_or(10.0),
+    }));
+    smart.push(unsafe_sd.map_or_else(Cell::missing, |v| Cell {
+        text: format!("{}", (v + 0.5) as i64),
+        bad: v > 0.0,
+    }));
+    let written = val("data_units_written").map_or("-".into(), |v| {
+        let bytes = v * 512000.0;
+        if bytes >= 1e12 {
+            format!("{:.1} TB", bytes / 1e12)
+        } else if bytes >= 1e9 {
+            format!("{:.0} GB", bytes / 1e9)
+        } else {
+            format!("{:.0} MB", bytes / 1e6)
+        }
+    });
+    (smart, written)
+}
 pub fn disk_row(info: DiskInfo, attrs: &[SmartAttr]) -> Disk {
     let nvme = [&info.name, &info.dev_name]
         .iter()
@@ -616,47 +646,21 @@ pub fn disk_row(info: DiskInfo, attrs: &[SmartAttr]) -> Disk {
     } else {
         format!("{} B", info.size)
     };
-    let mut smart = Vec::new();
     let val = |name: &str| {
         attrs
             .iter()
             .find(|a| a.name == name)
             .and_then(|a| a.value.as_f64())
     };
-    let written;
-    if nvme {
-        let pct = val("percentage_used");
-        let spare = val("available_spare");
-        let unsafe_sd = val("unsafe_shutdowns");
-        smart.push(pct.map_or_else(Cell::missing, |v| Cell {
-            text: format!("{}%", v as i64),
-            bad: v >= 80.0,
-        }));
-        smart.push(spare.map_or_else(Cell::missing, |v| Cell {
-            text: format!("{}%", v as i64),
-            bad: v < val("available_spare_threshold").unwrap_or(10.0),
-        }));
-        smart.push(unsafe_sd.map_or_else(Cell::missing, |v| Cell {
-            text: format!("{}", (v + 0.5) as i64),
-            bad: v > 0.0,
-        }));
-        written = val("data_units_written").map_or("-".into(), |v| {
-            let bytes = v * 512000.0;
-            if bytes >= 1e12 {
-                format!("{:.1} TB", bytes / 1e12)
-            } else if bytes >= 1e9 {
-                format!("{:.0} GB", bytes / 1e9)
-            } else {
-                format!("{:.0} MB", bytes / 1e6)
-            }
-        });
+    let (smart, written) = if nvme {
+        nvme_metrics(val)
     } else {
-        smart = [5, 197, 198, 199]
+        let smart = [5, 197, 198, 199]
             .iter()
             .map(|id| smart_cell(attrs, *id))
             .collect();
-        written = String::new();
-    }
+        (smart, String::new())
+    };
     let quote = |s: &str| serde_json::to_string(s).unwrap();
     let raw_json = format!(
         "\"model\": {},\n\"serial\": {},\n\"size\": {},\n\"name\": {},\n\"dev_name\": {},\n\"slot\": {},",
@@ -805,6 +809,7 @@ pub fn parse_mdstat(text: &str) -> Vec<Raid> {
 }
 
 pub struct Structured {
+    pub(crate) mdstat_read: bool,
     pub device: Device,
     pub disks: Vec<Disk>,
     pub(crate) skipped_disks: bool,
@@ -829,7 +834,8 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
     let mut warnings = logs.warnings.clone();
     let device = device(logs, &mut warnings)?;
     let mut disks = Vec::new();
-    let mut skipped_disks = false;
+    // 清单缺失、格式错误与有效空数组含义不同，只有完整清单能证明本次未识别硬盘。
+    let mut skipped_disks = true;
     if let Some(path) = logs
         .primary_paths()
         .find(|p| source_name_is(p, "sysinfo.json"))
@@ -841,6 +847,7 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
         }) {
             Ok(v) => {
                 if let Some(devices) = v["disk"]["devices"].as_array() {
+                    skipped_disks = false;
                     for d in devices {
                         match (
                             serde_json::from_value::<DiskInfo>(d["disk_info"].clone()),
@@ -866,11 +873,15 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
             Err(e) => warnings.push(e),
         }
     }
+    let mut mdstat_read = false;
     let raids = if let Some(path) = logs
         .primary_paths()
         .find(|p| source_name_is(p, "mdstat.log"))
     {
-        parse_mdstat(&logs.text(path)?)
+        let text = logs.text(path)?;
+        let raids = parse_mdstat(&text);
+        mdstat_read = !raids.is_empty() || text.contains("unused devices:");
+        raids
     } else {
         Vec::new()
     };
@@ -893,6 +904,7 @@ pub(super) fn collect_snapshot(logs: &Logs<'_>, scan: &mut Scan) -> Result<Struc
     }
     analyzer::check_cancel(cancel)?;
     Ok(Structured {
+        mdstat_read,
         device,
         disks,
         skipped_disks,
