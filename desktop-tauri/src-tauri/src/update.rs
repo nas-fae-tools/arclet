@@ -19,6 +19,9 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
+mod reminders;
+use reminders::{Operation, Schedule, now};
+
 const MAX_INSTALLER: u64 = 200 * 1024 * 1024;
 const LIMIT: u64 = 256 * 1024;
 const SPKI_PREFIX: &[u8; 26] = b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00";
@@ -329,11 +332,11 @@ fn request(client: &Client, url: Url) -> Result<reqwest::blocking::Response, Str
     ok(send(client, url)?)
 }
 
+const NETWORK_ERROR: &str = "无法访问工具商店，请检查网络、地址及 HTTPS 证书。";
+const INTERRUPTED: &str = "无法完整读取更新清单或签名。";
+
 fn send(client: &Client, url: Url) -> Result<reqwest::blocking::Response, String> {
-    client
-        .get(url)
-        .send()
-        .map_err(|_| "无法访问工具商店，请检查网络、地址及 HTTPS 证书。".into())
+    client.get(url).send().map_err(|_| NETWORK_ERROR.into())
 }
 
 fn ok(response: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
@@ -355,7 +358,7 @@ fn read_response(response: reqwest::blocking::Response, limit: u64) -> Result<Ve
     response
         .take(limit + 1)
         .read_to_end(&mut body)
-        .map_err(|_| "无法完整读取更新清单或签名。")?;
+        .map_err(|_| INTERRUPTED)?;
     if body.len() as u64 > limit {
         return Err("更新清单或签名超过大小限制。".into());
     }
@@ -523,20 +526,43 @@ pub struct Status {
     bytes: u64,
 }
 
+#[derive(Clone, Serialize)]
+pub struct UpdateView {
+    #[serde(flatten)]
+    status: Status,
+    #[serde(flatten)]
+    info: reminders::Info,
+}
+
 pub struct Updates {
     source: Mutex<Option<Source>>,
-    prompted: Mutex<std::collections::HashSet<Version>>,
+    schedule: Mutex<Schedule>,
+    changed: tokio::sync::Notify,
     generation: std::sync::atomic::AtomicU64,
     dialogs: Mutex<std::collections::HashSet<String>>,
     status: Mutex<Status>,
-    busy: AtomicBool,
     cancel: AtomicBool,
 }
 
 impl Updates {
+    fn view(&self) -> UpdateView {
+        let status = self.status.lock().unwrap().clone();
+        let info = self
+            .schedule
+            .lock()
+            .unwrap()
+            .info(status.candidate.as_ref());
+        UpdateView { status, info }
+    }
+
+    fn refresh(&self, app: &AppHandle) {
+        let _ = app.emit("tauri-update", self.view());
+        self.changed.notify_one();
+    }
+
     fn publish(&self, app: &AppHandle, status: Status) {
-        *self.status.lock().unwrap() = status.clone();
-        let _ = app.emit("tauri-update", status);
+        *self.status.lock().unwrap() = status;
+        self.refresh(app);
     }
 }
 
@@ -549,8 +575,9 @@ pub fn init(app: &AppHandle, channel_reset_error: Option<String>) {
     };
     let configured = source.is_some();
     app.manage(Updates {
+        schedule: Mutex::new(Schedule::load(&app.state::<Desktop>(), source.as_ref())),
+        changed: tokio::sync::Notify::new(),
         source: Mutex::new(source),
-        prompted: Mutex::new(Default::default()),
         generation: std::sync::atomic::AtomicU64::new(0),
         dialogs: Mutex::new(Default::default()),
         status: Mutex::new(Status {
@@ -571,18 +598,86 @@ pub fn init(app: &AppHandle, channel_reset_error: Option<String>) {
             candidate: None,
             bytes: 0,
         }),
-        busy: AtomicBool::new(false),
         cancel: AtomicBool::new(false),
     });
 }
 
-pub fn start_check(app: &AppHandle) {
-    if app.state::<Updates>().source.lock().unwrap().is_some() {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = check_update(app, Some(true)).await;
-        });
+// 主窗口可能长期隐藏，计时和检查均由进程承载。恢复、配置变化和手动检查可提前唤醒。
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let desktop = app.state::<Desktop>();
+        let updates = app.state::<Updates>();
+        let mut idle_window = reminders::IdleWindow::default();
+        while !desktop.exiting.load(Ordering::SeqCst) {
+            let at = now();
+            let (enabled, check_at, idle) = {
+                let plan = updates.schedule.lock().unwrap();
+                (
+                    plan.enabled,
+                    plan.check_at,
+                    plan.operation == Operation::Idle,
+                )
+            };
+            let active = enabled && idle && updates.source.lock().unwrap().is_some();
+            if active && check_at <= at {
+                idle_window = reminders::IdleWindow::default();
+                if let Err(error) = check_update(app.clone(), Some(true)).await {
+                    desktop.engine.log_message(&error);
+                }
+                continue;
+            }
+            let version = active.then(|| pending(&updates, at)).flatten();
+            let mut wait = if active {
+                (check_at - at).clamp(1, 60) as u64
+            } else {
+                60
+            };
+            if let Some(version) = version {
+                wait = wait.min(2);
+                if idle_window.ready(at, can_show(&app)) {
+                    idle_window = reminders::IdleWindow::default();
+                    if let Err(error) = remind(&app, &version) {
+                        desktop.engine.log_message(&error);
+                    }
+                }
+            } else {
+                idle_window = reminders::IdleWindow::default();
+            }
+            let _ =
+                tokio::time::timeout(Duration::from_secs(wait), updates.changed.notified()).await;
+        }
+    });
+}
+
+pub fn configure(app: &AppHandle, enabled: bool) {
+    let Some(updates) = app.try_state::<Updates>() else {
+        return;
+    };
+    let mut plan = updates.schedule.lock().unwrap();
+    if plan.enabled == enabled {
+        return;
     }
+    plan.enabled = enabled;
+    if enabled {
+        plan.check_at = now() + 15;
+    }
+    drop(plan);
+    updates.refresh(app);
+}
+
+pub fn resume(app: &AppHandle) {
+    if let Some(updates) = app.try_state::<Updates>() {
+        updates.schedule.lock().unwrap().resume(now());
+        updates.refresh(app);
+    }
+}
+
+#[tauri::command]
+pub fn update_online(app: AppHandle) {
+    let updates = app.state::<Updates>();
+    updates.schedule.lock().unwrap().online(now());
+    updates.refresh(&app);
 }
 
 pub(crate) fn waiting_for_install(app: &AppHandle) -> bool {
@@ -590,24 +685,27 @@ pub(crate) fn waiting_for_install(app: &AppHandle) -> bool {
         .is_some_and(|updates| updates.status.lock().unwrap().state == "waiting")
 }
 
-pub(crate) fn available_from_ball(app: &AppHandle) -> bool {
-    app.try_state::<Updates>().is_some_and(|updates| {
-        matches!(
-            updates.status.lock().unwrap().state,
-            "available" | "downloading" | "verifying" | "waiting"
-        )
-    })
+pub(crate) fn menu_version(app: &AppHandle) -> Option<String> {
+    let view = app.try_state::<Updates>()?.view();
+    if view.info.skipped || !view.info.automatic {
+        return None;
+    }
+    view.status.candidate.map(|m| m.version.to_string())
 }
 
 #[tauri::command]
-pub fn update_status(app: AppHandle) -> Result<Status, String> {
-    let updates = app.try_state::<Updates>().ok_or("更新服务正在启动。")?;
-    Ok(updates.status.lock().unwrap().clone())
+pub fn update_status(app: AppHandle) -> Result<UpdateView, String> {
+    Ok(app
+        .try_state::<Updates>()
+        .ok_or("更新服务正在启动。")?
+        .view())
 }
 
 fn can_show(app: &AppHandle) -> bool {
     let state = app.state::<Desktop>();
     !state.exiting.load(Ordering::SeqCst)
+        && crate::notifications::can_notify()
+        && !state.ball_menu.load(Ordering::SeqCst)
         && state.engine.idle()
         && state.dialog_count.load(Ordering::SeqCst) == 0
         && !app.state::<crate::cloud::Cloud>().active()
@@ -619,6 +717,8 @@ fn can_show(app: &AppHandle) -> bool {
             .iter()
             .all(|label| app.get_webview_window(label).is_none())
         && [
+            "update",
+            "ball-assistant",
             "cloud",
             "cloud-auth",
             "mobile-auth",
@@ -654,39 +754,108 @@ pub fn update_dialog_state(app: AppHandle, window: tauri::WebviewWindow, active:
     }
 }
 
-fn schedule_prompt(app: &AppHandle, version: Version, automatic: bool, generation: u64) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let pending = || {
-            let updates = app.state::<Updates>();
-            let status = updates.status.lock().unwrap();
-            updates.generation.load(Ordering::SeqCst) == generation
-                && !app.state::<Desktop>().exiting.load(Ordering::SeqCst)
-                && !updates.busy.load(Ordering::SeqCst)
-                && status.state == "available"
-                && status
-                    .candidate
-                    .as_ref()
-                    .is_some_and(|candidate| candidate.version == version)
-                && (!automatic || !updates.prompted.lock().unwrap().contains(&version))
-        };
-        while pending() {
-            if !automatic || can_show(&app) {
-                match show_window(&app, generation) {
-                    Ok(()) => {
-                        app.state::<Updates>()
-                            .prompted
-                            .lock()
-                            .unwrap()
-                            .insert(version);
-                    }
-                    Err(error) => app.state::<Desktop>().engine.log_message(&error),
-                }
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(350)).await;
+fn pending(updates: &Updates, at: i64) -> Option<Version> {
+    let status = updates.status.lock().unwrap();
+    if status.state != "available" {
+        return None;
+    }
+    let version = &status.candidate.as_ref()?.version;
+    updates
+        .schedule
+        .lock()
+        .unwrap()
+        .due(version, at)
+        .then(|| version.clone())
+}
+
+// 小弧有更高优先级的任务时可能拒绝气泡，等原生气泡真正显示后才推进提醒周期。
+pub fn mark_shown(app: &AppHandle, version: &str) {
+    let updates = app.state::<Updates>();
+    let Some(current) = pending(&updates, now()).filter(|v| v.to_string() == version) else {
+        return;
+    };
+    let mut plan = updates.schedule.lock().unwrap();
+    if plan.due(&current, now()) {
+        plan.shown(&current, now());
+        plan.save(&app.state::<Desktop>());
+        drop(plan);
+        updates.refresh(app);
+    }
+}
+
+fn remind(app: &AppHandle, version: &Version) -> Result<(), String> {
+    let updates = app.state::<Updates>();
+    let generation = updates.generation.load(Ordering::SeqCst);
+    if pending(&updates, now()).as_ref() != Some(version) {
+        return Ok(());
+    }
+    if app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_focused().unwrap_or(false))
+    {
+        show_window(app, generation)?;
+        mark_shown(app, &version.to_string());
+    } else if crate::ball::update_visible(app) {
+        app.emit_to("ball", "update-reminder", version.to_string())
+            .map_err(|e| e.to_string())?;
+    } else if !crate::ball::foreground(app) {
+        crate::notifications::update_available(app, &version.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn defer_update(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    version: String,
+    days: u8,
+) -> Result<(), String> {
+    if window.label() != "update" {
+        return Err("请在更新窗口选择提醒时间。".into());
+    }
+    let updates = app.state::<Updates>();
+    let current = updates
+        .status
+        .lock()
+        .unwrap()
+        .candidate
+        .clone()
+        .ok_or("当前没有可用更新。")?;
+    if current.version.to_string() != version {
+        return Err("版本已变化，请重新查看更新。".into());
+    }
+    let mut plan = updates.schedule.lock().unwrap();
+    if plan.operation == Operation::Installing {
+        return Err("正在更新，请先取消下载。".into());
+    }
+    plan.defer_in(&app.state::<Desktop>(), &current.version, days)?;
+    drop(plan);
+    updates.refresh(&app);
+    window
+        .destroy()
+        .map_err(|_| "无法关闭更新窗口，请重试。".to_string())
+}
+
+pub fn close_window(app: &AppHandle) {
+    let updates = app.state::<Updates>();
+    let view = updates.view();
+    if matches!(view.status.state, "downloading" | "verifying" | "waiting") {
+        cancel_update(app.clone());
+    } else if !view.info.skipped
+        && let Some(candidate) = view.status.candidate
+    {
+        let state = app.state::<Desktop>();
+        let result = updates
+            .schedule
+            .lock()
+            .unwrap()
+            .defer_in(&state, &candidate.version, 1);
+        if let Err(error) = result {
+            state.engine.log_message(&error);
         }
-    });
+        updates.refresh(app);
+    }
 }
 
 fn show_window(app: &AppHandle, generation: u64) -> Result<(), String> {
@@ -729,28 +898,32 @@ pub async fn open_update(app: AppHandle) -> Result<(), String> {
     show_window(&app, updates.generation.load(Ordering::SeqCst))
 }
 
-fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
+fn run_check(app: &AppHandle, source: Option<Source>, keep_candidate: bool) {
     let updates = app.state::<Updates>();
+    let state = app.state::<Desktop>();
     let generation = updates.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let status = if let Some(source) = source {
-        updates.publish(
-            app,
-            Status {
-                state: "checking",
-                message: "正在检查更新…".into(),
-                candidate: None,
-                bytes: 0,
-            },
-        );
-        let receive_beta = app
-            .state::<Desktop>()
-            .engine
-            .configuration()
-            .receive_beta_updates;
-        match source.check(receive_beta) {
-            Ok(Some(candidate)) => Status {
-                state: "available",
-                message: if build_channel() == "beta" && !candidate.is_beta() {
+    let mut status = Status {
+        state: "unconfigured",
+        message: "尚未配置工具商店。".into(),
+        candidate: None,
+        bytes: 0,
+    };
+    if let Some(source) = source {
+        let receive_beta = state.engine.configuration().receive_beta_updates;
+        // 后台复查和临时断网不能令已验签的入口闪烁；切换来源或通道时不复用旧清单。
+        if keep_candidate {
+            status.candidate = updates.status.lock().unwrap().candidate.clone();
+        }
+        status.state = "checking";
+        status.message = "正在检查更新…".into();
+        updates.publish(app, status.clone());
+        let result = source.check(receive_beta);
+        let mut plan = updates.schedule.lock().unwrap();
+        match result {
+            Ok(Some(candidate)) => {
+                plan.succeeded(Some(&candidate.version), receive_beta, now());
+                status.state = "available";
+                status.message = if build_channel() == "beta" && !candidate.is_beta() {
                     format!("发现正式版 {}，安装后将接收正式版更新。", candidate.version)
                 } else {
                     let channel = if candidate.is_beta() {
@@ -759,42 +932,40 @@ fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
                         "正式版"
                     };
                     format!("发现{channel} {} · 工具商店", candidate.version)
-                },
-                candidate: Some(candidate),
-                bytes: 0,
-            },
-            Ok(None) => Status {
-                state: "current",
-                message: "当前已是最新版本。".into(),
-                candidate: None,
-                bytes: 0,
-            },
+                };
+                status.candidate = Some(candidate);
+            }
+            Ok(None) => {
+                plan.succeeded(None, receive_beta, now());
+                status.state = "current";
+                status.message = "当前已是最新版本。".into();
+                status.candidate = None;
+            }
             Err(error) => {
-                app.state::<Desktop>().engine.log_message(&error);
-                Status {
-                    state: "error",
-                    message: error,
-                    candidate: None,
-                    bytes: 0,
+                let network = matches!(error.as_str(), NETWORK_ERROR | INTERRUPTED);
+                plan.failed(network, now());
+                state.engine.log_message(&error);
+                if !network {
+                    status.candidate = None;
                 }
+                status.state = "error";
+                status.message = error;
             }
         }
-    } else {
-        Status {
-            state: "unconfigured",
-            message: "尚未配置工具商店。".into(),
-            candidate: None,
-            bytes: 0,
-        }
-    };
-    let version = status
-        .candidate
-        .as_ref()
-        .map(|candidate| candidate.version.clone());
+        plan.save(&state);
+    }
+    let available = status.state == "available";
+    let clear_window = status.candidate.is_none();
     updates.publish(app, status);
-    updates.busy.store(false, Ordering::SeqCst);
-    if let Some(version) = version {
-        schedule_prompt(app, version, automatic, generation);
+    let operation = std::mem::take(&mut updates.schedule.lock().unwrap().operation);
+    updates.changed.notify_one();
+    if clear_window && let Some(window) = app.get_webview_window("update") {
+        crate::window_appearance::hide_themed(&window);
+    } else if available
+        && matches!(operation, Operation::Checking { manual: true })
+        && let Err(error) = show_window(app, generation)
+    {
+        state.engine.log_message(&error);
     }
 }
 
@@ -802,15 +973,31 @@ fn run_check(app: &AppHandle, source: Option<Source>, automatic: bool) {
 pub async fn check_update(app: AppHandle, automatic: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let updates = app.try_state::<Updates>().ok_or("更新服务正在启动。")?;
-        if updates.busy.swap(true, Ordering::SeqCst) {
-            return Err("更新操作正在运行。".into());
+        let automatic = automatic.unwrap_or(false);
+        {
+            let mut plan = updates.schedule.lock().unwrap();
+            if automatic && (!plan.enabled || now() < plan.check_at) {
+                return Ok(());
+            }
+            if !plan.begin_check(!automatic)? {
+                return Ok(());
+            }
         }
         let source = updates.source.lock().unwrap().clone();
-        run_check(&app, source, automatic.unwrap_or(false));
+        run_check(&app, source, true);
         Ok(())
     })
     .await
     .map_err(|e| format!("更新检查任务失败：{e}"))?
+}
+
+fn begin_change(updates: &Updates) -> Result<(), String> {
+    let mut plan = updates.schedule.lock().unwrap();
+    if plan.operation != Operation::Idle {
+        return Err("请等待当前更新操作结束后再更改设置。".into());
+    }
+    plan.begin_check(true)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -824,17 +1011,22 @@ pub async fn save_update_source(app: AppHandle, url: String) -> Result<String, S
         } else {
             Source::new(&normalized)?
         };
-        if updates.busy.swap(true, Ordering::SeqCst) {
-            return Err("请等待当前更新操作结束后再更改地址。".into());
-        }
+        begin_change(&updates)?;
         if let Err(error) = state.engine.configure(nasdiag_tauri::engine::ConfigPatch {
             tool_store_url: Some(normalized.clone()),
             ..Default::default()
         }) {
-            updates.busy.store(false, Ordering::SeqCst);
+            updates.schedule.lock().unwrap().operation = Operation::Idle;
             return Err(error);
         }
         *updates.source.lock().unwrap() = source.clone();
+        {
+            let mut plan = updates.schedule.lock().unwrap();
+            plan.change_source(source.as_ref());
+            if source.is_none() {
+                plan.save(&state);
+            }
+        }
         run_check(&app, source, false);
         Ok(normalized)
     })
@@ -847,14 +1039,12 @@ pub async fn save_beta_preference(app: AppHandle, enabled: bool) -> Result<(), S
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
         let updates = app.state::<Updates>();
-        if updates.busy.swap(true, Ordering::SeqCst) {
-            return Err("请等待当前更新操作结束后再切换通道。".into());
-        }
+        begin_change(&updates)?;
         if let Err(error) = state.engine.configure(nasdiag_tauri::engine::ConfigPatch {
             receive_beta_updates: Some(enabled),
             ..Default::default()
         }) {
-            updates.busy.store(false, Ordering::SeqCst);
+            updates.schedule.lock().unwrap().operation = Operation::Idle;
             return Err(error);
         }
         if !enabled {
@@ -893,8 +1083,12 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
         if state.isolated && state.test_root.is_none() {
             return Err("独立预览不执行安装。".into());
         }
-        if updates.busy.swap(true, Ordering::SeqCst) {
-            return Err("更新操作正在运行。".into());
+        {
+            let mut plan = updates.schedule.lock().unwrap();
+            if plan.operation != Operation::Idle {
+                return Err("更新操作正在运行。".into());
+            }
+            plan.operation = Operation::Installing;
         }
         updates.cancel.store(false, Ordering::SeqCst);
         let candidate = updates.status.lock().unwrap().candidate.clone();
@@ -1001,7 +1195,8 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
             );
         }
         if result.is_err() {
-            updates.busy.store(false, Ordering::SeqCst);
+            updates.schedule.lock().unwrap().operation = Operation::Idle;
+            updates.changed.notify_one();
         }
         result
     })

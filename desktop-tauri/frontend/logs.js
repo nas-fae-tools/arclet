@@ -4,6 +4,7 @@ const $ = selector => document.querySelector(selector);
 const lines = [];
 const toast = bindToast($('#notice'));
 let frame = 0, painted = 0, dropped = 0;
+let scrollRemainder = 0;
 function schedule() {
   if (!frame) frame = requestAnimationFrame(render);
 }
@@ -12,15 +13,37 @@ function render() {
   const text = $('#text');
   const selection = window.getSelection();
   if (selection && !selection.isCollapsed && selection.containsNode(text, true)) return;
-  const position = text.scrollTop;
-  if (dropped) {
-    text.textContent = lines.join('\n');
-    dropped = 0;
-  } else if (painted < lines.length) {
-    text.append(document.createTextNode((painted ? '\n' : '') + lines.slice(painted).join('\n')));
+  const following = $('#follow').checked;
+  // WebView 的滚动位置可能按物理像素取整，保留上次的差值以免连续裁剪时累积偏移。
+  let position = text.scrollTop + scrollRemainder;
+  if (dropped && dropped >= painted) {
+    text.replaceChildren();
+    painted = position = 0;
+  } else if (dropped) {
+    // 每条事件一个文本节点。按第一条保留记录的实际位移补偿折行和多行日志。
+    const first = text.childNodes[dropped];
+    if (!following) {
+      const top = (node, start) => {
+        const line = document.createRange();
+        line.setStart(node, start);
+        line.setEnd(node, Math.min(start + 1, node.length));
+        return line.getBoundingClientRect().top;
+      };
+      position -= top(first, 1) - top(text.firstChild, 0);
+    }
+    const prefix = document.createRange();
+    prefix.setStart(text, 0);
+    prefix.setEnd(first, 1);
+    prefix.deleteContents();
+    painted -= dropped;
   }
-  painted = lines.length;
-  text.scrollTop = $('#follow').checked ? text.scrollHeight : position;
+  dropped = 0;
+  for (; painted < lines.length; painted++) {
+    text.append(document.createTextNode((painted ? '\n' : '') + lines[painted]));
+  }
+  text.scrollTop = following ? text.scrollHeight : position;
+  const rounding = position - text.scrollTop;
+  scrollRemainder = !following && position > 0 && Math.abs(rounding) < 1 ? rounding : 0;
 }
 $('#close').onclick = () => window.__TAURI__.window.getCurrentWindow().close();
 $('#follow').onchange = schedule;

@@ -3,7 +3,7 @@ const bubble = document.querySelector('main');
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 const { invoke } = window.__TAURI__.core;
 const { emitTo, listen } = window.__TAURI__.event;
-let operationKey = '';
+let operationKey = '', operationDetail = '';
 
 function ignoreNotice({ keys }) {
   emitTo('ball', 'ball-notices-ignored', keys)
@@ -11,8 +11,17 @@ function ignoreNotice({ keys }) {
 }
 
 function renderOperation(action) {
-  if (operationKey === action.key) return;
+  if (operationKey === action.key) {
+    const detail = bubble.querySelector('.operation-detail span');
+    if (operationDetail !== action.detail) {
+      operationDetail = action.detail;
+      detail.title = detail.textContent = action.detail;
+      fit(detail, action.detail);
+    }
+    return;
+  }
   operationKey = action.key;
+  operationDetail = action.detail;
   bubble.dataset.operation = action.kind;
   const titleRow = document.createElement('div');
   titleRow.className = 'operation-line operation-title';
@@ -21,6 +30,7 @@ function renderOperation(action) {
   icon.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(icon.namespaceURI, 'path');
   path.setAttribute('d', action.kind === 'login' ? 'M5 7V5a3 3 0 0 1 6 0v2M4 7h8v6H4z'
+    : action.kind === 'update' ? 'M8 11V2m-4 4 4-4 4 4M3 13h10'
     : action.kind === 'report' ? 'm4 8 2.5 2.5L12 5' : 'M8 4v5m0 2h.01');
   icon.append(path);
   const title = document.createElement('strong');
@@ -39,6 +49,7 @@ function renderOperation(action) {
   primary.textContent = action.label + ' ›';
   detailRow.append(detail, primary);
   bubble.replaceChildren(titleRow, detailRow);
+  if (action.kind === 'retry' || action.kind === 'cloud-retry') fit(detail, action.detail);
   const dismiss = () => emitTo('ball', 'ball-operation-dismissed', action.key);
   close.onclick = () => action.dismiss ? ignoreNotice(action.dismiss) : dismiss().catch(console.error);
   primary.onclick = async () => {
@@ -51,6 +62,8 @@ function renderOperation(action) {
         await invoke('core_request', { method: 'retry_input', args });
       } else if (action.kind === 'report') {
         await invoke('open_result', { ...args, report: true });
+      } else if (action.kind === 'update') {
+        await invoke('open_update');
       }
       await dismiss();
     } catch (error) {

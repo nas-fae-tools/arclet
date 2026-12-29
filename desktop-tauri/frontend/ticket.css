@@ -27,6 +27,8 @@
 .duty-person { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 4px; min-height: 26px; }
 .duty-identity { display: flex; min-width: 0; align-items: baseline; white-space: nowrap; }
 .duty-identity > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.roster-content .duty-person:hover .duty-identity { white-space: normal; flex-wrap: wrap; }
+.roster-content .duty-person:hover .duty-identity > :first-child { overflow-wrap: anywhere; }
 .duty-shift, #status { color: var(--muted); }
 .duty-shift { white-space: pre; flex: none; }
 .duty-person > :last-child { text-align: end; }

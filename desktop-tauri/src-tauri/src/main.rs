@@ -298,6 +298,11 @@ async fn core_request(
                 serde_json::from_value(args["ids"].clone()).map_err(|_| "请选择有效任务。")?;
             engine.restore_smart(&ids).map(|_| Value::Null)
         }
+        "batch_options" if args["include_paths"] == true => {
+            let ids: Vec<String> =
+                serde_json::from_value(args["task_ids"].clone()).map_err(|_| "请选择有效任务。")?;
+            engine.batch_delete_options(&ids)
+        }
         "batch_options" | "batch_delete" => {
             let scopes = serde_json::from_value(args["scopes"].clone())
                 .map_err(|_| "请选择任务和文件范围。")?;
@@ -924,6 +929,9 @@ fn main() {
                         tickets.wake();
                     }
                     let config = &event["data"];
+                    if let Some(enabled) = config["update_check"].as_bool() {
+                        update::configure(&handle, enabled);
+                    }
                     if let Some(state) = handle.try_state::<Desktop>() {
                         state
                             .close_to_tray
@@ -1017,8 +1025,8 @@ fn main() {
             }
             desktop::route(app.handle(), launch);
             ball::sync(app.handle());
-            if config.update_check && can_check_updates {
-                update::start_check(app.handle());
+            if can_check_updates {
+                update::start(app.handle());
             }
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -1075,6 +1083,8 @@ fn main() {
                 update::save_update_source,
                 update::save_beta_preference,
                 update::open_update,
+                update::defer_update,
+                update::update_online,
                 update::update_dialog_state,
                 update::check_update,
                 update::install_update,
@@ -1128,7 +1138,7 @@ fn main() {
             if window.label() == "update"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
-                update::cancel_update(window.app_handle().clone());
+                update::close_window(window.app_handle());
             }
             if matches!(event, tauri::WindowEvent::Resized(_)) {
                 window_appearance::schedule_scale(window);

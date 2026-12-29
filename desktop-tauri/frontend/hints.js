@@ -19,7 +19,7 @@ function bindHints(hint) {
       const menu = document.querySelector('[role=menu]:popover-open, #task-menu:not([hidden])');
       if (!target.getClientRects().length || target.matches('[aria-expanded=true],input[type=search]:focus') || (menu && !menu.contains(target)) ||
           document.querySelector('dialog[open], #monitor-menu:not([hidden])')) return;
-      const text = target.matches('.task-name,.task-customer,.cloud-log-name') ? target : target.querySelector('.theme-name,.cloud-directory-path');
+      const text = target.matches('.task-name,.task-customer') ? target : (label || target).querySelector('.theme-name,.cloud-directory-path,.cloud-log-name');
       const measured = text?.matches('.task-name') && text.firstElementChild || text;
       if (measured && measured.scrollWidth <= measured.clientWidth) return;
       hint.textContent = target.dataset.hint || label?.dataset.hint || '';

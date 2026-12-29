@@ -332,6 +332,11 @@ fn handle(window: &WebviewWindow) -> HWND {
     window.hwnd().map_or(null_mut(), |hwnd| hwnd.0 as HWND)
 }
 
+pub(crate) fn update_visible(app: &AppHandle) -> bool {
+    app.get_webview_window("ball")
+        .is_some_and(|window| unsafe { IsWindowVisible(handle(&window)) != 0 })
+}
+
 pub(crate) fn foreground(app: &AppHandle) -> bool {
     let Some(main) = app.get_webview_window("main") else {
         return false;
@@ -954,17 +959,17 @@ pub async fn ball_action(
                 menu.append(&tauri::menu::PredefinedMenuItem::separator(&app)?)?;
                 let config = state.engine.configuration();
                 let label = if config.monitor_enabled {
-                    "暂停自动监控"
+                    "暂停监控"
                 } else {
-                    "恢复自动监控"
+                    "恢复监控"
                 };
                 let toggle = item(&app, "toggle-monitor", label)?;
                 toggle.set_enabled(!config.watch_dirs.is_empty())?;
                 menu.append(&toggle)?;
                 menu.append(&item(&app, "show-settings", "设置")?)?;
                 menu.append(&tauri::menu::PredefinedMenuItem::separator(&app)?)?;
-                if super::update::available_from_ball(&app) {
-                    menu.append(&item(&app, "ball-update", "查看更新")?)?;
+                if let Some(version) = update::menu_version(&app) {
+                    menu.append(&item(&app, "ball-update", &format!("查看更新 v{version}"))?)?;
                 }
                 menu.append(&disable)?;
                 window.popup_menu(&menu)
@@ -1135,6 +1140,9 @@ pub async fn ball_status(
         )
         .map_err(|e| e.to_string())?;
     set_visible_no_activate(&bubble, true);
+    if let Some(action) = status.action.filter(|a| a.kind == "update") {
+        update::mark_shown(&app, &action.id);
+    }
     Ok(())
 }
 

@@ -309,7 +309,7 @@ function renderRows() {
     text.className = 'cloud-log-text';
     const name = document.createElement('span');
     name.className = 'cloud-log-name';
-    name.textContent = name.dataset.hint = log.name;
+    name.textContent = log.name;
     const meta = document.createElement('span');
     meta.className = 'cloud-log-meta';
     meta.textContent = [log.label, downloaded ? '已下载' : '', log.created].filter(Boolean).join(' · ');
@@ -317,6 +317,7 @@ function renderRows() {
     // 用原生标签扩大勾选区域，目录按钮独立放在标签外。
     const choice = document.createElement('label');
     choice.className = 'cloud-log-choice';
+    choice.dataset.hint = log.name;
     choice.append(check, text);
     row.append(choice);
     if (downloaded) {

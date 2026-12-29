@@ -2051,9 +2051,12 @@ async fn transfer_files(
                 (&row.checkpoint.output, output.is_some()),
             ));
         }
-        return Ok(
-            json!({"sources": source.is_some(), "results": archive.is_some() || output.is_some()}),
-        );
+        let paths = [archive.map(|v| v.0), output.map(|v| v.0)];
+        return Ok(json!({
+            "sources": source.is_some(), "results": paths.iter().any(Option::is_some),
+            "source_path": source.map(|(path, _)| path),
+            "result_paths": paths.into_iter().flatten().collect::<Vec<_>>()
+        }));
     }
     let sources = args["sources"] == true;
     let results = args["results"] == true;

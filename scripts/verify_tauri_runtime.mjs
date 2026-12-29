@@ -1100,7 +1100,7 @@ async function verifyMonitoring(main, settings) {
     try {
       await settings.evaluate("$('#retention-days').value = 8; $('#retention-days').onchange(); configWrites");
       assert.equal(await settings.evaluate("$('#retention-days').valueAsNumber"), 9);
-      assert.match(await settings.evaluate("$('#settings-feedback-popup').textContent"), /失败/);
+      assert.match(await settings.evaluate("$('#settings-error').textContent"), /失败/);
     } finally { await rmdir(configFile); }
   } finally { await rename(parkedConfig, configFile); }
   await settings.evaluate("window.__TAURI__.event.emit('core-event', {event:'cleanup_schedule', data:{checking:true, next_check:null}})");
@@ -1203,7 +1203,7 @@ async function verifyFailedPhones(main) {
       await main.evaluate('clearSearch(); toast.hide()');
       break;
     }
-    await wait("$('#task-menu button.destructive:enabled')?.textContent === '删除日志包'");
+    await wait("$('#task-menu button.destructive:enabled')?.textContent === '删除日志包…'");
     const popup = await connect('task-menu');
     const menuId = await main.evaluate('taskPopup.id');
     const ready = `current?.id === ${menuId} && document.hasFocus() && !!taskMenu.querySelector('button.destructive:enabled')`;
@@ -1272,11 +1272,11 @@ async function verifyPhotoAudit(main) {
   assert.ok(await main.evaluate(originalGeometry));
   assert.ok(await main.evaluate(`(() => {
     const row = document.querySelector('.photo-summary').closest('.task');
-    const actions = row.querySelector('.task-actions');
-    const icon = row.querySelector('.task-kind-icon').getBoundingClientRect();
-    const bar = actions.getBoundingClientRect();
-    return bar.height === 42 && Math.abs(icon.top + icon.bottom - bar.top - bar.bottom) < 2
-      && bar.bottom <= row.querySelector('.photo-summary').getBoundingClientRect().top;
+    row.dispatchEvent(new PointerEvent('pointerenter'));
+    const bar = row.querySelector('.task-actions').getBoundingClientRect();
+    const toggle = row.querySelector('.photo-toggle');
+    const box = toggle.getBoundingClientRect();
+    return bar.bottom <= box.top && toggle.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
   })()`));
   await main.screenshot('photos-summary.png');
   await main.evaluate("document.querySelector('.photo-summary .photo-line:first-child button').click()");
@@ -2155,8 +2155,8 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     await drag('.titlebar', -1, '主窗口标题栏中部');
   }
   await main.evaluate(command('config', { config: { open_mode: 'none' } }));
-  assert.deepEqual(await main.evaluate(`[...document.querySelector('.commands').children].map(control => control.id)`),
-    ['cloud', 'selection', 'analyze']);
+  assert.deepEqual(await main.evaluate(`[...document.querySelectorAll('.commands button')].map(control => control.id)`),
+    ['cloud', 'selection', 'analyze', 'analyze-photos']);
   assert.equal(await main.evaluate("document.querySelector('#empty #pick-input').getAttribute('aria-label')"), '选择日志包或文件夹');
   assert.deepEqual(await main.evaluate(`(() => {
     const original = choose, calls = [];
@@ -2177,6 +2177,13 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
       getComputedStyle(button).color === style.color && getComputedStyle(button).backgroundColor === style.backgroundColor)
       && style.backgroundColor === 'rgba(0, 0, 0, 0)' && analyze.getAttribute('aria-label') === '分析日志包或文件夹';
   })()`), true);
+  assert.ok(await main.evaluate(`(() => {
+    $('#analyze-photos').click();
+    const picker = $('#photos-picker');
+    const opened = picker.open && !!document.getElementById(picker.getAttribute('aria-labelledby'));
+    picker.querySelector('.scan-footer button').click();
+    return opened && !picker.open;
+  })()`));
   const mainInsets = () => main.evaluate(`(() => {
     const workspace = document.querySelector('.workspace');
     const title = document.querySelector('.titlebar').getBoundingClientRect();
@@ -2263,7 +2270,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await copyFile(snapshot.tasks[1].report, join(output, 'synthetic-report.html'));
   assert.ok(report.includes('空指针引用，内存或者程序bug')); assert.ok(report.includes('BUG: kernel NULL pointer dereference'));
   for (const obsolete of ['尚不等同于完整现版', '共用现版内置规则', '迁移首版']) assert.ok(!report.includes(obsolete), `报告不应夹带迁移实现说明：${obsolete}`);
-  for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', '<td>外部存储</td>', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
+  for (const expected of ['SYNTHETIC-NAS-SN', 'TEST-FIRMWARE', '393216', '<strong>外部存储</strong>', 'id="memory-table"', '>已列入</td>', 'id="boot-records"', '1.2.3.0045', 'id="infoTemplateTabs"', 'MCU版本', '前mcu_ver:13後']) assert.ok(report.includes(expected), `真实报告缺少 ${expected}`);
   results.push('真实结构化报告：设备、SMART、内存、开关机、应用、工单模板及中文紧邻版本号规则');
   results.push('真实 Tauri IPC → Rust 解包/规则扫描/失败继续/离线报告');
   await delay(300);
@@ -2367,9 +2374,9 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
       before, during: bounds(), position: getComputedStyle(actions).position,
       background: [getComputedStyle(actions).backgroundColor, getComputedStyle(actions).backgroundImage],
       faded: getComputedStyle(name).maskImage !== 'none',
-      spansBothLines: actions.offsetHeight === row.clientHeight && [...actions.children].every(button => {
-        const box = button.getBoundingClientRect(), bounds = row.getBoundingClientRect();
-        return box.height >= 32 && Math.abs(box.top + box.bottom - bounds.top - bounds.bottom) < 2;
+      firstLineOnly: [...actions.children].every(button => {
+        const box = button.getBoundingClientRect();
+        return box.width >= 32 && box.height >= 20 && box.bottom <= row.querySelector('.task-meta').getBoundingClientRect().top;
       }),
       overflow: getComputedStyle(name).textOverflow,
       buttons: [...actions.querySelectorAll('button')].map(button => button.dataset.action),
@@ -2384,7 +2391,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.equal(overlay.position, 'absolute');
   assert.deepEqual(overlay.background, ['rgba(0, 0, 0, 0)', 'none']);
   assert.ok(overlay.faded);
-  assert.ok(overlay.spansBothLines && overlay.overflow === 'ellipsis', JSON.stringify(overlay));
+  assert.ok(overlay.firstLineOnly && overlay.overflow === 'ellipsis', JSON.stringify(overlay));
   assert.deepEqual(overlay.buttons, ['report', 'locate', 'more']);
   assert.match(overlay.time, /^· [0-9]{2}:[0-9]{2}$/);
   assert.match(overlay.timingHint, /实际处理耗时：\d+\.\d{3} 秒\n处理次数：\d+/);
@@ -2393,7 +2400,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await delay(130);
   await main.screenshot('30-task-actions.png');
   await main.evaluate(`document.querySelector('[data-id="${ids[1]}"] [data-action=more]').click()`);
-  const menuOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent === '${label}' || button.textContent.startsWith('${label}（'))`;
+  const menuOption = label => `[...document.querySelectorAll('#task-menu button')].find(button=>button.textContent.replace(/…$/, '') === '${label}' || button.textContent.startsWith('${label}（'))`;
   const waitDeleteMenu = async () => {
     for (let i = 0; i < 120 && !await main.evaluate(`Boolean(${menuOption('删除文件')})`); i++) await delay(50);
     assert.equal(await main.evaluate(`Boolean(${menuOption('删除文件')})`), true);
@@ -2601,8 +2608,14 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.equal(await popup.evaluate(`Boolean(${menuOption('仅解压结果（含报告）')})`), false);
   assert.equal(await popup.evaluate(`Boolean(${menuOption('源日志包和解压结果')})`), false);
   await popup.screenshot('48-task-delete-source-only.png');
-  await popup.evaluate(`${menuOption('仅源日志包')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))`);
-  await closePopup();
+  await popup.evaluate(`${menuOption('仅源日志包')}.click()`);
+  for (let i = 0; i < 100 && !await main.evaluate("$('#delete-confirm').open"); i++) await delay(40);
+  assert.ok(await main.evaluate("$('#delete-confirm').open && document.activeElement.value === 'cancel'"));
+  assert.ok((await main.evaluate("$('#delete-confirm details[open]').textContent")).includes(bad));
+  for (const type of ['keyDown', 'keyUp']) {
+    await main.send('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  }
+  assert.ok(await main.evaluate("!$('#delete-confirm').open"));
   popup.ws.close();
   assert.ok(await readFile(bad));
   results.push('失败任务立即显示可用删除范围，Esc 退出后原包保留');
@@ -2696,6 +2709,28 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     return shown && copied === text.textContent && !notice.matches(':popover-open');
   })()`), true);
   results.push('设置 → 独立运行日志，内容来自真实 Rust 事件');
+  assert.ok(await logs.evaluate(String.raw`(() => {
+    const text = $('#text');
+    $('#follow').checked = false;
+    lines.splice(0, lines.length, '长路径'.repeat(100), ...Array.from({length:1999}, (_, i) => '记录 ' + i));
+    dropped = painted;
+    render();
+    const anchor = document.createRange();
+    anchor.selectNodeContents(text.childNodes[40]);
+    text.scrollTop = 450;
+    const top = anchor.getBoundingClientRect().top;
+    for (let i = 0; i < 12; i++) {
+      lines.shift();
+      lines.push('新事件');
+      dropped = 1;
+      render();
+      if (Math.abs(anchor.getBoundingClientRect().top - top) > 1) return false;
+    }
+    $('#follow').checked = true;
+    render();
+    return text.textContent === lines.join('\n') && text.scrollHeight - text.scrollTop - text.clientHeight <= 1;
+  })()`));
+  results.push('运行日志移除含折行的旧记录后保持阅读位置，重新跟随回到底部');
   const ball = await connect('ball');
   await settings.evaluate('window.settingsReuseProbe = true');
   // DOM click 不会产生鼠标悬停和焦点，需模拟鼠标实际点击关闭按钮。
@@ -2825,6 +2860,19 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await bubble.evaluate("document.querySelector('.operation-title button').click()");
   await waitBubble(false);
   results.push('54 DIP 双行操作气泡验证登录、重试、报告和关闭');
+
+  // 独立实例停用商店联网。注入已发现版本的界面事件，验证真实气泡窗口与关闭行为。
+  await ball.evaluate(`(async () => {
+    window.savedUpdate = update;
+    update = {state:'available', candidate:{version:'99.0.0'}};
+    await window.__TAURI__.event.emitTo('ball', 'update-reminder', '99.0.0');
+  })()`);
+  await waitBubble(true, /发现新版本 v99[.]0[.]0.*查看更新/);
+  await bubble.screenshot('ball-action-update.png');
+  await bubble.evaluate("document.querySelector('.operation-title button').click()");
+  await waitBubble(false);
+  await ball.evaluate('update = window.savedUpdate; delete window.savedUpdate; reportStatus()');
+  results.push('模拟新版本在小弧操作气泡显示并可关闭');
 
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 46, y: 30 });
   await ball.evaluate("updateTask({id:'bubble-waiting', state:'waiting'}); reportStatus()");
@@ -2984,6 +3032,19 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await reopened.evaluate("window.__TAURI__.core.invoke('set_startup', { enabled: false })");
   assert.deepEqual(await reopened.evaluate("window.__TAURI__.core.invoke('startup_state')"), [true, false]);
   assert.equal((await reopened.evaluate("window.__TAURI__.core.invoke('update_status')")).state, 'unconfigured');
+  const initialCheck = settingsSnapshot.config.update_check;
+  for (const enabled of [!initialCheck, initialCheck]) {
+    await reopened.evaluate("document.querySelector('#update-check').click()");
+    let updated;
+    for (let i = 0; i < 60; i++) {
+      updated = await reopened.evaluate("window.__TAURI__.core.invoke('update_status')");
+      if (updated.automatic === enabled) break;
+      await delay(50);
+    }
+    assert.equal(updated.automatic, enabled);
+    assert.equal(updated.state, 'unconfigured');
+  }
+  results.push('关闭和重新开启自动检查立即同步到后台调度器，独立数据实例保持离线');
   results.push('隔离自启模拟读写复原，独立预览的更新联网保持停用');
   await reopened.evaluate(`(() => {
     const control = document.querySelector('#open-mode');
@@ -3073,11 +3134,12 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     input.dispatchEvent(new Event('change'));
   })()`);
   assert.equal(await reopened.evaluate("document.querySelector('#ticket-gap').value"), '100');
-  assert.match(await reopened.evaluate("document.querySelector('#settings-error').textContent"), /0 到 100/);
-  assert.equal(await reopened.evaluate("document.querySelector('#settings-feedback-popup').matches(':popover-open')"), true);
-  await reopened.screenshot('52-settings-floating-error.png');
+  assert.match(await reopened.evaluate("$('#ticket-gap-error').innerText"), /0 到 100/);
+  assert.ok(await reopened.evaluate("$('#ticket-gap').ariaInvalid === 'true' && $('#ticket-gap').getAttribute('aria-describedby') === 'ticket-gap-error'"));
+  await reopened.screenshot('52-settings-inline-error.png');
   await reopened.evaluate("document.querySelector('#ticket-gap-decrease').click()");
   await waitSnapshot(reopened, snapshot => snapshot.config.ticket_gap === 99);
+  assert.equal(await reopened.evaluate("$('#ticket-gap-error').textContent"), '');
   results.push('接待差值步进器支持连续点击、方向键、直接输入和越界恢复，取值 0 至 100');
 
   await verifySettingsAppearance(reopened, main);
@@ -3303,7 +3365,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.deepEqual(await reopened.evaluate(`[...document.querySelectorAll('#watch-folders [data-category]')].map(b => [b.dataset.category, b.getAttribute('aria-pressed')])`), [['sources','false'],['results','true'],['empty','true']]);
   await reopened.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:5, y:5 });
   assert.equal(await reopened.evaluate("getComputedStyle(document.querySelector('.folder-submit')).backgroundColor"), 'rgba(0, 0, 0, 0)');
-  assert.equal(await reopened.evaluate("!document.querySelector('dialog[open]') && document.querySelector('.folder-submit').textContent === '清理 2 项'"), true);
+  assert.equal(await reopened.evaluate("!document.querySelector('dialog[open]') && document.querySelector('.folder-submit').textContent === '删除 2 项…'"), true);
   await reopened.screenshot('39-directory-cleanup.png');
   const choiceStyles = `(() => {
     const button = document.querySelector('#watch-folders [data-category=sources]');
@@ -3312,7 +3374,7 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     button.click();
     const selected = getComputedStyle(button);
     const result = [selected.backgroundColor !== idle,
-      getComputedStyle(button, '::before').content === 'none', width === button.offsetWidth];
+      getComputedStyle(button, '::before').borderBottomWidth === '2px', width === button.offsetWidth];
     button.click();
     return result;
   })()`;
@@ -3434,6 +3496,19 @@ exit 1`;
   await waitFolder(cleanReady);
   await writeFile(join(samba, 'arrived-after-preview'), 'new');
   await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  assert.ok(await reopened.evaluate("$('#cleanup-confirm').open && document.activeElement.value === 'cancel' && $('#cleanup-scope').textContent.includes('含报告')"));
+  // open 会先变成 false，等 close 事件让设置页释放确认状态后再模拟下一次点击。
+  await reopened.evaluate(`new Promise(resolve => {
+    $('#cleanup-confirm').addEventListener('close', () => resolve(), {once: true});
+    document.activeElement.click();
+  })`);
+  assert.ok(await readFile(cleanedTask.report));
+  const confirmCleanup = async () => {
+    await reopened.evaluate("$('.folder-submit').click()");
+    await waitFolder("$('#cleanup-confirm').open");
+    await reopened.evaluate("$('#cleanup-confirm [value=delete]').click()");
+  };
+  await confirmCleanup();
   const cleanError = "document.querySelector('#watch-folders .watch-folder-state').textContent.includes('请重新确认')";
   for (let i = 0; i < 30 && !await reopened.evaluate(cleanError); i++) await delay(100);
   assert.equal(await reopened.evaluate(cleanError), true);
@@ -3443,7 +3518,7 @@ exit 1`;
   assert.equal(await reopened.evaluate(cleanClosed), true);
   await reopened.evaluate(cleanButton + '.click()');
   await waitFolder(cleanReady);
-  await reopened.evaluate("document.querySelector('.folder-submit').click()");
+  await confirmCleanup();
   await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanedTask.report), { code: 'ENOENT' });
   await assert.rejects(readFile(trailing), { code: 'ENOENT' });
@@ -3457,7 +3532,8 @@ exit 1`;
   await reopened.evaluate(cleanButton + '.click()');
   await waitFolder(cleanReady);
   assert.equal(await reopened.evaluate("document.querySelector('.folder-submit').disabled && !document.querySelector('[data-category=results]')"), true);
-  await reopened.evaluate("document.querySelector('[data-category=sources]').click(); document.querySelector('.folder-submit').click()");
+  await reopened.evaluate("document.querySelector('[data-category=sources]').click()");
+  await confirmCleanup();
   await waitFolder(cleanDone);
   await assert.rejects(readFile(cleanSource), { code: 'ENOENT' });
   await assert.rejects(readFile(unprocessed), { code: 'ENOENT' });
@@ -4369,6 +4445,8 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   await expired.evaluate("$('#delete-selected').click()");
   for (let i = 0; i < 120 && !await expired.evaluate(`${menuOption('仅解压结果（含报告）')}?.disabled === false`); i++) await delay(50);
   await expired.evaluate(`${menuOption('仅解压结果（含报告）')}.click()`);
+  assert.ok(await expired.evaluate("$('#delete-confirm').open && $('#delete-confirm details').textContent.includes('含报告')"));
+  await expired.evaluate("$('#delete-confirm [value=delete]').click()");
   for (let i = 0; i < 120 && !await expired.evaluate("$('#feedback-text').textContent === '已删除 1 份解压结果。'"); i++) await delay(50);
   assert.equal(await expired.evaluate("$('#feedback-text').textContent"), '已删除 1 份解压结果。');
   assert.equal(await expired.evaluate("taskMenu.hidden && !document.querySelector('dialog[open]')"), true);

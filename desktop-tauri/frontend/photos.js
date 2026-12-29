@@ -210,7 +210,6 @@ function mountPhotos() {
     if (job) return feedback('请等待当前相册操作完成。');
     const choices = $('#photos-choices');
     choices.replaceChildren();
-    picker.querySelector('h2').textContent = '相册备份核对';
     for (const mobile of [false, true]) {
       const label = mobile ? '手机解密日志' : 'NAS 日志';
       for (const [type, name] of [['file', '文件'], ['dir', '目录']]) {
@@ -597,6 +596,8 @@ function mountPhotos() {
     cancelPage();
     offset = 0;
     const notes = pages.value === '判定依据';
+    const filtered = !notes && (search.value.trim() || (pages.value === '文件明细' && tab !== 0));
+    $('#photos-export').lastChild.textContent = filtered ? '导出核对范围' : '导出 Excel';
     search.disabled = notes;
     for (const [i, node] of [...$('#photos-stats').children].entries()) node.ariaPressed = String(pages.value === '文件明细' && i === tab);
     if (notes) {
