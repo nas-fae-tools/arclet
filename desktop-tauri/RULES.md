@@ -23,6 +23,7 @@
 | `rules/storage/system.rs` | 按启动和控制器识别 eMMC，合并寿命采样和异常证据。系统盘摘要优先关联已扫描的诊断，缺少对应规则时将系统分区恢复列为普通提示 |
 | `rules/storage/ups.rs` | 区分 USB 探测结果、NUT 设备快照和供电事件，仅输出白名单字段及可定位的来源 |
 | `rules/storage/topology.rs` | 汇总 lsblk、dm/bcache、挂载、UUID 和 blkid 证据，按报错时刻查卷组和成员盘 |
+| `rules/storage/layout/recovery.rs` | 区分空盘和采集不全，按同次启动的历史身份核对阵列、设备树及排查记录。可读空池表排除旧池，缺表时独立展示历史卷和盘位。同名重建时按池、卷创建时间截断旧证据。换槽前后按事件时的 SN、盘位和原因分别计数，历史快照独立于当前告警 |
 | `analyzer.rs` | 安全解包、调用规则层、取消与报告写入 |
 | `report_sections.rs`、`report_storage.rs` | 将类型化结果渲染到现版报告类与交互 DOM |
 

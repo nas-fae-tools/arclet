@@ -108,6 +108,15 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
             crate::rules::storage::system::Target::Finding(index) => Some(*index),
             _ => None,
         })
+        .chain(
+            storage
+                .archive
+                .alerts
+                .values()
+                .chain(storage.archive.pool_alerts.values())
+                .flatten()
+                .map(|alert| alert.finding),
+        )
         .collect();
     for (title, state, service) in [
         ("内核异常", false, false),
@@ -194,7 +203,7 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
         }
         if shown >= 300 {
             html.push_str(
-                r#"<p class="hint">明细保留前 300 条及系统盘关联记录，其余记录已计入总数。</p>"#,
+                r#"<p class="hint">明细保留前 300 条及硬盘关联记录，其余记录已计入总数。</p>"#,
             );
         }
         html.push_str("</div></div></div></details>");
@@ -207,7 +216,7 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
             db.failures
         );
         let max = db.disks.iter().map(|disk| disk.records.len()).max();
-        for disk in &db.disks {
+        for (index, disk) in db.disks.iter().enumerate() {
             disk_summary(html, disk, max);
             let _ = write!(
                 html,
@@ -216,9 +225,16 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
                 e(&database::human_time(&disk.last_registered))
             );
             if !disk.records.is_empty() {
-                html.push_str(r#"<div class="table-scroll" style="max-height:320px;margin-top:6px"><table class="smart-table"><thead><tr><th>时间节点</th><th>类型</th><th>状态</th><th>Raw_Read_Error_Rate(id1)*</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线(id198)</th><th>CRC(id199)</th><th>温度℃</th><th>通电h</th><th>错误计数</th></tr></thead><tbody>"#);
-                for record in disk.records.iter().rev() {
-                    html.push_str("<tr>");
+                let nvme = disk.kind.eq_ignore_ascii_case("nvme");
+                html.push_str(r#"<div class="table-scroll" style="max-height:320px;margin-top:6px"><table class="smart-table"><thead><tr><th>时间节点</th><th>类型</th><th>状态</th>"#);
+                if nvme {
+                    html.push_str("<th>已用寿命</th><th>可用备用空间</th><th>不安全断电</th><th>累计写入</th><th>介质错误</th>");
+                } else {
+                    html.push_str("<th>Raw_Read_Error_Rate(id1)*</th><th>重映射(id5)</th><th>待映射(id197)</th><th>离线(id198)</th><th>CRC(id199)</th>");
+                }
+                html.push_str("<th>温度℃</th><th>通电h</th><th>错误计数</th></tr></thead><tbody>");
+                for (sample, record) in disk.records.iter().enumerate().rev() {
+                    let _ = write!(html, r#"<tr id="smart-record-{index}-{sample}">"#);
                     let clock = database::human_time(&record.created);
                     cell(html, clock.get(..16).unwrap_or(&clock), false);
                     cell(html, &database::run_type(record.run_type), false);
@@ -227,13 +243,26 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
                         &database::status_text(record.status),
                         record.status == 6,
                     );
-                    for key in ["rawread", "realloc", "pending", "offline", "crc"] {
+                    if nvme {
+                        let (metrics, written) = record.nvme_metrics();
+                        for (index, metric) in metrics.iter().enumerate() {
+                            cell(html, &metric.text, index != 2 && metric.bad);
+                        }
+                        cell(html, &written, false);
                         cell(
                             html,
-                            &record.number(key),
-                            database::WARN_KEYS.iter().any(|(k, _)| *k == key)
-                                && record.warning(key),
+                            &record.number("media_errors"),
+                            record.warning("media_errors"),
                         );
+                    } else {
+                        for key in ["rawread", "realloc", "pending", "offline", "crc"] {
+                            cell(
+                                html,
+                                &record.number(key),
+                                database::WARN_KEYS.iter().any(|(k, _)| *k == key)
+                                    && record.warning(key),
+                            );
+                        }
                     }
                     cell(html, &record.temperature, false);
                     cell(html, &record.number("poh"), false);
@@ -261,6 +290,13 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
         for disk in &db.disks {
             disk_summary(html, disk, None);
             for record in disk.records.iter().rev() {
+                // NVMe 的健康日志直接提供计数，沿用原单位，不能套用 ATA 的 ID 和归一化阈值。
+                let nvme = disk.kind.eq_ignore_ascii_case("nvme") && record.attrs.is_empty();
+                let count = if nvme {
+                    record.values.values().flatten().count()
+                } else {
+                    record.attrs.len()
+                };
                 let failed = if record.status == 6 {
                     r#" class="dbad""#
                 } else {
@@ -272,9 +308,23 @@ pub fn database(html: &mut crate::report::Html<'_>, storage: &Storage) {
                     e(&database::human_time(&record.created)),
                     e(&database::run_type(record.run_type)),
                     e(&database::status_text(record.status)),
-                    record.attrs.len()
+                    count
                 );
                 badge(html, &database::warnings(&record.values));
+                if nvme {
+                    html.push_str(r#"</summary><div class="table-scroll"><table class="smart-table"><thead><tr><th>属性名</th><th>RAW</th></tr></thead><tbody>"#);
+                    for (&key, &value) in &record.values {
+                        let Some(value) = value else { continue };
+                        let name = match key {
+                            "poh" => "power_on_hours",
+                            "errors" => "error_count_total",
+                            _ => key,
+                        };
+                        let _ = write!(html, "<tr><td>{}</td><td>{value}</td></tr>", e(name));
+                    }
+                    html.push_str("</tbody></table></div></details>");
+                    continue;
+                }
                 html.push_str(r#"</summary><div class="table-scroll"><table class="smart-table" style="margin-top:4px"><thead><tr><th>ID</th><th>属性名</th><th>VALUE</th><th>WORST</th><th>THRESH</th><th>RAW</th></tr></thead><tbody>"#);
                 for attr in &record.attrs {
                     html.push_str("<tr>");

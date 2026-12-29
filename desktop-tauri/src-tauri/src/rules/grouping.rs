@@ -25,7 +25,7 @@ pub struct Group {
     pub sources: Vec<String>,
     pub at: i128,
 }
-fn problem(line: &str) -> String {
+pub(super) fn problem(line: &str) -> String {
     let mut value = time::message(line);
     macro_rules! replace {
         ($pattern:literal, $replacement:literal) => {

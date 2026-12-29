@@ -46,11 +46,14 @@ struct Slot {
     slot: String,
     serial: String,
 }
+pub(crate) type SlotMap = BTreeMap<String, (i128, String)>;
 #[derive(Default)]
 pub(in crate::rules) struct History {
     pub(super) system: super::system::System,
     pub(super) ups: super::ups::Ups,
     pub(super) df: super::layout::LogDf,
+    pub(super) tables: super::layout::Tables,
+    pub(super) recover: bool,
     pub findings: Vec<super::findings::Finding>,
     boots: Vec<i128>,
     hosts: BTreeMap<u64, Vec<Event<String>>>,
@@ -94,26 +97,77 @@ fn pool_refs(db: &Database, pool: &str) -> Vec<String> {
     }
 }
 impl History {
-    // 阵列槽号与机箱盘位无关。只按同一 SN 的最近带时间记录回查，同一时刻有冲突则留空。
-    pub(super) fn last_slots(&self) -> BTreeMap<String, (i128, String)> {
-        let mut latest = BTreeMap::<&str, (i128, &str)>::new();
-        for event in self.slots.values().flatten() {
-            let slot = &event.value;
-            if matches!(slot.serial.as_str(), "" | "-") {
-                continue;
+    // 换槽后旧设备名可能尚未重新枚举。另一设备上的同盘异槽、同槽异盘都会终止旧绑定。
+    fn displaced(&self, chosen: &Event<Slot>, at: i128) -> bool {
+        let old = &chosen.value;
+        self.slots.values().any(|events| {
+            let start = events.partition_point(|e| e.at < chosen.at);
+            events[start..].iter().take_while(|e| e.at <= at).any(|e| {
+                let other = &e.value;
+                let same_slot = other.slot == old.slot;
+                let same_disk = other.serial == old.serial;
+                same_slot && !same_disk
+                    || !same_slot && same_disk && !matches!(old.serial.as_str(), "" | "-")
+            })
+        })
+    }
+
+    // 只比较同一 SN 的有时间记录。当前盘位可以作为对照，不能倒填任何历史事件。
+    pub(super) fn slot_records(&self, disks: &[Disk]) -> (SlotMap, SlotMap) {
+        let latest = |exclude: &BTreeMap<&str, &str>| {
+            let mut records = BTreeMap::<&str, (&str, &Event<Slot>)>::new();
+            for (device, events) in &self.slots {
+                for event in events {
+                    let sn = event.value.serial.as_str();
+                    let slot = event.value.slot.as_str();
+                    if matches!(sn, "" | "-")
+                        || exclude
+                            .get(sn)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(slot))
+                    {
+                        continue;
+                    }
+                    let best = records.entry(sn).or_insert((device, event));
+                    if event.at > best.1.at {
+                        *best = (device, event);
+                    }
+                }
             }
-            let entry = latest.entry(&slot.serial).or_default();
-            if event.at > entry.0 {
-                *entry = (event.at, &slot.slot);
-            } else if event.at == entry.0 && entry.1 != slot.slot {
-                entry.1 = "";
+            records
+                .into_iter()
+                .filter(|(_, (device, event))| {
+                    !matches!(event.value.slot.as_str(), "" | "-")
+                        && self.slot(device, event.at).is_some()
+                })
+                .map(|(sn, (_, event))| (sn.to_owned(), (event.at, event.value.slot.clone())))
+                .collect::<SlotMap>()
+        };
+        let last = latest(&BTreeMap::new());
+        if last.is_empty() {
+            return (last, SlotMap::new());
+        }
+        let mut positions: BTreeMap<_, _> = last
+            .iter()
+            .map(|(sn, (_, slot))| (sn.as_str(), slot.as_str()))
+            .collect();
+        let mut serials = BTreeSet::new();
+        let mut occupied = BTreeMap::new();
+        for disk in disks {
+            let sn = disk.info.serial.trim();
+            let slot = disk.info.slot.trim();
+            if !serials.insert(sn) || matches!(slot, "" | "-") {
+                positions.remove(sn);
+            }
+            if let Some(other) = occupied.insert(slot.to_ascii_lowercase(), sn) {
+                positions.remove(other);
+                positions.remove(sn);
+            } else if let Some(current) = positions.get_mut(sn) {
+                *current = slot;
             }
         }
-        latest
-            .into_iter()
-            .filter(|(_, (_, slot))| !slot.is_empty())
-            .map(|(sn, (at, slot))| (sn.to_owned(), (at, slot.to_owned())))
-            .collect()
+        let mut previous = latest(&positions);
+        previous.retain(|sn, _| positions.contains_key(sn.as_str()));
+        (last, previous)
     }
     pub fn snapshot_pci(&self, disk: &Disk) -> String {
         // 采集快照的 PCI 展示沿用现版最新枚举；它不能反过来成为历史报错的身份。
@@ -345,6 +399,7 @@ impl History {
             || events
                 .iter()
                 .any(|e| e.at == chosen.at && e.value != chosen.value)
+            || self.displaced(chosen, at.max(chosen.at))
         {
             return None;
         }
@@ -531,6 +586,24 @@ impl History {
                         .unwrap_or_default(),
                 });
         }
+        result.recover = disks.is_empty()
+            && (!db.pools.is_empty()
+                || !db.caches.is_empty()
+                || logs
+                    .primary_paths()
+                    .any(|p| crate::structured::source_name_is(p, "sysinfo.json")))
+            || db.disks.iter().any(|record| {
+                (db.pools
+                    .iter()
+                    .any(|pool| pool.disk_ids.contains(&record.id))
+                    || db
+                        .caches
+                        .iter()
+                        .any(|c| c.array.disk_ids.contains(&record.id)))
+                    && !disks
+                        .iter()
+                        .any(|d| d.info.serial.trim() == record.serial.trim())
+            });
         for path in paths {
             let filename = path
                 .file_name()
@@ -549,7 +622,7 @@ impl History {
             let mut tree = Tree::default();
             let mut controllers = super::system::Controllers::default();
             let storage_service = filename.starts_with("storage_serv.slog");
-            let finder = super::findings::for_file(path);
+            let finder = super::findings::for_file(path, result.recover);
             let mut pending_hosts = VecDeque::new();
             let mut last_dev = BTreeMap::new();
             if let Err(e) = logs.lines(path, |n, line| {
@@ -571,12 +644,18 @@ impl History {
                 if storage_service && line.contains("EMMCRemainingLifeTask") {
                     result.system.service(logs, path, n, line);
                 }
-                if !topology_source && !dev_line && !slot_line {
+                if !(topology_source || storage_service && result.recover || dev_line || slot_line)
+                {
                     return;
                 }
                 let at = times.nano(line);
-                if dev_source {
+                if dev_source || storage_service {
                     result.df.observe(line, at);
+                    if result.recover {
+                        result.tables.observe(line, at);
+                    }
+                }
+                if dev_source {
                     controllers.observe(
                         &mut result.system,
                         at,
@@ -709,6 +788,7 @@ impl History {
                 warnings.push(e);
             }
             result.df.finish_file();
+            result.tables.finish_file();
             result.topology.flush(&mut tree);
             analyzer::check_cancel(logs.cancel)?;
         }

@@ -5,8 +5,12 @@ body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var
 h1{font-size:22px;margin:0 0 4px}
 h2{font-size:17px;margin:28px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--acc)}
 .report-header{border-bottom:1px solid var(--line);padding-bottom:8px;line-height:1.6}
-.report-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 24px;flex-wrap:wrap}
-.report-heading-title{display:flex;align-items:baseline;flex:1;gap:16px;min-width:0}
+.report-heading{display:flex;align-items:baseline;gap:16px}
+.report-origin{flex:1;min-width:0}
+.report-origin-body{display:flex;align-items:baseline;gap:8px 24px;flex-wrap:wrap}
+.report-origin>summary{display:none;color:var(--acc);cursor:pointer;font-size:13px}
+.report-origin .source-name{flex:1}
+.report-origin .meta{margin-left:auto}
 .report-heading h1{flex-shrink:0;margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.35}
 .meta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .device-overview{margin:8px 0 0}
@@ -88,7 +92,7 @@ details.fold-disk[open]>summary::before{transform:rotate(90deg)}
 details.fold-disk>summary:hover{background:#f9fafb}
 details.fold-disk>summary .dsub{font-weight:400;font-size:12px;color:#555}
 /* v2.3.19：右侧浅色计数条（替代原红色 badge） */
-details.fold-disk>summary .cnt{margin-left:auto;font-weight:400;font-size:12px;color:#6b7280;background:#f0f3f7;border:1px solid #e5e7eb;border-radius:10px;padding:1px 10px;white-space:nowrap}
+details.fold-disk>summary .cnt{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted);background:#f0f3f7;border:1px solid #e5e7eb;border-radius:10px;padding:1px 10px;white-space:nowrap}
 :is(details.fold-disk,details.rec)>summary .dbad{color:#b91c1c;font-weight:700;font-size:12px}
 /* v2.3.27：重大故障高亮——红边框卡片 + 红标题 + 红 ⚠ + 红计数胶囊 + 红导航胶囊 + 红 h2 */
 details.fold-disk.fault{border-color:#f8b4b4;background:#fff8f8;box-shadow:inset 3px 0 0 #dc2626}
@@ -148,7 +152,7 @@ html{scroll-padding-top:var(--report-nav-offset)}
 @media(forced-colors:active){.search-field:focus-within{outline:1px solid Highlight}.search-field #q::selection{color:HighlightText;background:Highlight}}
 .search-field svg{flex-shrink:0}
 .report-search #q{flex:1;min-width:0;width:100%;max-width:none;margin:0;padding:0;border:0;border-radius:0;background:transparent;font:inherit;font-size:13px;line-height:18px;outline:none;box-shadow:none}
-.report-search #q::placeholder{color:#8791a0}
+.report-search #q::placeholder{color:var(--muted);opacity:1}
 .report-search button{padding:3px 5px;border:0;background:transparent;color:var(--acc)}
 .report-search button:hover{text-decoration:underline;text-underline-offset:2px}
 #report-search-status{position:absolute;right:0;top:calc(100% + 7px);width:max-content;max-width:min(420px,85vw);padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;box-shadow:0 3px 10px #1f293712;font-size:12px;color:var(--muted)}
@@ -164,11 +168,13 @@ html{scroll-padding-top:var(--report-nav-offset)}
 .attention-note{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .report-section>h2:first-child{margin-top:22px}
 .report-tools+.report-section>h2:first-child{margin-top:12px}
-.disk-table{overflow:visible}
+:is(.disk-table,.past-slots){overflow:visible}
 .disk-table td{white-space:nowrap}
-.disk-table th:first-child,.disk-table td:first-child{position:sticky;left:0;z-index:2;background:var(--card)}
-.disk-table th:nth-child(2),.disk-table td:nth-child(2){position:sticky;left:var(--disk-pin-offset,80px);z-index:2;background:var(--card);box-shadow:inset -1px 0 var(--line)}
-.disk-table th:first-child,.disk-table th:nth-child(2){background:#eef2f7}
+:is(.disk-table,.past-slots) :is(th,td):first-child{position:sticky;left:0;z-index:2;background:var(--card)}
+/* 合并边框随表格滚动，固定列左缘需要独立遮住底层文字。 */
+:is(.disk-table,.past-slots) :is(th,td):first-child:after{content:'';position:absolute;top:-1px;bottom:-1px;left:-2px;width:2px;background:var(--line)}
+:is(.disk-table,.past-slots) :is(th,td):nth-child(2){position:sticky;left:var(--disk-pin-offset,80px);z-index:2;background:var(--card);box-shadow:inset -1px 0 var(--line)}
+:is(.disk-table,.past-slots) th:is(:first-child,:nth-child(2)){background:#eef2f7}
 .metric-help{margin-top:6px;font-size:12px;color:var(--muted)}
 .metric-help>summary{cursor:pointer;width:fit-content;padding:3px 0}
 .metric-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;margin:18px 0 8px}
@@ -234,17 +240,49 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .tauri-report .template-editor{padding:10px 12px;font-size:13px;line-height:1.65}
 @media(max-width:600px){
   .tauri-report .wrap{padding:16px 12px 36px}
-  .tauri-report .report-heading-title{flex-basis:100%;flex-wrap:wrap;gap:4px 12px}
+  .report-heading{position:relative;display:block}
+  .report-heading h1{padding-right:88px}
+  .report-origin-body{display:block}
+  .report-origin>summary{display:list-item;position:absolute;right:0;top:0;padding-block:4px}
+  .report-origin .source-name,.report-origin .meta{margin-top:4px}
   .tauri-report .report-tools{flex-wrap:wrap;gap:4px;padding-bottom:4px}
   .tauri-report :is(.chapter-bar,.report-search){flex:1 1 100%}
+  /* 两行时让绝对定位菜单跟随整个吸顶工具栏的底边。 */
+  .chapter-bar{position:static}
+  .chapter-menu{max-height:min(60vh,calc(100dvh - var(--report-nav-offset) - 12px));z-index:1}
 }
 
 /* 主列表的 SMART 提醒直接定位到报告中的首个异常盘位。 */
 .disk-table tr[id^="disk-"]:target { scroll-margin-top: 96px; animation: smart-focus 2.5s ease-out; }
 @keyframes smart-focus { from { background: #ffdf913d; outline: 2px solid #d99522; } to { background: transparent; outline: 2px solid transparent; } }
+@media(prefers-reduced-motion:reduce){
+  .disk-table tr[id^="disk-"]:target{animation:none;outline:2px solid #b77904;outline-offset:-2px}
+}
+.disk-table td>span.bad{position:relative;display:inline-block;padding-inline:1.25em}
+.disk-table td>span.bad::before{content:"⚠";font-family:"Segoe UI Symbol",sans-serif;position:absolute;left:0}
 
 /* 同一池的空间和成员盘共同参与搜索，宽表只在池内滚动。 */
+.storage-history{margin:10px 0;scroll-margin-top:var(--report-nav-offset,96px)}
+.storage-history>summary{display:flex;align-items:center;gap:10px;padding:11px 14px;border:1px solid #ecd09d;border-radius:9px;background:#fff8ed;color:#78420a;font-size:13px;line-height:20px;cursor:pointer;list-style:none}
+.storage-history>summary::-webkit-details-marker{display:none}
+.storage-history>summary:before{content:'!';flex:none;width:16px;height:16px;line-height:14px;text-align:center;border:1.5px solid #b65a06;border-radius:50%;color:#a14b00;font-weight:700;font-size:12px}
+.storage-history>summary:hover{background:#fff3df;border-color:#dca253}
+.storage-history>summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.history-message{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 14px;min-width:0;overflow-wrap:anywhere}
+.history-message strong{font-size:14px}
+.history-action{display:flex;align-items:center;gap:9px;margin-left:auto;white-space:nowrap;color:#764109;font-weight:600}
+.history-action:after{content:'';height:7px;width:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);margin-right:2px}
+.storage-history[open]>summary .history-action:after{transform:translateY(2px) rotate(225deg)}
+.storage-history:not([open])>summary .history-action span:last-child,.storage-history[open]>summary .history-action span:first-child{display:none}
+.storage-overview:not(:has(>.storage-group:not([hidden]) .disk-table,.storage-history[open]:not([hidden]) .disk-table))>.metric-note{display:none}
+@media(max-width:600px){
+  .storage-history>summary{gap:7px;padding:9px 10px}
+  .history-message{gap:1px 8px;font-size:12px}
+  .history-message strong{font-size:13px}
+  .history-action{font-size:12px;gap:6px}
+}
 .storage-group{
+  --past-bg:#eceff2;--past-heading:#dfe4ea;
   display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px 14px;margin:10px 0;
   background:var(--card);border:1px solid var(--line);border-radius:9px;font-size:13px;
   font-variant-numeric:tabular-nums;overflow-wrap:anywhere
@@ -253,6 +291,12 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .storage-title,.raid-line,.space-label,.system-health,.space-usage>div{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;min-width:0}
 .storage-title{color:var(--muted)}
 .storage-title strong{color:var(--txt);font-size:15px}
+.cache-label{display:inline-flex;align-items:baseline;gap:5px;color:var(--muted);font-size:12px;flex-wrap:wrap}
+.cache-label a{color:var(--acc);text-decoration:underline dotted;text-underline-offset:3px}
+.cache-label code{color:var(--txt);font:12px Consolas,monospace}
+.cache-evidence,.cache-pending{color:var(--muted);font-size:12px}
+.cache-evidence summary{color:#995000;cursor:pointer}
+.space-label:has(.cache-label){gap:4px 8px}
 .storage-level{padding:2px 7px;font-size:12px;border-radius:4px;color:var(--acc);background:#e9f2ff}
 .storage-icon{display:grid;place-items:center;width:24px;height:21px;border-radius:5px;border:1px solid var(--acc);background:#eff6ff}
 .storage-icon:before{content:'';width:14px;height:11px;background:repeating-linear-gradient(90deg,var(--acc) 0 2px,transparent 2px 4px)}
@@ -267,9 +311,41 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .disk-history summary span{margin-left:10px;color:var(--muted)}
 .history-record{margin:7px 0 0 4px;padding-left:12px;border-left:2px solid var(--line);line-height:1.9}
 .history-record>div:first-child{display:flex;flex-wrap:wrap;gap:0 12px;color:var(--txt)}
-.storage-group .disk-table .registered td{background:#fff7e9}
-.storage-group .disk-table .registered.bad td{background:#fff1f0;color:var(--bad)}
+/* 仅历史数据使用实色灰阶，保留故障颜色、可复制字段和固定列的可读性。 */
+.storage-group[data-historical],.storage-group .past-table{
+  --card:var(--past-bg);--line:#d3d9e1;--txt:#424d5c;--muted:#535e6c;--acc:#424d5c;
+  background:var(--card);color:var(--muted)
+}
+.storage-group[data-historical] .storage-icon{background:transparent;border-color:#8b97a8}
+.storage-group[data-historical] .storage-level,.storage-group :is(.past-table,.past-slots) th{background:var(--past-heading)}
+.storage-group .past-table .okraw{color:var(--muted)}
+.storage-group :is(.past-table,.past-slots) td:nth-child(2){color:var(--txt);font-weight:600}
+.storage-group .disk-table .registered td{background:var(--past-bg);color:#535e6c;font-weight:400}
+.storage-group .disk-table .registered :is(td:first-child,td:nth-child(2)){font-weight:600}
+.storage-group .disk-table .registered.bad td:nth-child(6){color:var(--bad);font-weight:700}
+.storage-group .disk-table .registered.storage-note td:nth-child(6){color:#a14b00;font-weight:600}
+.not-detected:before{content:'';display:inline-block;vertical-align:-1px;width:10px;height:10px;margin-right:5px;border:1px solid;border-radius:50%;background:linear-gradient(currentColor,currentColor) center/6px 1px no-repeat}
 .storage-note{color:#a14b00;font-weight:600}
+.past-status,.disk-clues time{color:var(--muted);font-size:12px}
+.past-status span+span{border-left:1px solid #aab4c0;padding-left:8px}
+.past-label{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#424d5c;background:var(--past-heading);font-weight:600;padding:3px 8px;line-height:16px;border-radius:5px;white-space:nowrap}
+.past-label:before{content:'';width:11px;height:11px;border:1px solid;border-radius:50%;background:linear-gradient(currentColor,currentColor) center 2px/1px 4px no-repeat,linear-gradient(currentColor,currentColor) 5px 5px/3px 1px no-repeat}
+.past-volume{display:inline-flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap}
+.storage-group .past-slots{margin:0;white-space:nowrap}
+.past-slots td:last-child{width:45%}
+.past-table td:first-child{font-weight:600}
+.past-table .past-link,.disk-clues a{color:var(--acc);text-decoration:underline dotted;text-underline-offset:3px}
+.past-table .past-link{font-size:12px}
+.disk-clues{font-size:12px;flex-basis:100%;min-width:0;line-height:1.65}
+.disk-clues summary{cursor:pointer;color:var(--acc);width:fit-content;max-width:100%;overflow-wrap:anywhere}
+.disk-clues summary :is(b,span){display:inline-block;margin-right:10px;max-width:100%}
+.disk-clues summary b{color:var(--txt)}
+.disk-clues>div{margin:4px 0 0 5px;padding-left:12px;border-left:2px solid var(--line);display:flex;flex-wrap:wrap;gap:2px 12px}
+.disk-clues>div span{color:var(--muted)}
+.disk-clues .disk-event time{min-width:156px}
+.disk-clues .disk-event span{min-width:70px}
+.past-table .past-link:focus-visible,.disk-clues a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.storage-group[data-historical] :is(a,summary,.disk-copy):is(:hover,:focus-visible){color:#075fbf}
 .space-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(350px,45%);align-items:center;gap:5px 16px;flex:1 0 100%;min-width:0}
 .space-label{padding-left:12px}
 .space-label:before{content:'';width:14px;height:12px;align-self:flex-start;border:solid #cdd8e6;border-width:0 0 1px 1px;border-radius:0 0 0 3px}
@@ -277,6 +353,10 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .space-usage{--tone:var(--acc);min-width:0}
 .space-usage.warning{--tone:#b45700}
 .space-usage.critical{--tone:var(--bad)}
+.space-usage.past-usage{--tone:#818b99}
+.space-usage.past-usage b{color:var(--txt)}
+.space-usage.past-usage progress{background:#d5dbe2;height:5px}
+.space-usage.past-usage progress::-webkit-progress-bar{background:#d5dbe2}
 .space-usage b{color:var(--tone);margin-left:auto}
 .space-usage progress{display:block;appearance:none;width:100%;height:6px;border:0;border-radius:5px;margin-top:4px;background:#e6ecf4;overflow:hidden}
 .space-usage progress::-webkit-progress-bar{background:#e6ecf4}
@@ -350,21 +430,34 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 @media(max-width:760px){.system-alerts,.system-usage{margin-left:0}.system-health{gap:6px 12px}.system-disk .storage-title{gap:5px 8px}}
 .system-health strong{color:var(--txt);margin-left:5px}
 .storage-group .table-scroll{flex:1 0 100%;min-width:0;margin:0}
-.storage-group .disk-table{margin:2px 0 0}
-.tauri-report .storage-group .disk-table :is(th,td){padding:5px 6px;vertical-align:middle}
-.disk-table .disk-slot{cursor:pointer;line-height:1.3}
+.storage-group .disk-table{--disk-padding:8px;margin:2px 0 0;width:max-content;font-variant-numeric:tabular-nums}
+.storage-group .disk-table.aligned{width:100%;table-layout:fixed}
+.tauri-report .storage-group .disk-table :is(th,td){padding:5px var(--disk-padding);vertical-align:middle;font-size:13px;line-height:17px;height:35px}
+.disk-table :is(td,th):nth-child(5),.disk-table :is(td,th):nth-child(8){text-align:right}
+.disk-table :is(td,th):is(:nth-child(6),:nth-child(7),:nth-child(n+9)){text-align:center}
+.disk-table td:nth-child(4),.disk-table td code{font-family:Consolas,monospace}
+.disk-table td code{color:var(--muted);font-size:1em;padding:0;background:none}
+.disk-table .disk-copy,.disk-slot button{vertical-align:middle;text-align:left;white-space:nowrap}
+.disk-slot button{cursor:pointer;border:0;background:none;padding:0;font:inherit;min-height:24px}
+.disk-slot button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .disk-slot b{color:#0369a1;border-bottom:1px dashed #0ea5e9}
-.disk-slot small{display:block;font-size:12px;color:var(--muted);margin-top:2px}
-.disk-table :is(th,td):nth-last-child(-n+6){text-align:right}
+.disk-table small{display:block;font-size:.94em;color:var(--muted);margin-top:2px}
+.storage-group .disk-table tr td.empty-value,.disk-table .empty-value :is(b,.okraw){color:var(--muted);font-weight:400}
 @media(max-width:1100px){
-  .tauri-report .storage-group .disk-table :is(th,td){font-size:12px;padding-inline:4px}
-  .disk-table code{padding-inline:2px}
+  .storage-group .disk-table{--disk-padding:4px;font-size:12px}
+  .tauri-report .storage-group .disk-table :is(th,td){font-size:12px}
 }
 .storage-overview>.metric-note{margin:5px 0}
+@media(max-width:1240px){
+  .space-label .past-volume{flex-basis:100%;margin-left:22px}
+  .storage-group[data-historical] .storage-title{gap:4px 8px;font-size:12px}
+}
 @media(max-width:760px){
   .storage-group{padding:10px;gap:8px}
   .raid-line{margin-left:0}
+  .past-status span+span{border:0;padding:0}
   .space-row{grid-template-columns:1fr}
   .space-label{padding-left:2px}
+  .space-label .cache-label{flex-basis:100%;margin-left:24px}
   .space-row .space-usage{padding-left:28px}
 }

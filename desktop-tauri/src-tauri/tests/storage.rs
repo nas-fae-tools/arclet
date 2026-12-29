@@ -610,7 +610,9 @@ fn storage_matches_only_unambiguous_registered_members() {
     for value in [
         "存储池5",
         "<td>缺失</td>",
-        "历史 ata8",
+        r#"历史 ATA8</td><td class="not-detected">未识别</td>"#,
+        "本次识别到 2 块内置数据盘",
+        "阵列缺少 1 块成员盘",
         "Model &lt;B&gt;</button>",
         "SN&amp;B</button>",
         "<td>—</td>".repeat(6).as_str(),
@@ -620,6 +622,7 @@ fn storage_matches_only_unambiguous_registered_members() {
         assert!(html.contains(value), "{value}");
     }
     assert_eq!(html.matches(r#"<tr id="disk-hdd-"#).count(), 2);
+    assert!(!html.contains("data-historical"));
     assert!(!html.contains("Model <B>"));
     assert_eq!(
         html.split_once("</table>")
@@ -714,6 +717,549 @@ fn embedded_df_uses_one_dated_snapshot_and_checks_the_current_device() {
     assert!(section.contains(r#"已用 5.2 GB / 107 GB，可用 97 GB">/overlay"#));
     assert!(section.contains("可用 97 GB") && section.contains("可用 786 GB"));
     assert!(!section.contains("70%") && !section.contains("50%"));
+}
+
+fn storage_section(html: &str) -> &str {
+    html.split_once(r#"id="disksec""#)
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn diskless_boot_restores_dated_samples_without_creating_live_alerts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        INSERT INTO pool VALUES(7,'pool2','ug_X_pool2','raid1',1,'[{"disk_id":5}]');
+        ALTER TABLE volume ADD COLUMN id INTEGER;
+        INSERT INTO volume VALUES(7,'volume9','/volume9','volume1','{"filesystem":"btrfs"}',107374182400,42);
+        INSERT INTO disk VALUES(5,'TEST <HDD>','SYN-A','hdd',107374182400,'','');
+        INSERT INTO disk VALUES(6,'TEST SSD','SYN-B','NVMe',53687091200,'','');
+        CREATE TABLE cache_pool(id INTEGER,name TEXT,pool_id INTEGER,members TEXT);
+        CREATE TABLE cache_volume(cache_pool_id INTEGER,volume_id INTEGER,mode TEXT);
+        INSERT INTO cache_pool VALUES(10,'cachePool3',7,'[{"disk_id":6}]');
+        INSERT INTO cache_volume VALUES(10,42,'writeback');
+        INSERT INTO disk_detection_result VALUES(1,5,'2026-12-20 01:30:00',1,1,'{"ata_smart_attributes":{"table":[{"id":197,"name":"Current_Pending_Sector","raw":{"value":8}},{"id":9,"name":"Power_On_Hours","raw":{"value":1234}}]}}');
+        INSERT INTO disk_detection_result VALUES(2,5,'2026-12-21 04:00:00',1,6,'{}');
+        INSERT INTO disk_detection_result VALUES(3,5,'2026-12-10 05:00:00',1,1,'{"ata_smart_attributes":{"table":[{"id":5,"name":"Reallocated_Sector_Ct","raw":{"value":781}}]}}');
+        INSERT INTO disk_detection_result VALUES(4,6,'2026-12-20 02:00:00',1,1,'{"nvme_smart_health_information_log":{"percentage_used":83,"available_spare":95,"unsafe_shutdowns":5,"data_units_written":10000000,"temperature":42}}');
+    "#).unwrap();
+    drop(db);
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    let system = "mmcblk0 179:0 0 30G 0 disk\n└─mmcblk0p7 179:7 0 19G 0 part /overlay\n";
+    write(root, "cmd/lsblk.log", system);
+    write(
+        root,
+        "mdstat.log",
+        "Personalities : [raid1]\nunused devices: <none>\n",
+    );
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/mmcblk0p7 ext4 19G 8G 11G 42% /overlay\n",
+    );
+    write(
+        root,
+        "log/kern.log",
+        "2026-12-22T10:00:00+08:00 NAS kernel: Linux version first
+2026-12-22T10:00:01+08:00 NAS slot[ata3] disk[HDD]sdb sn[SYN-A]
+2026-12-22T10:00:02+08:00 NAS slot[nvme1] disk[SSD]nvme0n1 sn[SYN-B]
+2026-12-22T10:30:00+08:00 NAS snapshot
+md2 : active raid1 sdb2[0]
+ 100 blocks [1/1] [U]
+NAME MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS
+ug_X_pool2-volume1_corig 253:2 0 100G 0 lvm
+└─ug_X_pool2-volume1 253:3 0 100G 0 lvm /volume9
+Filesystem Type Size Used Avail Use% Mounted on
+/dev/mapper/ug_X_pool2-volume1 btrfs 100G 63G 37G 63% /volume9
+2026-12-22T11:00:02+08:00 NAS kernel: I/O error, dev sdb, sector 11
+2026-12-22T11:00:03+08:00 NAS kernel: I/O error, dev sdb, sector 12
+2026-12-22T11:00:04+08:00 NAS kernel: nvme nvme0: I/O 32 QID 1 timeout, reset controller
+2026-12-22T12:00:00+08:00 NAS kernel: Linux version second
+2026-12-22T12:00:03+08:00 NAS kernel: I/O error, dev sdb, sector 13
+2026-12-22T12:00:04+08:00 NAS kernel: ata3: SATA link down\n",
+    );
+    write(
+        root,
+        "syslog",
+        "2026-12-22T11:00:03+08:00 NAS kernel: I/O error, dev sdb, sector 12\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    for item in [
+        "本次仅识别到系统盘",
+        "所有存储池均未识别",
+        "1 个存储池 · 1 块硬盘",
+        "当时阵列成员 1/1",
+        "本次未见阵列",
+        "历史快照 2026-12-22 10:30",
+        "当时已用",
+        "历史使用率",
+        "<th>历史盘位</th><th>本次状态</th><th>型号</th><th>序列号</th><th>容量</th><th>历史检测</th>",
+        r#"<td>ATA3</td><td class="not-detected">未识别</td>"#,
+        "63%",
+        "TEST &lt;HDD&gt;",
+        "ATA3",
+        "12-20 01:30",
+        "1234 h",
+        "最近一次检测失败",
+        "历史介质异常",
+        "块层 I/O 错误 · 2 次",
+        "启动前",
+        "83%",
+        "95%",
+        "5.1 TB",
+        "NVMe 响应超时",
+        "lvmcache",
+        "运行状态待确认",
+    ] {
+        assert!(section.contains(item), "{item}");
+    }
+    assert!(
+        !section.contains("781")
+            && !section.contains("SATA link down")
+            && !section.contains("12:00:03")
+    );
+    assert!(!html.contains("SMART 指标提醒</span>") && !html.contains("阵列降级</span>"));
+    // 只有 raw.value 的 ATA 记录和 NVMe 的原始数值也应能在完整记录中复核。
+    let full = html.split_once("完整 SMART 记录（").unwrap().1;
+    let pending = full.split_once("Current_Pending_Sector").unwrap().1;
+    assert!(pending.split_once("</tr>").unwrap().0.contains(">8</td>"));
+    assert!(full.contains("data_units_written</td><td>10000000</td>"));
+    assert!(!section.contains(r#"id="disk-hdd-"#) && !section.contains(r#"id="disk-nvme-"#));
+    assert_eq!(section.matches("class=\"past-disk\"").count(), 2);
+    assert_eq!(section.matches("data-historical").count(), 2);
+    assert_eq!(section.matches("仅历史记录").count(), 2);
+    assert_eq!(
+        section
+            .matches(r#"<details class="storage-history">"#)
+            .count(),
+        1
+    );
+    assert!(!section.contains("1/1 在线"));
+    for id in section
+        .split("href=\"#")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+    {
+        assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
+    }
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[{"disk_info":{"name":"nvme0n1","serial":"SYN-B","used_for":"SSD Cache 3"}}]}}"#,
+    );
+    write(
+        root,
+        "cmd/lsblk.log",
+        &format!("{system}nvme0n1 259:0 0 50G 0 disk\n"),
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("缓存 SSD 1 块") && section.contains("所有存储池均未识别"));
+    assert!(section.contains(r#"</details><div class="storage-group" data-report-search><div class="storage-title" id="cache-3""#));
+    assert_eq!(section.matches("data-historical").count(), 1);
+    assert!(!section.contains("本次仅识别到系统盘"));
+    assert!(section.contains("disk-nvme-0") && !section.contains("83%"));
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    let html = render_report(root);
+    assert!(storage_section(&html).contains("存储池识别情况待确认"));
+    write(root, "cmd/lsblk.log", system);
+    write(root, "sysinfo.json", "{}");
+    let html = render_report(root);
+    assert!(
+        storage_section(&html).contains("存储池识别情况待确认")
+            && !html.contains("所有存储池均未识别")
+            && !html.contains("本次仅识别到系统盘")
+            && storage_section(&html).contains("<td>ATA3</td><td>待确认</td>")
+            && storage_section(&html).matches("data-historical").count() == 2
+    );
+
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO disk VALUES(9,'OLD','OLD-SN','hdd',107374182400,'1700000000','1700001000');
+        UPDATE pool SET members='[{"disk_id":9},{"disk_id":5}]';
+    "#,
+    )
+    .unwrap();
+    drop(db);
+    write(
+        root,
+        "log/storage_serv.slog.1",
+        "2026-12-22T11:02:00+08:00 NAS pool2 RaidAssemble error empty disk list\n2026-12-22T11:03:00+08:00 NAS failed to mount /volume9\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    let (members, history) = section.split_once("历史登记盘（1）").unwrap();
+    assert!(!members.contains("OLD-SN") && history.contains("OLD-SN"));
+    let pool = members
+        .split_once("存储池排查记录")
+        .unwrap()
+        .1
+        .split_once("</details>")
+        .unwrap()
+        .0;
+    assert!(pool.contains("RAID 无法组装") && pool.contains("文件系统挂载失败"));
+    assert_eq!(pool.matches("#disk-finding-").count(), 2);
+
+    // 使用相同成员、VG 和挂载点重建后，不能把创建前的池快照和错误算给新池。
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(r#"ALTER TABLE pool ADD COLUMN created_at TEXT;
+        UPDATE pool SET members='[{"disk_id":5}]',created_at='2026-12-22 03:10:00.123456789+00:00';"#).unwrap();
+    drop(db);
+    let html = render_report(root);
+    let section = storage_section(&html);
+    for stale in ["当时阵列成员", "63%", "存储池排查记录", "lvmcache"] {
+        assert!(!section.contains(stale), "{stale}");
+    }
+    assert!(section.contains("存储池2") && html.contains("RaidAssemble error"));
+
+    // 清单仍为空，但本次已见挂载。卷用量用本次数据，只有离线缓存可以整卡置灰。
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/mapper/ug_X_pool2-volume1 btrfs 100G 66G 34G 66% /volume9\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("66%") && !section.contains("63%"));
+    assert!(section.contains("历史硬盘记录") && section.contains("采集信息不完整"));
+    assert!(!section.contains("所有存储池均未识别"));
+    assert_eq!(section.matches("data-historical").count(), 1);
+}
+
+#[test]
+fn storage_folds_all_missing_pools_together_and_individual_offline_pools_separately() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO pool VALUES(1,'pool1','vg_pool1','raid1',1,'[{"disk_id":1}]');
+        INSERT INTO pool VALUES(2,'pool2','vg_pool2','raid1',2,'[{"disk_id":2},{"disk_id":3}]');
+        INSERT INTO pool VALUES(3,'pool3','vg_pool3','raid1',1,'[{"disk_id":4}]');
+        INSERT INTO disk VALUES(1,'HDD-A','SN-A','hdd',1000000000,'','');
+        INSERT INTO disk VALUES(2,'M.2 SSD','SN-B','NVMe',1000000000,'','');
+        INSERT INTO disk VALUES(3,'M.2 SSD','SN-C','NVMe',1000000000,'','');
+        INSERT INTO disk VALUES(4,'HDD-D','SN-D','hdd',1000000000,'','');
+    "#,
+    )
+    .unwrap();
+    drop(db);
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 30G 0 disk\n└─mmcblk0p7 179:7 0 19G 0 part /overlay\n",
+    );
+    let fold = r#"<details class="storage-history">"#;
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert_eq!(section.matches(fold).count(), 1);
+    assert!(section.contains("3 个存储池 · 4 块硬盘"));
+    let (history, current) = section.split_once("</details>").unwrap();
+    assert_eq!(history.matches("data-historical").count(), 3);
+    assert!(!history.contains("system-disk") && current.contains("system-disk"));
+    // 本次有未能归属的阵列，所有登记池仍共用入口，避免将不完整清单判成空盘。
+    write(
+        root,
+        "mdstat.log",
+        "md9 : active raid1 sde2[0] sdf2[1]\n 100 blocks [2/2] [UU]\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert_eq!(section.matches(fold).count(), 1);
+    assert!(section.contains("存储池识别情况待确认") && section.contains("归属待确认"));
+    write(root, "mdstat.log", "unused devices: <none>\n");
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[{"disk_info":{"name":"sda","serial":"SN-A","slot":"ata1"}}]}}"#,
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    let cards: Vec<_> = section.split(fold).collect();
+    assert_eq!(cards.len(), 3);
+    assert!(!section.contains("所有存储池均未识别"));
+    assert!(cards[0].contains("SN-A"));
+    assert!(cards[1].contains("2 块 M.2 硬盘未识别") && cards[1].contains("SN-C"));
+    assert!(cards[2].contains("1 块机械硬盘未识别") && cards[2].contains("SN-D"));
+}
+
+#[test]
+fn moved_disks_keep_errors_at_the_observed_slot_even_after_an_empty_boot() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO pool VALUES(1,'pool1','ug_X_pool1','raid1',2,'[{"disk_id":1},{"disk_id":2}]');
+        INSERT INTO disk VALUES(1,'Same model','SN-A','hdd',107374182400,'','');
+        INSERT INTO disk VALUES(2,'Same model','SN-B','hdd',107374182400,'','');
+    "#,
+    )
+    .unwrap();
+    drop(db);
+    write(
+        root,
+        "sysinfo.json",
+        r#"{"disk":{"devices":[
+        {"disk_info":{"name":"sdb","slot":"ata2","serial":"SN-B"}},
+        {"disk_info":{"name":"sdc","slot":"ata3","serial":"SN-A"}}
+    ]}}"#,
+    );
+    write(
+        root,
+        "mdstat.log",
+        "md2 : active raid1 sdb2[0] sdc2[1]\n 100 blocks [2/2] [UU]\n",
+    );
+    let log = "2026-12-22T09:00:00+08:00 NAS kernel: Linux version initial
+2026-12-22T09:01:00+08:00 NAS slot[ata2] disk[HDD]sdb sn[SN-A]
+2026-12-22T09:01:01+08:00 NAS slot[ata3] disk[HDD]sdc sn[SN-B]
+2026-12-22T09:02:01+08:00 NAS kernel: I/O error, dev sdb, sector 11
+2026-12-22T09:02:02+08:00 NAS kernel: I/O error, dev sdb, sector 12
+2026-12-22T09:03:01+08:00 NAS slot[ata2] disk[HDD]sdb sn[SN-B]
+2026-12-22T09:03:02+08:00 NAS slot[ata3] disk[HDD]sdc sn[SN-A]
+2026-12-22T09:04:01+08:00 NAS kernel: I/O error, dev sdc, sector 13
+2026-12-22T09:04:02+08:00 NAS kernel: I/O error, dev sdb, sector 14\n";
+    // 新启动只有采集清单能定位盘位。过去的报错仍在原槽，不能作为新槽的证据。
+    let before = log.split_once("2026-12-22T09:03").unwrap().0;
+    write(
+        root,
+        "log/kern.log",
+        &format!(
+            "{before}2026-12-22T09:05:00+08:00 NAS kernel: Linux version moved\n2026-12-22T09:05:05+08:00 NAS kernel: I/O error, dev sdc, sector 15\n"
+        ),
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("本次采集 · ATA3") && section.contains("ATA2 · I/O 错误 2 次"));
+    assert_eq!(section.matches("#disk-finding-").count(), 1);
+    write(root, "log/kern.log", log);
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("2/2 在线") && !section.contains("已替换"));
+    assert!(section.contains("历史 ATA2 → 本次 ATA3") && section.contains("历史 ATA3 → 本次 ATA2"));
+    let check = |section: &str| {
+        let clues = section
+            .split_once("<b>SN SN-A</b>")
+            .unwrap()
+            .1
+            .split_once("</details>")
+            .unwrap()
+            .0;
+        assert!(clues.contains("ATA2 · I/O 错误 2 次") && clues.contains("ATA3 · I/O 错误 1 次"));
+        assert_eq!(clues.matches("#disk-finding-").count(), 2);
+        assert!(!clues.contains("3 次") && !clues.contains("SN-B"));
+    };
+    check(section);
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 30G 0 disk\n└─mmcblk0p7 179:7 0 19G 0 part /overlay\n",
+    );
+    write(root, "mdstat.log", "unused devices: <none>\n");
+    write(
+        root,
+        "log/kern.log",
+        &format!("{log}2026-12-22T10:00:00+08:00 NAS kernel: Linux version rescue\n"),
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("历史盘位 ATA2 → ATA3") && section.contains("本次仅识别到系统盘"));
+    check(section);
+}
+
+#[test]
+fn slot_reuse_and_conflicting_serial_do_not_transfer_old_device_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 30G 0 disk\n└─mmcblk0p7 179:7 0 19G 0 part /overlay\n",
+    );
+    write(
+        root,
+        "log/kern.log",
+        "2026-12-22T09:00:00+08:00 NAS kernel: Linux version initial
+2026-12-22T09:01:00+08:00 NAS slot[ata2] disk[HDD]sdb sn[SN-A]
+2026-12-22T09:01:01+08:00 NAS kernel: I/O error, dev sdb, sector 11
+2026-12-22T09:02:00+08:00 NAS slot[ata3] disk[HDD]sdc sn[SN-A]
+2026-12-22T09:02:01+08:00 NAS kernel: I/O error, dev sdb, sector 12
+2026-12-22T09:03:00+08:00 NAS slot[ata3] disk[HDD]sdd sn[SN-B]
+2026-12-22T09:03:01+08:00 NAS kernel: I/O error, dev sdc, sector 13
+2026-12-22T09:04:00+08:00 NAS slot[ata1] disk[HDD]sda sn[SN-C]
+2026-12-22T09:04:00+08:00 NAS slot[ata4] disk[HDD]sde sn[SN-C]
+2026-12-22T09:04:01+08:00 NAS kernel: I/O error, dev sda, sector 14\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("当时 ATA2") && section.contains("块层 I/O 错误 · 1 次"));
+    assert!(!section.contains("SN-C") && !section.contains("2 次"));
+    assert_eq!(section.matches("#disk-finding-").count(), 1);
+    assert!(html.contains("sector 14"));
+}
+
+#[test]
+fn diskless_history_uses_only_matching_volumes_and_separates_unregistered_disks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
+    write(
+        root,
+        "cmd/lsblk.log",
+        "mmcblk0 179:0 0 30G 0 disk\n└─mmcblk0p7 179:7 0 19G 0 part /overlay\n",
+    );
+    let fresh = render_report(root);
+    assert!(!fresh.contains("本次未检测到内置数据盘") && !fresh.contains("本次仅识别到系统盘"));
+    write(
+        root,
+        "syslog",
+        "2026-12-22T10:00:00+08:00 NAS slot[ata3] disk[HDD]sda sn[HISTORY-X]
+2026-12-22T10:30:00+08:00 NAS snapshot
+Filesystem Type Size Used Avail Use% Mounted on
+/dev/mapper/ug_OLD_pool2-volume1 btrfs 100G 73G 27G 73% /volume9\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(
+        section.contains("历史存储空间")
+            && !section.contains("存储池2")
+            && !section.contains("所有存储池均未识别")
+            && section.contains("73%")
+            && section.contains(r#"<td>ATA3</td><td class="not-detected">未识别</td>"#)
+            && section.contains("HISTORY-X")
+    );
+    assert!(!section.contains("历史阵列") && !section.contains("历史介质异常"));
+    assert_eq!(section.matches("data-historical").count(), 2);
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    // 有效空表表示本次没有登记池，不能从旧 df 恢复已删除的池。
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(
+        !section.contains("storage-history")
+            && !section.contains("73%")
+            && !section.contains("HISTORY-X")
+    );
+    db.execute_batch(
+        r#"INSERT INTO pool VALUES(7,'pool2','ug_NEW_pool2','raid1',1,'[{"disk_id":5}]');
+        INSERT INTO volume VALUES(7,'volume9','/volume9','volume1','{}',107374182400);
+        INSERT INTO disk VALUES(5,'Model','NEW-SN','hdd',107374182400,'','');"#,
+    )
+    .unwrap();
+    drop(db);
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(
+        section.contains("NEW-SN") && !section.contains("73%") && !section.contains("HISTORY-X")
+    );
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch("ALTER TABLE pool ADD COLUMN created_at TEXT; UPDATE pool SET vg_name='ug_OLD_pool2',created_at='2026-12-22 02:31:00.000000000+00:00';").unwrap();
+    drop(db);
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("NEW-SN") && !section.contains("73%"));
+}
+
+#[test]
+fn lsblk_alone_identifies_cache_layers_on_their_own_mounts() {
+    let temp = tempfile::tempdir().unwrap();
+    write(
+        temp.path(),
+        "cmd/lsblk.log",
+        "NAME MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS
+sda 8:0 0 8T 0 disk
+├─ug_X_pool3-volume1_corig 253:1 0 1T 0 lvm
+│ └─ug_X_pool3-volume1 253:2 0 1T 0 lvm /volume7
+├─ug_X_pool3-volume2 253:3 0 1T 0 lvm
+│ └─ug_X_pool3-volume2_dmcache 253:4 0 1T 0 dm /volume8
+├─ug_X_pool3-volume3_bcache_data 253:5 0 1T 0 dm
+│ └─bcache0 252:0 0 1T 0 disk /home
+│                              /volume9
+└─ug_X_pool3-volume4 253:6 0 1T 0 lvm /volume10
+dm-7 253:7 0 1T 0 dm /volume11
+nvme0n1 259:0 0 1T 0 disk
+└─ug_X_pool3_bcache-volume3_bdata 253:8 0 1T 0 lvm
+  └─bcache0 252:0 0 1T 0 disk /volume9
+",
+    );
+    let report = analyzer::analyze(temp.path(), &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let spaces: Vec<_> = html
+        .split(r#"class="space-row""#)
+        .skip(1)
+        .map(|s| s.split_once("</div>").unwrap().0)
+        .collect();
+    assert_eq!(spaces.len(), 5);
+    for (mount, kind) in [
+        ("/volume7", Some("lvmcache")),
+        ("/volume8", Some("dmcache")),
+        ("/volume9", Some("bcache")),
+        ("/volume10", None),
+        ("/volume11", None),
+    ] {
+        let space = spaces.iter().find(|s| s.contains(mount)).unwrap();
+        let actual = space
+            .split_once("<code>")
+            .and_then(|(_, text)| text.split_once("</code>"));
+        assert_eq!(actual.map(|(name, _)| name), kind, "{mount}");
+    }
+}
+
+#[test]
+fn shared_cache_preserves_volume_modes_and_exposes_type_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("
+        ALTER TABLE volume ADD COLUMN id INTEGER;
+        INSERT INTO pool VALUES(3,'pool3','ug_X_pool3','raid1',2,'[]'),(5,'pool5','ug_X_pool5','raid1',2,'[]');
+        INSERT INTO volume VALUES(3,'volume7','/volume7','volume1','{}',0,77),(3,'volume8','/volume8','volume2','{}',0,88),(5,'volume9','/volume9','volume3','{}',0,99);
+        CREATE TABLE cache_pool(id INTEGER,name TEXT,pool_id INTEGER,cache_version TEXT,array_size INTEGER,vg_size INTEGER);
+        INSERT INTO cache_pool VALUES(4,'cachePool2',3,'lvm-v1',1073741824,8589934592);
+        CREATE TABLE cache_volume(cache_pool_id INTEGER,volume_id INTEGER,mode TEXT);
+        INSERT INTO cache_volume VALUES(4,77,'writethrough'),(4,88,'writeback'),(4,99,'writearound');
+    ").unwrap();
+    drop(db);
+    write(
+        root,
+        "cmd/lsblk.log",
+        "ug_X_pool3-volume1_bcache_data 253:2 0 1T 0 dm
+└─bcache0 252:0 0 1T 0 disk /volume7
+ug_X_pool3-volume6_bcache_data 253:3 0 1T 0 dm /volume8
+",
+    );
+    let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
+    let html = fs::read_to_string(report.report).unwrap();
+    let rows: Vec<_> = html
+        .split(r#"class="space-row""#)
+        .skip(1)
+        .map(|s| s.split_once("</div>").unwrap().0)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows[0].contains("类型待确认")
+            && rows[0].contains("直写")
+            && rows[0].contains("storage_db：lvmcache lsblk.log：bcache")
+    );
+    assert!(rows[1].contains("lvmcache") && rows[1].contains("回写"));
+    assert!(!rows[2].contains("SSD缓存"));
+    assert_eq!(html.matches(r#"id="cache-2""#).count(), 1);
+    assert!(html.contains("缓存容量 1 GB") && html.contains("存储池3 · 绕写 · 存储空间待确认"));
 }
 
 #[test]

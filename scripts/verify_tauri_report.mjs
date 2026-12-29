@@ -179,6 +179,10 @@ try {
       serial.querySelector('mark.search-hit').click();
       const raw = JSON.parse('{' + row.querySelector('[hidden]').textContent.trim().replace(/,$/, '') + '}');
       if (copied.length !== 2 || copied[0] !== raw.model || copied[1] !== raw.serial) return false;
+      const slot = row.querySelector('.disk-slot button');
+      if (!slot || slot.tabIndex !== 0) return false;
+      slot.click();
+      if (copied[2] !== row.querySelector('[hidden]').textContent) return false;
     } finally {
       window.copyReportText = original;
       filterAll('');
@@ -192,6 +196,30 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
   assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth && [...document.querySelectorAll('.disk-table')].some(table => table.parentElement.scrollWidth > table.parentElement.clientWidth)"));
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
+  assert.ok(await evaluate(`(async () => {
+    window.scrollTo({top:0, behavior:'instant'});
+    await new Promise(requestAnimationFrame);
+    const menu = document.querySelector('.chapter-menu');
+    const more = document.querySelector('.chapter-more');
+    if (more.hidden || document.querySelector('.report-origin').open) return false;
+    more.click();
+    const first = menu.querySelector('a:not([hidden])');
+    const box = first.getBoundingClientRect();
+    const hit = first.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    document.querySelector('#q').focus();
+    if (!hit || !menu.hidden) return false;
+    location.hash = 'disk-hdd-0';
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const row = document.querySelector('.disk-table tr:target');
+    const metric = row.querySelector('span.bad').getBoundingClientRect();
+    const visible = metric.left >= row.cells[1].getBoundingClientRect().right
+      && metric.right <= row.closest('.table-scroll').getBoundingClientRect().right;
+    history.replaceState(null, '', location.pathname + location.search);
+    window.scrollTo({top:0, behavior:'instant'});
+    return visible;
+  })()`));
+  results.push('窄屏章节首项可点击，离焦收起，SMART 异常值在固定列右侧可见');
   assert.equal(await evaluate(`(() => {
     const section = document.querySelector('#boot-records');
     section.open = true;
@@ -221,7 +249,8 @@ try {
     location.hash = 'disk-hdd-0';
     await new Promise(requestAnimationFrame);
     const row = document.querySelector('.disk-table tr:target');
-    return row?.querySelector('.bad')?.textContent === '393216' && getComputedStyle(row).animationName === 'smart-focus'
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return row?.querySelector('.bad')?.textContent === '393216' && getComputedStyle(row).animationName === (reduced ? 'none' : 'smart-focus')
       && row.getBoundingClientRect().top >= 0 && row.getBoundingClientRect().bottom <= innerHeight;
   })()`), true);
   results.push('SMART 提醒锚点定位到异常盘位并高亮');

@@ -144,7 +144,7 @@ pub fn render(
         html,
         r##"<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · 系统日志分析报告</title><style>{CSS}</style></head><body class="tauri-report"><div class="wrap">
-<header class="report-header"><div class="report-heading"><div class="report-heading-title"><h1>系统日志分析报告</h1><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div>
+<header class="report-header"><div class="report-heading"><h1>系统日志分析报告</h1><details class="report-origin" open><summary>报告详情</summary><div class="report-origin-body"><div class="source-name"><span>分析对象</span><span class="input-name">{name}</span></div><div class="meta"><span>工具 {version}</span><span>生成于 {now}</span></div></div></details></div>
 {overview}
 <div class="report-insights"><div class="report-statistics"><div class="summary"><span><strong class="num">{}</strong><span>命中分类</span></span><span><strong class="num">{}</strong><span>命中规则</span></span><span><strong class="num">{issues}</strong><span>规则命中记录</span></span></div><div class="scan-meta">扫描 {} 个文件 · 耗时 {:.2} 秒</div></div><div class="report-secondary">{attention}<div class="report-actions"><a href="{folder_link}" title="打开当前日志目录">打开日志目录</a>{source_action}<button type="button" data-path="{folder_path}" onclick="copyReportText(this.dataset.path)">复制路径</button></div></div></div></header>
 <div class="report-tools"><div class="chapter-bar"><nav class="toc" aria-label="报告章节"><a href="#device-info">设备信息</a>"##,
