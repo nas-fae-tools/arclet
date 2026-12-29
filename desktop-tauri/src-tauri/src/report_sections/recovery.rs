@@ -347,6 +347,7 @@ fn events(html: &mut Html<'_>, data: &Structured, alerts: &[layout::Alert]) {
 fn disk_summary(
     html: &mut Html<'_>,
     data: &Structured,
+    row_id: &str,
     sn: &str,
     current: Option<&str>,
     warnings: &[(&str, &str)],
@@ -355,7 +356,7 @@ fn disk_summary(
     let storage = &data.storage;
     let _ = write!(
         html,
-        r#"<details class="disk-clues"><summary><b>SN {}</b>"#,
+        r#"<details class="disk-clues" data-disk-row="{row_id}"><summary><b>SN {}</b>"#,
         e(sn)
     );
     let movement = storage
@@ -429,7 +430,12 @@ fn disk_summary(
     }
 }
 
-pub(super) fn clues(html: &mut Html<'_>, data: &Structured, group: &layout::Group) {
+pub(super) fn clues(
+    html: &mut Html<'_>,
+    data: &Structured,
+    group: &layout::Group,
+    group_idx: usize,
+) {
     let storage = &data.storage;
     let archive = &storage.archive;
     if !group.unseen.is_empty()
@@ -477,7 +483,8 @@ pub(super) fn clues(html: &mut Html<'_>, data: &Structured, group: &layout::Grou
         if alerts.is_empty() && warnings.is_empty() && !storage.previous_slots.contains_key(sn) {
             continue;
         }
-        disk_summary(html, data, sn, None, &warnings, alerts);
+        let row_id = format!("disk-registered-{group_idx}-{index}");
+        disk_summary(html, data, &row_id, sn, None, &warnings, alerts);
         if let Some((i, record)) = sample {
             html.push_str("<div>");
             sample_link(html, index, i, record);
@@ -510,14 +517,20 @@ pub(super) fn clues(html: &mut Html<'_>, data: &Structured, group: &layout::Grou
         events(html, data, alerts);
         html.push_str("</details>");
     }
-    for &(index, _) in &group.disks {
+    for &(index, position) in &group.disks {
         let info = &data.disks[index].info;
         let sn = info.serial.trim();
         if !storage.previous_slots.contains_key(sn) {
             continue;
         }
         let alerts = archive.alerts.get(sn).map_or(&[][..], Vec::as_slice);
-        disk_summary(html, data, sn, Some(info.slot.trim()), &[], alerts);
+        let kind = if data.disks[index].nvme {
+            "nvme"
+        } else {
+            "hdd"
+        };
+        let row_id = format!("disk-{kind}-{position}");
+        disk_summary(html, data, &row_id, sn, Some(info.slot.trim()), &[], alerts);
         events(html, data, alerts);
         html.push_str("</details>");
     }

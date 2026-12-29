@@ -274,7 +274,20 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .history-action:after{content:'';height:7px;width:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);margin-right:2px}
 .storage-history[open]>summary .history-action:after{transform:translateY(2px) rotate(225deg)}
 .storage-history:not([open])>summary .history-action span:last-child,.storage-history[open]>summary .history-action span:first-child{display:none}
-.storage-overview:not(:has(>.storage-group:not([hidden]) .disk-table,.storage-history[open]:not([hidden]) .disk-table))>.metric-note{display:none}
+.storage-overview:not(:has(>.storage-group:not([hidden]) .disk-table,.storage-history[open]:not([hidden]) .disk-table,.disk-list tbody:not([hidden])))>.metric-note{display:none}
+.storage-switch{display:flex;flex:none;gap:2px;margin-left:auto;padding:3px;border:1px solid var(--line);border-radius:10px;background:#eaeef2}
+.storage-switch button{font:inherit;font-size:13px;line-height:20px;padding:4px 12px;border:0;border-radius:7px;cursor:pointer;color:var(--muted);background:transparent}
+.storage-switch button:hover{background:var(--card)}
+.storage-switch button[aria-pressed=true]{background:var(--acc);color:#fff;box-shadow:0 1px 3px #0969da26}
+.storage-switch button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.disks-only .storage-usage-time,.disk-list .storage-group:not(:has(tbody:not([hidden]))){display:none}
+.disk-list>.disk-history{margin:8px 0;padding:10px 14px;border-radius:9px;background:var(--card);border:1px solid var(--line)}
+.disk-list>.disk-history>details{margin-top:8px}
+@media(max-width:760px){
+  .storage-overview .metric-heading{align-items:center;gap:6px}
+  .storage-overview .metric-heading .metric-note{flex-basis:100%;order:1}
+  .storage-switch button{padding-inline:8px}
+}
 @media(max-width:600px){
   .storage-history>summary{gap:7px;padding:9px 10px}
   .history-message{gap:1px 8px;font-size:12px}
@@ -322,8 +335,8 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .storage-group :is(.past-table,.past-slots) td:nth-child(2){color:var(--txt);font-weight:600}
 .storage-group .disk-table .registered td{background:var(--past-bg);color:#535e6c;font-weight:400}
 .storage-group .disk-table .registered :is(td:first-child,td:nth-child(2)){font-weight:600}
-.storage-group .disk-table .registered.bad td:nth-child(6){color:var(--bad);font-weight:700}
-.storage-group .disk-table .registered.storage-note td:nth-child(6){color:#a14b00;font-weight:600}
+.storage-group .disk-table .registered.bad td:nth-last-child(7){color:var(--bad);font-weight:700}
+.storage-group .disk-table .registered.storage-note td:nth-last-child(7){color:#a14b00;font-weight:600}
 .not-detected:before{content:'';display:inline-block;vertical-align:-1px;width:10px;height:10px;margin-right:5px;border:1px solid;border-radius:50%;background:linear-gradient(currentColor,currentColor) center/6px 1px no-repeat}
 .storage-note{color:#a14b00;font-weight:600}
 .past-status,.disk-clues time{color:var(--muted);font-size:12px}
@@ -433,8 +446,12 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 .storage-group .disk-table{--disk-padding:8px;margin:2px 0 0;width:max-content;font-variant-numeric:tabular-nums}
 .storage-group .disk-table.aligned{width:100%;table-layout:fixed}
 .tauri-report .storage-group .disk-table :is(th,td){padding:5px var(--disk-padding);vertical-align:middle;font-size:13px;line-height:17px;height:35px}
-.disk-table :is(td,th):nth-child(5),.disk-table :is(td,th):nth-child(8){text-align:right}
-.disk-table :is(td,th):is(:nth-child(6),:nth-child(7),:nth-child(n+9)){text-align:center}
+.disk-table :is(td,th):nth-child(5),.disk-table :is(td,th):nth-last-child(5){text-align:right}
+.disk-table :is(td,th):nth-child(n+6):not(:nth-last-child(5)){text-align:center}
+.disk-list .disk-table tbody+tbody{border-top:1px solid var(--line)}
+.disk-list .disk-table td:nth-child(6),.disk-list .disk-table td[colspan]{white-space:normal;overflow-wrap:anywhere}
+.disk-list .disk-table td[colspan]{position:static}
+.disk-list .disk-table td[colspan]:after{content:none}
 .disk-table td:nth-child(4),.disk-table td code{font-family:Consolas,monospace}
 .disk-table td code{color:var(--muted);font-size:1em;padding:0;background:none}
 .disk-table .disk-copy,.disk-slot button{vertical-align:middle;text-align:left;white-space:nowrap}

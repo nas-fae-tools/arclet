@@ -190,6 +190,57 @@ try {
     return visible && document.querySelectorAll('.storage-group[hidden]').length === 0;
   })()`), true);
   results.push('按序列号过滤存储组，SMART 常显，型号和高亮的序列号分别复制原值，清空恢复全部存储组');
+  const diskView = await evaluate(`(async () => {
+    const controls = document.querySelector('.storage-switch');
+    const [storage, disks] = controls.querySelectorAll('button');
+    const row = document.getElementById('disk-hdd-2');
+    const group = row.closest('.storage-group');
+    const original = [...group.querySelectorAll('tr[id]')];
+    const input = document.getElementById('q');
+    const selected = () => controls.querySelector('[aria-pressed=true]').dataset.view;
+    const result = {initial:selected()};
+    disks.click();
+    result.mode = selected();
+    const tables = [...document.querySelectorAll('.disk-list table')];
+    result.labels = tables.map(table => [...table.querySelectorAll('.disk-slot b')].map(b => b.textContent));
+    result.owners = tables.map(table => [...table.querySelectorAll('tr[id]')].map(r => r.cells[5].textContent));
+    result.metrics = tables[0].rows[0].innerText.includes('SMART 199') && tables[1].rows[0].innerText.includes('累计写入')
+      && tables[1].rows[1].cells[9].textContent === '12%' && tables[1].rows[1].cells[10].textContent === '98%';
+    result.unique = document.querySelectorAll('#disk-hdd-2').length === 1 && !group.getClientRects().length;
+    const values = [];
+    const copy = window.copyReportText;
+    try {
+      window.copyReportText = value => values.push(value);
+      const [model, serial] = row.querySelectorAll('.disk-copy');
+      const raw = row.querySelector('[hidden]').textContent;
+      const queries = ['ata2', '硬盘2', model.textContent, serial.textContent];
+      result.counts = queries.map(query => {
+        input.value = query;
+        filterAll(query);
+        return [...document.querySelectorAll('.disk-list tr[id]')].filter(r => r.getClientRects().length).length;
+      });
+      for (let i = 0; i < 60 && !serial.querySelector('mark'); i++) await new Promise(requestAnimationFrame);
+      serial.querySelector('mark').click();
+      model.click();
+      row.querySelector('.disk-slot button').click();
+      result.copied = values.join('|') === [serial.textContent, model.textContent, raw].join('|');
+      storage.click();
+      result.restored = row.cells.length === 12 && original.every((r, i) => group.querySelectorAll('tr[id]')[i] === r);
+      disks.click();
+      result.filtered = row.cells.length === 13 && row.getClientRects().length > 0 && !original[0].getClientRects().length;
+    } finally {
+      window.copyReportText = copy;
+      document.getElementById('search-clear').click();
+      storage.click();
+    }
+    return result;
+  })()`);
+  assert.deepEqual(diskView, {
+    initial:'storage', mode:'disks', labels:[['ata1', '硬盘2', '硬盘10'], ['nvme1']],
+    owners:[['外部存储', '存储池2', '存储池2'], ['SSD缓存1']], metrics:true, unique:true,
+    counts:[1, 1, 2, 1], copied:true, restored:true, filtered:true,
+  });
+  results.push('硬盘视图分表、自然排序、所属和逐盘筛选正确，切换保留高亮复制、原始顺序和唯一锚点');
   const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
   assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
     ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));
@@ -220,6 +271,22 @@ try {
     return visible;
   })()`));
   results.push('窄屏章节首项可点击，离焦收起，SMART 异常值在固定列右侧可见');
+  assert.equal(await evaluate(`(async () => {
+    document.querySelector('[data-view=disks]').click();
+    document.querySelector('.attention-link[href="#disk-hdd-0"]').click();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const row = document.querySelector('.disk-list tr:target');
+    const metric = row.querySelector('span.bad').getBoundingClientRect();
+    const visible = metric.left >= row.cells[1].getBoundingClientRect().right
+      && metric.right <= row.closest('.table-scroll').getBoundingClientRect().right
+      && document.documentElement.scrollWidth === document.documentElement.clientWidth;
+    history.replaceState(null, '', location.pathname + location.search);
+    document.querySelector('[data-view=storage]').click();
+    window.scrollTo({top:0, behavior:'instant'});
+    return visible;
+  })()`), true);
+  results.push('硬盘视图窄屏点击 SMART 提醒自动露出异常列');
   assert.equal(await evaluate(`(() => {
     const section = document.querySelector('#boot-records');
     section.open = true;
@@ -254,6 +321,12 @@ try {
       && row.getBoundingClientRect().top >= 0 && row.getBoundingClientRect().bottom <= innerHeight;
   })()`), true);
   results.push('SMART 提醒锚点定位到异常盘位并高亮');
+  await evaluate("document.querySelector('[data-view=disks]').click(); window.beforeReload = true");
+  await send('Page.reload');
+  const reloadUntil = Date.now() + 10000;
+  while (Date.now() < reloadUntil && !await evaluate("!window.beforeReload && document.readyState === 'complete'")) await delay(50);
+  assert.ok(await evaluate("!window.beforeReload && document.querySelector('[data-view=disks][aria-pressed=true]') && document.querySelector('.disk-list tr:target')?.id === 'disk-hdd-0'"));
+  results.push('重新打开带 SMART 锚点的离线报告，恢复硬盘视图和定位目标');
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
   await writeFile(join(output, 'results.json'), JSON.stringify({ report, results, exceptions }, null, 2));
   console.log(JSON.stringify({ output, passed: results }, null, 2));
