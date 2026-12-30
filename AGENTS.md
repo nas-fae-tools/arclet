@@ -11,7 +11,7 @@
 
 - `desktop-tauri/src-tauri/src/main.rs` 启动进程内 `Engine`，在 `core_request` 分派 IPC；`enqueue` 先走 `cloud::enqueue_inputs` 分流。`lib.rs` 暴露分析和队列模块，`engine_files.rs` 实现文件操作。`ugreen-diag-core.exe` 是旧版升级检查用的空程序。
 - `dev-data/tauri/web` 是生成目录。`scripts/tauri_build.py` 的 `prepare()` 合并 `desktop-tauri/frontend/` 顶层文件、递归 `assets/` 和 `prototype/` 的样式、素材、`index.html` 内 SVG 符号。原型脚本和其他前端子目录不打包，复制时不清理旧文件。
-- 离线报告独立于 WebView：`report.rs` 用 `include_str!` 嵌入 `src-tauri/assets/report.css` 和 `report.js`。修改后重新构建并生成新报告。
+- 离线报告独立于 WebView：`report.rs` 内嵌 `src-tauri/assets/report.css`、`report.js`，`report_sections.rs` 在存储章节后内嵌 `report_disks.js`。修改后重新构建并生成新报告。
 
 ## 构建与验证
 
@@ -35,4 +35,4 @@
 - 合并检查以 [Windows CI](.github/workflows/windows-ci.yml) 为准，不套用全局 pytest、Ruff 或 pnpm 检查；npm 只提供 Tauri CLI。仅面向 `main` 的 PR（纯 Markdown 除外）或手动运行触发该工作流，`scripts/ci_scope.py` 决定安装验收。构建和 CI 均不发布。
 - [Beta](desktop-tauri/DESKTOP.md#局域网-beta-推送)：优先使用 `main` 的「构建 Beta」工作流，私钥由 `NASDIAG_BETA_PRIVATE_KEY` 提供。后缀由脚本生成，勿写入基础版本。向商店 Beta 通道导入同次生成的安装包和 `latest.json`。
 - [正式版](docs/RELEASING.md)：同步 Cargo、Tauri、npm 版本及 `docs/releases/vX.Y.Z.md`。`main` 手动 Windows CI 选 `full_check`，成功后 `release.yml` 复用同一提交当前轮次候选（保留 7 天）；PR 检查不能替代。分别核验 GitHub 和商店，商店失败只重试同步，不覆盖附件、改旧标签、换密钥或关闭验签。
-- [客户端更新](docs/UPDATES.md) 只使用 `tool_store_url`，清空即停用联网；保留来源路径、签名、下载完整性及用户数据保护。
+- [客户端更新](docs/UPDATES.md) 优先使用 `tool_store_url`，网络连接失败时使用可选的 `tool_store_external_url`，两项清空即停用联网；保留来源路径、签名、下载完整性及用户数据保护。

@@ -186,10 +186,32 @@ function stopCompletion() {
 function acknowledgeCompletion() {
   if (!visible || pointer || draggingInput || menu) return;
   stopCompletion();
+  nodArtwork();
   completionTimer = setTimeout(() => {
     completionTimer = 0;
     reportStatus();
   }, 700);
+}
+
+// 只记录当前传输的采样点，切换文件、阶段或重新下载时从头计速。
+let rateSample;
+function transferDetail(item) {
+  const now = performance.now();
+  const bytes = item.received || 0;
+  const key = JSON.stringify([item.log.id, item.stage]);
+  if (rateSample?.key !== key || bytes < rateSample.bytes) {
+    rateSample = {key, bytes, time: now};
+  } else if (now - rateSample.time >= 600) {
+    const speed = (bytes - rateSample.bytes) * 1000 / (now - rateSample.time);
+    rateSample = {key, bytes, time: now, speed};
+  }
+  function size(value) {
+    if (value < 1024) return Math.round(value) + ' B';
+    if (value < 1048576) return (value / 1024).toFixed(1) + ' KiB';
+    return (value / 1048576).toFixed(1) + ' MiB';
+  }
+  const amount = size(bytes) + (item.total ? ' / ' + size(item.total) : '');
+  return statusLine('detail', amount, rateSample.speed == null ? '' : size(rateSample.speed) + '/s');
 }
 
 const transferIndex = new Map();
@@ -298,6 +320,9 @@ function reportStatus() {
     ? Math.min(1, Math.max(0, (bytes || 0) / total)) : null;
   const percent = fraction === null ? null : Math.min(100, Math.floor((bytes || 0) * 100 / total));
   const transfer = downloading || installer ? { stage, fraction, percent, installer: !downloading } : null;
+  const byteTransfer = downloading && ['down', 'up'].includes(stage);
+  if (!byteTransfer) rateSample = null;
+  const detail = byteTransfer && transferDetail(downloading);
   const busy = active.length || pendingDownloads || pendingDecryptions;
   if (!initialized || preparingUpdate || draggingInput || hasWarning || transfer || busy || authorizations.length) stopCompletion();
 
@@ -348,14 +373,19 @@ function reportStatus() {
     const progress = percent === null ? '' : percent + '%';
     const step = downloading ? ({ down: '正在下载', up: '正在上传', waiting: downloading.stage === '解密响应较慢' ? downloading.stage : '正在' + downloading.stage.replace(/中$/, ''), verify: '正在核验', extract: '正在解压' })[stage]
       : stage === 'verify' ? '正在核验安装包' : '正在下载安装包';
-    if (parallel || lines.length >= 2) {
-      lines.push(statusLine('primary', step, [progress, queuedTransfers].filter(Boolean).join(' · ')));
-      if (downloading?.log.name && runningTasks.length < 2 && lines.length < (parallel ? 3 : 4)) lines.push(statusLine('filename', downloading.log.name));
-    } else {
-      lines.push(statusLine('primary', step, progress));
-      if (downloading?.log.name) lines.push(statusLine('filename', downloading.log.name));
-      if (queuedTransfers) lines.push(statusLine('detail', queuedTransfers));
+    const compact = parallel || lines.length >= 2;
+    const label = byteTransfer && downloading.log.label ? step + downloading.log.label + '日志' : step;
+    const summary = statusLine('primary', label, compact ? [progress, queuedTransfers].filter(Boolean).join(' · ') : progress);
+    if (['up', 'down'].includes(stage)) summary.progress = percent ?? -1;
+    lines.push(summary);
+    // 四行内优先保留并行分析和排队信息，悬停时再用剩余空间显示文件名与速率。
+    const showQueue = !compact && queuedTransfers;
+    const limit = 4 - Number(Boolean(parallel)) - Number(Boolean(showQueue));
+    if (downloading?.log.name && (!byteTransfer || hoverReady) && runningTasks.length < 2 && lines.length < limit) {
+      lines.push(statusLine('filename', downloading.log.name));
     }
+    if (detail && hoverReady && lines.length < limit) lines.push(detail);
+    if (showQueue) lines.push(statusLine('detail', queuedTransfers));
   } else if (queuedTransfers.length && (!active.length || lines.length < 3)) {
     lines.push(statusLine('detail', queuedTransfers));
   }
@@ -413,7 +443,7 @@ function reportStatus() {
   if (!busy && !transfer) progressWidth = 0;
   let textWidth = allowed ? Math.max(...lines.map(lineWidth)) : 0;
   if (allowed && (busy || transfer)) {
-    progressWidth = Math.max(progressWidth, Math.ceil(textWidth / 16) * 16);
+    progressWidth = transfer ? 224 : Math.max(progressWidth, Math.ceil(textWidth / 16) * 16);
     textWidth = progressWidth;
   }
   const failureCards = failures.flatMap(item => item.card ? [item.card] : []);
@@ -433,7 +463,7 @@ function reportStatus() {
     && !(busy || transfer) ? candidate : null;
   sendStatus(operation ? { action: operation, lines: [], textWidth: 218, reminder: '' }
     : allowed ? { lines: lines.slice(0, 4), textWidth, reminder } : null);
-  const tick = allowed && working;
+  const tick = allowed && (working || byteTransfer && hoverReady);
   if (tick && !clock) clock = setInterval(reportStatus, 1000);
   if (!tick && clock) { clearInterval(clock); clock = 0; }
 }
@@ -515,7 +545,7 @@ listen('ball-file-drop', async ({ payload }) => {
   });
   await listen('tauri-update-progress', ({ payload }) => {
     if (update.state === 'downloading') {
-      update.bytes = Math.max(update.bytes || 0, payload);
+      update.bytes = payload;
       reportStatus();
     }
   });

@@ -207,7 +207,10 @@
           <button id="view-update" type="button" class="action-link">查看更新</button>
         </div>
         <form id="update-source-form" class="setting-row" hidden>
-          <input id="update-source" type="text" inputmode="url" aria-label="工具商店地址" spellcheck="false" autocomplete="off">
+          <label for="update-source">局域网地址</label>
+          <input id="update-source" type="text" inputmode="url" spellcheck="false" autocomplete="off">
+          <label for="update-source-external">外网地址</label>
+          <input id="update-source-external" type="text" inputmode="url" placeholder="可选，局域网连接失败时使用" spellcheck="false" autocomplete="off">
           <button id="save-update-source" class="action-link" type="submit">保存并检查</button>
         </form>
         <p id="update-source-error" class="settings-notice" role="alert"></p>

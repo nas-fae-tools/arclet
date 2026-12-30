@@ -50,6 +50,28 @@ try {
   });
   await send('Runtime.enable');
   while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof filterAll === 'function'")) await delay(50);
+  // 模拟后续大段日志尚未到达，直接比较此时可见的列宽和完整页面列宽。
+  const raw = await readFile(report, 'utf8');
+  const cut = raw.indexOf('<script>', raw.indexOf('class="foot"'));
+  assert.ok(cut > 0);
+  const initial = await evaluate(`(async () => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;border:0';
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = ${JSON.stringify(raw.slice(0,cut))};
+    document.body.append(frame);
+    await loaded;
+    try {
+      const doc = frame.contentDocument;
+      const widths = root => [...root.querySelectorAll('.disk-table')].filter(t => t.offsetWidth)
+        .map(t => [...t.rows[0].cells].map(c => c.offsetWidth));
+      return {visible: getComputedStyle(doc.querySelector('.storage-overview')).visibility === 'visible',
+        controls: !!doc.querySelector('.storage-switch').offsetWidth, early: widths(doc), final: widths(document)};
+    } finally { frame.remove(); }
+  })()`);
+  assert.ok(initial.visible && initial.controls && initial.early.length);
+  assert.deepEqual(initial.early, initial.final);
+  results.push('页尾脚本执行前存储视图可见，视图按钮和各组硬盘列宽已就位');
   assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
   assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
   assert.equal(await evaluate(`(async () => {

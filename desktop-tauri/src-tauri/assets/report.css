@@ -443,8 +443,10 @@ mark.search-hit{background:#ffdf5d;color:#24292f;border-radius:2px}
 @media(max-width:760px){.system-alerts,.system-usage{margin-left:0}.system-health{gap:6px 12px}.system-disk .storage-title{gap:5px 8px}}
 .system-health strong{color:var(--txt);margin-left:5px}
 .storage-group .table-scroll{flex:1 0 100%;min-width:0;margin:0}
-.storage-group .disk-table{--disk-padding:8px;margin:2px 0 0;width:max-content;font-variant-numeric:tabular-nums}
-.storage-group .disk-table.aligned{width:100%;table-layout:fixed}
+.storage-group .disk-table{--disk-padding:8px;margin:2px 0 0;width:100%;font-variant-numeric:tabular-nums}
+.storage-group .disk-table:has(colgroup){table-layout:fixed}
+.storage-group .disk-table.measuring{width:max-content}
+.storage-pending .storage-overview{visibility:hidden}
 .tauri-report .storage-group .disk-table :is(th,td){padding:5px var(--disk-padding);vertical-align:middle;font-size:13px;line-height:17px;height:35px}
 .disk-table :is(td,th):nth-child(5),.disk-table :is(td,th):nth-last-child(5){text-align:right}
 .disk-table :is(td,th):nth-child(n+6):not(:nth-last-child(5)){text-align:center}

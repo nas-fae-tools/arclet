@@ -824,7 +824,14 @@ fn disk_tables(
 }
 #[cfg_attr(not(debug_assertions), optimize(size))]
 pub fn disks(html: &mut crate::report::Html<'_>, data: &Structured, rule_ids: &[String]) {
+    // 仅在解析存储章节期间暂缓其绘制。禁用脚本时照常显示原生表格。
+    html.push_str(r#"<script>document.documentElement.classList.add('storage-pending')</script>"#);
     storage_groups(html, data, rule_ids);
+    html.push_str("<script>");
+    html.push_str(include_str!("../assets/report_disks.js"));
+    html.push_str(
+        "</script><script>document.documentElement.classList.remove('storage-pending')</script>",
+    );
     {
         html.push_str(r#"<section class="report-section"><h2 id="diskdiag">硬盘诊断</h2><details class="fold-disk" data-report-search data-t="块设备信息 lsblk"><summary><span>块设备信息</span></summary><div class="fold-body">"#);
         for (source, text) in &data.blocks {

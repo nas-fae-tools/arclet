@@ -237,6 +237,7 @@ fn config(old: LegacyConfig) -> Config {
         .into(),
         update_check: old.update_check.unwrap_or(defaults.update_check),
         tool_store_url: old.tool_store_url.unwrap_or(defaults.tool_store_url),
+        tool_store_external_url: defaults.tool_store_external_url,
         receive_beta_updates: defaults.receive_beta_updates,
         hotkey: modifiers.join("+"),
         hotkey_action: choose(old.hotkey_action, &["open", "list"], defaults.hotkey_action),

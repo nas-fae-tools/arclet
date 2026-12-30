@@ -1556,10 +1556,18 @@ fn beta_preference_defaults_off_and_rolls_back_failed_save() {
     .unwrap();
     let engine = super::Engine::start(fixture.path(), |_| {}).unwrap();
     assert!(!engine.configuration().receive_beta_updates);
-    let patch: super::ConfigPatch =
-        serde_json::from_str(r#"{"receive_beta_updates":true}"#).unwrap();
+    assert!(engine.configuration().tool_store_external_url.is_empty());
+    let patch: super::ConfigPatch = serde_json::from_str(
+        r#"{"receive_beta_updates":true,"tool_store_url":"","tool_store_external_url":"https://ignored.invalid"}"#,
+    ).unwrap();
     assert!(patch.receive_beta_updates.is_none());
+    assert!(patch.tool_store_url.is_none() && patch.tool_store_external_url.is_none());
     let enable = |enabled| super::ConfigPatch {
+        tool_store_external_url: Some(if enabled {
+            "https://store.invalid/updates".into()
+        } else {
+            String::new()
+        }),
         receive_beta_updates: Some(enabled),
         ..Default::default()
     };
@@ -1569,16 +1577,25 @@ fn beta_preference_defaults_off_and_rolls_back_failed_save() {
 
     let restarted = super::Engine::start(fixture.path(), |_| {}).unwrap();
     assert!(restarted.configuration().receive_beta_updates);
+    assert_eq!(
+        restarted.configuration().tool_store_external_url,
+        "https://store.invalid/updates"
+    );
     let pending = fixture.path().join("rust-session-0.next.json");
     std::fs::create_dir(&pending).unwrap();
     assert!(restarted.configure(enable(false)).is_err());
     assert!(restarted.configuration().receive_beta_updates);
+    assert_eq!(
+        restarted.configuration().tool_store_external_url,
+        "https://store.invalid/updates"
+    );
     std::fs::remove_dir(&pending).unwrap();
     restarted.configure(enable(false)).unwrap();
     restarted.shutdown();
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(session).unwrap()).unwrap();
     assert_eq!(saved["config"]["receive_beta_updates"], false);
+    assert_eq!(saved["config"]["tool_store_external_url"], "");
 }
 
 #[test]

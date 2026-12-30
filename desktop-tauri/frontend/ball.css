@@ -90,6 +90,29 @@ html[data-material] .status-bubble main { background: transparent; box-shadow: n
 html[data-material] .status-bubble main::after { content: none; }
 .ball-status main > div { height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ball-status main { font-variant-numeric: tabular-nums; }
+.ball-status main > .transferring {
+  position: relative;
+  box-sizing: border-box;
+  height: 28px;
+  padding-bottom: 8px;
+}
+.transferring::before, .transferring::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 2px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.transferring::after { width: var(--progress, 30%); background: var(--accent); }
+.transferring.indeterminate::after { left: 35%; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .transferring.indeterminate::after { animation: transfer-scan 1.4s ease-in-out infinite alternate; }
+  @keyframes transfer-scan { from { left: 0; } to { left: 70%; } }
+}
+@media (forced-colors: active) {
+  .transferring::after { forced-color-adjust: none; background: Highlight; }
+}
 .ball-status :is(.shift, .shift-online, .metrics, .primary, .detail, .job) {
   display: flex;
   justify-content: space-between;

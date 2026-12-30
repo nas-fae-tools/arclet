@@ -58,39 +58,18 @@ const PROFILES = {
     eyeStroke: '#9bfff0',
     lightStroke: '#7feaff',
     lightGlow: '#57dbff',
-    waveTop: '#91e7ff9e',
-    waveBottom: '#35a5ed40',
-    waveEdge: '#b1f0ffe6',
-    pulse: '#83ddff',
-    ringTop: '#f2fcff',
-    ringBottom: '#65caff',
-    text: '#f1fbff',
   },
   christmas: {
     visorY: 36,
     eyeStroke: '#fff1cb',
     lightStroke: '#a9f3e8',
     lightGlow: '#f6d27a',
-    waveTop: '#9cefd9a6',
-    waveBottom: '#e5616144',
-    waveEdge: '#ffe7a6ee',
-    pulse: '#96f0e0',
-    ringTop: '#fff7e0',
-    ringBottom: '#68dfbe',
-    text: '#fffaf0',
   },
   'spring-festival': {
     visorY: 36,
     eyeStroke: '#ffd36c',
     lightStroke: '#ffd36c',
     lightGlow: '#ff9638',
-    waveTop: '#ffd978a6',
-    waveBottom: '#d9382e44',
-    waveEdge: '#fff0b2ee',
-    pulse: '#ffc95c',
-    ringTop: '#fff8dc',
-    ringBottom: '#f29f38',
-    text: '#fff8e8',
   },
 
 };
@@ -103,11 +82,6 @@ function activeProfile() {
       ...base,
       lightStroke: customAccent,
       lightGlow: customAccent,
-      waveTop: customAccent + 'a0',
-      waveBottom: customAccent + '40',
-      waveEdge: customAccent,
-      pulse: customAccent,
-      ringBottom: customAccent,
     };
   }
   return base;
@@ -179,9 +153,7 @@ const HOVER_ACTIONS = {
 };
 const snapshot = document.createElement('canvas');
 snapshot.width = snapshot.height = canvas.width;
-const transferFrame = document.createElement('canvas');
-transferFrame.width = transferFrame.height = canvas.width;
-const transferContext = transferFrame.getContext('2d');
+let transferPhase = 0;
 
 function hoverPool(greet = false) {
   if (requested === 'update') return ['wink', 'blink'];
@@ -338,6 +310,7 @@ function finishDragArtwork(dropped) {
 }
 
 function setArtwork(state, isRunning, hasWarning, currentTransfer) {
+  if (currentTransfer?.stage !== transfer?.stage) transferPhase = 0;
   transfer = currentTransfer;
   if (state === 'work' && isRunning && (requested !== state || !running)) traceAge = 0;
   running = isRunning;
@@ -412,8 +385,7 @@ function draw(now) {
     return;
   }
   const overload = requested === 'overload';
-  const looping = idleMotion?.kind === 'steam' || requested === 'work' && running || requested === 'download'
-    && transfer?.fraction === null && ['down', 'up'].includes(transfer.stage);
+  const looping = idleMotion?.kind === 'steam' || requested === 'work' && running || requested === 'download';
   if ((looping || dragPose) && !reduced.matches && lastFrame && now - lastFrame < 32) {
     schedule();
     return;
@@ -442,7 +414,7 @@ function draw(now) {
     if (requested === 'information') informationAge += dt;
     if (nodAge < 440) nodAge += dt;
     if (requested === 'work' && running) light += dt / 2200;
-    if (requested === 'download' && transfer?.fraction === null && ['up', 'down'].includes(transfer.stage)) light += dt / 1400;
+    if (requested === 'download') transferPhase = (transferPhase + dt / 2400) % 1;
     // 平滑推进悬停轻抬比例（进入 ~140ms，退出 ~180ms）与进入瞬间弹性微倾（~260ms）。
     const hoverTarget = hover ? 1 : 0;
     const hoverRate = hover ? dt / 140 : dt / 180;
@@ -827,92 +799,86 @@ function drawLight() {
   ctx.stroke();
   ctx.restore();
 }
-// 用同一进度驱动接收舱关键帧和整机遮罩。遮罩只覆盖当前姿态的实色像素。
+// 传输动作只表达方向和阶段。手掌沿面罩两侧接收光点，避开表情与右上角的异常提示。
 function drawTransfer(intro, opacity) {
-  const {stage, fraction, percent, installer} = transfer;
-  const profile = activeProfile();
-  const sending = stage === 'up' || stage === 'down';
-  const pose = sending ? .18 + .82 * (fraction ?? .58) : 1;
+  const {stage, installer} = transfer;
+  const phase = reduced.matches ? .25 : transferPhase;
+  const pulse = (1 - Math.cos(phase * Math.PI * 2)) / 2;
+  const sending = stage === 'up';
+  const receiving = stage === 'down';
+  const waiting = stage === 'waiting';
+  const accent = sending ? '#55aaff' : '#11cabb';
+  const spread = waiting ? 10 : stage === 'extract' ? 12 + pulse * 9 : 18;
+  const y = (sending ? 44 : 50) - pulse * 1.6;
   const keys = series.download;
-  const frame = pose * intro * (keys.length - 1);
+  const frame = intro * (keys.length - 1);
   const index = Math.floor(frame);
   const mix = frame - index;
-  const layer = transferContext;
-  layer.setTransform(transferFrame.width / 64, 0, 0, transferFrame.height / 64, 0, 0);
-  layer.clearRect(0, 0, 64, 64);
-  layer.globalCompositeOperation = 'lighter';
-  for (const [key, alpha] of [[keys[index], 1 - mix], [keys[index + 1], mix]]) {
-    const asset = images[key]?.naturalWidth ? images[key] : images.idle;
-    if (alpha && asset?.naturalWidth) {
-      layer.globalAlpha = alpha;
-      layer.drawImage(asset, 3, 3, 58, 58);
-    }
-  }
-
-  if (sending && currentProfile === 'custom') {
-    const edge = 61 - (fraction ?? 0) * 58;
-    layer.globalAlpha = 1;
-    layer.globalCompositeOperation = 'source-atop';
-    layer.fillStyle = '#071827a6';
-    layer.fillRect(0, 0, 64, edge);
-    if (fraction > 0) {
-      const glow = layer.createLinearGradient(0, edge, 0, edge + 12);
-      glow.addColorStop(0, profile.waveTop);
-      glow.addColorStop(1, profile.waveBottom);
-      layer.fillStyle = glow;
-      layer.fillRect(0, edge, 64, 64 - edge);
-      if (fraction < 1) {
-        layer.fillStyle = profile.waveEdge;
-        layer.fillRect(0, edge, 64, .8);
-      }
-    } else if (fraction === null) {
-      const pulse = reduced.matches ? .45 : .28 + .26 * (1 - Math.cos(light * 2 * Math.PI));
-      layer.globalAlpha = pulse;
-      layer.fillStyle = profile.pulse;
-      layer.fillRect(0, 48, 64, 1.3);
-    }
-  }
-
-  ctx.globalAlpha = opacity;
-  ctx.drawImage(transferFrame, 0, 0, 64, 64);
+  drawImage(images[keys[index]], opacity * (1 - mix));
+  if (mix) drawImage(images[keys[index + 1]], opacity * mix);
+  ctx.save();
   ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = opacity * Math.min(1, intro * 2);
-  if (sending) {
-    const center = 32;
-    const arclet = currentProfile !== 'custom';
-    const radius = arclet ? 27 : 11;
-    const circle = 2 * Math.PI;
-    const top = -Math.PI / 2;
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#9bcde968';
-    ctx.beginPath();
-    ctx.arc(center, center, radius, 0, circle);
-    ctx.stroke();
-
-    const sweep = (fraction ?? .23) * circle;
-    const start = top + (fraction === null && !reduced.matches ? (light % 1) * circle : 0);
-    if (sweep > 0) {
-      const ring = ctx.createLinearGradient(0, center - radius, 0, center + radius);
-      ring.addColorStop(0, arclet ? '#63e4df' : profile.ringTop);
-      ring.addColorStop(1, arclet ? '#2eb9b2' : profile.ringBottom);
-      ctx.strokeStyle = ring;
+  ctx.globalAlpha = opacity * intro;
+  if (waiting && currentProfile !== 'custom' && intro === 1) {
+    const visor = activeProfile().visorY;
+    shadeArcletFace(visor);
+    ctx.fillStyle = '#b9fff8';
+    for (const x of [23, 41]) {
       ctx.beginPath();
-      ctx.arc(center, center, radius, start, start + sweep);
-      ctx.stroke();
+      ctx.roundRect(x - 1.6, visor + 1 + pulse, 3.2, 5, 1.6);
+      ctx.fill();
     }
-
-    if (percent !== null) {
-      ctx.font = (arclet ? '600 7px' : '700 8.5px') + ' "Segoe UI", sans-serif';
-      ctx.fillStyle = profile.text;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(percent + '%', center, arclet ? profile.visorY + 7.3 : center + .25, 18.5);
-    }
-    if (installer) drawVisorSymbol('update', arclet ? profile.visorY - 9 : 15, .55);
-  } else {
-    drawVisorSymbol(stage, profile.visorY || 32);
   }
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(32 + side * spread, y);
+    ctx.scale(side, 1);
+    // 珍珠白外壳和内侧拇指共用高光，掌心朝向落点。
+    ctx.rotate(sending ? -.65 : -.36);
+    const shell = ctx.createRadialGradient(-2, -2, 1, 0, 0, 8);
+    shell.addColorStop(0, '#fff');
+    shell.addColorStop(.55, '#e5e7ec');
+    shell.addColorStop(1, '#8895a7');
+    ctx.fillStyle = shell;
+    ctx.strokeStyle = '#28394c99';
+    ctx.lineWidth = .7;
+    ctx.beginPath();
+    ctx.moveTo(-7, 0);
+    ctx.bezierCurveTo(-8, -4, -5, -5, -2, -3);
+    ctx.bezierCurveTo(1, -8, 7, -5, 7, -1);
+    ctx.bezierCurveTo(7, 6, -5, 7, -7, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    if (receiving || sending) {
+      for (let i = 0; i < 3; i++) {
+        const step = (phase + i / 3 + (side > 0 ? .16 : 0)) % 1;
+        const t = sending ? 1 - step : step;
+        const x = 32 + side * (spread + 8 * Math.sin(t * Math.PI));
+        const top = 6 + t * (y - 11);
+        ctx.save();
+        ctx.globalAlpha *= Math.sin(step * Math.PI) ** .5;
+        ctx.shadowColor = accent;
+        ctx.shadowBlur = 5;
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.roundRect(x - 1.3, top - 2, 2.6, i === 1 ? 5 : 3, 1.3);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+  if (waiting || stage === 'extract') {
+    ctx.fillStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(32, y - 1, 2 + pulse, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  if (stage === 'verify') drawVisorSymbol('verify', activeProfile().visorY);
+  if (installer && receiving) drawVisorSymbol('update', 50, .6);
+  ctx.restore();
 }
 
 function drawVisorSymbol(symbol, y = 32, scale = 1) {
@@ -930,13 +896,6 @@ function drawVisorSymbol(symbol, y = 32, scale = 1) {
   if (symbol === 'key') {
     ctx.arc(-3, -1, 3, 0, 2 * Math.PI);
     ctx.moveTo(-.5, 1); ctx.lineTo(4.5, 6); ctx.moveTo(2.5, 4); ctx.lineTo(5, 1.5);
-  } else if (symbol === 'waiting') {
-    ctx.arc(0, 0, 5, 0, 2 * Math.PI);
-    ctx.moveTo(0, -3); ctx.lineTo(0, 0); ctx.lineTo(2.5, 1.5);
-  } else if (symbol === 'extract') {
-    ctx.rect(-5, -1, 10, 6);
-    ctx.moveTo(-5, -1); ctx.lineTo(-2, -5); ctx.lineTo(3, -5); ctx.lineTo(5, -1);
-    ctx.moveTo(-1, 1); ctx.lineTo(1, 1);
   } else if (symbol === 'update') {
     ctx.arc(0, 0, 4.5, -.4, 4.4);
     ctx.moveTo(-2, -6); ctx.lineTo(-1.4, -4.3); ctx.lineTo(-4, -3.8);

@@ -260,7 +260,7 @@ function priority(task) {
 }
 const taskViewport = mountTaskViewport(list, top => paintTasks(top));
 function loadHistory() {
-  list.querySelectorAll('.task-reason:not([hidden])').forEach(tip => { tip.hidden = true; });
+  closeTaskTips();
   const scope = historyScope();
   const top = list.scrollTop, end = top + list.clientHeight + 64;
   let changed = false;
@@ -795,7 +795,7 @@ function showTaskMenu(task, row, event, anchor) {
   if (selecting) return;
   hints.close();
   closeTaskMenu(false);
-  list.querySelectorAll('.task-reason:not([hidden])').forEach(tip => { tip.hidden = true; });
+  closeTaskTips();
   const panel = document.createElement('div');
   panel.className = 'popover task-menu-panel';
   panel.setAttribute('role', 'menu');
@@ -917,8 +917,9 @@ document.addEventListener('pointerdown', event => {
   }
   if (!monitorMenu.hidden && !event.target.closest('.monitor-wrap')) closeMonitor();
 }, true);
-window.addEventListener('resize', () => closeTaskMenu());
+window.addEventListener('resize', () => { closeTaskTips(); closeTaskMenu(); });
 window.addEventListener('blur', () => {
+  closeTaskTips();
   if (!taskPopup?.showing) closeTaskMenu(false);
   if (!monitorMenu.hidden) closeMonitor();
 });
@@ -1004,14 +1005,45 @@ const failureLayout = new ResizeObserver(entries => {
   }
   for (const {reason, folded} of changes) reason.classList.toggle('folded', folded);
 });
-function positionTaskTip(tip, anchor) {
-  const {left, top, bottom} = anchor.getBoundingClientRect();
-  const width = Math.min(420, innerWidth - 24);
-  tip.hidden = false;
-  tip.style.width = width + 'px';
-  tip.style.left = Math.min(left, innerWidth - width - 12) + 'px';
-  const height = tip.offsetHeight;
-  tip.style.top = (bottom + height + 8 <= innerHeight ? bottom + 5 : Math.max(6, top - height - 5)) + 'px';
+let taskTipTimer;
+function closeTaskTips() {
+  clearTimeout(taskTipTimer);
+  list.querySelectorAll('.task-reason:not([hidden])').forEach(tip => { tip.hidden = true; });
+}
+function bindTaskTip(tip, anchor) {
+  let leaveTimer;
+  function show(pointer) {
+    clearTimeout(leaveTimer);
+    if (!anchor.isConnected || !taskMenu.hidden || !tip.hidden) return;
+    closeTaskTips();
+    const box = anchor.getBoundingClientRect();
+    const x = pointer?.clientX ?? box.left;
+    const y = pointer?.clientY ?? box.bottom;
+    const above = pointer?.clientY ?? box.top;
+    const gap = pointer ? 10 : 5;
+    const belowRoom = innerHeight - y - gap - 6;
+    const aboveRoom = above - gap - 6;
+    tip.style.maxHeight = Math.min(innerHeight * .6, Math.max(aboveRoom, belowRoom)) + 'px';
+    tip.hidden = false;
+    // 以实际排版尺寸避让窗口边缘，弹出后固定，允许移入浮层复制和滚动。
+    const {width, height} = tip.getBoundingClientRect();
+    const left = pointer && x + gap + width + 6 > innerWidth ? x - gap - width : x + (pointer ? gap : 0);
+    tip.style.left = Math.max(6, Math.min(left, innerWidth - width - 6)) + 'px';
+    tip.style.top = (height <= belowRoom ? y + gap : above - height - gap) + 'px';
+  }
+  function leave() {
+    clearTimeout(taskTipTimer);
+    leaveTimer = setTimeout(() => { tip.hidden = true; }, 150);
+  }
+  anchor.onpointerenter = anchor.onpointermove = event => {
+    clearTimeout(leaveTimer);
+    if (!tip.hidden || event.buttons) return;
+    clearTimeout(taskTipTimer);
+    taskTipTimer = setTimeout(() => show(event), 200);
+  };
+  anchor.onfocus = () => show();
+  anchor.onpointerleave = anchor.onblur = tip.onpointerleave = leave;
+  tip.onpointerenter = () => clearTimeout(leaveTimer);
 }
 const renderedRows = new Map();
 let groupedRows = [], previousTasks = new Map(), renderFrame = 0, historyReady = false;
@@ -1153,26 +1185,14 @@ function createTaskRow(task, {key, children = [], group, members}, fold) {
     state.tabIndex = 0;
     state.setAttribute('aria-description', reason.textContent);
     reason.hidden = true;
-    let closeReason;
-    const hide = () => { reason.hidden = true; };
-    const show = () => {
-      if (!taskMenu.hidden) return;
-      clearTimeout(closeReason);
-      positionTaskTip(reason, state);
-    };
     row.append(reason);
-    state.onpointerenter = show;
-    state.onpointerleave = () => { if (document.activeElement !== state) closeReason = setTimeout(hide, 120); };
-    state.onfocus = show;
-    state.onblur = () => { if (!reason.matches(':hover')) hide(); };
+    bindTaskTip(reason, state);
     state.addEventListener('keydown', event => {
       if (event.key.toLowerCase() === 'c' && event.ctrlKey && getSelection().isCollapsed) {
         event.preventDefault();
         attempt(() => navigator.clipboard.writeText(taskReason(task)));
       }
     });
-    reason.onpointerenter = () => clearTimeout(closeReason);
-    reason.onpointerleave = hide;
   }
   meta.append(state);
   if (!progress && finalFailure(task)) {
@@ -1408,6 +1428,11 @@ function paintTasks(targetTop) {
       if (record.duration && task.state !== 'running') paintDuration(record.duration, task);
     }
     const {row} = record;
+    // 虚拟列表可能只挂载组内的一部分，首尾以完整逻辑列表为准。
+    if (group) {
+      row.toggleAttribute('data-group-start', groupedRows[index - 1]?.group !== group);
+      row.toggleAttribute('data-group-end', groupedRows[index + 1]?.group !== group);
+    }
     if (record.groupButton) record.groupButton.disabled = !historyReady;
     if (record.selecting !== selecting) {
       record.selecting = selecting;
