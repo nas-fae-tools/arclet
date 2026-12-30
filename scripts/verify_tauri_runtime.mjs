@@ -1568,7 +1568,9 @@ async function verifyBallTransferArtwork(ball) {
       assert.equal(image.animation, 0, label);
       images.push([label, image.image]);
     }
-    assert.equal(new Set(images.map(([,image]) => image)).size, images.length, '每个阶段的机器人画面应有区别');
+    const downloads = images.filter(([label]) => /^d+%$|未知总量/.test(label));
+    assert.equal(new Set(downloads.map(([,image]) => image)).size, 1, '下载百分比仅显示在气泡中');
+    assert.equal(new Set(images.map(([,image]) => image)).size, 6, '上传、下载、等待、核验、解压和授权姿态应有区别');
     assert.equal(await ball.evaluate(`(async () => {
       updateTransfers([{stage:'下载中',received:0,total:100,log:{id:'test-progress',name:'test.zip'}}]);
       const tick = (stage,received) => __TAURI__.event.emit('cloud-progress', {id:'test-progress', stage, received, total:100});
@@ -1649,7 +1651,7 @@ async function verifyBallTransferArtwork(ball) {
     })()`);
     await ball.send('Emulation.setEmulatedMedia', {features:[]});
   }
-  results.push('Windows WebView2 验证整机进度遮罩、面罩圆环、等比例对照、解密授权、更新优先级和手动完成回执');
+  results.push('Windows WebView2 验证接收和上传姿态独立于进度、等比例对照、解密授权、更新优先级和手动完成回执');
 }
 
 async function verifyBallCloudShortcut(ball) {
@@ -2258,6 +2260,10 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...smartPoint});
   assert.equal(await main.evaluate("list.querySelector('.smart-reminder.media').matches(':hover')"), true);
   assert.deepEqual(await main.evaluate(smartColors), [danger, danger]);
+  await delay(260);
+  const tip = await main.evaluate("list.querySelector('.smart-tip:not([hidden])')?.getBoundingClientRect().toJSON()");
+  assert.ok(tip && Math.min(Math.abs(tip.left - smartPoint.x - 10), Math.abs(tip.right - smartPoint.x + 10)) <= 2, 'SMART 预览贴近悬停点');
+  await main.screenshot('smart-pointer.png');
   await main.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: 5});
   results.push('SMART 硬盘告警图标和文字在常态、悬停时均显示红色');
   assert.deepEqual(await main.evaluate(`(() => {
@@ -2679,6 +2685,21 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   assert.deepEqual(project.slice(0, 4), ['nas-fae-tools/arclet', 'https://github.com/nas-fae-tools/arclet', '提交问题与建议', '在 GitHub 上提交问题或功能建议']);
   assert.ok(project[4] <= 2, '关于页溢出 ' + project[4]);
   results.push('关于页项目链接、反馈提示和默认窗口布局');
+  await settings.evaluate("$('#edit-update-source').click()");
+  await settings.screenshot('settings-stores.png');
+  assert.equal(await settings.evaluate(`(async () => {
+    const previous = sourceInput.value;
+    externalSource.value = 'https://store.invalid/updates?x=1';
+    await sourceForm.onsubmit(new Event('submit'));
+    if (sourceForm.hidden || !sourceError.textContent.includes('外网地址') || config.tool_store_url !== previous) return false;
+    externalSource.value = 'https://store.invalid/updates/';
+    await sourceForm.onsubmit(new Event('submit'));
+    editSource.click();
+    const saved = externalSource.value === 'https://store.invalid/updates' && sourceInput.value === previous;
+    externalSource.value = '';
+    await sourceForm.onsubmit(new Event('submit'));
+    return saved && sourceForm.hidden && config.tool_store_external_url === '';
+  })()`), true, '双地址保存、校验、回显和清空');
   results.push('主窗口目录管理入口直接打开对应设置页');
   await settings.evaluate("document.getElementById('view-logs').click()");
   const logs = await connect('logs');
@@ -2797,8 +2818,19 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
   await ball.evaluate(`updateTransfers([{ stage:'解密中', log:{ id:'ios', name:'ios.zip' } }])`);
   await waitBubble(true, /正在解密.*ios.zip/);
   assert.doesNotMatch(await bubble.evaluate(bubbleText), /100%/);
-  await ball.evaluate(`updateTransfers([...downloads, { stage:'下载中', received:1, total:4, log:{ id:'firmware', name:'diag.tgz' } }])`);
+  await ball.evaluate(`updateTransfers([...downloads, { stage:'下载中', received:1048576, total:4194304, log:{ id:'firmware', label:'固件', name:'diag.tgz' } }])`);
+  await waitBubble(true, /正在下载.*25%/);
+  assert.doesNotMatch(await bubble.evaluate(bubbleText), /diag.tgz/);
+  assert.equal(await bubble.evaluate("document.querySelector('.transferring').style.getPropertyValue('--progress')"), '25%');
+  await bubble.screenshot('ball-transfer.png');
+  await ball.evaluate('setHover(true)');
   await waitBubble(true, /正在下载.*25%.*diag.tgz/);
+  await ball.evaluate("rateSample.time -= 1000; downloads[1].received = 2097152; reportStatus()");
+  await waitBubble(true, /正在下载固件日志.*50%.*diag.tgz.*2.0 MiB.*4.0 MiB.*\/s/);
+  await bubble.screenshot('ball-transfer-detail.png');
+  await ball.evaluate('setHover(false); downloads[1].total = null; reportStatus()');
+  await waitBubble(true, /^正在下载固件日志排队/);
+  assert.equal(await bubble.evaluate("!!document.querySelector('.transferring.indeterminate')"), true);
   await ball.evaluate('updateTransfers([])');
   await ball.evaluate("tasks.delete('bubble-waiting'); reportStatus()");
   await ball.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
@@ -2863,6 +2895,21 @@ if (process.env.NASDIAG_NATIVE_FILE_DRAG_TEST === '1') {
     reportStatus()`);
   await waitBubble(true, /分析完成.*NAS-008.*打开报告/);
   await bubble.screenshot('ball-action-report.png');
+  // WebView 截图不含系统非客户区，穿透切换后直接核对原生顶层窗口。
+  execFileSync('python', ['-c', `
+from ctypes import windll, wintypes, byref
+user = windll.user32
+pid = wintypes.DWORD()
+hwnd = 0
+while hwnd := user.FindWindowExW(None, hwnd, None, '小弧状态'):
+    user.GetWindowThreadProcessId(hwnd, byref(pid))
+    if pid.value == ${child.pid}:
+        assert user.IsWindowVisible(hwnd)
+        assert not user.GetWindowLongW(hwnd, -16) & 0x00cf0000, '气泡仍有系统窗口按钮或标题栏'
+        break
+else:
+    raise AssertionError('未找到本次验收的操作气泡')
+`]);
   await bubble.evaluate("document.querySelector('.operation-title button').click()");
   await waitBubble(false);
   results.push('54 DIP 双行操作气泡验证登录、重试、报告和关闭');
@@ -4204,6 +4251,25 @@ path.write_text(json.dumps(session, ensure_ascii=False), encoding='utf-8')
   results.push('云端日志首次打开及关闭重开均居中，运行日志首次显示居中');
   results.push('云端小窗宽 480，紧贴输入框和登录提示，验证路径、默认焦点、中文输入、Enter 和关闭后清空，输入法组合态用模拟事件');
 
+  const groupEdges = await expired.evaluate(`(() => {
+    const previous = tasks, transfers = cloudTransfers;
+    const rows = ['a','b'].flatMap((serial, index) => ['固件','安卓'].map((log_type, i) => ({
+      id: serial + i, source: serial + i + '.zip', serial, log_type, time: 10 - index, state: 'succeeded'
+    })));
+    tasks = new Map(rows.map(task => [task.id, task]));
+    cloudTransfers = [];
+    render();
+    const groups = [...list.querySelectorAll('[data-group]')];
+    const gap = groups[2].getBoundingClientRect().top - groups[1].getBoundingClientRect().bottom;
+    const edges = groups.map(row => [row.hasAttribute('data-group-start'), row.hasAttribute('data-group-end')]);
+    tasks = previous;
+    cloudTransfers = transfers;
+    render();
+    return {gap, edges};
+  })()`);
+  assert.deepEqual(groupEdges.edges, [[true,false],[false,true],[true,false],[false,true]]);
+  assert.ok(Math.abs(groupEdges.gap - 5) < 1, '相邻设备间距为 5 DIP');
+  results.push('相邻设备组独立收口，组间隔 5 DIP');
   const platformGroup = await expired.evaluate(`(() => {
     const previous = tasks, transfers = cloudTransfers;
     const entry = (id, log_type, time, state = 'succeeded') => ({

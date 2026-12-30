@@ -597,6 +597,7 @@ function renderBetaPreference() {
 }
 const sourceForm = $('#update-source-form');
 const sourceInput = $('#update-source');
+const externalSource = $('#update-source-external');
 const editSource = $('#edit-update-source');
 const sourceError = $('#update-source-error');
 function updateTime(seconds) {
@@ -617,7 +618,8 @@ function renderUpdateTime() {
   const message = state.state === 'available' ? '' : state.message;
   const info = $('#update-status');
   const summary = state.network_failed && state.state === 'error' ? '无法连接工具商店' : message;
-  info.textContent = [summary, retry || last].filter(Boolean).join(' · ') || '尚未检查更新';
+  const source = state.external && ['available', 'current'].includes(state.state) ? '外网' : '';
+  info.textContent = [summary, source, retry || last].filter(Boolean).join(' · ') || '尚未检查更新';
   info.title = [message, last, retry].filter(Boolean).join(' · ');
   $('#update-reminder-time').textContent = state.remind_at > Date.now() / 1000 && state.automatic !== false
     ? updateTime(state.remind_at) + ' 提醒' : '';
@@ -636,7 +638,7 @@ function updateState(state) {
   $('#check-update').disabled = (updateBusy && state.state !== 'checking') || savingSource || state.state === 'unconfigured';
   renderBetaPreference();
   editSource.disabled = updateBusy || savingSource;
-  sourceInput.disabled = updateBusy || savingSource;
+  sourceInput.disabled = externalSource.disabled = updateBusy || savingSource;
   $('#save-update-source').disabled = updateBusy || savingSource;
 }
 editSource.onclick = () => {
@@ -644,6 +646,7 @@ editSource.onclick = () => {
   editSource.setAttribute('aria-expanded', String(!sourceForm.hidden));
   if (!sourceForm.hidden) {
     sourceInput.value = config.tool_store_url ?? '';
+    externalSource.value = config.tool_store_external_url ?? '';
     sourceError.textContent = '';
     sourceInput.focus();
   }
@@ -655,9 +658,10 @@ sourceForm.onsubmit = async event => {
   savingSource = true;
   renderBetaPreference();
   sourceError.textContent = '';
-  editSource.disabled = sourceInput.disabled = $('#save-update-source').disabled = $('#check-update').disabled = true;
+  editSource.disabled = sourceInput.disabled = externalSource.disabled = $('#save-update-source').disabled = $('#check-update').disabled = true;
   try {
-    config.tool_store_url = await invoke('save_update_source', { url: draft });
+    const saved = await invoke('save_update_source', { url: draft, externalUrl: externalSource.value });
+    [config.tool_store_url, config.tool_store_external_url] = saved;
     sourceForm.hidden = true;
     editSource.setAttribute('aria-expanded', 'false');
   } catch (error) {

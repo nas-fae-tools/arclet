@@ -99,6 +99,97 @@ pub(super) fn normalize(value: &str) -> Result<String, String> {
 #[derive(Clone)]
 struct Source(Url, bool);
 
+#[derive(Clone)]
+struct Stores {
+    primary: Source,
+    fallback: Option<Source>,
+    external_only: bool,
+}
+
+impl Stores {
+    fn new(local: &str, external: &str) -> Result<Option<Self>, String> {
+        let local = Source::new(local)?;
+        let external = Source::new(external)?;
+        Ok(match (local, external) {
+            (Some(primary), fallback) => Some(Self {
+                fallback: fallback.filter(|s| s.0 != primary.0),
+                primary,
+                external_only: false,
+            }),
+            (None, Some(primary)) => Some(Self {
+                primary,
+                fallback: None,
+                external_only: true,
+            }),
+            (None, None) => None,
+        })
+    }
+
+    fn check(&self, receive_beta: bool) -> Result<(Option<Manifest>, bool), String> {
+        let seconds = if self.fallback.is_some() { 2 } else { 5 };
+        match (self.primary.check(receive_beta, seconds), &self.fallback) {
+            (Err(error), Some(fallback)) if network_failure(&error) => fallback
+                .check(receive_beta, 5)
+                .map(|candidate| (candidate, true)),
+            (result, _) => result.map(|candidate| (candidate, self.external_only)),
+        }
+    }
+
+    // 已展示的版本绑定本轮验签的商店。下载断线时只允许切换一次，重新核对外网发现信息和签名清单。
+    fn download(
+        &self,
+        external: &mut bool,
+        manifest: &Manifest,
+        to: &Path,
+        cancel: &AtomicBool,
+        emit: impl Fn(u64, bool),
+    ) -> Result<(), String> {
+        let channel = |source: &Source| {
+            if manifest.is_beta() {
+                source.for_beta()
+            } else {
+                source.clone()
+            }
+        };
+        let source = if *external {
+            self.fallback.as_ref().unwrap_or(&self.primary)
+        } else {
+            &self.primary
+        };
+        let can_switch = !*external && self.fallback.is_some();
+        let client = Source::client(300, if can_switch { 2 } else { 5 })?;
+        let result = channel(source).download_with(&client, manifest, to, cancel, |bytes| {
+            emit(bytes, *external)
+        });
+        let Some(fallback) = self
+            .fallback
+            .as_ref()
+            .filter(|_| can_switch && !cancel.load(Ordering::SeqCst))
+        else {
+            return result;
+        };
+        if !result.as_ref().is_err_and(|error| network_failure(error)) {
+            return result;
+        }
+        let fallback = channel(fallback);
+        let checked = fallback
+            .available(&Source::client(5, 5)?)?
+            .ok_or("外网商店暂无此版本，请重新检查更新。")?;
+        if checked.version != manifest.version
+            || checked.package != manifest.package
+            || checked.size != manifest.size
+            || !checked.sha256.eq_ignore_ascii_case(&manifest.sha256)
+        {
+            return Err("外网安装包与已确认的版本不一致，请重新检查更新。".into());
+        }
+        *external = true;
+        emit(0, true);
+        fallback.download_with(&Source::client(300, 5)?, manifest, to, cancel, |bytes| {
+            emit(bytes, true)
+        })
+    }
+}
+
 pub(super) fn build_version() -> &'static str {
     option_env!("NASDIAG_BETA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
@@ -151,19 +242,19 @@ impl Source {
         self.0.join(path).expect("固定版本地址")
     }
 
-    fn client(timeout: u64) -> Result<Client, String> {
+    fn client(timeout: u64, connect_timeout: u64) -> Result<Client, String> {
         Client::builder()
             .redirect(Policy::none())
             .user_agent(format!("NasDiag/{}", build_version()))
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(connect_timeout))
             .timeout(Duration::from_secs(timeout))
             .build()
             .map_err(|_| "无法建立更新连接。".into())
     }
 
-    fn check(&self, receive_beta: bool) -> Result<Option<Manifest>, String> {
+    fn check(&self, receive_beta: bool, seconds: u64) -> Result<Option<Manifest>, String> {
         let current = Version::parse(build_version()).expect("构建版本");
-        let client = Self::client(5)?;
+        let client = Self::client(5, seconds)?;
         select_update(&current, receive_beta, self.available(&client), || {
             self.for_beta().available(&client)
         })
@@ -247,16 +338,6 @@ impl Source {
         self.0.join(provided).is_ok_and(|url| url == *expected)
     }
 
-    fn download(
-        &self,
-        manifest: &Manifest,
-        to: &Path,
-        cancel: &AtomicBool,
-        emit: impl Fn(u64),
-    ) -> Result<(), String> {
-        self.download_with(&Self::client(300)?, manifest, to, cancel, emit)
-    }
-
     fn download_with(
         &self,
         client: &Client,
@@ -275,10 +356,8 @@ impl Source {
         {
             return Err("安装包大小与签名清单不一致。".into());
         }
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(to)
+        // 写完前只持有本次下载的临时文件。中断、取消或换源时由 RAII 清除半包。
+        let mut file = tempfile::NamedTempFile::new_in(to.parent().ok_or("更新目录无效。")?)
             .map_err(|e| format!("无法创建安装包临时文件：{e}"))?;
         let mut written = 0;
         let mut buffer = vec![0; 128 * 1024];
@@ -288,7 +367,7 @@ impl Source {
             }
             let count = response
                 .read(&mut buffer)
-                .map_err(|_| "读取更新安装包失败，请重试。")?;
+                .map_err(|_| PACKAGE_INTERRUPTED)?;
             if count == 0 {
                 break;
             }
@@ -303,7 +382,12 @@ impl Source {
         if cancel.load(Ordering::SeqCst) {
             return Err("已取消更新下载。".into());
         }
-        file.sync_all().map_err(|e| format!("安装包未能落盘：{e}"))
+        file.as_file()
+            .sync_all()
+            .map_err(|e| format!("安装包未能落盘：{e}"))?;
+        file.persist_noclobber(to)
+            .map_err(|e| format!("无法保存安装包：{}", e.error))?;
+        Ok(())
     }
 }
 
@@ -324,6 +408,7 @@ fn select_update(
         }
         (Ok(Some(official)), _) => Ok(Some(official)),
         (_, Ok(Some(preview))) => Ok(Some(preview)),
+        (Err(error), Err(other)) if network_failure(&error) => Err(other),
         (official, preview) => official.and(preview),
     }
 }
@@ -335,8 +420,26 @@ fn request(client: &Client, url: Url) -> Result<reqwest::blocking::Response, Str
 const NETWORK_ERROR: &str = "无法访问工具商店，请检查网络、地址及 HTTPS 证书。";
 const INTERRUPTED: &str = "无法完整读取更新清单或签名。";
 
+const PACKAGE_INTERRUPTED: &str = "读取更新安装包失败，请重试。";
+
+fn network_failure(message: &str) -> bool {
+    matches!(message, NETWORK_ERROR | INTERRUPTED | PACKAGE_INTERRUPTED)
+}
+
 fn send(client: &Client, url: Url) -> Result<reqwest::blocking::Response, String> {
-    client.get(url).send().map_err(|_| NETWORK_ERROR.into())
+    client.get(url).send().map_err(|error| {
+        // 证书、协议等校验失败不能被当作局域网不可达。
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>()
+                && io.kind() == std::io::ErrorKind::InvalidData
+            {
+                return "工具商店连接校验失败，请检查 HTTPS 证书和协议。".into();
+            }
+            source = cause.source();
+        }
+        NETWORK_ERROR.into()
+    })
 }
 
 fn ok(response: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
@@ -520,6 +623,7 @@ pub(super) fn verify_installer(
 
 #[derive(Clone, Serialize)]
 pub struct Status {
+    external: bool,
     state: &'static str,
     message: String,
     candidate: Option<Manifest>,
@@ -535,7 +639,7 @@ pub struct UpdateView {
 }
 
 pub struct Updates {
-    source: Mutex<Option<Source>>,
+    source: Mutex<Option<Stores>>,
     schedule: Mutex<Schedule>,
     changed: tokio::sync::Notify,
     generation: std::sync::atomic::AtomicU64,
@@ -571,16 +675,21 @@ pub fn init(app: &AppHandle, channel_reset_error: Option<String>) {
     let source = if isolated && app.state::<Desktop>().test_root.is_none() {
         None
     } else {
-        Source::new(&app.state::<Desktop>().engine.configuration().tool_store_url).unwrap_or(None)
+        let config = app.state::<Desktop>().engine.configuration();
+        Stores::new(&config.tool_store_url, &config.tool_store_external_url).unwrap_or(None)
     };
     let configured = source.is_some();
     app.manage(Updates {
-        schedule: Mutex::new(Schedule::load(&app.state::<Desktop>(), source.as_ref())),
+        schedule: Mutex::new(Schedule::load(
+            &app.state::<Desktop>(),
+            source.as_ref().map(|s| &s.primary),
+        )),
         changed: tokio::sync::Notify::new(),
         source: Mutex::new(source),
         generation: std::sync::atomic::AtomicU64::new(0),
         dialogs: Mutex::new(Default::default()),
         status: Mutex::new(Status {
+            external: false,
             state: if channel_reset_error.is_some() {
                 "error"
             } else if configured {
@@ -898,11 +1007,12 @@ pub async fn open_update(app: AppHandle) -> Result<(), String> {
     show_window(&app, updates.generation.load(Ordering::SeqCst))
 }
 
-fn run_check(app: &AppHandle, source: Option<Source>, keep_candidate: bool) {
+fn run_check(app: &AppHandle, source: Option<Stores>, keep_candidate: bool) {
     let updates = app.state::<Updates>();
     let state = app.state::<Desktop>();
     let generation = updates.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let mut status = Status {
+        external: false,
         state: "unconfigured",
         message: "尚未配置工具商店。".into(),
         candidate: None,
@@ -912,7 +1022,9 @@ fn run_check(app: &AppHandle, source: Option<Source>, keep_candidate: bool) {
         let receive_beta = state.engine.configuration().receive_beta_updates;
         // 后台复查和临时断网不能令已验签的入口闪烁；切换来源或通道时不复用旧清单。
         if keep_candidate {
-            status.candidate = updates.status.lock().unwrap().candidate.clone();
+            let previous = updates.status.lock().unwrap();
+            status.candidate = previous.candidate.clone();
+            status.external = previous.external;
         }
         status.state = "checking";
         status.message = "正在检查更新…".into();
@@ -920,7 +1032,8 @@ fn run_check(app: &AppHandle, source: Option<Source>, keep_candidate: bool) {
         let result = source.check(receive_beta);
         let mut plan = updates.schedule.lock().unwrap();
         match result {
-            Ok(Some(candidate)) => {
+            Ok((Some(candidate), external)) => {
+                status.external = external;
                 plan.succeeded(Some(&candidate.version), receive_beta, now());
                 status.state = "available";
                 status.message = if build_channel() == "beta" && !candidate.is_beta() {
@@ -935,14 +1048,15 @@ fn run_check(app: &AppHandle, source: Option<Source>, keep_candidate: bool) {
                 };
                 status.candidate = Some(candidate);
             }
-            Ok(None) => {
+            Ok((None, external)) => {
+                status.external = external;
                 plan.succeeded(None, receive_beta, now());
                 status.state = "current";
                 status.message = "当前已是最新版本。".into();
                 status.candidate = None;
             }
             Err(error) => {
-                let network = matches!(error.as_str(), NETWORK_ERROR | INTERRUPTED);
+                let network = network_failure(&error);
                 plan.failed(network, now());
                 state.engine.log_message(&error);
                 if !network {
@@ -1001,19 +1115,25 @@ fn begin_change(updates: &Updates) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn save_update_source(app: AppHandle, url: String) -> Result<String, String> {
+pub async fn save_update_source(
+    app: AppHandle,
+    url: String,
+    external_url: String,
+) -> Result<(String, String), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let normalized = normalize(&url)?;
+        let normalized = normalize(&url).map_err(|e| format!("局域网地址：{e}"))?;
+        let external = normalize(&external_url).map_err(|e| format!("外网地址：{e}"))?;
         let state = app.state::<Desktop>();
         let updates = app.state::<Updates>();
         let source = if state.isolated && state.test_root.is_none() {
             None
         } else {
-            Source::new(&normalized)?
+            Stores::new(&normalized, &external)?
         };
         begin_change(&updates)?;
         if let Err(error) = state.engine.configure(nasdiag_tauri::engine::ConfigPatch {
             tool_store_url: Some(normalized.clone()),
+            tool_store_external_url: Some(external.clone()),
             ..Default::default()
         }) {
             updates.schedule.lock().unwrap().operation = Operation::Idle;
@@ -1022,13 +1142,13 @@ pub async fn save_update_source(app: AppHandle, url: String) -> Result<String, S
         *updates.source.lock().unwrap() = source.clone();
         {
             let mut plan = updates.schedule.lock().unwrap();
-            plan.change_source(source.as_ref());
+            plan.change_source(source.as_ref().map(|s| &s.primary));
             if source.is_none() {
                 plan.save(&state);
             }
         }
         run_check(&app, source, false);
-        Ok(normalized)
+        Ok((normalized, external))
     })
     .await
     .map_err(|e| format!("保存更新地址失败：{e}"))?
@@ -1091,7 +1211,9 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
             plan.operation = Operation::Installing;
         }
         updates.cancel.store(false, Ordering::SeqCst);
-        let candidate = updates.status.lock().unwrap().candidate.clone();
+        let status = updates.status.lock().unwrap().clone();
+        let candidate = status.candidate;
+        let mut external = status.external;
         let result = (|| {
             let source = updates
                 .source
@@ -1117,24 +1239,34 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
             updates.publish(
                 &app,
                 Status {
+                    external,
                     state: "downloading",
                     message: "正在下载安装包…".into(),
                     candidate: Some(candidate.clone()),
                     bytes: 0,
                 },
             );
-            let source = if candidate.is_beta() {
-                source.for_beta()
-            } else {
-                source
-            };
-            source.download(candidate, &package, &updates.cancel, |bytes| {
-                updates.status.lock().unwrap().bytes = bytes;
-                let _ = app.emit("tauri-update-progress", bytes);
-            })?;
+            source.download(
+                &mut external,
+                candidate,
+                &package,
+                &updates.cancel,
+                |bytes, from_external| {
+                    let mut status = updates.status.lock().unwrap();
+                    status.bytes = bytes;
+                    let changed = status.external != from_external;
+                    status.external = from_external;
+                    drop(status);
+                    if changed {
+                        updates.refresh(&app);
+                    }
+                    let _ = app.emit("tauri-update-progress", bytes);
+                },
+            )?;
             updates.publish(
                 &app,
                 Status {
+                    external,
                     state: "verifying",
                     message: "正在核验安装包…".into(),
                     candidate: Some(candidate.clone()),
@@ -1150,6 +1282,7 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
             updates.publish(
                 &app,
                 Status {
+                    external,
                     state: "waiting",
                     message: "安装包已验证，正在等待分析和文件操作结束…".into(),
                     candidate: Some(candidate.clone()),
@@ -1187,6 +1320,7 @@ pub async fn install_update(app: AppHandle, version: String, sha256: String) -> 
             updates.publish(
                 &app,
                 Status {
+                    external,
                     state: "error",
                     message: error.clone(),
                     candidate,
@@ -1416,6 +1550,69 @@ mod tests {
         ] {
             assert!(Source::new(invalid).is_err(), "{invalid}");
         }
+    }
+
+    fn reply_once(response: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/proxy", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        url
+    }
+
+    #[test]
+    fn only_transport_errors_switch_stores() {
+        const CURRENT: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        assert!(Stores::new("", "").unwrap().is_none());
+        let local = reply_once(CURRENT);
+        let external = reply_once(CURRENT);
+        let stores = Stores::new(&local, &external).unwrap().unwrap();
+        let (candidate, remote) = stores.check(false).unwrap();
+        assert!(candidate.is_none() && !remote);
+        // 局域网回环服务已关闭，下次检查才能访问备用商店。
+        let (candidate, remote) = stores.check(false).unwrap();
+        assert!(candidate.is_none() && remote);
+        let invalid = reply_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let fallback = reply_once(CURRENT);
+        let stores = Stores::new(&invalid, &fallback).unwrap().unwrap();
+        assert!(
+            stores
+                .check(false)
+                .unwrap_err()
+                .contains("发现响应格式无效")
+        );
+        let only_external = Stores::new("", &fallback).unwrap().unwrap();
+        assert!(only_external.check(false).unwrap().1);
+    }
+
+    #[test]
+    fn interrupted_package_requires_external_rediscovery() {
+        let (key, _) = test_key();
+        let manifest = signed(&key, &key, b"MZ12");
+        let short = reply_once("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nMZ");
+        let external = reply_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        let stores = Stores::new(&short, &external).unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut remote = false;
+        let result = stores.download(
+            &mut remote,
+            &manifest,
+            &dir.path().join(manifest.filename()),
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        assert!(result.unwrap_err().contains("外网商店暂无此版本"));
+        assert!(!remote && dir.path().read_dir().unwrap().next().is_none());
     }
 
     #[test]

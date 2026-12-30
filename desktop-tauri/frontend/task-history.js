@@ -49,10 +49,10 @@ function historyPriority(task) {
 function mountTaskViewport(list, refresh) {
   const normal = 42, buffer = 9;
   const heights = new Map(), indices = new Map();
-  let ids = [], offsets = [0], frame = 0;
+  let ids = [], gaps = [], offsets = [0], frame = 0;
   function measure() {
     offsets = [0];
-    for (const id of ids) offsets.push(offsets.at(-1) + (heights.get(id) || normal));
+    for (const [index, id] of ids.entries()) offsets.push(offsets.at(-1) + gaps[index] + (heights.get(id) || normal));
   }
   function indexAt(y) {
     let lo = 0, hi = ids.length;
@@ -74,6 +74,10 @@ function mountTaskViewport(list, refresh) {
   function reset(entries, top, preserve) {
     const position = anchor(top);
     indices.clear();
+    gaps = entries.map(({group}, index) => {
+      const previous = entries[index - 1]?.group;
+      return group && previous && group !== previous ? 5 : 0;
+    });
     ids = entries.map(({task}, index) => {
       indices.set(task.id, index);
       return task.id;
@@ -114,7 +118,7 @@ function mountTaskViewport(list, refresh) {
     const sorted = [...mounted].sort((a, b) => a - b);
     return sorted.map((index, i) => ({
       index, id: ids[index],
-      before: offsets[index] - offsets[i ? sorted[i - 1] + 1 : 0],
+      before: gaps[index] + offsets[index] - offsets[i ? sorted[i - 1] + 1 : 0],
       after: i === sorted.length - 1 ? offsets.at(-1) - offsets[index + 1] : 0,
     }));
   }
@@ -238,17 +242,7 @@ function smartReminder(task, children, row, meta) {
   }
   line('点击提醒定位报告中的 SMART 信息', 'smart-foot');
   row.append(tip);
-  let timer;
-  function show() {
-    if (!taskMenu.hidden) return;
-    clearTimeout(timer);
-    positionTaskTip(tip, button);
-  }
-  function hide() { timer = setTimeout(() => { tip.hidden = true; }, 160); }
-  button.onpointerenter = button.onfocus = show;
-  button.onpointerleave = button.onblur = hide;
-  tip.onpointerenter = () => clearTimeout(timer);
-  tip.onpointerleave = hide;
+  bindTaskTip(tip, button);
 }
 
 async function restoreSmartHistory() {

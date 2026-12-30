@@ -149,6 +149,9 @@ function fallbackCopy(text){
     });
     return {root:root, nodes:ordinary, text:text.toLowerCase()};
   }
+  // 两个索引共用原始节点。同步切换并还原，浏览器不会绘制中间视图。
+  const disksSelected = storage?.classList.contains('disks-only');
+  if (disksSelected) view.show(false);
   const allItems = Array.from(document.querySelectorAll('[data-report-search]'), searchItem);
   let items = allItems;
   var sections = Array.from(document.querySelectorAll('.report-section'));
@@ -291,38 +294,29 @@ function fallbackCopy(text){
   input.addEventListener('input', function(event){if (!composing && !event.isComposing) schedule();});
   clear.addEventListener('click', function(){input.value = ''; filterAll(''); input.focus({preventScroll:true});});
   input.addEventListener('keydown', function(event){if (!composing && !event.isComposing && event.key === 'Escape') {input.value = ''; filterAll('');}});
-  const observer = alignDiskTables();
-  const storage = document.querySelector('.storage-overview');
-  if (storage?.querySelector('[data-disk-kind]')) {
-    const view = createDiskView(storage, observer);
+  if (view) {
+    view.show(true);
     const diskItems = allItems.filter(item => !view.sources.has(item.root));
     diskItems.push(...Array.from(view.list.querySelectorAll('[data-report-search]'), searchItem));
     const controls = storage.querySelector('.storage-switch');
-    const preference = 'nasdiag.storageView';
+
     function select(mode, initial = false){
       const disks = mode === 'disks';
       // 搜索中切换时，先还原上一视图自动展开的记录，再按当前视图重新匹配。
       restoreFolds();
       view.show(disks);
       items = disks ? diskItems : allItems;
-      controls.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === mode)));
       if (!initial) filterAll(input.value);
     }
-    controls.hidden = false;
+
     controls.addEventListener('click', function(event){
       const button = event.target.closest('button');
       if (!button) return;
       if (button.getAttribute('aria-pressed') !== 'true') select(button.dataset.view);
       try { localStorage.setItem(preference, button.dataset.view); } catch { /* 离线文件可能禁用存储。 */ }
     });
+    select(disksSelected ? 'disks' : 'storage', true);
     // RAID 和卷的链接只在存储视图中有目标，临时切回时保留用户偏好。
-    function needsStorage(target){
-      return view.sources.has(target?.closest('.storage-group'));
-    }
-    let preferred;
-    try { preferred = localStorage.getItem(preference); } catch { /* 默认显示存储视图。 */ }
-    const target = document.getElementById(location.hash.slice(1));
-    select(preferred === 'disks' && !needsStorage(target) ? 'disks' : 'storage', true);
     document.addEventListener('click', function(event){
       const link = event.target.closest('a[href^="#"]');
       if (items === diskItems && link && needsStorage(document.getElementById(link.hash.slice(1)))) select('storage');
@@ -516,152 +510,6 @@ document.querySelectorAll('.life-guide-toggle').forEach(function(button){
     if (target.tagName === 'TR') requestAnimationFrame(function(){revealMetric(target);});
   });
 })();
-
-function alignDiskTables(){
-  var observer = new ResizeObserver(function(entries){
-    entries.forEach(function(entry){
-      if (entry.contentRect.width) entry.target.style.setProperty('--disk-pin-offset', entry.target.rows[0].cells[0].getBoundingClientRect().width + 'px');
-    });
-  });
-  // 首次过滤前按每列实际内容取最大宽度。切换搜索结果或改变可用宽度时，各组共用同一组列宽。
-  // 缺少数据库时仅有历史盘位表，也固定前两列，但不参与 12 列硬盘表的宽度计算。
-  document.querySelectorAll('.past-slots').forEach(table => observer.observe(table));
-  // 关闭的 details 无法测量列宽。首次绘制前同步展开测量，随后还原，保留深链接目标。
-  const collapsed = document.querySelectorAll('.storage-history:not([open])');
-  collapsed.forEach(history => history.open = true);
-  const tables = Array.from(document.querySelectorAll('.disk-table'));
-  const widths = [];
-  for (const table of tables) {
-    for (const cell of table.querySelectorAll('td')) {
-      if (cell.textContent === '—' || cell.querySelector('button b')?.textContent === '—') cell.classList.add('empty-value');
-    }
-  }
-  for (const table of tables) {
-    Array.from(table.rows[0].cells).forEach((cell, index) => {
-      const width = cell.getBoundingClientRect().width - 2 * parseFloat(getComputedStyle(cell).paddingLeft);
-      widths[index] = Math.max(widths[index] || 0, width / parseFloat(getComputedStyle(cell).fontSize));
-    });
-  }
-  for (const table of tables) {
-    const columns = document.createElement('colgroup');
-    for (const width of widths) {
-      const col = document.createElement('col');
-      col.style.width = 'calc(' + width + 'em + 2 * var(--disk-padding) + 1px)';
-      columns.append(col);
-    }
-    table.prepend(columns);
-    table.classList.add('aligned');
-    observer.observe(table);
-  }
-  collapsed.forEach(history => history.open = !!history.querySelector(':target'));
-  return observer;
-}
-
-// 共用原始行和证据节点，保留唯一的 SMART 锚点、复制原文和搜索高亮。用占位符恢复各池原顺序。
-function createDiskView(storage, observer){
-  const sources = new Set(storage.querySelectorAll(':scope > .storage-group:not(:has(.system-disk))'));
-  const list = document.createElement('div');
-  list.className = 'disk-list';
-  const moves = [];
-  const owners = [];
-  function move(node, parent){
-    const origin = document.createComment('');
-    const destination = document.createComment('');
-    node.before(origin);
-    parent.append(destination, node);
-    moves.push({node, origin, destination});
-  }
-  const clues = new Map(Array.from(storage.querySelectorAll('[data-disk-row]'), node => [node.dataset.diskRow, node]));
-  const order = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
-  for (const kind of ['hdd', 'nvme']) {
-    const tables = storage.querySelectorAll('[data-disk-kind="' + kind + '"]');
-    if (!tables.length) continue;
-    const card = document.createElement('div');
-    card.className = 'storage-group';
-    const scroll = document.createElement('div');
-    scroll.className = 'table-scroll';
-    const table = document.createElement('table');
-    table.className = 'disktbl disk-table aligned';
-    table.setAttribute('aria-label', kind === 'nvme' ? 'NVMe 硬盘' : '非 NVMe 硬盘');
-    const columns = tables[0].querySelector('colgroup').cloneNode(true);
-    const column = document.createElement('col');
-    column.style.width = 'calc(7em + 2 * var(--disk-padding))';
-    columns.children[5].before(column);
-    table.append(columns);
-    const header = tables[0].rows[0].cloneNode(true);
-    const owner = document.createElement('th');
-    owner.textContent = '所属';
-    header.cells[5].before(owner);
-    table.createTHead().append(header);
-    const rows = [];
-    for (const source of tables) {
-      const title = source.closest('.storage-group').querySelector('.storage-title strong').textContent;
-      for (const row of Array.from(source.rows).slice(1)) {
-        const label = row.querySelector('.disk-slot b')?.textContent;
-        const slot = label?.match(/[0-9]+$/)?.[0] || label;
-        const body = document.createElement('tbody');
-        body.setAttribute('data-report-search', '');
-        body.dataset.t = header.textContent;
-        const cell = document.createElement('td');
-        cell.textContent = title;
-        move(row, body);
-        const state = row.cells[5];
-        owners.push({state, cell});
-        state.before(cell);
-        const clue = clues.get(row.id);
-        if (clue) {
-          const detail = body.insertRow().insertCell();
-          detail.colSpan = header.cells.length;
-          move(clue, detail);
-        }
-        rows.push({body, slot:slot && slot !== '—' ? slot : ''});
-      }
-    }
-    // 缺失盘只有历史位置，排在本次已知盘位之后，不将其当成当前盘位排序。
-    rows.sort((a, b) => Number(!a.slot) - Number(!b.slot) || order.compare(a.slot, b.slot));
-    for (const entry of rows) table.append(entry.body);
-    scroll.append(table);
-    card.append(scroll);
-    list.append(card);
-    observer.observe(table);
-  }
-  // 池级依据和历史登记单独折叠，避免把同池的记录归给某一块盘。
-  for (const group of sources) {
-    const extra = group.querySelectorAll(':scope > :is(.disk-history, .missing-evidence, .disk-clues, .table-scroll:has(.past-table))');
-    if (!extra.length) continue;
-    const summary = document.createElement('summary');
-    summary.textContent = group.querySelector('.storage-title strong').textContent + ' · 历史与排查记录';
-    const details = document.createElement('details');
-    details.className = 'disk-history';
-    details.setAttribute('data-report-search', '');
-    details.append(summary);
-    for (const node of extra) {
-      if (node.classList.contains('table-scroll')) {
-        const card = document.createElement('div');
-        card.className = 'storage-group';
-        details.append(card);
-        move(node, card);
-      } else {
-        move(node, details);
-      }
-    }
-    list.append(details);
-  }
-  function show(disks){
-    storage.classList.toggle('disks-only', disks);
-    for (const source of sources) source.hidden = disks;
-    for (const {node, origin, destination} of moves) {
-      (disks ? destination : origin).after(node);
-    }
-    for (const {state, cell} of owners) {
-      if (disks) state.before(cell);
-      else cell.remove();
-    }
-    if (disks) storage.querySelector('.metric-heading').after(list);
-    else list.remove();
-  }
-  return {sources, list, show};
-}
 
 // 模板切换只隐藏现有面板；选中背景独立移动，不重建编辑框或持久化用户填写的信息。
 (function(){

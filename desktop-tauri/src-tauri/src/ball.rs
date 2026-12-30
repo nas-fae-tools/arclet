@@ -17,15 +17,17 @@ use tauri::{
     WebviewWindowBuilder, menu::Menu,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     UI::{
         Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+        Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-            GA_ROOTOWNER, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
-            WINEVENT_OUTOFCONTEXT,
+            GA_ROOTOWNER, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow,
+            GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            STYLESTRUCT, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
+            WM_STYLECHANGING, WS_OVERLAPPEDWINDOW,
         },
     },
 };
@@ -272,6 +274,24 @@ fn create_ball(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+// Tao 切换鼠标穿透时会重新写入顶层窗口的标题栏和系统菜单样式。
+// 在窗口所属线程拦截写入，避免操作气泡切为可点击时短暂绘制系统按钮。
+unsafe extern "system" fn bubble_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE {
+            (*(lparam as *mut STYLESTRUCT)).styleNew &= !WS_OVERLAPPEDWINDOW;
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
 // 首次需要时创建，页面主题就绪后再按最新状态定位并显示。
 fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     if let Some(window) = app.get_webview_window(label) {
@@ -308,6 +328,27 @@ fn overlay(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     }
     let _sync_guard = defer_sync();
     let result = builder.build().and_then(|window| {
+        if label == "ball-status" {
+            let hwnd = handle(&window);
+            unsafe {
+                if SetWindowSubclass(hwnd, Some(bubble_proc), 1, 0) == 0 {
+                    let error = std::io::Error::last_os_error();
+                    let _ = window.destroy();
+                    return Err(tauri::Error::Io(error));
+                }
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW) as i32);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
         if matches!(label, "ball-status" | "ball-cloud-effect")
             && let Err(error) = window.set_ignore_cursor_events(true)
         {
@@ -989,6 +1030,7 @@ struct StatusLine {
     kind: String,
     parts: Vec<String>,
     dismiss: Option<StatusDismiss>,
+    progress: Option<i32>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1093,7 +1135,12 @@ pub async fn ball_status(
     let height_dip = if status.action.is_some() {
         62.
     } else {
-        26. + 20. * status.lines.len().clamp(1, 4) as f64
+        let bar = if status.lines.iter().any(|line| line.progress.is_some()) {
+            8.
+        } else {
+            0.
+        };
+        26. + bar + 20. * status.lines.len().clamp(1, 4) as f64
     };
     let height = (height_dip * scale).ceil() as i32;
     let occupied: Vec<_> = ["ticket-badge", "ticket-roster", "ball-cloud"]

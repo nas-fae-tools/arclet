@@ -100,7 +100,7 @@ listen('ball-status', ({ payload }) => {
   }
   operationKey = '';
   delete bubble.dataset.operation;
-  const lines = status.lines.map(({ kind, parts, dismiss }) => {
+  const lines = status.lines.map(({ kind, parts, dismiss, progress }) => {
     const line = document.createElement('div');
     line.className = kind;
     line.setAttribute('aria-label', parts.join('，'));
@@ -117,6 +117,11 @@ listen('ball-status', ({ payload }) => {
         }
       }
       line.append(column);
+    }
+    if (progress != null) {
+      line.classList.add('transferring');
+      if (progress < 0) line.classList.add('indeterminate');
+      else line.style.setProperty('--progress', progress + '%');
     }
     if (dismiss) {
       line.classList.add('operation-line');

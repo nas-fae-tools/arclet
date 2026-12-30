@@ -61,7 +61,7 @@ function render(state) {
   working = ['downloading', 'verifying', 'waiting'].includes(state.state);
   const channel = candidate?.channel === 'beta' ? 'Beta' : '正式版';
   $('#update-version').textContent = candidate ? '发现' + channel + ' ' + candidate.version : 'NAS诊断助手更新';
-  $('#update-size').textContent = candidate ? currentVersion + (candidate.size / 1048576).toFixed(1) + ' MiB · 工具商店' : '';
+  $('#update-size').textContent = candidate ? currentVersion + (candidate.size / 1048576).toFixed(1) + ' MiB · 工具商店（' + (state.external ? '外网' : '局域网') + '）' : '';
   $('#update-notes').textContent = candidate?.notes || '暂无更新说明';
   status.textContent = state.state === 'available' && !state.return_to_stable ? '' : state.message;
   progress.hidden = !working;
