@@ -25,7 +25,6 @@ use std::{
 pub struct Storage {
     pub(crate) system: system::System,
     pub(crate) ups: ups::Ups,
-    df: layout::LogDf,
     pub(crate) capture: layout::Capture,
     pub(crate) archive: layout::Archive,
     pub database: database::Database,
@@ -281,7 +280,6 @@ pub(super) fn collect(
         previous_slots,
         system: history.system,
         ups: history.ups,
-        df: history.df,
         database,
         groups,
         notice: String::new(),

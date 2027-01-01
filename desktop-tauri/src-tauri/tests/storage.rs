@@ -47,7 +47,7 @@ fn storage_overview_groups_current_mounts_members_and_unfolded_smart() {
     write(
         root,
         "cmd/lsblk.log",
-        "mmcblk0 179:0 0 29.1G 0 disk\n├─mmcblk0p4 179:4 0 2G 0 part /rootfs\n└─mmcblk0p7 179:7 0 18.7G 0 part /overlay\n",
+        "mmcblk0 179:0 0 29.1G 0 disk\n├─mmcblk0p4 179:4 0 2G 0 part /rootfs\n└─mmcblk0p7 179:7 0 18.7G 0 part /overlay\nmd9 9:9 0 97G 0 raid1\n└─ug_TEST_pool3-volume1 253:0 0 49G 0 lvm /volume7\n└─ug_OTHER_pool4-volume2 253:1 0 11G 0 lvm /volume8\n",
     );
     write(
         root,
@@ -77,36 +77,40 @@ fn storage_overview_groups_current_mounts_members_and_unfolded_smart() {
     assert_eq!(groups.len(), 4);
     assert!(groups[..3].iter().all(|g| !g.contains("<details")));
     let summary = groups[3].split_once("</summary>").unwrap().0;
-    for key in [
-        "0x03</button>",
-        "0x00</button>",
-        "0x02</button>",
-        "95%",
-        "/overlay",
-    ] {
+    for key in ["0x03</button>", "0x00</button>", "0x02</button>"] {
         assert!(summary.contains(key), "{key}");
     }
     assert!(groups[3].contains("系统盘 /dev/mmcblk0") && groups[3].contains("整盘 29.1 GB"));
     assert!(
         groups[3].contains("20–30%") && groups[3].contains("未知") && groups[3].contains("预警")
     );
-    assert!(groups[3].contains("space-usage critical") && groups[3].contains("占用未采集"));
+    assert!(groups[3].contains("/overlay") && groups[3].contains("18.7 GB"));
+    assert!(!groups[3].contains("<progress") && !groups[3].contains("占用未采集"));
     for key in [
         "存储池3",
-        "池容量 100 GB",
+        "池容量 97 GB",
         "Basic",
         "md9",
         "<b>ata2</b>",
         "同步 43.2%",
         "存储空间7",
         "存储空间8",
-        "space-usage warning",
+        "容量 49 GB",
         "disk-hdd-1",
         r#"class="bad">4"#,
     ] {
         assert!(groups[0].contains(key), "{key}");
     }
-    assert_eq!(groups[0].matches("<progress").count(), 1);
+    for stale in [
+        "<progress",
+        "100 GB",
+        "50 GB",
+        "10 GB",
+        "11 GB",
+        "占用未采集",
+    ] {
+        assert!(!groups[0].contains(stale), "{stale}");
+    }
     assert!(!groups[0].contains("已识别") && !section.contains("raid-members"));
     assert!(groups[2].contains("已识别 1 块硬盘"));
     assert!(
@@ -123,7 +127,7 @@ fn render_report(root: &Path) -> String {
 }
 
 #[test]
-fn system_summary_matches_controller_and_latest_sample_and_prioritizes_full_partition() {
+fn system_summary_matches_controller_and_latest_life_sample_without_df_usage() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -165,13 +169,13 @@ fn system_summary_matches_controller_and_latest_sample_and_prioritizes_full_part
         "90–100%",
         "CQE 恢复 1 条",
         "文件系统恢复 1 条",
-        "/ugreen",
-        "90%",
         "未采集",
     ] {
         assert!(summary.contains(key), "{key}");
     }
     assert!(!summary.contains("/overlay") && !summary.contains("0x01"));
+    assert!(!summary.contains("/ugreen") && !summary.contains("<progress"));
+    assert!(details.contains("/ugreen") && details.contains("/overlay"));
     assert_eq!(summary.matches("寿命范围").count(), 1);
     let (disk_area, diagnostics) = system.split_once("</section>").unwrap();
     assert!(
@@ -504,60 +508,54 @@ fn storage_separates_former_members_only_for_a_complete_array() {
 }
 
 #[test]
-fn storage_recovers_only_matching_historical_volume_usage() {
+fn storage_uses_only_unambiguous_lsblk_capacity() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    let db = Connection::open(root.join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        ALTER TABLE pool ADD COLUMN vg_size INTEGER;
+        INSERT INTO pool VALUES(1,'pool1','ug_X_pool1','raid5',4,'[]',23955125567488);
+        INSERT INTO volume VALUES(1,'volume1','/volume1','volume1','{"filesystem":"ext4"}',23955125567488);
+    "#).unwrap();
+    drop(db);
+    write(
+        root,
+        "cmd/df.log",
+        "/dev/mapper/ug_X_pool1-volume1 22T 20T 2.7T 88% /volume1\n",
+    );
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert!(section.contains("存储空间1") && section.contains("ext4"));
+    assert!(!section.contains("容量") && !section.contains("88%"));
+
+    let tree = "md1 9:1 0 21.8T 0 raid5\n└─ug_X_pool1-volume1 253:0 0 16.2T 0 lvm /home\n    /volume1\n└─ug_X_pool1-volume2 253:1 0 5.6T 0 lvm /volume2\n";
+    write(root, "cmd/lsblk.log", &tree.repeat(4));
+    let html = render_report(root);
+    let section = storage_section(&html);
+    assert_eq!(section.matches("池容量 21.8 TB").count(), 1);
+    assert_eq!(section.matches("容量 16.2 TB").count(), 1);
+    assert!(section.contains("容量 5.6 TB"));
+    assert!(!section.contains("21.79 TB") && !section.contains("22 TB"));
+
+    for conflict in [
+        tree.replace("md1", "md2"),
+        tree.replace("21.8T", "19T"),
+        tree.replace("ug_X", "ug_OTHER"),
+    ] {
+        write(root, "cmd/lsblk.log", &[tree, &conflict].concat());
+        let html = render_report(root);
+        assert!(!storage_section(&html).contains("池容量"));
+    }
     write(
         root,
         "cmd/lsblk.log",
-        concat!(
-            "ug_TEST_pool1-volume1 253:0 0 10.9T 0 lvm /volume2/@docker/first\n",
-            "    /volume2/@docker/second\n    /home\n    /volume1\n",
-            "ug_TEST_pool2-volume1 253:1 0 900G 0 lvm /volume2\n",
-            "mmcblk0p4 179:4 0 2G 0 part /rootfs\n"
-        ),
-    );
-    write(
-        root,
-        "log/kern.log",
-        concat!(
-            "2026-12-14T17:52:43+08:00 NAS kernel: previous\nFilesystem Size Used Avail Use% Mounted on\n",
-            "/dev/mapper/ug_TEST_pool1-volume1 11T 8.2T 2.6T 76% /volume1\n",
-            "/dev/mapper/ug_TEST_pool2-volume1 885G 57G 829G 7% /volume2\n",
-            "2026-12-17T13:43:27+08:00 NAS kernel: latest\nFilesystem Size Used Avail Use% Mounted on\n",
-            "/dev/mmcblk0p4 2G 1.4G 461M 75% /rootfs\n",
-            "/dev/mapper/ug_OTHER_pool2-volume1 885G 20G 865G 3% /volume2\n"
-        ),
+        &[tree, &tree.replace("16.2T", "18T")].concat(),
     );
     let html = render_report(root);
-    let section = html
-        .split_once(r#"id="disksec""#)
-        .unwrap()
-        .1
-        .split_once("</section>")
-        .unwrap()
-        .0;
-    assert!(section.contains("历史快照 2026-12-14 17:52"));
-    assert!(section.contains("8.2 TB") && section.contains("2.6 TB") && section.contains("76%"));
-    assert!(section.contains("75%") && section.contains("2026-12-17 13:43"));
-    assert!(!section.contains("57 GB") && !section.contains("865 GB"));
-    write(
-        root,
-        "log/kern.log.1",
-        concat!(
-            "2026-12-14T17:52:43+08:00 NAS kernel: conflict\nFilesystem Size Used Avail Use% Mounted on\n",
-            "/dev/mapper/ug_TEST_pool1-volume1 11T 8.5T 2.3T 79% /volume1\n"
-        ),
-    );
-    let html = render_report(root);
-    let section = html
-        .split_once(r#"id="disksec""#)
-        .unwrap()
-        .1
-        .split_once("</section>")
-        .unwrap()
-        .0;
-    assert!(!section.contains("历史快照") && section.contains("占用未采集"));
+    let section = storage_section(&html);
+    assert!(!section.contains("16.2 TB") && !section.contains("18 TB"));
+    assert!(section.contains("容量 5.6 TB"));
 }
 
 #[test]
@@ -684,7 +682,7 @@ fn storage_matches_only_unambiguous_registered_members() {
 }
 
 #[test]
-fn embedded_df_uses_one_dated_snapshot_and_checks_the_current_device() {
+fn embedded_df_cannot_replace_lsblk_sizes_or_supply_usage() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     write(
@@ -712,11 +710,12 @@ fn embedded_df_uses_one_dated_snapshot_and_checks_the_current_device() {
         .split_once("</section>")
         .unwrap()
         .0;
-    assert!(section.contains("2026-10-09 10:00") && section.contains("寿命未采集"));
-    assert_eq!(section.matches("<progress").count(), 3);
-    assert!(section.contains(r#"已用 5.2 GB / 107 GB，可用 97 GB">/overlay"#));
-    assert!(section.contains("可用 97 GB") && section.contains("可用 786 GB"));
-    assert!(!section.contains("70%") && !section.contains("50%"));
+    for expected in ["寿命未采集", "/overlay", "109 GB", "/volume7", "916 GB"] {
+        assert!(section.contains(expected), "{expected}");
+    }
+    for stale in ["用量快照", "<progress", "107 GB", "901 GB", "占用未采集"] {
+        assert!(!section.contains(stale), "{stale}");
+    }
 }
 
 fn storage_section(html: &str) -> &str {
@@ -797,12 +796,9 @@ Filesystem Type Size Used Avail Use% Mounted on
         "1 个存储池 · 1 块硬盘",
         "当时阵列成员 1/1",
         "本次未见阵列",
-        "历史快照 2026-12-22 10:30",
-        "当时已用",
-        "历史使用率",
+        "存储空间9",
         "<th>历史盘位</th><th>本次状态</th><th>型号</th><th>序列号</th><th>容量</th><th>历史检测</th>",
         r#"<td>ATA3</td><td class="not-detected">未识别</td>"#,
-        "63%",
         "TEST &lt;HDD&gt;",
         "ATA3",
         "12-20 01:30",
@@ -821,7 +817,9 @@ Filesystem Type Size Used Avail Use% Mounted on
         assert!(section.contains(item), "{item}");
     }
     assert!(
-        !section.contains("781")
+        !section.contains("63%")
+            && !section.contains("历史使用率")
+            && !section.contains("781")
             && !section.contains("SATA link down")
             && !section.contains("12:00:03")
     );
@@ -921,7 +919,12 @@ Filesystem Type Size Used Avail Use% Mounted on
     }
     assert!(section.contains("存储池2") && html.contains("RaidAssemble error"));
 
-    // 清单仍为空，但本次已见挂载。卷用量用本次数据，只有离线缓存可以整卡置灰。
+    // 清单仍为空，但本次设备树已见挂载，只有离线缓存可以整卡置灰。
+    write(
+        root,
+        "cmd/lsblk.log",
+        &[system, "ug_X_pool2-volume1 253:0 0 99G 0 lvm /volume9\n"].concat(),
+    );
     write(
         root,
         "cmd/df.log",
@@ -929,7 +932,7 @@ Filesystem Type Size Used Avail Use% Mounted on
     );
     let html = render_report(root);
     let section = storage_section(&html);
-    assert!(section.contains("66%") && !section.contains("63%"));
+    assert!(section.contains("容量 99 GB") && !section.contains("66%") && !section.contains("63%"));
     assert!(section.contains("历史硬盘记录") && section.contains("采集信息不完整"));
     assert!(!section.contains("所有存储池均未识别"));
     assert_eq!(section.matches("data-historical").count(), 1);
@@ -1113,7 +1116,7 @@ fn slot_reuse_and_conflicting_serial_do_not_transfer_old_device_errors() {
 }
 
 #[test]
-fn diskless_history_uses_only_matching_volumes_and_separates_unregistered_disks() {
+fn diskless_history_keeps_disk_identity_without_recovering_volumes_from_df() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     write(root, "sysinfo.json", r#"{"disk":{"devices":[]}}"#);
@@ -1135,15 +1138,15 @@ Filesystem Type Size Used Avail Use% Mounted on
     let html = render_report(root);
     let section = storage_section(&html);
     assert!(
-        section.contains("历史存储空间")
+        !section.contains("历史存储空间")
             && !section.contains("存储池2")
             && !section.contains("所有存储池均未识别")
-            && section.contains("73%")
+            && !section.contains("73%")
             && section.contains(r#"<td>ATA3</td><td class="not-detected">未识别</td>"#)
             && section.contains("HISTORY-X")
     );
     assert!(!section.contains("历史阵列") && !section.contains("历史介质异常"));
-    assert_eq!(section.matches("data-historical").count(), 2);
+    assert_eq!(section.matches("data-historical").count(), 1);
     let db = Connection::open(root.join("storage_db")).unwrap();
     db.execute_batch(SCHEMA).unwrap();
     // 有效空表表示本次没有登记池，不能从旧 df 恢复已删除的池。
@@ -1279,6 +1282,11 @@ fn system_sata_wear_and_cache_use_explicit_attributes_and_pool_ids() {
     drop(db);
     write(
         root,
+        "cmd/lsblk.log",
+        "sda4 8:4 0 2G 0 part /rootfs\nsdc1 8:33 0 31G 0 part /mnt/usb\n",
+    );
+    write(
+        root,
         "cmd/df.log",
         "/dev/sda4 2G 1G 1G 50% /rootfs\n/dev/sdc1 ext4 32G 12G 20G 38% /mnt/usb\n",
     );
@@ -1294,9 +1302,13 @@ fn system_sata_wear_and_cache_use_explicit_attributes_and_pool_ids() {
     let report = analyzer::analyze(root, &AtomicBool::new(false), |_| {}).unwrap();
     let html = fs::read_to_string(report.report).unwrap();
     let groups: Vec<_> = html.split(r#"class="storage-group""#).skip(1).collect();
-    assert!(groups[3].contains("整盘 64.0 GB") && groups[3].contains("剩余寿命 87%"));
+    assert!(!groups[3].contains("64.0 GB") && groups[3].contains("剩余寿命 87%"));
     assert!(groups[1].contains("SSD缓存2") && groups[1].contains("存储池4 · 直写"));
-    assert!(groups[2].contains("外部存储") && groups[2].contains("可用 20 GB"));
+    assert!(
+        groups[2].contains("外部存储")
+            && groups[2].contains("容量 31 GB")
+            && !groups[2].contains("可用 20 GB")
+    );
 }
 
 #[test]
@@ -1306,7 +1318,7 @@ fn system_nvme_and_ambiguous_raid_keep_separate_evidence() {
     write(
         root,
         "cmd/lsblk.log",
-        "nvme1n1 259:0 0 119.2G 0 disk\n└─nvme1n1p4 259:1 0 2G 0 part /rootfs\n",
+        "nvme1n1 259:0 0 119.2G 0 disk\n└─nvme1n1p4 259:1 0 2G 0 part /rootfs\nug_X_pool9-volume2 253:0 0 9G 0 lvm /volume7\n",
     );
     write(
         root,
@@ -1334,7 +1346,8 @@ fn system_nvme_and_ambiguous_raid_keep_separate_evidence() {
         groups[4].contains("整盘 119.2 GB")
             && groups[4].contains("15%")
             && groups[4].contains("介质错误")
-            && groups[4].contains("可用 1 GB")
+            && groups[4].contains("容量 2 GB")
+            && !groups[4].contains("可用 1 GB")
     );
     assert!(groups[2].contains("存储池9") && groups[2].contains("存储空间7"));
     assert!(

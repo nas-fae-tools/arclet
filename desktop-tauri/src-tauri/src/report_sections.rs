@@ -246,49 +246,10 @@ fn space_row(html: &mut crate::report::Html<'_>, space: &layout::Space) {
     if let Some(cache) = &space.cache {
         cache_label(html, cache, false);
     }
-    if let Some(usage) = &space.usage
-        && usage.historical
-    {
-        let _ = write!(
-            html,
-            r#"<span class="past-volume"><span>容量 {}</span><span>历史快照 {}（UTC+8）</span></span>"#,
-            e(&space.size),
-            e(&usage.stamp)
-        );
+    if !space.size.is_empty() {
+        let _ = write!(html, "<span>容量 {}</span>", e(&space.size));
     }
-    html.push_str("</div>");
-    if let Some(usage) = &space.usage {
-        let (tone, label) = match usage.percent {
-            _ if usage.historical => ("past-usage", "当时已用"),
-            90.. => ("critical", "已用"),
-            80.. => ("warning", "已用"),
-            _ => ("", "已用"),
-        };
-        let _ = write!(
-            html,
-            r#"<div class="space-usage {tone}"><div>{label} <strong>{}</strong>"#,
-            e(&usage.used)
-        );
-        if !usage.historical {
-            let _ = write!(html, " / {}", e(&space.size));
-        }
-        let period = if usage.historical { "历史" } else { "" };
-        let _ = write!(
-            html,
-            r#" <span>可用 {}</span><b>{}%</b></div><progress aria-label="{} {period}使用率" max="100" value="{}"></progress></div>"#,
-            e(&usage.available),
-            usage.percent,
-            e(&space.name),
-            usage.percent.min(100)
-        );
-    } else {
-        let _ = write!(
-            html,
-            r#"<div class="space-usage">容量 <strong>{}</strong> <span>占用未采集</span></div>"#,
-            e(&structured::dash(&space.size))
-        );
-    }
-    html.push_str("</div>");
+    html.push_str("</div></div>");
 }
 fn part_state(raid: &structured::Raid, part: &str, failed: bool) -> (&'static str, &'static str) {
     if failed {
@@ -514,24 +475,9 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
         return;
     }
     html.push_str(r#"<section class="report-section storage-overview"><div class="metric-heading metric-heading-section"><h2 id="disksec">存储与磁盘</h2><p class="metric-note" data-search-ignore>"#);
-    if let Some(stamp) = data
-        .layout
-        .iter()
-        .flat_map(|g| &g.spaces)
-        .filter_map(|s| s.usage.as_ref())
-        .filter(|u| !u.historical)
-        .map(|u| &u.stamp)
-        .find(|s| !s.is_empty())
-    {
-        let _ = write!(
-            html,
-            r#"<span class="storage-usage-time">最新用量快照上文时间 {}（UTC+8）。</span>"#,
-            e(stamp)
-        );
-    }
     let combined = recovery::combined_history(data);
     recovery::heading(html, data, combined);
-    html.push_str(r#"</p><div class="storage-switch" role="group" aria-label="存储与磁盘视图" hidden><button type="button" data-view="storage" aria-pressed="true">存储视图</button><button type="button" data-view="disks" aria-pressed="false">硬盘视图</button></div></div>"#);
+    html.push_str(r#"</p><div class="storage-switch" role="group" aria-label="存储与磁盘视图" hidden><button type="button" data-view="disks" aria-pressed="true">硬盘视图</button><button type="button" data-view="storage" aria-pressed="false">存储视图</button></div></div>"#);
     // 保留原分组索引，避免折叠历史卡片改变盘位、缓存和错误证据的锚点。
     let first_raid = data.layout.iter().find_map(|g| g.raids.first()).copied();
     if combined {
@@ -592,7 +538,7 @@ fn storage_card(
             r#"<div class="storage-title"{anchor}><span class="storage-icon pool" aria-hidden="true"></span><strong>{}</strong>"#,
             e(&group.title)
         );
-        // 缺少登记库时，独立的卷和盘位记录已在标题中标明历史来源。
+        // 缺少登记库时，独立的盘位记录已在标题中标明历史来源。
         if group.historical && (cache || !data.storage.database.pools.is_empty()) {
             html.push_str(r#"<b class="past-label">仅历史记录</b>"#);
         } else if group.historical_members_only() {
@@ -602,13 +548,7 @@ fn storage_card(
             let _ = write!(html, r#"<b class="storage-level">{}</b>"#, e(&group.level));
         }
         if !group.size.is_empty() {
-            let label = if cache {
-                "缓存容量"
-            } else if group.historical || group.historical_members_only() {
-                "登记容量"
-            } else {
-                "池容量"
-            };
+            let label = if cache { "缓存容量" } else { "池容量" };
             let _ = write!(html, "<span>{label} {}</span>", e(&group.size));
         }
         if group.raids.is_empty() && !group.disks.is_empty() {
@@ -749,7 +689,14 @@ fn disk_tables(
                 copy_field(&info.model, "型号"),
                 copy_field(&info.serial, "序列号")
             );
-            cell(html, &disk.size);
+            cell(
+                html,
+                if group.system {
+                    &group.size
+                } else {
+                    &disk.size
+                },
+            );
             if show_usage {
                 let _ = write!(
                     html,

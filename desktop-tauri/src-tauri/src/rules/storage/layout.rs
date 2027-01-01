@@ -1,4 +1,4 @@
-//! 仅使用同一采集根的存储信息。日志中的 df 只作为有时间标识的快照，不能当作实时占用。
+//! 容量只取本次采集根的 lsblk.log。数据库提供登记关系，历史挂载记录不代表本次容量。
 use super::{capture_root, parent_disk, topology::physical};
 use crate::structured::{self, Logs, Structured, source_name_is};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,82 +51,11 @@ pub struct Space {
     pub mount: String,
     pub fs: String,
     pub size: String,
-    pub usage: Option<Usage>,
 }
-#[derive(Clone, PartialEq, Eq)]
-pub struct Usage {
-    pub used: String,
-    pub available: String,
-    pub percent: u32,
-    pub stamp: String,
-    pub historical: bool,
-}
-
-// 启动时的 df 可能只有系统分区。每个挂载点只保留最新一行及其上文时间，
-// 同一时刻冲突则保留空值，避免回退到更早的设备或拼接不同表的列。
 #[derive(Default)]
-pub(crate) struct LogDf {
-    context: i128,
-    table_at: i128,
-    at: i128,
-    table: String,
-    reading: bool,
-    rows: BTreeMap<String, (i128, Option<Mount>)>,
-}
-impl LogDf {
-    pub(super) fn observe(&mut self, line: &str, at: i128) {
-        if at > 0 {
-            self.context = at;
-            self.reading = false;
-        } else if line.starts_with("Filesystem") && line.contains("Use%") && line.contains("Avail")
-        {
-            self.finish_table();
-            self.table_at = self.context;
-            self.at = self.at.max(self.context);
-            self.reading = self.context > 0;
-        } else if self.reading && !line.contains('%') && !line.starts_with("/dev/") {
-            self.reading = false;
-        }
-        if self.reading
-            && (line.starts_with("Filesystem")
-                || line.starts_with("/dev/")
-                || line.starts_with(' '))
-        {
-            self.table.push_str(line);
-            self.table.push('\n');
-        }
-    }
-    fn finish_table(&mut self) {
-        if self.table.is_empty() {
-            return;
-        }
-        let mut rows = BTreeMap::new();
-        let mut conflicts = BTreeSet::new();
-        read_df(&self.table, &mut rows, &mut conflicts);
-        self.table.clear();
-        for (path, row) in rows {
-            let value = (!conflicts.contains(&path)).then_some(row);
-            let (at, previous) = self.rows.entry(path).or_default();
-            if self.table_at > *at {
-                *at = self.table_at;
-                *previous = value;
-            } else if self.table_at == *at && *previous != value {
-                *previous = None;
-            }
-        }
-    }
-    pub(super) fn finish_file(&mut self) {
-        self.finish_table();
-        self.context = 0;
-        self.reading = false;
-    }
-}
-#[derive(Clone, Default, PartialEq, Eq)]
 struct Mount {
     device: String,
-    fs: String,
     size: String,
-    usage: Option<Usage>,
 }
 
 pub(crate) fn bytes(size: i64) -> String {
@@ -147,80 +76,17 @@ pub(crate) fn bytes(size: i64) -> String {
     }
     unreachable!()
 }
-fn amount(raw: &str, unit: i64) -> Option<String> {
+fn lsblk_size(raw: &str) -> String {
     if let Ok(n) = raw.parse::<i64>() {
-        return match n {
-            0 => Some("0 B".into()),
-            1.. => Some(bytes(n.checked_mul(unit)?)),
-            _ => None,
-        };
+        return bytes(n);
     }
-    let m = crate::parser_regex!(r"(?i)^(\d+(?:\.\d+)?)([KMGTPE])(?:i?B)?$").captures(raw)?;
-    Some(format!("{} {}B", &m[1], m[2].to_ascii_uppercase()))
+    let Some(m) = crate::parser_regex!(r"(?i)^(\d+(?:\.\d+)?)([KMGTPE])(?:i?B)?$").captures(raw)
+    else {
+        return String::new();
+    };
+    format!("{} {}B", &m[1], m[2].to_ascii_uppercase())
 }
 
-// df -h/-hT 以及以块为单位的 df。保留 df 给出的可用量及百分比，文件系统可能有保留空间。
-fn read_df(text: &str, mounts: &mut BTreeMap<String, Mount>, conflicts: &mut BTreeSet<String>) {
-    let mut unit = 1024;
-    let mut wrapped = "";
-    for line in text.lines() {
-        let mut fields: Vec<_> = line.split_whitespace().collect();
-        if line.starts_with("Filesystem") {
-            unit = if line.contains("1B-blocks") {
-                1
-            } else if line.contains("512-blocks") {
-                512
-            } else {
-                1024
-            };
-            continue;
-        }
-        if fields.len() == 1 && fields[0].starts_with("/dev/") {
-            wrapped = fields[0];
-            continue;
-        }
-        if !wrapped.is_empty() && !line.starts_with("/dev/") {
-            fields.insert(0, wrapped);
-        }
-        wrapped = "";
-        let [dev, rest @ .., total, used, avail, pct, path] = fields.as_slice() else {
-            continue;
-        };
-        if !dev.starts_with("/dev/") || !path.starts_with('/') || rest.len() > 1 {
-            continue;
-        }
-        let (Some(size), Some(used), Some(available), Some(percent)) = (
-            amount(total, unit),
-            amount(used, unit),
-            amount(avail, unit),
-            pct.strip_suffix('%').and_then(|s| s.parse().ok()),
-        ) else {
-            continue;
-        };
-        let row = Mount {
-            device: dev
-                .trim_start_matches("/dev/")
-                .trim_start_matches("mapper/")
-                .into(),
-            fs: rest.first().copied().unwrap_or_default().into(),
-            size,
-            usage: Some(Usage {
-                used,
-                available,
-                percent,
-                stamp: String::new(),
-                historical: false,
-            }),
-        };
-        if let Some(old) = mounts.get(*path)
-            && (old.device != row.device || old.usage.is_some() && old != &row)
-        {
-            conflicts.insert((*path).into());
-        } else {
-            mounts.insert((*path).into(), row);
-        }
-    }
-}
 fn system_mount(path: &str) -> bool {
     matches!(
         path,
@@ -234,6 +100,7 @@ struct Snapshot {
     unrecognized_disk: bool,
     caches: BTreeMap<String, cache::Evidence>,
     sizes: BTreeMap<String, String>,
+    pool_arrays: BTreeMap<String, BTreeSet<(String, String)>>,
     mounts: BTreeMap<String, Mount>,
     conflicts: BTreeSet<String>,
     mmc: BTreeMap<&'static str, String>,
@@ -276,11 +143,28 @@ impl Snapshot {
             } else if *kind == "disk" && !name.starts_with("bcache") && !name.starts_with("zram") {
                 self.unrecognized_disk = true;
             }
-            let Some(size) = amount(size, 1) else {
-                continue;
-            };
-            if *kind == "disk" && physical(name) {
-                self.sizes.insert(name.into(), size.clone());
+            let size = lsblk_size(size);
+            if (*kind == "disk" && physical(name)) || kind.starts_with("raid") {
+                self.sizes
+                    .entry(name.into())
+                    .and_modify(|old| {
+                        if *old != size {
+                            old.clear();
+                        }
+                    })
+                    .or_insert_with(|| size.clone());
+            }
+            // 同一阵列会在每块成员盘下重复出现。只认直接承载数据卷的阵列，不累加成员或卷容量。
+            if *kind == "lvm"
+                && let Some(parent) = branch.parent()
+                && crate::parser_regex!(r"^md\d+$").is_match(parent)
+                && let Some(m) =
+                    crate::parser_regex!(r"^(.+_(pool\d+))-volume\d+(?:_corig)?$").captures(name)
+            {
+                self.pool_arrays
+                    .entry(pool_name(&m[2]))
+                    .or_default()
+                    .insert((m[1].into(), parent.into()));
             }
             if !matches!(
                 *kind,
@@ -305,7 +189,7 @@ impl Snapshot {
     }
     fn mount(&mut self, path: &str, device: &str, size: &str) {
         if let Some(old) = self.mounts.get(path)
-            && old.device != device
+            && (old.device != device || old.size != size)
         {
             self.conflicts.insert(path.into());
         }
@@ -314,7 +198,6 @@ impl Snapshot {
             Mount {
                 device: device.into(),
                 size: size.into(),
-                ..Default::default()
             },
         );
     }
@@ -355,7 +238,6 @@ fn snapshot(logs: &Logs<'_>, data: &Structured) -> Result<Snapshot, String> {
     let mut selected = root.clone();
     for path in logs.primary_paths() {
         if ![
-            "df.log",
             "lsblk.log",
             "mmc.log",
             "emmc.log",
@@ -377,22 +259,16 @@ fn snapshot(logs: &Logs<'_>, data: &Structured) -> Result<Snapshot, String> {
         selected = parent;
         paths.push(path);
     }
-    for path in &paths {
-        if source_name_is(path, "lsblk.log")
-            && let Some((_, text)) = data
+    for path in paths {
+        if source_name_is(path, "lsblk.log") {
+            if let Some((_, text)) = data
                 .blocks
                 .iter()
                 .find(|(name, _)| name == &logs.evidence_path(path))
-        {
-            result.lsblk(text);
-        }
-    }
-    let mut standalone_df = false;
-    for path in paths {
-        if source_name_is(path, "df.log") {
-            standalone_df = true;
-            read_df(&logs.text(path)?, &mut result.mounts, &mut result.conflicts);
-        } else if !source_name_is(path, "lsblk.log") {
+            {
+                result.lsblk(text);
+            }
+        } else {
             result.mmc(&logs.text(path)?);
         }
     }
@@ -406,44 +282,6 @@ fn snapshot(logs: &Logs<'_>, data: &Structured) -> Result<Snapshot, String> {
     result
         .mounts
         .retain(|path, _| !result.conflicts.contains(path));
-    let df = &data.storage.df;
-    if !standalone_df {
-        for (path, current) in &mut result.mounts {
-            let Some((at, Some(row))) = df.rows.get(path) else {
-                continue;
-            };
-            // 同名池重建后挂载点与设备名也可能复用，不能把旧日志的用量当作本次快照。
-            let db = &data.storage.database;
-            if db.volumes.iter().filter(|v| v.mount == *path).any(|vol| {
-                *at < vol.created_at
-                    || db
-                        .pools
-                        .iter()
-                        .any(|pool| pool.id == vol.pool_id && *at < pool.created_at)
-            }) {
-                continue;
-            }
-            // 仅具备卷组标识的数据卷可回看旧表。系统分区会轮换，短设备名可能复用。
-            let historical = *at < df.at;
-            if current.device != row.device
-                || historical
-                    && !(crate::parser_regex!(r"^/volume\d+$").is_match(path)
-                        && current.device.contains("_pool"))
-            {
-                continue;
-            }
-            // 历史 df 的总量经过取整，不能覆盖本次采集的卷容量和文件系统。
-            if !historical {
-                current.size.clone_from(&row.size);
-                current.fs.clone_from(&row.fs);
-            }
-            current.usage.clone_from(&row.usage);
-            if let Some(usage) = &mut current.usage {
-                usage.historical = historical;
-                usage.stamp = recovery::stamp(*at);
-            }
-        }
-    }
     Ok(result)
 }
 
@@ -463,30 +301,6 @@ fn space_name(name: &str) -> String {
 }
 pub(crate) const UNKNOWN: &str = "归属待确认";
 pub(crate) const PAST_DISKS: &str = "历史硬盘记录";
-fn add_space(
-    group: &mut Group,
-    mount: &str,
-    name: String,
-    fs: &str,
-    capacity: String,
-    row: Option<Mount>,
-) {
-    let row = row.unwrap_or_default();
-    group.spaces.push(Space {
-        cache: None,
-        name,
-        mount: mount.into(),
-        fs: if row.fs.is_empty() { fs.into() } else { row.fs },
-        size: if row.size.is_empty()
-            || (!capacity.is_empty() && row.usage.as_ref().is_some_and(|u| u.historical))
-        {
-            capacity
-        } else {
-            row.size
-        },
-        usage: row.usage,
-    });
-}
 pub(crate) fn member_name(disk: &structured::Disk) -> String {
     let info = &disk.info;
     let dev = parent_disk(&info.dev_name);
@@ -755,7 +569,6 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
             "raid1" if pool.devices == 1 => "Basic（单盘）".into(),
             _ => pool.level.to_ascii_uppercase(),
         };
-        group.size = bytes(pool.size);
         for vol in db.volumes.iter().filter(|v| v.pool_id == pool.id) {
             if snap
                 .caches
@@ -763,8 +576,9 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
                 .is_some_and(|tree| !tree.matches(&pool.vg, &vol.lv))
             {
                 snap.caches.remove(&vol.mount);
+                snap.mounts.remove(&vol.mount);
             }
-            // 挂载点相同但 VG/LV 有冲突时，不拿另一卷的用量填充数据库记录。
+            // 挂载点相同但 VG/LV 有冲突时，不拿另一卷的容量填充数据库记录。
             let row = snap.mounts.remove(&vol.mount).filter(|m| {
                 if systems.contains(&parent_disk(&m.device)) {
                     return false;
@@ -777,14 +591,13 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
                 }
                 m.device == format!("{}-{}", pool.vg, vol.lv)
             });
-            add_space(
-                group,
-                &vol.mount,
-                space_name(&vol.name),
-                &vol.fs,
-                bytes(vol.size),
-                row,
-            );
+            group.spaces.push(Space {
+                cache: None,
+                name: space_name(&vol.name),
+                mount: vol.mount.clone(),
+                fs: vol.fs.clone(),
+                size: row.map(|m| m.size).unwrap_or_default(),
+            });
         }
     }
     let mut indices = [0, 0];
@@ -797,9 +610,6 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
             disk_pool(data, disk)
         };
         let group = groups.entry(name.clone()).or_default();
-        if group.system && group.size.is_empty() && disk.info.size > 0 {
-            group.size = disk.size.clone();
-        }
         if group.system {
             if disk.nvme {
                 if let Some(wear) = disk.smart.first().filter(|v| v.text != "-") {
@@ -855,14 +665,27 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
         } else {
             space_name(&path)
         };
-        add_space(
-            groups.entry(name).or_default(),
-            &path,
-            label,
-            "",
-            String::new(),
-            Some(row),
-        );
+        groups.entry(name).or_default().spaces.push(Space {
+            name: label,
+            mount: path,
+            size: row.size,
+            ..Default::default()
+        });
+    }
+    for (name, arrays) in &snap.pool_arrays {
+        if arrays.len() != 1 {
+            continue;
+        }
+        let (vg, md) = arrays.first().unwrap();
+        if let Some(group) = groups.get_mut(name)
+            && !db
+                .pools
+                .iter()
+                .any(|p| pool_name(&p.name) == *name && !p.vg.is_empty() && p.vg != *vg)
+            && let Some(size) = snap.sizes.get(md)
+        {
+            group.size.clone_from(size);
+        }
     }
     for (index, raid) in data.raids.iter().enumerate() {
         let names: BTreeSet<_> = raid
@@ -894,15 +717,12 @@ pub(crate) fn collect(logs: &Logs<'_>, data: &Structured) -> Result<(Vec<Group>,
             && let Some(group) = groups.get_mut(&title)
         {
             registered_members(data, group, pool);
-            if group.historical_members_only() {
-                recovery::restore_volumes(data, pool, group, &snap);
-            }
         }
     }
     cache::attach(data, &mut groups, &snap, &device_groups);
     let capture = recovery::classify(data, &snap, &groups, &device_groups);
     if capture != Capture::Current && db.pools.is_empty() && db.caches.is_empty() {
-        recovery::without_pools(data, &mut groups);
+        groups.entry(PAST_DISKS.into()).or_default();
     }
     let mut result: Vec<_> = groups
         .into_iter()

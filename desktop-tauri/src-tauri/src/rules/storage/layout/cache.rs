@@ -90,6 +90,10 @@ impl Branch {
         self.nodes.push((depth, name.into(), marker));
     }
 
+    pub fn parent(&self) -> Option<&str> {
+        self.nodes.iter().rev().nth(1).map(|node| node.1.as_str())
+    }
+
     pub fn record(&self, path: &str, mounts: &mut BTreeMap<String, Evidence>) {
         if !path.starts_with("/volume") || !self.nodes.iter().any(|node| node.2.is_some()) {
             return;
@@ -224,7 +228,7 @@ pub(super) fn attach(
         }
         let group = groups.entry(key).or_default();
         let array = &cache.array;
-        group.size = bytes(array.size);
+        group.size = bytes(cache.array_size);
         group.level = if array.devices == 1 && array.level.eq_ignore_ascii_case("raid1") {
             "Basic（单盘）".into()
         } else {

@@ -70,13 +70,13 @@ pub struct Pool {
     pub vg: String,
     pub level: String,
     pub devices: i64,
-    pub size: i64,
     pub disk_ids: Vec<i64>,
     pub ambiguous_members: bool,
 }
 #[derive(Default, Debug)]
 pub struct Cache {
     pub array: Pool,
+    pub array_size: i64,
     pub pool_id: Option<i64>,
     pub version: String,
     pub volumes: Vec<CacheVolume>,
@@ -98,7 +98,6 @@ pub struct Volume {
     pub lv: String,
     pub fs: String,
     pub uuid: String,
-    pub size: i64,
 }
 pub fn attr_key(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
@@ -534,7 +533,7 @@ fn created_at(row: &Row<'_>) -> i128 {
         text(row, "created_at").or_else(|_| number(row, "created_at").map(|n| n.to_string()));
     value.map_or(0, |stamp| record_time(&stamp))
 }
-fn read_pool(row: &Row<'_>, size_column: &str) -> rusqlite::Result<Pool> {
+fn read_pool(row: &Row<'_>) -> rusqlite::Result<Pool> {
     let members: Value =
         serde_json::from_str(&text(row, "members").unwrap_or_default()).unwrap_or_default();
     let members = members.as_array().map_or(&[][..], Vec::as_slice);
@@ -549,7 +548,6 @@ fn read_pool(row: &Row<'_>, size_column: &str) -> rusqlite::Result<Pool> {
         vg: text(row, "vg_name").unwrap_or_default(),
         level: text(row, "level").unwrap_or_default(),
         devices: number(row, "raid_devices").unwrap_or_default(),
-        size: number(row, size_column).unwrap_or_default(),
         ambiguous_members: members.len() != disk_ids.len(),
         disk_ids,
     })
@@ -627,7 +625,7 @@ fn read_storage(
         Vec::new()
     };
     data.pools = query(db, "pool", logs.cancel, warnings, |row| {
-        let mut pool = read_pool(row, "vg_size")?;
+        let mut pool = read_pool(row)?;
         pool.ambiguous_members |= spares
             .iter()
             .any(|&(id, disk)| id == pool.id || pool.disk_ids.contains(&disk));
@@ -646,7 +644,8 @@ fn read_storage(
         data.caches = query(db, "cache_pool", logs.cancel, warnings, |row| {
             // 缓存的 VG 可能覆盖整个数据池，只有阵列容量能用于展示缓存大小。
             Ok(Cache {
-                array: read_pool(row, "array_size")?,
+                array: read_pool(row)?,
+                array_size: number(row, "array_size").unwrap_or_default(),
                 pool_id: row.get("pool_id").ok(),
                 version: text(row, "cache_version").unwrap_or_default(),
                 volumes: Vec::new(),
@@ -687,7 +686,6 @@ fn read_storage(
             lv: text(row, "lv_name").unwrap_or_default(),
             fs: extra["filesystem"].as_str().unwrap_or("").into(),
             uuid: extra["fsuuid"].as_str().unwrap_or("").to_ascii_lowercase(),
-            size: number(row, "lv_size").unwrap_or_default(),
         })
     });
     analyzer::check_cancel(logs.cancel)?;

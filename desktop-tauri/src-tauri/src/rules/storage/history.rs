@@ -51,7 +51,6 @@ pub(crate) type SlotMap = BTreeMap<String, (i128, String)>;
 pub(in crate::rules) struct History {
     pub(super) system: super::system::System,
     pub(super) ups: super::ups::Ups,
-    pub(super) df: super::layout::LogDf,
     pub(super) tables: super::layout::Tables,
     pub(super) recover: bool,
     pub findings: Vec<super::findings::Finding>,
@@ -649,11 +648,8 @@ impl History {
                     return;
                 }
                 let at = times.nano(line);
-                if dev_source || storage_service {
-                    result.df.observe(line, at);
-                    if result.recover {
-                        result.tables.observe(line, at);
-                    }
+                if (dev_source || storage_service) && result.recover {
+                    result.tables.observe(line, at);
                 }
                 if dev_source {
                     controllers.observe(
@@ -787,7 +783,6 @@ impl History {
             }) {
                 warnings.push(e);
             }
-            result.df.finish_file();
             result.tables.finish_file();
             result.topology.flush(&mut tree);
             analyzer::check_cancel(logs.cancel)?;

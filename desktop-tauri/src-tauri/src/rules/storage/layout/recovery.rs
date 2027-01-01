@@ -1,5 +1,5 @@
 //! 空盘采集时只恢复有登记关系或带时间的历史数据。历史对象不进入当前磁盘及阵列列表。
-use super::{Group, HistoricalDisk, PAST_DISKS, Snapshot, cache, pool_name};
+use super::{Group, HistoricalDisk, Snapshot, cache, pool_name};
 use crate::rules::storage::{
     database::{Database, Pool, record_time},
     devices,
@@ -72,33 +72,6 @@ pub(super) fn classify(
     Capture::NoDataDisks
 }
 
-// 缺少登记库时，旧卷组名可能属于已经删除的池。只展示卷和盘位快照，不据此重建存储池。
-pub(super) fn without_pools(data: &Structured, groups: &mut BTreeMap<String, Group>) {
-    groups.entry(PAST_DISKS.into()).or_default();
-    for (path, (at, sample)) in &data.storage.df.rows {
-        let Some(row) = sample else { continue };
-        if !crate::parser_regex!(r"^.+_pool\d+-volume\d+$").is_match(&row.device)
-            || !crate::parser_regex!(r"^/volume\d+$").is_match(path)
-        {
-            continue;
-        }
-        let mut row = row.clone();
-        if let Some(usage) = &mut row.usage {
-            usage.historical = true;
-            usage.stamp = stamp(*at);
-        }
-        let group = groups.entry("历史存储空间".into()).or_default();
-        super::add_space(
-            group,
-            path,
-            super::space_name(path),
-            "",
-            String::new(),
-            Some(row),
-        );
-    }
-}
-
 pub(crate) fn stamp(at: i128) -> String {
     ::time::OffsetDateTime::from_unix_timestamp_nanos(at)
         .ok()
@@ -110,41 +83,6 @@ pub(crate) fn stamp(at: i128) -> String {
                 .ok()
         })
         .unwrap_or_default()
-}
-
-pub(super) fn restore_volumes(data: &Structured, pool: &Pool, group: &mut Group, snap: &Snapshot) {
-    if pool.vg.is_empty() {
-        return;
-    }
-    for space in &mut group.spaces {
-        let Some(vol) = data
-            .storage
-            .database
-            .volumes
-            .iter()
-            .find(|v| v.pool_id == pool.id && v.mount == space.mount)
-        else {
-            continue;
-        };
-        if vol.lv.is_empty()
-            || snap.volume_paths.contains(&vol.mount)
-            || snap.conflicts.contains(&vol.mount)
-        {
-            continue;
-        }
-        let Some((at, Some(row))) = data.storage.df.rows.get(&vol.mount) else {
-            continue;
-        };
-        if *at >= pool.created_at.max(vol.created_at)
-            && row.device == format!("{}-{}", pool.vg, vol.lv)
-            && (space.fs.is_empty() || row.fs.is_empty() || space.fs.eq_ignore_ascii_case(&row.fs))
-            && let Some(mut usage) = row.usage.clone()
-        {
-            usage.historical = true;
-            usage.stamp = stamp(*at);
-            space.usage = Some(usage);
-        }
-    }
 }
 
 // 只采集带时间上下文的连续表格，文件轮转和下一条带时间日志都终止本表。

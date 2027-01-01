@@ -316,17 +316,20 @@ function fallbackCopy(text){
       try { localStorage.setItem(preference, button.dataset.view); } catch { /* 离线文件可能禁用存储。 */ }
     });
     select(disksSelected ? 'disks' : 'storage', true);
-    // RAID 和卷的链接只在存储视图中有目标，临时切回时保留用户偏好。
+    // RAID 和卷定位到存储组，SMART 定位到完整指标。临时跳转不覆盖手动选择。
+    function followTarget(target){
+      const mode = diskTargetView(target);
+      if (!mode || (mode === 'disks') === (items === diskItems)) return false;
+      select(mode);
+      return true;
+    }
     document.addEventListener('click', function(event){
       const link = event.target.closest('a[href^="#"]');
-      if (items === diskItems && link && needsStorage(document.getElementById(link.hash.slice(1)))) select('storage');
+      if (link) followTarget(document.getElementById(link.hash.slice(1)));
     });
     window.addEventListener('hashchange', function(){
       const target = document.querySelector(':target');
-      if (items === diskItems && needsStorage(target)) {
-        select('storage');
-        target.scrollIntoView();
-      }
+      if (followTarget(target)) target.scrollIntoView();
     });
   }
 })();
