@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "nasdiag-tauri"
-version = "1.2.9"
+version = "1.2.10"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
