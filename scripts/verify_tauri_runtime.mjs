@@ -14,6 +14,7 @@ await mkdir(output, { recursive: true });
 const good = join(output, 'diag_真实规则样本.tgz');
 const bad = join(output, 'diag_损坏包.tgz');
 const fixture = {
+  'mdstat.log': 'md2 : active raid5 sdb2[0] sdc2[1]\n  100 blocks [3/2] [UU_]\n',
   'appLog/photo_serv.slog': [
     '2026-10-05 10:01:00 [request_id=1] [Diff]Request: {"device_id":"phone1","backup_root_path":"/Photos/current","file_infos":[{"name":"IMG_8642.HEIC","path":"/DCIM/IMG_8642.HEIC"}]}',
     '2026-10-05 10:01:01 [request_id=1] [Diff]Response: success,{"is_backed_up":true,"records":[{"picture_id":123,"picture_path":"/Photos/old/IMG_8642.HEIC"}]}',

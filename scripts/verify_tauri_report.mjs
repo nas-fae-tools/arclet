@@ -71,7 +71,8 @@ try {
   })()`);
   assert.ok(initial.visible && initial.controls && initial.early.length);
   assert.deepEqual(initial.early, initial.final);
-  results.push('页尾脚本执行前存储视图可见，视图按钮和各组硬盘列宽已就位');
+  assert.ok(await evaluate("!!document.querySelector('[data-view=disks][aria-pressed=true]') && !!document.querySelector('.disk-list #disk-hdd-0')"));
+  results.push('首次打开默认硬盘视图，页尾脚本执行前视图按钮和硬盘列宽已就位');
   assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
   assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
   assert.equal(await evaluate(`(async () => {
@@ -122,7 +123,7 @@ try {
   results.push('原工单和售后模板数据、页签切换及临时编辑保持正常');
   assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
   assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
-  assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden)"));
+  assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden || view.sources.has(item))"));
   assert.equal(await evaluate(`(async () => {
     const input = document.querySelector('#q');
     input.focus();
@@ -183,6 +184,32 @@ try {
     } finally { window.copyReportText = original; }
   })()`), true);
   results.push('页首直接提供打开日志目录和复制路径操作');
+  assert.ok(await evaluate(`(() => {
+    document.querySelector('.attention-link[href="#raid-0"]').click();
+    const raid = document.getElementById('raid-0');
+    const table = raid.closest('.storage-group').querySelector('table');
+    const headings = [...table.rows[0].cells].filter(c => c.offsetWidth).map(c => c.innerText);
+    const ok = raid.offsetWidth && raid.innerText.includes('降级')
+      && document.querySelector('[data-view=storage][aria-pressed=true]')
+      && headings.join('|') === '盘位|设备|型号|序列号|阵列状态'
+      && !localStorage.getItem('nasdiag.storageView');
+    history.replaceState(null, '', location.pathname + location.search);
+    return ok;
+  })()`));
+  results.push('降级提醒自动切到精简的存储视图，保留原视图偏好');
+  assert.ok(await evaluate(`(async () => {
+    const row = document.getElementById('disk-hdd-0');
+    const metric = row.querySelector('span.bad');
+    const table = row.closest('table');
+    const compact = () => !metric.offsetWidth && Math.abs(row.cells[5].getBoundingClientRect().right - table.getBoundingClientRect().right) < 2;
+    if (!compact()) return false;
+    filterAll('393216');
+    for (let i = 0; i < 60 && !metric.querySelector('mark'); i++) await new Promise(requestAnimationFrame);
+    const visible = !!metric.querySelector('mark')?.offsetWidth;
+    filterAll('');
+    return visible && compact();
+  })()`));
+  results.push('搜索 SMART 数值时显示命中列，清空后恢复五列成员表');
   assert.equal(await evaluate(`(async () => {
     const row = document.getElementById('disk-hdd-0');
     const group = row.closest('.storage-group');
@@ -211,10 +238,11 @@ try {
     }
     return visible && document.querySelectorAll('.storage-group[hidden]').length === 0;
   })()`), true);
-  results.push('按序列号过滤存储组，SMART 常显，型号和高亮的序列号分别复制原值，清空恢复全部存储组');
+  results.push('按序列号过滤存储组，型号和高亮的序列号分别复制原值，清空恢复全部存储组');
   const diskView = await evaluate(`(async () => {
     const controls = document.querySelector('.storage-switch');
-    const [storage, disks] = controls.querySelectorAll('button');
+    const storage = controls.querySelector('[data-view=storage]');
+    const disks = controls.querySelector('[data-view=disks]');
     const row = document.getElementById('disk-hdd-2');
     const group = row.closest('.storage-group');
     const original = [...group.querySelectorAll('tr[id]')];
@@ -263,11 +291,17 @@ try {
     counts:[1, 1, 2, 1], copied:true, restored:true, filtered:true,
   });
   results.push('硬盘视图分表、自然排序、所属和逐盘筛选正确，切换保留高亮复制、原始顺序和唯一锚点');
+  await evaluate("window.beforeReload = true");
+  await send('Page.reload');
+  const storageUntil = Date.now() + 10000;
+  while (Date.now() < storageUntil && !await evaluate("!window.beforeReload && document.readyState === 'complete'")) await delay(50);
+  assert.ok(await evaluate("!window.beforeReload && !!document.querySelector('[data-view=storage][aria-pressed=true]')"));
+  results.push('重新打开报告恢复手动选择的存储视图');
   const { version } = JSON.parse(await readFile(new URL('../desktop-tauri/package.json', import.meta.url), 'utf8'));
   assert.ok(await evaluate("document.querySelector('.meta').textContent.includes('工具 ' + " + JSON.stringify(version) +
     ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));
   await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
-  assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth && [...document.querySelectorAll('.disk-table')].some(table => table.parentElement.scrollWidth > table.parentElement.clientWidth)"));
+  assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"));
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
   assert.ok(await evaluate(`(async () => {
     window.scrollTo({top:0, behavior:'instant'});
@@ -284,13 +318,15 @@ try {
     location.hash = 'disk-hdd-0';
     await new Promise(requestAnimationFrame);
     await new Promise(requestAnimationFrame);
-    const row = document.querySelector('.disk-table tr:target');
+    const row = document.querySelector('.disk-list tr:target');
     const metric = row.querySelector('span.bad').getBoundingClientRect();
     const visible = metric.left >= row.cells[1].getBoundingClientRect().right
       && metric.right <= row.closest('.table-scroll').getBoundingClientRect().right;
     history.replaceState(null, '', location.pathname + location.search);
     window.scrollTo({top:0, behavior:'instant'});
-    return visible;
+    const scroller = row.closest('.table-scroll');
+    return visible && scroller.scrollWidth > scroller.clientWidth
+      && localStorage.getItem('nasdiag.storageView') === 'storage';
   })()`));
   results.push('窄屏章节首项可点击，离焦收起，SMART 异常值在固定列右侧可见');
   assert.equal(await evaluate(`(async () => {

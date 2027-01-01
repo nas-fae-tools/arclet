@@ -40,7 +40,7 @@ function alignDiskTables(){
 }
 
 // 共用原始行和证据节点，保留唯一的 SMART 锚点、复制原文和搜索高亮。用占位符恢复各池原顺序。
-function createDiskView(storage, observer){
+function createDiskView(storage, observer, members){
   const sources = new Set(storage.querySelectorAll(':scope > .storage-group:not(:has(.system-disk))'));
   const list = document.createElement('div');
   list.className = 'disk-list';
@@ -56,7 +56,7 @@ function createDiskView(storage, observer){
   const clues = new Map(Array.from(storage.querySelectorAll('[data-disk-row]'), node => [node.dataset.diskRow, node]));
   const order = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
   for (const kind of ['hdd', 'nvme']) {
-    const tables = storage.querySelectorAll('[data-disk-kind="' + kind + '"]');
+    const tables = members.filter(table => table.dataset.diskKind === kind);
     if (!tables.length) continue;
     const card = document.createElement('div');
     card.className = 'storage-group';
@@ -77,6 +77,7 @@ function createDiskView(storage, observer){
     table.createTHead().append(header);
     const rows = [];
     for (const source of tables) {
+      source.classList.add('member-table');
       const title = source.closest('.storage-group').querySelector('.storage-title strong').textContent;
       for (const row of Array.from(source.rows).slice(1)) {
         const label = row.querySelector('.disk-slot b')?.textContent;
@@ -152,14 +153,18 @@ function createDiskView(storage, observer){
 const storage = document.querySelector('.storage-overview');
 const preference = 'nasdiag.storageView';
 const observer = alignDiskTables();
-const view = storage?.querySelector('[data-disk-kind]') ? createDiskView(storage, observer) : null;
-function needsStorage(target){
-  return view.sources.has(target?.closest('.storage-group'));
+// 只移动当前成员行，系统盘详情和历史卡片在两种视图中都留在原位。
+const members = storage ? [...storage.querySelectorAll(':scope > .storage-group > .table-scroll > [data-disk-kind]')] : [];
+const initialTarget = document.getElementById(location.hash.slice(1));
+const view = members.length ? createDiskView(storage, observer, members) : null;
+function diskTargetView(target){
+  if (target?.matches('tr[id]') && target.closest('.member-table, .disk-list')) return 'disks';
+  if (view.sources.has(target?.closest('.storage-group'))) return 'storage';
 }
 if (view) {
   const controls = storage.querySelector('.storage-switch');
   controls.hidden = false;
   let preferred;
   try { preferred = localStorage.getItem(preference); } catch { /* 离线文件可能禁用存储。 */ }
-  view.show(preferred === 'disks' && !needsStorage(document.getElementById(location.hash.slice(1))));
+  view.show((diskTargetView(initialTarget) || preferred) !== 'storage');
 }

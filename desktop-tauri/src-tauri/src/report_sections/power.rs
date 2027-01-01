@@ -22,39 +22,6 @@ pub(super) fn needs_attention(data: &Structured, group: &layout::Group) -> bool 
             }))
 }
 
-fn usage(html: &mut Html<'_>, group: &layout::Group) {
-    // 常规观察可写层，高占用时优先呈现最接近写满的分区。只采用 df 的实际百分比。
-    let Some((space, usage)) = group
-        .spaces
-        .iter()
-        .filter_map(|s| Some((s, s.usage.as_ref()?)))
-        .max_by_key(|(s, u)| {
-            (
-                u.percent >= 80,
-                u.percent < 80 && s.mount == "/overlay",
-                u.percent,
-            )
-        })
-    else {
-        return;
-    };
-    let tone = match usage.percent {
-        90.. => "critical",
-        80.. => "warning",
-        _ => "",
-    };
-    let _ = write!(
-        html,
-        r#"<span class="space-usage system-usage {tone}" title="已用 {} / {}，可用 {}">{} <progress aria-label="{} 使用率" value="{}" max="100"></progress><b>{}%</b></span>"#,
-        e(&usage.used),
-        e(&space.size),
-        e(&usage.available),
-        e(&space.mount),
-        e(&space.mount),
-        usage.percent.min(100),
-        usage.percent
-    );
-}
 fn life_guide(html: &mut Html<'_>, codes: &std::collections::BTreeMap<&str, String>, index: usize) {
     let _ = write!(
         html,
@@ -116,7 +83,6 @@ fn health(html: &mut Html<'_>, group: &layout::Group, index: usize) {
             e(value)
         );
     }
-    usage(html, group);
     html.push_str("</span>");
 }
 fn life_history(html: &mut Html<'_>, system: &system::System) {
