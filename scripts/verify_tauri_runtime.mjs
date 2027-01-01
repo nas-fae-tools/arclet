@@ -28,14 +28,41 @@ const fixture = {
       smart_info: { report: [{ name: 'percentage_used', value: 12 }, { name: 'available_spare', value: 98 }] } },
   ] } }),
   'cmd/dmidecode.log': '# dmidecode 3.6\nHandle 0x01, DMI type 17, 92 bytes\nMemory Device\n Size: 16 GB\n Manufacturer: Test\n Part Number: M425R2GA3BB0-CQKOL\n Serial Number: SYNTHETIC-DIMM\n Type: DDR5\n',
-  'log/syslog': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n2026-10-05T10:00:01+08:00 前mcu_ver:13後\n',
+  'log/syslog': '2026-10-05T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n2026-10-05T10:00:01+08:00 前mcu_ver:13後\n' +
+    Array.from({length:101}, (_, i) => '2026-10-05T10:01:00+08:00 NAS-TEST earlyoom: sending SIGKILL to test-' + String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26) +
+      ' </noscript><img src=x onerror=window.unescapedLog=true>\n').join(''),
+  'log/syslog.1': Array.from({length:50}, (_, i) =>
+    new Date(Date.UTC(2026, 7, i + 1)).toISOString().slice(0, 10) +
+      'T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n').join(''),
   'appLog/ctl_serv.slog': '2026-10-05 10:00:00 {"uglink":"synthetic-uglink"}\n',
   'appLog/cloud_serv.slog': '2026-10-05 10:01:00 Build version = [1.2.3.0045]\n',
 };
-execFileSync('python', ['-c', `import tarfile, io, sys, json
+execFileSync('python', ['-c', `import tarfile, io, sys, json, sqlite3
+files = json.loads(sys.argv[2])
+devices = json.loads(files['sysinfo.json'])['disk']['devices']
+db = sqlite3.connect(':memory:')
+db.executescript('''
+CREATE TABLE disk(id INTEGER,model TEXT,serial TEXT,type TEXT,size INTEGER,created_at TEXT,last_register_at TEXT);
+CREATE TABLE disk_detection_result(id INTEGER,disk_id INTEGER,created_at TEXT,run_type INTEGER,status INTEGER,extra TEXT);
+''')
+for disk, kind, device, count in [(1, 'hdd', devices[0], 101), (2, 'nvme', devices[3], 51)]:
+    info = device['disk_info']
+    db.execute('INSERT INTO disk VALUES(?,?,?,?,?,?,?)', (disk,info['model'],info['serial'],kind,info['size'],'',''))
+    for i in range(count):
+        if disk == 1:
+            extra = {'ata_smart_attributes':{'table':[
+                {'id':197, 'name':'Current_Pending_Sector', 'raw':{'value':i+1}},
+                {'id':1, 'name':'Test</noscript><!--smart-attrs-->', 'raw':{'value':0}}
+            ]}}
+        else:
+            extra = {'nvme_smart_health_information_log':{'unsafe_shutdowns':i+1}}
+        db.execute('INSERT INTO disk_detection_result VALUES(?,?,?,1,?,?)',
+                   (disk*1000+i,disk,str(1700000000+i*3600),6 if i == 0 else 1,json.dumps(extra)))
+db.commit()
 with tarfile.open(sys.argv[1], "w:gz") as archive:
-    for name, text in json.loads(sys.argv[2]).items():
-        data = text.encode("utf-8")
+    files['storage_db'] = db.serialize()
+    for name, text in files.items():
+        data = text if isinstance(text, bytes) else text.encode("utf-8")
         header = tarfile.TarInfo(name)
         header.size = len(data)
         archive.addfile(header, io.BytesIO(data))

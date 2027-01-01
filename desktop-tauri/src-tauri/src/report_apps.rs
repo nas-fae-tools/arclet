@@ -24,7 +24,7 @@ pub fn render(html: &mut Html<'_>, data: &Applications, categories: &[&str]) {
     if !data.apps.is_empty() {
         let _ = write!(
             html,
-            r#"<details class="fold-disk" data-report-search data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 {} 个应用服务，点击展开</span><span class="cnt">{} 条</span></summary><div class="fold-body"><div class="table-scroll app-table" style="max-height:70vh;margin-top:6px"><table class="smart-table"><thead><tr><th style="min-width:150px">服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th></tr></thead><tbody>"#,
+            r#"<details class="fold-disk" data-t="应用版本 app version build"><summary><span>应用版本</span><span class="dsub">共 {} 个应用服务，点击展开</span><span class="cnt">{} 条</span></summary><div class="fold-body"><div class="table-scroll app-table" style="max-height:70vh;margin-top:6px"><table class="smart-table"><thead><tr><th style="min-width:150px">服务 / 应用</th><th>应用中文名</th><th>分类(config)</th><th>Build 版本(最新)</th><th>记录时间</th><th>来源日志</th></tr></thead><tbody>"#,
             data.apps.len(),
             data.apps.len()
         );
@@ -101,7 +101,7 @@ pub fn render(html: &mut Html<'_>, data: &Applications, categories: &[&str]) {
     if !data.failures.is_empty() {
         let _ = write!(
             html,
-            r#"<details class="fold-disk" data-report-search><summary><span class="bad">应用失败</span><span class="cnt">{} 条</span></summary><div class="fold-body">"#,
+            r#"<details class="fold-disk"><summary><span class="bad">应用失败</span><span class="cnt">{} 条</span></summary><div class="fold-body">"#,
             data.failures.len()
         );
         for failure in &data.failures {

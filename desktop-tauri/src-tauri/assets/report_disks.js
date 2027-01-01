@@ -4,7 +4,7 @@ function alignDiskTables(){
       if (entry.contentRect.width) entry.target.style.setProperty('--disk-pin-offset', entry.target.rows[0].cells[0].getBoundingClientRect().width + 'px');
     });
   });
-  // 首次过滤前按每列实际内容取最大宽度。切换搜索结果或改变可用宽度时，各组共用同一组列宽。
+  // 按每列实际内容取最大宽度。切换视图或改变可用宽度时，各组共用同一组列宽。
   // 缺少数据库时仅有历史盘位表，也固定前两列，但不参与 12 列硬盘表的宽度计算。
   document.querySelectorAll('.past-slots').forEach(table => observer.observe(table));
   // 关闭的 details 无法测量列宽。首次绘制前同步展开测量，随后还原，保留深链接目标。
@@ -39,7 +39,7 @@ function alignDiskTables(){
   return observer;
 }
 
-// 共用原始行和证据节点，保留唯一的 SMART 锚点、复制原文和搜索高亮。用占位符恢复各池原顺序。
+// 共用原始行和证据节点，保留唯一的 SMART 锚点和复制原文。用占位符恢复各池原顺序。
 function createDiskView(storage, observer, members){
   const sources = new Set(storage.querySelectorAll(':scope > .storage-group:not(:has(.system-disk))'));
   const list = document.createElement('div');
@@ -83,8 +83,6 @@ function createDiskView(storage, observer, members){
         const label = row.querySelector('.disk-slot b')?.textContent;
         const slot = label?.match(/[0-9]+$/)?.[0] || label;
         const body = document.createElement('tbody');
-        body.setAttribute('data-report-search', '');
-        body.dataset.t = header.textContent;
         const cell = document.createElement('td');
         cell.textContent = title;
         move(row, body);
@@ -116,7 +114,6 @@ function createDiskView(storage, observer, members){
     summary.textContent = group.querySelector('.storage-title strong').textContent + ' · 历史与排查记录';
     const details = document.createElement('details');
     details.className = 'disk-history';
-    details.setAttribute('data-report-search', '');
     details.append(summary);
     for (const node of extra) {
       if (node.classList.contains('table-scroll')) {
@@ -146,7 +143,7 @@ function createDiskView(storage, observer, members){
     if (disks) storage.querySelector('.metric-heading').after(list);
     else list.remove();
   }
-  return {sources, list, show};
+  return {sources, show};
 }
 
 // 存储章节解析完就完成测量和视图恢复，后续可能还有数十 MB 的日志原文。

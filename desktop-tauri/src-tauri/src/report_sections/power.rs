@@ -25,7 +25,7 @@ pub(super) fn needs_attention(data: &Structured, group: &layout::Group) -> bool 
 fn life_guide(html: &mut Html<'_>, codes: &std::collections::BTreeMap<&str, String>, index: usize) {
     let _ = write!(
         html,
-        r#"<div class="life-guide" id="life-guide-{index}" role="region" aria-label="eMMC 寿命范围说明" data-search-ignore hidden><strong>eMMC 已用寿命</strong><p>A、B 分别估算两类存储区域的磨损，每档代表 10% 的预计寿命消耗。</p><table><thead><tr><th>原始值</th><th>已用范围</th><th>提醒</th><th>当前</th></tr></thead><tbody>"#
+        r#"<div class="life-guide" id="life-guide-{index}" role="region" aria-label="eMMC 寿命范围说明" hidden><strong>eMMC 已用寿命</strong><p>A、B 分别估算两类存储区域的磨损，每档代表 10% 的预计寿命消耗。</p><table><thead><tr><th>原始值</th><th>已用范围</th><th>提醒</th><th>当前</th></tr></thead><tbody>"#
     );
     for code in 0..=11 {
         let raw = format!("0x{code:02X}");
@@ -131,7 +131,7 @@ fn life_history(html: &mut Html<'_>, system: &system::System) {
         if !sample.line.is_empty() {
             let _ = write!(
                 html,
-                r#"<button type="button" class="evidence-copy" data-search-ignore onclick="copyReportText(this.nextElementSibling.textContent)">复制原始日志</button><pre>{}</pre>"#,
+                r#"<button type="button" class="evidence-copy" onclick="copyReportText(this.nextElementSibling.textContent)">复制原始日志</button><pre>{}</pre>"#,
                 e(&sample.line)
             );
         }
@@ -299,7 +299,7 @@ pub(super) fn ups(html: &mut Html<'_>, ups: &Ups) {
     };
     let _ = write!(
         html,
-        r#"<details class="fold-disk" id="ups-info" data-report-search{open}><summary><span>UPS 信息</span><span class="ups-status {tone}">{}</span>"#,
+        r#"<details class="fold-disk" id="ups-info"{open}><summary><span>UPS 信息</span><span class="ups-status {tone}">{}</span>"#,
         e(&status)
     );
     if let Some(mode) = ups.field("连接方式") {

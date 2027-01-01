@@ -19,10 +19,10 @@ document.querySelectorAll('summary.disk-info').forEach(function(summary){
     }
   });
 });
-// 普通阅读保留单开手风琴；搜索时允许多个匹配项展开，清空后恢复搜索前的状态。
+// 仅互斥已有的单开条目，独立的设备信息和诊断组仍可同时查看。
 document.querySelectorAll('details.fold-disk[data-t]').forEach(function(d){
   d.addEventListener('toggle', function(){
-    if (!d.open || document.getElementById('q').value.trim()) return;
+    if (!d.open) return;
     document.querySelectorAll('details.fold-disk[data-t][open]').forEach(function(o){
       if (o !== d) o.open = false;
     });
@@ -91,17 +91,16 @@ function fallbackCopy(text){
  * Source notice: Retain source notices and design-reference attribution;
  * no blanket license is assigned by the catalog.
  */
-// 长证据只折叠展示；原始 pre 节点保留，搜索和复制始终读取完整原文。
+// 长证据只折叠展示；原始 pre 节点保留，复制始终读取完整原文。
 (function(){
   function prepareEvidence(match){
-    var raw = match.querySelector(':scope > pre:not(.evidence-preview)');
-    if (!raw || raw.classList.contains('evidence-full')) return;
+    var raw = match.querySelector('pre');
     raw.classList.add('evidence-full');
     var lines = raw.textContent.split('\n');
-    if (lines.length <= 12) return;
+    const lineCount = lines.length;
+    if (lineCount <= 12) return;
     var preview = document.createElement('pre');
     preview.className = 'evidence-preview';
-    preview.setAttribute('data-search-ignore', '');
     var hit = document.createElement('span');
     hit.className = 'hl';
     hit.textContent = lines[0];
@@ -109,218 +108,139 @@ function fallbackCopy(text){
     var extra = document.createElement('details');
     extra.className = 'evidence-extra';
     var summary = document.createElement('summary');
-    summary.setAttribute('data-search-ignore', '');
     function update(){
       preview.hidden = extra.open;
-      summary.textContent = (extra.open ? '收起完整原文' : '展开完整原文') + '（' + lines.length + ' 行）';
+      summary.textContent = (extra.open ? '收起完整原文' : '展开完整原文') + '（' + lineCount + ' 行）';
     }
     raw.before(preview, extra);
     extra.append(summary, raw);
-    if (saved) saved.push({node:extra, open:false});
     extra.addEventListener('toggle', update);
     update();
   }
 
-  // 搜索始终索引完整原文，仅在接近阅读位置时构建长证据预览和高亮节点。
-  var input = document.getElementById('q');
-  var clear = document.getElementById('search-clear');
-  var status = document.getElementById('report-search-status');
-  function textNodes(root){
-    var nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      var node = walker.currentNode;
-      if (!node.parentElement.closest('[data-search-ignore], [hidden], button:not(.boot-time-copy):not(.disk-copy):not(.disk-slot button), .evidence-preview')) nodes.push(node);
-    }
-    return nodes;
-  }
-  var evidence = new Map(), nearby = new Set();
-  const histories = document.querySelectorAll('.storage-history');
-  function searchItem(root){
-    var nodes = textNodes(root);
-    var text = nodes.map(function(node){return node.nodeValue;}).join(' ') + ' ' + (root.getAttribute('data-t') || '');
-    const history = root.closest('.storage-history');
-    if (history) text += ' ' + Array.from(history.querySelector('.history-message').children, function(node){return node.textContent;}).join(' ');
-    var ordinary = nodes.filter(function(node){
-      var block = node.parentElement.closest('.match');
-      if (!block) return true;
-      if (!evidence.has(block)) evidence.set(block, {root:root, nodes:[], marks:[]});
-      evidence.get(block).nodes.push(node);
-      return false;
+  // 属性表和检测摘要同页保存。分隔注释只由 Rust 写入，原文中的尖括号已转义。
+  // 先分离表格文本，避免仅展开硬盘就构建 50 份完整属性表。
+  function renderRecords(content, source){
+    const parts = source.split('<!--smart-attrs-->');
+    content.innerHTML = parts.filter((_, i) => i % 2 === 0).join('');
+    content.querySelectorAll('details.rec').forEach((record, i) => {
+      const attributes = parts[2 * i + 1];
+      record.addEventListener('toggle', function(){
+        if (!record.open) record.querySelector('.table-scroll')?.remove();
+        else if (!record.querySelector('.table-scroll')) record.insertAdjacentHTML('beforeend', attributes);
+      });
     });
-    return {root:root, nodes:ordinary, text:text.toLowerCase()};
   }
-  // 两个索引共用原始节点。同步切换并还原，浏览器不会绘制中间视图。
-  const disksSelected = storage?.classList.contains('disks-only');
-  if (disksSelected) view.show(false);
-  const allItems = Array.from(document.querySelectorAll('[data-report-search]'), searchItem);
-  let items = allItems;
-  var sections = Array.from(document.querySelectorAll('.report-section'));
-  var saved = null;
-  var timer, frame, composing = false, highlighted = [];
-  var current = '', pending = [], previousFrame = 0;
-  function highlight(node, root, query, marks){
-      if (!node.isConnected) return;
-      var text = node.nodeValue, lower = text.toLowerCase(), start = 0, index = lower.indexOf(query);
-      if (index < 0) return;
-      var fragment = document.createDocumentFragment();
-      while (index >= 0) {
-        fragment.append(document.createTextNode(text.slice(start, index)));
-        var mark = document.createElement('mark');
-        mark.className = 'search-hit';
-        mark.textContent = text.slice(index, index + query.length);
-        fragment.append(mark);
-        start = index + query.length;
-        index = lower.indexOf(query, start);
-      }
-      fragment.append(document.createTextNode(text.slice(start)));
-      // 保存原文本节点，清空时直接放回，避免反复 normalize 整份报告。
-      var wrapper = document.createElement('span');
-      wrapper.append(fragment);
-      node.replaceWith(wrapper);
-      marks.push([wrapper, node]);
-      for (var parent = wrapper.parentElement; parent && parent !== root.parentElement; parent = parent.parentElement) {
-        if (parent.tagName === 'DETAILS') parent.open = true;
-      }
-  }
-  function restore(marks){
-    marks.forEach(function(pair){ pair[0].replaceWith(pair[1]); });
-    marks.length = 0;
-  }
-  function paint(now){
-    frame = 0;
-    // 上一帧超预算时缩短本帧工作，先处理视口附近新进入的证据。
-    var until = performance.now() + (now - previousFrame > 20 ? 2 : 5);
-    previousFrame = now;
-    while (pending.length) {
-      var job = pending[pending.length - 1];
-      var item = job.item;
-      if (job.block && !nearby.has(job.block)) { pending.pop(); continue; }
-      while (job.index < item.nodes.length) {
-        highlight(item.nodes[job.index++], item.root, current, item.marks || highlighted);
-        if (performance.now() >= until) { frame = requestAnimationFrame(paint); return; }
-      }
-      pending.pop();
+
+  const smartPages = new Map();
+  document.querySelectorAll('.evidence-pages, .record-pages').forEach(function(group){
+    const rule = group.closest('details');
+    const parent = rule.parentElement.closest('details');
+    const records = group.dataset.records;
+    const pages = group.querySelectorAll(':scope > noscript');
+    const content = document.createElement('div');
+    let page = 1;
+
+    function pager(){
+      const bar = document.createElement('div');
+      bar.className = 'evidence-pager';
+      const total = records ? records + ' 条记录' : group.dataset.groups + ' 组证据';
+      bar.innerHTML = '<span>共 ' + total + '</span>' +
+        '<div><button type="button">上一页</button>' +
+        '<input type="number" min="1" inputmode="numeric" aria-label="跳转页码"> / ' + pages.length +
+        '<button type="button">下一页</button></div>';
+      const [prev, next] = bar.querySelectorAll('button');
+      const input = bar.querySelector('input');
+      input.max = pages.length;
+      prev.onclick = () => turn(page - 1);
+      next.onclick = () => turn(page + 1);
+      input.addEventListener('change', function(){
+        if (input.validity.valid && input.value) turn(input.valueAsNumber);
+        input.value = page;
+      });
+      input.addEventListener('keydown', function(event){
+        if (event.key === 'Enter') input.blur();
+        if (event.key === 'Escape') input.value = page;
+      });
+      return bar;
     }
-  }
-  function queueEvidence(block){
-    var item = evidence.get(block);
-    if (current && !item.root.hidden) pending.push({item:item, block:block, index:0});
-  }
-  if ('IntersectionObserver' in window) {
-    var viewport = new IntersectionObserver(function(entries){
-      entries.forEach(function(entry){
-        var block = entry.target;
-        if (!entry.isIntersecting) {
-          nearby.delete(block);
-          restore(evidence.get(block).marks);
-        } else if (!nearby.has(block)) {
-          nearby.add(block);
-          prepareEvidence(block);
-          queueEvidence(block);
+    const bars = pages.length > 1 ? [pager(), pager()] : [];
+    if (bars.length) group.append(bars[0], content, bars[1]);
+    else group.append(content);
+
+    function render(){
+      // 只解析 Rust 已转义的当前页，不保存旧页节点或引用。原始日志不能直接拼接到这里。
+      const source = pages[page - 1].textContent;
+      if (records) renderRecords(content, source);
+      else {
+        content.innerHTML = source;
+        content.querySelectorAll('.match').forEach(prepareEvidence);
+      }
+      for (const bar of bars) {
+        bar.querySelector('input').value = page;
+        bar.querySelector('button:first-of-type').disabled = page === 1;
+        bar.querySelector('button:last-of-type').disabled = page === pages.length;
+      }
+    }
+    function turn(number){
+      if (number === page || number < 1 || number > pages.length) return;
+      page = number;
+      render();
+      bars[0].scrollIntoView({block:'start', behavior:'instant'});
+    }
+    function update(){
+      if (!rule.open || (parent && !parent.open)) content.replaceChildren();
+      else if (!content.firstChild) render();
+    }
+    rule.addEventListener('toggle', update);
+    parent?.addEventListener('toggle', update);
+    if (rule.open) update();
+
+    // 历史链接使用原始样本序号，列表按新到旧排列。仅挂载目标硬盘所在页。
+    if (group.hasAttribute('data-smart-disk')) {
+      smartPages.set(group.dataset.smartDisk, function(sample){
+        if (sample >= Number(records)) return;
+        const targetPage = 1 + Math.floor((Number(records) - 1 - sample) / Number(group.dataset.pageSize));
+        parent.open = true;
+        rule.open = true;
+        if (page !== targetPage || !content.firstChild) {
+          page = targetPage;
+          render();
         }
       });
-      if (pending.length && !frame) frame = requestAnimationFrame(paint);
-    }, {rootMargin:'400px 0px'});
-    evidence.forEach(function(_, block){ viewport.observe(block); });
-  } else {
-    evidence.forEach(function(_, block){ prepareEvidence(block); nearby.add(block); });
-  }
-  function cancelSearch(){
-    clearTimeout(timer);
-    cancelAnimationFrame(frame);
-    frame = 0;
-    current = '';
-    pending.length = 0;
-  }
-  function restoreFolds(){
-    if (!saved) return;
-    saved.forEach(function(state){state.node.open = state.open;});
-    saved = null;
-  }
-  window.filterAll = function(value){
-    cancelSearch();
-    var query = value.trim().toLowerCase(), count = 0;
-    if (query && !saved) {
-      saved = Array.from(document.querySelectorAll('[data-report-search] details, details[data-report-search], .storage-history')).map(function(node){return {node:node, open:node.open};});
     }
-    nearby.forEach(function(block){ restore(evidence.get(block).marks); });
-    current = query;
-    // 先恢复章节，后查找原文；上一轮过滤产生的 hidden 不参与本轮索引。
-    sections.forEach(function(section){section.hidden = false;});
-    items.forEach(function(item){
-      var match = !query || item.text.indexOf(query) >= 0;
-      item.root.hidden = !match;
-      if (!match) return;
-      count++;
-      if (query) {
-        if (item.root.tagName === 'DETAILS') item.root.open = true;
-        pending.push({item:item, index:0});
-      }
-    });
-    // 聚合入口内仍按卡片筛选；整组未命中时连同提示栏一起隐藏。
-    histories.forEach(function(history){
-      history.hidden = !history.querySelector(':scope > .storage-group:not([hidden])');
-      if (query && !history.hidden) history.open = true;
-    });
-    sections.forEach(function(section){
-      section.hidden = !!query && !section.querySelector('[data-search-persistent]') && !Array.from(section.querySelectorAll('[data-report-search]')).some(function(item){return !item.hidden;});
-    });
-    if (!query) restoreFolds();
-    clear.hidden = !query;
-    input.closest('.report-search').classList.toggle('has-query', !!query);
-    status.textContent = query ? (count ? '找到 ' + count + ' 项匹配内容（表格 / 诊断条目）' : '未找到匹配内容，请更换关键词或清空搜索。') : '搜索范围：磁盘、诊断条目与日志原文';
-    document.dispatchEvent(new Event('report-search-change'));
-    // 清空大表格高亮也要分帧。新搜索可以接管尚未恢复的部分，延续同一批原节点。
-    nearby.forEach(queueEvidence);
-    function resume(){
-      var until = performance.now() + 4;
-      while (highlighted.length) {
-        var pair = highlighted.pop();
-        pair[0].replaceWith(pair[1]);
-        if (performance.now() >= until) { frame = requestAnimationFrame(resume); return; }
-      }
-      if (pending.length) paint(performance.now());
-      else frame = 0;
-    }
-    resume();
-  };
-  function schedule(){
-    cancelSearch();
-    if (!input.value.trim()) return filterAll('');
-    timer = setTimeout(function(){filterAll(input.value);}, 45);
+  });
+
+  function prepareSmartTarget(hash){
+    const match = /^#smart-record-([0-9]+)-([0-9]+)$/.exec(hash);
+    if (!match) return;
+    smartPages.get(match[1])?.(Number(match[2]));
+    return document.getElementById(hash.slice(1));
   }
-  input.addEventListener('compositionstart', function(){composing = true; cancelSearch();});
-  input.addEventListener('compositionend', function(){composing = false; schedule();});
-  input.addEventListener('input', function(event){if (!composing && !event.isComposing) schedule();});
-  clear.addEventListener('click', function(){input.value = ''; filterAll(''); input.focus({preventScroll:true});});
-  input.addEventListener('keydown', function(event){if (!composing && !event.isComposing && event.key === 'Escape') {input.value = ''; filterAll('');}});
+  // 点击时先补齐原生锚点。直接打开、历史前进后退时目标可能尚未挂载。
+  document.addEventListener('click', function(event){
+    const link = event.target.closest('a[href^="#smart-record-"]');
+    if (link) prepareSmartTarget(link.hash);
+  });
+  function followSmartHash(){
+    prepareSmartTarget(location.hash)?.scrollIntoView({block:'center', behavior:'instant'});
+  }
+  window.addEventListener('hashchange', followSmartHash);
+  followSmartHash();
+
   if (view) {
-    view.show(true);
-    const diskItems = allItems.filter(item => !view.sources.has(item.root));
-    diskItems.push(...Array.from(view.list.querySelectorAll('[data-report-search]'), searchItem));
     const controls = storage.querySelector('.storage-switch');
-
-    function select(mode, initial = false){
-      const disks = mode === 'disks';
-      // 搜索中切换时，先还原上一视图自动展开的记录，再按当前视图重新匹配。
-      restoreFolds();
-      view.show(disks);
-      items = disks ? diskItems : allItems;
-      if (!initial) filterAll(input.value);
-    }
-
     controls.addEventListener('click', function(event){
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.getAttribute('aria-pressed') !== 'true') select(button.dataset.view);
+      if (button.getAttribute('aria-pressed') !== 'true') view.show(button.dataset.view === 'disks');
       try { localStorage.setItem(preference, button.dataset.view); } catch { /* 离线文件可能禁用存储。 */ }
     });
-    select(disksSelected ? 'disks' : 'storage', true);
     // RAID 和卷定位到存储组，SMART 定位到完整指标。临时跳转不覆盖手动选择。
     function followTarget(target){
       const mode = diskTargetView(target);
-      if (!mode || (mode === 'disks') === (items === diskItems)) return false;
-      select(mode);
+      if (!mode || (mode === 'disks') === storage.classList.contains('disks-only')) return false;
+      view.show(mode === 'disks');
       return true;
     }
     document.addEventListener('click', function(event){
@@ -420,7 +340,6 @@ function fallbackCopy(text){
   window.addEventListener('hashchange', function(){ anchored = location.hash; layout(); });
   window.addEventListener('pageshow', layout);
   document.addEventListener('toggle', layout, true);
-  document.addEventListener('report-search-change', layout);
   var observer = new ResizeObserver(layout);
   observer.observe(tools);
   observer.observe(document.querySelector('.wrap'));
@@ -477,10 +396,9 @@ document.querySelectorAll('.life-guide-toggle').forEach(function(button){
   });
   window.addEventListener('scroll', close, {passive:true});
   window.addEventListener('resize', close);
-  document.addEventListener('report-search-change', close);
 });
 
-// 关注入口、章节菜单和应用分类共用原生锚点，先恢复被搜索隐藏的跳转目标。
+// 关注入口、章节菜单和应用分类共用原生锚点，先展开目标所在的折叠内容。
 (function(){
   var previous = null, timer = 0;
   // 报告内跳转和桌面直接打开带锚点的报告都要露出异常列，保留左侧两列及正文位置。
@@ -502,14 +420,12 @@ document.querySelectorAll('.life-guide-toggle').forEach(function(button){
     if (!link || !link.closest('.report-attention, .report-tools, .app-category-link, .system-alerts, .ups-event, .cache-label, .past-table, .disk-clues')) return;
     var target = document.getElementById(link.hash.slice(1));
     if (!target) return;
-    var input = document.getElementById('q');
-    if (target.closest('[hidden]')) {input.value = ''; filterAll('');}
     for (var node = target; node; node = node.parentElement) if (node.tagName === 'DETAILS') node.open = true;
     if (previous) previous.classList.remove('report-target');
     previous = target;
     target.classList.add('report-target');
     clearTimeout(timer);
-    timer = setTimeout(function(){target.classList.remove('report-target');}, 1800);
+    timer = setTimeout(function(){target.classList.remove('report-target'); previous = null;}, 1800);
     if (target.tagName === 'TR') requestAnimationFrame(function(){revealMetric(target);});
   });
 })();

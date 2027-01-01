@@ -340,7 +340,7 @@ fn ups_uses_explicit_scans_and_only_displays_decoded_values() {
     let html = render_report(root);
     assert!(html.contains("未检测到 USB UPS") && html.contains("USB 检测 2026-12-26 17:33:50"));
     assert!(!html.contains("UPS 需关注"));
-    assert!(!html.contains(r#"id="ups-info" data-report-search open"#));
+    assert!(!html.contains(r#"id="ups-info" open"#));
     write(
         root,
         "ups/upsc.log",
@@ -359,6 +359,7 @@ fn ups_uses_explicit_scans_and_only_displays_decoded_values() {
         .split_once("</details>")
         .unwrap()
         .0;
+    assert!(ups.starts_with(" open>"));
     for text in [
         "电池供电",
         "电量低",
@@ -371,7 +372,6 @@ fn ups_uses_explicit_scans_and_only_displays_decoded_values() {
         "ups-metrics",
         "ups-records",
         "space-usage critical",
-        "data-report-search open",
         "网络",
         r#"<progress aria-label="电池电量""#,
     ] {
@@ -860,7 +860,9 @@ Filesystem Type Size Used Avail Use% Mounted on
     let html = render_report(root);
     let section = storage_section(&html);
     assert!(section.contains("缓存 SSD 1 块") && section.contains("所有存储池均未识别"));
-    assert!(section.contains(r#"</details><div class="storage-group" data-report-search><div class="storage-title" id="cache-3""#));
+    assert!(section.contains(
+        r#"</details><div class="storage-group"><div class="storage-title" id="cache-3""#
+    ));
     assert_eq!(section.matches("data-historical").count(), 1);
     assert!(!section.contains("本次仅识别到系统盘"));
     assert!(section.contains("disk-nvme-0") && !section.contains("83%"));
@@ -1411,6 +1413,52 @@ fn database_preserves_missing_zero_original_status_nvme_names_and_complete_histo
         r#"<span class="dbad">失败</span> · 2 项属性 <span class="dbad">⚠ 待映射12</span></summary>"#
     ));
     assert!(html.contains(r#"<span>未知状态（原值9）</span> · 1 项属性</summary>"#));
+}
+
+#[test]
+fn smart_pages_keep_original_sample_ids_and_escaped_attributes() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Connection::open(root.path().join("storage_db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(r#"
+        INSERT INTO disk VALUES(1,'TEST','A','hdd',1000000000000,'',''),(2,'EMPTY','B','hdd',1000000000000,'','');
+        WITH RECURSIVE samples(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM samples WHERE i<100)
+        INSERT INTO disk_detection_result SELECT i+1,1,1700000000+i,1,1,
+        '{"ata_smart_attributes":{"table":[{"id":1,"name":"</noscript><!--smart-attrs-->","raw":0}]}}' FROM samples;
+    "#).unwrap();
+    drop(db);
+    let html = render_report(root.path());
+    let groups: Vec<_> = html
+        .split(r#"class="record-pages" data-records="101""#)
+        .skip(1)
+        .map(|group| group.split_once("</noscript></div>").unwrap().0)
+        .collect();
+    assert_eq!(groups.len(), 2);
+    assert!(!html.contains(r#"data-records="0""#));
+    for (group, marker) in groups
+        .iter()
+        .zip([r#"<tr id="smart-record-"#, r#"<details class="rec""#])
+    {
+        let sizes: Vec<_> = group
+            .split("<noscript>")
+            .skip(1)
+            .map(|page| page.matches(marker).count())
+            .collect();
+        assert_eq!(sizes, [50, 50, 1]);
+    }
+    let ids: Vec<_> = groups[0]
+        .split(r#"id="smart-record-0-"#)
+        .skip(1)
+        .map(|row| row.split_once('"').unwrap().0.parse::<usize>().unwrap())
+        .collect();
+    assert_eq!(ids, (0..101).rev().collect::<Vec<_>>());
+    assert_eq!(groups[1].matches("<!--smart-attrs-->").count(), 202);
+    assert_eq!(
+        groups[1]
+            .matches("&lt;/noscript&gt;&lt;!--smart-attrs--&gt;")
+            .count(),
+        101
+    );
 }
 
 #[test]

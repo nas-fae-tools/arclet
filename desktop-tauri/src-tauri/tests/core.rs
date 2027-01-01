@@ -69,6 +69,73 @@ fn real_tgz_scan_uses_embedded_rules_and_original_report_assets() {
 }
 
 #[test]
+fn evidence_pages_preserve_escaped_logs_and_split_only_between_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("log")).unwrap();
+    for count in [1, 50, 51, 100, 101] {
+        // 纯数字后缀会被归一化为同一组，使用不同的进程名区分页边界。
+        let mut log = String::new();
+        for i in 0..count {
+            let name = char::from_u32(0x4e00 + i).unwrap();
+            log.push_str(&format!("2026-10-05T10:00:00+08:00 TEST earlyoom: sending SIGKILL to {name} </noscript><img>\n"));
+        }
+        fs::write(dir.path().join("log/syslog"), log).unwrap();
+        let report = fs::read_to_string(analyze(dir.path()).unwrap().report).unwrap();
+        let pages = report
+            .split_once(&format!(r#"class="evidence-pages" data-groups="{count}">"#))
+            .unwrap()
+            .1
+            .split_once("</noscript></div>")
+            .unwrap()
+            .0;
+        let sizes: Vec<_> = pages
+            .split("<noscript>")
+            .skip(1)
+            .map(|page| page.matches(r#"<div class="match">"#).count())
+            .collect();
+        assert_eq!(
+            sizes,
+            (0..count as usize)
+                .step_by(50)
+                .map(|n| (count as usize - n).min(50))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            pages.matches("&lt;/noscript&gt;&lt;img&gt;").count(),
+            count as usize
+        );
+        assert!(!pages.contains("<img>"));
+    }
+}
+
+#[test]
+fn boot_pages_keep_every_timestamp_at_the_page_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("log")).unwrap();
+    let mut log = String::new();
+    for day in 0..51 {
+        log.push_str(&format!(
+            "2026-{:02}-{:02}T10:00:00+08:00 NAS-TEST kernel: [ 0.000000] Linux version test\n",
+            8 + day / 31,
+            1 + day % 31
+        ));
+        if day < 49 {
+            continue;
+        }
+        fs::write(dir.path().join("log/syslog"), &log).unwrap();
+        let report = fs::read_to_string(analyze(dir.path()).unwrap().report).unwrap();
+        let boots = report.split_once(r#"id="boot-records""#).unwrap().1;
+        let pages = boots.split_once("</details>").unwrap().0;
+        let sizes: Vec<_> = pages
+            .split("<noscript>")
+            .skip(1)
+            .map(|page| page.matches(r#"class="boot-time-copy""#).count())
+            .collect();
+        assert_eq!(sizes, if day == 49 { vec![50] } else { vec![50, 1] });
+    }
+}
+
+#[test]
 fn boot_report_warns_in_the_collapsed_summary() {
     const ACTIVITY: &str =
         "2026-10-05T01:00:00+08:00 NAS-TEST dhclient[100]: bound to 192.0.2.10\n";
@@ -104,7 +171,7 @@ fn boot_report_warns_in_the_collapsed_summary() {
             "fold-disk"
         };
         assert_eq!(opening, format!(r#" class="{expected_class}""#));
-        assert!(summary.starts_with(" data-report-search><summary>"));
+        assert!(summary.starts_with("><summary>"));
         assert!(summary.contains(&format!(
             "异常 {} 次 · 风险服务 {} 次",
             usize::from(abnormal),

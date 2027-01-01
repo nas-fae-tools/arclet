@@ -4,6 +4,7 @@ use std::{borrow::Cow, fmt::Write, path::Path};
 const CSS: &str = include_str!("../assets/report.css");
 const JS: &str = include_str!("../assets/report.js");
 
+const PAGE_SIZE: usize = 50;
 const CHUNK: usize = 64 * 1024;
 
 // 章节共用一个缓冲区。格式化调用只返回 fmt::Error，保留首次写入失败的原始原因，
@@ -32,6 +33,52 @@ impl<'a> Html<'a> {
                 self.buffer.clear();
             }
         }
+    }
+    // 开启脚本时 noscript 的正文只是一段文本，展开时才解析当前页。
+    // 禁用脚本时浏览器直接展示全部证据。日志和标识仍须在写入时做 HTML 转义，
+    // 既防止提前结束 noscript，也避免翻页时把原文当作标签解析。
+    pub(crate) fn begin_evidence(&mut self, total: usize) {
+        let _ = write!(
+            self,
+            r#"<div class="evidence-pages" data-groups="{total}"><noscript>"#
+        );
+    }
+    pub(crate) fn page_break(&mut self, index: usize) -> bool {
+        if index == 0 || !index.is_multiple_of(PAGE_SIZE) {
+            return false;
+        }
+        self.push_str("</noscript><noscript>");
+        true
+    }
+    pub(crate) fn end_evidence(&mut self) {
+        self.push_str("</noscript></div>");
+    }
+    // 每页独立输出完整的表格或检测列表，禁用脚本时仍是合法 HTML。
+    // 迭代器顺序由各章节决定，SMART 原始样本序号不随倒序分页而改变。
+    pub(crate) fn record_pages<I: ExactSizeIterator>(
+        &mut self,
+        mut records: I,
+        smart_disk: Option<usize>,
+        mut render: impl FnMut(&mut Self, std::iter::Take<&mut I>),
+    ) {
+        let _ = write!(
+            self,
+            r#"<div class="record-pages" data-records="{}""#,
+            records.len()
+        );
+        if let Some(index) = smart_disk {
+            let _ = write!(
+                self,
+                r#" data-smart-disk="{index}" data-page-size="{PAGE_SIZE}""#
+            );
+        }
+        self.push_str(">");
+        for _ in (0..records.len()).step_by(PAGE_SIZE) {
+            self.push_str("<noscript>");
+            render(self, records.by_ref().take(PAGE_SIZE));
+            self.push_str("</noscript>");
+        }
+        self.push_str("</div>");
     }
     fn finish(self) -> Result<(), String> {
         self.status?;
@@ -86,7 +133,7 @@ pub fn escape(value: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
-// 保留现版报告的布局类、折叠证据、搜索、复制和内联资源。
+// 保留现版报告的布局类、折叠证据、复制和内联资源。
 // 只输出 Rust 已实际扫描的数据；未迁移的结构化章节不生成空结果冒充正常。
 pub fn render(
     input: &Path,
@@ -188,7 +235,7 @@ pub fn render(
     if !data.apps.is_empty() && !categories.contains(&"应用中心") {
         html.push_str(r##"<a href="#appver">应用中心</a>"##);
     }
-    html.push_str(r##"</nav><button class="chapter-more" type="button" aria-expanded="false" aria-controls="chapter-menu" hidden><span>更多章节</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="chapter-menu" class="chapter-menu" aria-label="全部报告章节" hidden></div></div><div class="report-search" role="search"><span id="report-search-status" role="status" aria-live="polite" aria-atomic="true">搜索范围：磁盘、诊断条目与日志原文</span><div class="search-field"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="q" type="search" aria-label="搜索磁盘、诊断条目、来源文件及日志原文" placeholder="搜索关键词或原文" aria-describedby="report-search-status"><button id="search-clear" type="button" hidden>清空</button></div></div></div>"##);
+    html.push_str(r##"</nav><button class="chapter-more" type="button" aria-expanded="false" aria-controls="chapter-menu" hidden><span>更多章节</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button><div id="chapter-menu" class="chapter-menu" aria-label="全部报告章节" hidden></div></div></div>"##);
     if issues == 0 && data.apps.failures.is_empty() {
         html.push_str(r#"<p class="empty">未命中规则，不代表设备无故障。</p>"#);
     }
@@ -248,7 +295,7 @@ pub fn render(
             };
             let _ = write!(
                 html,
-                r#"<details class="fold-disk{fault}{mcu}" id="rule-{ci}-{ri}" data-report-search data-t="{}"><summary><span>{warn}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span></summary>"#,
+                r#"<details class="fold-disk{fault}{mcu}" id="rule-{ci}-{ri}" data-t="{}"><summary><span>{warn}{}</span><span class="dsub">{}</span><span class="cnt">{} 条</span></summary>"#,
                 escape(&format!("{} {}", kw.term, kw.result).to_lowercase()),
                 escape(&kw.result),
                 if mcu.is_empty() {
@@ -269,10 +316,12 @@ pub fn render(
             if !kw.advice.is_empty() {
                 let _ = write!(html, r#"<p class="hint">{}</p>"#, escape(&kw.advice));
             }
-            for evidence in &result.matches {
+            html.begin_evidence(result.matches.len());
+            for (index, evidence) in result.matches.iter().enumerate() {
+                html.page_break(index);
                 let _ = write!(
                     html,
-                    r#"<div class="match"><div class="evidence-toolbar"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)" data-search-ignore>复制本条证据</button></div><pre><span class="hl">{}</span>"#,
+                    r#"<div class="match"><div class="evidence-toolbar"><div class="loc">{} : 第 {} 行</div><button class="evidence-copy" type="button" onclick="copyEvidence(this)">复制本条证据</button></div><pre><span class="hl">{}</span>"#,
                     escape(&evidence.file),
                     evidence.line_no,
                     escape(&evidence.line)
@@ -283,6 +332,7 @@ pub fn render(
                 }
                 html.push_str("</pre></div>");
             }
+            html.end_evidence();
             html.push_str("</div></details>");
         }
         html.push_str("</section>");
