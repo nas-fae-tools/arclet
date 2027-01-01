@@ -474,7 +474,7 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
     if data.layout.is_empty() {
         return;
     }
-    html.push_str(r#"<section class="report-section storage-overview"><div class="metric-heading metric-heading-section"><h2 id="disksec">存储与磁盘</h2><p class="metric-note" data-search-ignore>"#);
+    html.push_str(r#"<section class="report-section storage-overview"><div class="metric-heading metric-heading-section"><h2 id="disksec">存储与磁盘</h2><p class="metric-note">"#);
     let combined = recovery::combined_history(data);
     recovery::heading(html, data, combined);
     html.push_str(r#"</p><div class="storage-switch" role="group" aria-label="存储与磁盘视图" hidden><button type="button" data-view="disks" aria-pressed="true">硬盘视图</button><button type="button" data-view="storage" aria-pressed="false">存储视图</button></div></div>"#);
@@ -501,7 +501,7 @@ fn storage_groups(html: &mut crate::report::Html<'_>, data: &Structured, rule_id
             html.push_str("</details>");
         }
     }
-    html.push_str(r#"<p class="metric-note" data-search-ignore>RAID 在线/应有取自 mdstat.log，缺失位需结合成员盘核对。SMART 5、197、198 为介质指标，199 为接口 CRC 错误。NVMe 已用寿命 ≥80% 或备用空间低于阈值标红，累计写入按 512000 字节/单位换算。PCI 槽位取最新枚举。</p></section>"#);
+    html.push_str(r#"<p class="metric-note">RAID 在线/应有取自 mdstat.log，缺失位需结合成员盘核对。SMART 5、197、198 为介质指标，199 为接口 CRC 错误。NVMe 已用寿命 ≥80% 或备用空间低于阈值标红，累计写入按 512000 字节/单位换算。PCI 槽位取最新枚举。</p></section>"#);
 }
 
 fn storage_card(
@@ -517,10 +517,7 @@ fn storage_card(
     } else {
         ""
     };
-    let _ = write!(
-        html,
-        r#"<div class="storage-group" data-report-search{history}>"#
-    );
+    let _ = write!(html, r#"<div class="storage-group"{history}>"#);
     if group.system {
         power::system_disk(html, data, group, group_idx, rule_ids);
     } else {
@@ -780,7 +777,7 @@ pub fn disks(html: &mut crate::report::Html<'_>, data: &Structured, rule_ids: &[
         "</script><script>document.documentElement.classList.remove('storage-pending')</script>",
     );
     {
-        html.push_str(r#"<section class="report-section"><h2 id="diskdiag">硬盘诊断</h2><details class="fold-disk" data-report-search data-t="块设备信息 lsblk"><summary><span>块设备信息</span></summary><div class="fold-body">"#);
+        html.push_str(r#"<section class="report-section"><h2 id="diskdiag">硬盘诊断</h2><details class="fold-disk" data-t="块设备信息 lsblk"><summary><span>块设备信息</span></summary><div class="fold-body">"#);
         for (source, text) in &data.blocks {
             let _ = write!(
                 html,
@@ -817,7 +814,7 @@ pub fn system(html: &mut crate::report::Html<'_>, data: &Structured) {
         &[&d.model, &d.sn],
     );
     // 此 DOM 与原 writeReportHeader 之外的工单模板一致；内容直接来自原模板，不另建报告主题。
-    html.push_str(r#"<section class="report-section"><h2 id="sysinfo">系统信息</h2><details class="fold-disk" data-search-persistent><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body"><div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板"><span class="template-indicator" aria-hidden="true"></span><button class="btn ghost" type="button" role="tab" id="sysinfoTab" aria-controls="sysinfoPanel" aria-selected="true" tabindex="0" data-text-id="sysinfoText">工单模板</button><button class="btn ghost" type="button" role="tab" id="afterSalesTab" aria-controls="afterSalesPanel" aria-selected="false" tabindex="-1" data-text-id="afterSalesText">售后模板</button></div><button class="btn ghost" id="templateCopyButton" type="button" data-text-id="sysinfoText" onclick="copyText(this.getAttribute('data-text-id'), this)">📋 复制工单模板</button></div>"#);
+    html.push_str(r#"<section class="report-section"><h2 id="sysinfo">系统信息</h2><details class="fold-disk"><summary><span>📋 工单信息模板（TAPD / 售后，点开后编辑或复制）</span></summary><div class="fold-body"><div class="template-toolbar"><div class="template-tabs" id="infoTemplateTabs" role="tablist" aria-label="信息模板"><span class="template-indicator" aria-hidden="true"></span><button class="btn ghost" type="button" role="tab" id="sysinfoTab" aria-controls="sysinfoPanel" aria-selected="true" tabindex="0" data-text-id="sysinfoText">工单模板</button><button class="btn ghost" type="button" role="tab" id="afterSalesTab" aria-controls="afterSalesPanel" aria-selected="false" tabindex="-1" data-text-id="afterSalesText">售后模板</button></div><button class="btn ghost" id="templateCopyButton" type="button" data-text-id="sysinfoText" onclick="copyText(this.getAttribute('data-text-id'), this)">📋 复制工单模板</button></div>"#);
     let _ = write!(
         html,
         r#"<div role="tabpanel" id="sysinfoPanel" aria-labelledby="sysinfoTab"><textarea class="basic-pre template-editor" id="sysinfoText" aria-labelledby="sysinfoTab" rows="18" autocomplete="off" spellcheck="false">{}</textarea></div><div role="tabpanel" id="afterSalesPanel" aria-labelledby="afterSalesTab" hidden><textarea class="basic-pre template-editor" id="afterSalesText" aria-labelledby="afterSalesTab" rows="11" autocomplete="off" spellcheck="false">{}</textarea></div><p class="hint">可直接修改内容；修改仅在本次打开期间保留，刷新或重新打开后恢复初始内容。</p></div></details>"#,
@@ -829,7 +826,7 @@ pub fn system(html: &mut crate::report::Html<'_>, data: &Structured) {
         let warnings = memory.devices.iter().filter(|d| d.warn).count();
         let _ = write!(
             html,
-            r#"<div data-report-search><details class="fold-disk" id="memory-info"><summary><span>{}</span><span class="dsub">{}</span>"#,
+            r#"<details class="fold-disk" id="memory-info"><summary><span>{}</span><span class="dsub">{}</span>"#,
             e(&memory.title),
             if count > 0 {
                 format!("已安装 {count} 条")
@@ -892,7 +889,7 @@ pub fn system(html: &mut crate::report::Html<'_>, data: &Structured) {
                 e(&format!("{}\n{}", hit.line, hit.context.join("\n")))
             );
         }
-        html.push_str("</details></div></details></div>");
+        html.push_str("</details></div></details>");
     }
     power::ups(html, &data.storage.ups);
     boots(html, data);
@@ -923,34 +920,38 @@ fn boots(html: &mut crate::report::Html<'_>, data: &Structured) {
     };
     let _ = write!(
         html,
-        r#"<details class="fold-disk{fault}" id="boot-records" data-report-search><summary><span>{warning}开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span><span class="cnt">{total} 条</span></summary><div class="fold-body"><div class="table-scroll" style="max-height:70vh"><table class="smart-table"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>"#
+        r#"<details class="fold-disk{fault}" id="boot-records"><summary><span>{warning}开关机记录</span><span class="dsub">开机 {boot_count} 次 · 关机/重启 {off_count} 次 · 异常 {abnormal} 次 · 风险服务 {risk} 次</span><span class="cnt">{total} 条</span></summary><div class="fold-body">"#
     );
-    for event in &data.boots {
-        let (kind, color) = if event.abnormal {
-            ("开机（⚠ 异常关机）", "color:#b91c1c;font-weight:700;")
-        } else if event.risk {
-            ("开机（⚠ 恶意关机服务）", "color:#b45309;font-weight:700;")
-        } else {
-            (event.kind.as_str(), "")
-        };
-        let detail = if !event.abnormal_evidence.is_empty() {
-            event.abnormal_evidence.as_str()
-        } else if event.abnormal {
-            "上次会话无正常关机流程，疑似直接断电/死机断电；具体原因需结合日志核对。"
-        } else if event.risk {
-            "本次开机后检测到 shutdown.service - Auto Shutdown，请核对服务来源。"
-        } else {
-            &event.detail
-        };
-        let _ = write!(
-            html,
-            r#"<tr><td><button class="boot-time-copy" type="button" title="点击复制时间戳" onclick="copyReportText(this.textContent)">{}</button></td><td style="{color}white-space:nowrap">{}</td><td>{}</td></tr>"#,
-            e(&event.time),
-            e(kind),
-            e(detail)
-        );
-    }
-    html.push_str("</tbody></table></div></div></details>");
+    html.record_pages(data.boots.iter(), None, |html, page| {
+        html.push_str(r#"<div class="table-scroll" style="max-height:70vh"><table class="smart-table"><thead><tr><th>时间</th><th>事件</th><th>说明</th></tr></thead><tbody>"#);
+        for event in page {
+            let (kind, color) = if event.abnormal {
+                ("开机（⚠ 异常关机）", "color:#b91c1c;font-weight:700;")
+            } else if event.risk {
+                ("开机（⚠ 恶意关机服务）", "color:#b45309;font-weight:700;")
+            } else {
+                (event.kind.as_str(), "")
+            };
+            let detail = if !event.abnormal_evidence.is_empty() {
+                event.abnormal_evidence.as_str()
+            } else if event.abnormal {
+                "上次会话无正常关机流程，疑似直接断电/死机断电；具体原因需结合日志核对。"
+            } else if event.risk {
+                "本次开机后检测到 shutdown.service - Auto Shutdown，请核对服务来源。"
+            } else {
+                &event.detail
+            };
+            let _ = write!(
+                html,
+                r#"<tr><td><button class="boot-time-copy" type="button" title="点击复制时间戳" onclick="copyReportText(this.textContent)">{}</button></td><td style="{color}white-space:nowrap">{}</td><td>{}</td></tr>"#,
+                e(&event.time),
+                e(kind),
+                e(detail)
+            );
+        }
+        html.push_str("</tbody></table></div>");
+    });
+    html.push_str("</div></details>");
 }
 
 #[cfg(test)]

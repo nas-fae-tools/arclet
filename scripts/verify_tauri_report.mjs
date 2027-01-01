@@ -49,7 +49,7 @@ try {
     } else if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails);
   });
   await send('Runtime.enable');
-  while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof filterAll === 'function'")) await delay(50);
+  while (Date.now() < until && !await evaluate("document.readyState === 'complete' && typeof copyEvidence === 'function'")) await delay(50);
   // 模拟后续大段日志尚未到达，直接比较此时可见的列宽和完整页面列宽。
   const raw = await readFile(report, 'utf8');
   const cut = raw.indexOf('<script>', raw.indexOf('class="foot"'));
@@ -74,20 +74,31 @@ try {
   assert.ok(await evaluate("!!document.querySelector('[data-view=disks][aria-pressed=true]') && !!document.querySelector('.disk-list #disk-hdd-0')"));
   results.push('首次打开默认硬盘视图，页尾脚本执行前视图按钮和硬盘列宽已就位');
   assert.equal(await evaluate("document.querySelectorAll('#memory-table tbody tr').length"), 1);
-  assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 1 次')"));
+  assert.ok(await evaluate("document.getElementById('boot-records').textContent.includes('开机 51 次')"));
   assert.equal(await evaluate(`(async () => {
-    const times = [...document.querySelectorAll('#boot-records tbody tr td:first-child button')];
-    if (!times.length) return false;
+    const boot = document.getElementById('boot-records');
+    const toggle = async () => {
+      const done = new Promise(resolve => boot.addEventListener('toggle', resolve, {once:true}));
+      boot.querySelector('summary').click();
+      await done;
+    };
+    if (boot.querySelector('tbody')) return false;
+    await toggle();
+    const times = [...boot.querySelectorAll('tbody .boot-time-copy')];
+    if (times.length !== 50) return false;
+    boot.querySelector('.evidence-pager button:last-child').click();
+    if (times[0].isConnected || boot.querySelectorAll('tbody tr').length !== 1) return false;
+    await toggle();
+    if (boot.querySelector('tbody')) return false;
+    await toggle();
+    if (boot.querySelector('input').value !== '2' || boot.querySelectorAll('tbody tr').length !== 1) return false;
     const clipboard = navigator.clipboard;
     const original = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
     try {
       let copied;
       Object.defineProperty(clipboard, 'writeText', {configurable: true, value: async value => { copied = value; }});
-      for (const button of times) {
+      for (const button of boot.querySelectorAll('.boot-time-copy')) {
         const timestamp = button.textContent;
-        filterAll(timestamp.slice(0, 10));
-        for (let frame = 0; frame < 60 && !button.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
-        if (!button.querySelector('mark.search-hit')) return false;
         copied = undefined;
         button.click();
         await Promise.resolve();
@@ -95,12 +106,68 @@ try {
       }
       return true;
     } finally {
-      filterAll('');
+      await toggle();
       if (original) Object.defineProperty(clipboard, 'writeText', original);
       else delete clipboard.writeText;
     }
   })()`), true);
-  results.push('开关机时间可搜索、高亮；点击高亮后的时间复制完整时间戳，原文和提示均正常');
+  results.push('开关机记录按页加载，收起释放并恢复末页，点击时间复制完整时间戳');
+  assert.equal(await evaluate(`(async () => {
+    async function toggle(node){
+      const changed = new Promise(resolve => node.addEventListener('toggle', resolve, {once:true}));
+      node.open = !node.open;
+      await changed;
+    }
+    const [hdd, nvme] = document.querySelectorAll('[data-smart-disk]');
+    const outer = hdd.closest('details').parentElement.closest('details');
+    if (document.querySelector('.record-pages table, .record-pages .rec')) return false;
+    await toggle(outer);
+    if (hdd.querySelector('tr')) return false;
+    await toggle(hdd.closest('details'));
+    await toggle(nvme.closest('details'));
+    if (hdd.querySelectorAll('tbody tr').length !== 50 || hdd.querySelector('tbody tr').id !== 'smart-record-0-100') return false;
+    nvme.querySelector('.evidence-pager button:last-child').click();
+    if (!nvme.querySelector('#smart-record-1-0') || hdd.querySelector('input').value !== '1') return false;
+    await toggle(outer);
+    if (hdd.querySelector('table') || nvme.querySelector('table')) return false;
+    const jump = document.createElement('a');
+    jump.href = '#smart-record-0-0';
+    document.body.append(jump);
+    jump.click();
+    jump.remove();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const target = document.querySelector('tr:target');
+    if (!target?.offsetHeight || target.id !== 'smart-record-0-0' || hdd.querySelector('input').value !== '3'
+      || !target.innerText.includes('失败') || !target.cells[5].style.color || !nvme.querySelector('#smart-record-1-0')) return false;
+    history.replaceState(null, '', location.pathname + location.search);
+    await toggle(outer);
+    const [full, flash] = document.querySelectorAll('.disk-item .record-pages:not([data-smart-disk])');
+    const disk = full.closest('details');
+    await toggle(disk.parentElement.closest('details'));
+    await toggle(disk);
+    if (full.querySelectorAll('.rec').length !== 50 || full.querySelector('table')) return false;
+    const record = full.querySelector('.rec');
+    await toggle(record);
+    if (!record.querySelector('table')?.textContent.includes('Test</noscript><!--smart-attrs-->')
+      || record.querySelectorAll('tbody tr').length !== 2 || !record.querySelector('td[style]')) return false;
+    await toggle(record);
+    if (full.querySelector('table')) return false;
+    full.querySelector('.evidence-pager button:last-child').click();
+    full.querySelector('.evidence-pager button:last-child').click();
+    if (record.isConnected || full.querySelectorAll('.rec').length !== 1 || !full.querySelector('summary .dbad')) return false;
+    await toggle(flash.closest('details'));
+    await toggle(flash.querySelector('.rec'));
+    if (!flash.querySelector('table')?.textContent.includes('unsafe_shutdowns')) return false;
+    await toggle(disk);
+    if (full.querySelector('.rec')) return false;
+    await toggle(disk);
+    const restored = full.querySelector('input').value === '3' && !full.querySelector('table');
+    await toggle(disk.parentElement.closest('details'));
+    scrollTo({top:0, behavior:'instant'});
+    return restored && !flash.querySelector('.rec') && !full.querySelector('.rec');
+  })()`), true, 'SMART 应按硬盘独立分页并保留历史链接、告警和完整属性');
+  results.push('SMART 跨页定位、硬盘独立翻页、ATA 和 NVMe 二级按需加载与释放正常');
   assert.ok(await evaluate("document.querySelectorAll('.attention-link').length > 0 && [...document.querySelectorAll('.attention-link')].every(a => document.getElementById(a.getAttribute('href').slice(1)))"), '重点关注必须定位到本次真实证据');
   results.push('真实报告载入原样式与脚本，内存和启动结构化数据存在');
   const templates = await evaluate(String.raw`(() => {
@@ -121,56 +188,50 @@ try {
   assert.ok(templates.before[0].includes('固件版本：TEST-FIRMWARE') && templates.before[1].includes('设备SN号：SYNTHETIC-NAS-SN'));
   assert.ok(templates.switched && templates.preserved && templates.restored && templates.copied);
   results.push('原工单和售后模板数据、页签切换及临时编辑保持正常');
-  assert.ok(await evaluate("filterAll('SYNTHETIC-DISK-SN'); document.querySelectorAll('mark.search-hit').length > 0"));
-  assert.ok(await evaluate("filterAll('NO-SUCH-SYNTHETIC-ITEM'); document.getElementById('report-search-status').textContent.includes('未找到')"));
-  assert.ok(await evaluate("document.getElementById('search-clear').click(); document.querySelectorAll('mark.search-hit').length === 0 && [...document.querySelectorAll('[data-report-search]')].every(item => !item.hidden || view.sources.has(item))"));
+  assert.ok(await evaluate("!document.querySelector('[role=search], [data-report-search], #q, .match') && typeof filterAll === 'undefined'"));
   assert.equal(await evaluate(`(async () => {
-    const input = document.querySelector('#q');
-    input.focus();
-    const field = getComputedStyle(input.closest('.search-field'));
-    if (field.boxShadow !== 'none' || !input.matches(':focus')) return false;
-    const folds = [...document.querySelectorAll('details')].map(node => [node, node.open]);
-    input.dispatchEvent(new CompositionEvent('compositionstart'));
-    input.value = 'SYNTHETIC-DISK-SN';
-    input.dispatchEvent(new InputEvent('input', {isComposing:true}));
-    await new Promise(resolve => setTimeout(resolve, 220));
-    if (document.querySelector('mark.search-hit')) return false;
-    input.dispatchEvent(new CompositionEvent('compositionend'));
-    for (let frame = 0; frame < 60 && !document.querySelector('mark.search-hit'); frame++) await new Promise(requestAnimationFrame);
-    if (!document.querySelector('mark.search-hit')) return false;
-    input.value = '日志';
-    input.dispatchEvent(new InputEvent('input'));
-    input.value = '';
-    input.dispatchEvent(new InputEvent('input'));
-    if (!folds.every(([node, open]) => node.open === open)) return false;
-    await new Promise(resolve => setTimeout(resolve, 220));
-    return !document.querySelector('mark.search-hit') && folds.every(([node, open]) => node.open === open);
-  })()`), true, '输入法组合期间不应搜索，清空立即还原展开状态并取消尚未完成的搜索');
-  results.push('原报告搜索、高亮、无结果提示和清空恢复正常');
-  assert.equal(await evaluate(`(async () => {
-    const block = document.querySelector('.match');
-    const raw = block.querySelector('.evidence-full, pre:not(.evidence-preview)');
-    const original = raw.textContent;
-    const rule = block.closest('details[data-report-search]');
-    const open = rule.open, top = scrollY, copy = copyReportText;
+    const group = document.querySelector('.evidence-pages[data-groups="101"]');
+    const rule = group.closest('details');
+    const [first, last] = group.querySelectorAll('.evidence-pager');
+    const count = () => group.querySelectorAll('.match').length;
+    const toggle = async () => {
+      const changed = new Promise(done => rule.addEventListener('toggle', done, {once:true}));
+      rule.querySelector('summary').click();
+      await changed;
+    };
+    const copy = copyReportText, top = scrollY;
     try {
-      filterAll(raw.querySelector('.hl').textContent);
-      if (!rule.open || rule.hidden) return false;
-      block.scrollIntoView({behavior:'instant', block:'center'});
-      for (let i = 0; i < 60 && !raw.querySelector('mark.search-hit'); i++) await new Promise(requestAnimationFrame);
-      if (!raw.querySelector('mark.search-hit')) return false;
+      await toggle();
+      if (count() !== 50 || !first.querySelector('button').disabled) return false;
+      const old = group.querySelector('.match');
+      last.querySelector('button:last-child').click();
+      const input = first.querySelector('input');
+      if (old.isConnected || count() !== 50 || input.value !== '2') return false;
+      first.querySelector('button').click();
+      if (last.querySelector('input').value !== '1') return false;
+      for (const value of ['', '0', '4', '1.5', '3']) {
+        input.value = value;
+        input.dispatchEvent(new Event('change'));
+        if (input.value !== (value === '3' ? '3' : '1')) return false;
+      }
+      if (count() !== 1 || !last.querySelector('button:last-child').disabled) return false;
+      const raw = group.querySelector('pre').textContent;
+      if (group.querySelector('img') || window.unescapedLog || !raw.includes('</noscript><img')) return false;
+      await toggle();
+      if (count() !== 0) return false;
+      await toggle();
+      if (count() !== 1 || input.value !== '3') return false;
       let copied;
       copyReportText = value => { copied = value; };
-      block.querySelector('.evidence-copy').click();
-      filterAll('');
-      return copied.endsWith(original) && rule.open === open && !raw.querySelector('mark') && raw.textContent === original;
+      group.querySelector('.evidence-copy').click();
+      return copied.endsWith(raw) && copied.includes('第 103 行');
     } finally {
       copyReportText = copy;
-      filterAll('');
+      if (rule.open) await toggle();
       scrollTo({top, behavior:'instant'});
     }
-  })()`), true, '证据滚入视口后应高亮，复制和清空搜索保留完整原文');
-  results.push('滚动到证据后高亮，复制全文并恢复原始展开状态');
+  })()`), true, '分页必须替换旧页、还原页码并原样复制日志');
+  results.push('无全文搜索，101 组证据按需分页，非法页码、折叠恢复和原文转义正常');
   assert.equal(await evaluate(`(() => {
     if (document.querySelector('#report-details,[aria-controls=report-details]')) return false;
     const button = document.querySelector('.report-actions button[data-path]');
@@ -195,37 +256,21 @@ try {
       && !localStorage.getItem('nasdiag.storageView');
     history.replaceState(null, '', location.pathname + location.search);
     return ok;
-  })()`));
+  })()`), 'RAID 提醒应切换到五列成员表并保留视图偏好');
   results.push('降级提醒自动切到精简的存储视图，保留原视图偏好');
-  assert.ok(await evaluate(`(async () => {
+  assert.equal(await evaluate(`(() => {
     const row = document.getElementById('disk-hdd-0');
     const metric = row.querySelector('span.bad');
     const table = row.closest('table');
     const compact = () => !metric.offsetWidth && Math.abs(row.cells[5].getBoundingClientRect().right - table.getBoundingClientRect().right) < 2;
-    if (!compact()) return false;
-    filterAll('393216');
-    for (let i = 0; i < 60 && !metric.querySelector('mark'); i++) await new Promise(requestAnimationFrame);
-    const visible = !!metric.querySelector('mark')?.offsetWidth;
-    filterAll('');
-    return visible && compact();
-  })()`));
-  results.push('搜索 SMART 数值时显示命中列，清空后恢复五列成员表');
-  assert.equal(await evaluate(`(async () => {
-    const row = document.getElementById('disk-hdd-0');
-    const group = row.closest('.storage-group');
-    filterAll('SYNTHETIC-DISK-SN');
-    const visible = group && !row.closest('details') && row.getClientRects().length > 0
-      && document.querySelectorAll('.storage-group:not([hidden])').length === 1;
+    if (!compact() || !row.getClientRects().length) return false;
     const original = window.copyReportText;
     const copied = [];
     try {
       window.copyReportText = value => copied.push(value);
       const [model, serial] = row.querySelectorAll('.disk-copy');
-      for (let frame = 0; frame < 30 && !serial.querySelector('mark.search-hit'); frame++) {
-        await new Promise(requestAnimationFrame);
-      }
       model.click();
-      serial.querySelector('mark.search-hit').click();
+      serial.click();
       const raw = JSON.parse('{' + row.querySelector('[hidden]').textContent.trim().replace(/,$/, '') + '}');
       if (copied.length !== 2 || copied[0] !== raw.model || copied[1] !== raw.serial) return false;
       const slot = row.querySelector('.disk-slot button');
@@ -234,19 +279,17 @@ try {
       if (copied[2] !== row.querySelector('[hidden]').textContent) return false;
     } finally {
       window.copyReportText = original;
-      filterAll('');
     }
-    return visible && document.querySelectorAll('.storage-group[hidden]').length === 0;
+    return document.querySelectorAll('.storage-group[hidden]').length === 0;
   })()`), true);
-  results.push('按序列号过滤存储组，型号和高亮的序列号分别复制原值，清空恢复全部存储组');
-  const diskView = await evaluate(`(async () => {
+  results.push('精简表隐藏 SMART 指标，型号、序列号和盘位可分别复制原值');
+  const diskView = await evaluate(`(() => {
     const controls = document.querySelector('.storage-switch');
     const storage = controls.querySelector('[data-view=storage]');
     const disks = controls.querySelector('[data-view=disks]');
     const row = document.getElementById('disk-hdd-2');
     const group = row.closest('.storage-group');
     const original = [...group.querySelectorAll('tr[id]')];
-    const input = document.getElementById('q');
     const selected = () => controls.querySelector('[aria-pressed=true]').dataset.view;
     const result = {initial:selected()};
     disks.click();
@@ -263,24 +306,16 @@ try {
       window.copyReportText = value => values.push(value);
       const [model, serial] = row.querySelectorAll('.disk-copy');
       const raw = row.querySelector('[hidden]').textContent;
-      const queries = ['ata2', '硬盘2', model.textContent, serial.textContent];
-      result.counts = queries.map(query => {
-        input.value = query;
-        filterAll(query);
-        return [...document.querySelectorAll('.disk-list tr[id]')].filter(r => r.getClientRects().length).length;
-      });
-      for (let i = 0; i < 60 && !serial.querySelector('mark'); i++) await new Promise(requestAnimationFrame);
-      serial.querySelector('mark').click();
+      serial.click();
       model.click();
       row.querySelector('.disk-slot button').click();
       result.copied = values.join('|') === [serial.textContent, model.textContent, raw].join('|');
       storage.click();
       result.restored = row.cells.length === 12 && original.every((r, i) => group.querySelectorAll('tr[id]')[i] === r);
       disks.click();
-      result.filtered = row.cells.length === 13 && row.getClientRects().length > 0 && !original[0].getClientRects().length;
+      result.visible = row.cells.length === 13 && original.every(r => r.getClientRects().length > 0);
     } finally {
       window.copyReportText = copy;
-      document.getElementById('search-clear').click();
       storage.click();
     }
     return result;
@@ -288,9 +323,9 @@ try {
   assert.deepEqual(diskView, {
     initial:'storage', mode:'disks', labels:[['ata1', '硬盘2', '硬盘10'], ['nvme1']],
     owners:[['外部存储', '存储池2', '存储池2'], ['SSD缓存1']], metrics:true, unique:true,
-    counts:[1, 1, 2, 1], copied:true, restored:true, filtered:true,
+    copied:true, restored:true, visible:true,
   });
-  results.push('硬盘视图分表、自然排序、所属和逐盘筛选正确，切换保留高亮复制、原始顺序和唯一锚点');
+  results.push('硬盘视图分表、自然排序、所属正确，切换保留复制功能、原始顺序和唯一锚点');
   await evaluate("window.beforeReload = true");
   await send('Page.reload');
   const storageUntil = Date.now() + 10000;
@@ -302,18 +337,19 @@ try {
     ") && document.querySelector('.foot').textContent.endsWith(" + JSON.stringify(version) + ")"));
   await send('Emulation.setDeviceMetricsOverride', { width: 440, height: 840, deviceScaleFactor: 1, mobile: false });
   assert.ok(await evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth"));
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.report-tools')).flexWrap"), 'wrap');
+  assert.ok(await evaluate("document.querySelector('.chapter-bar').offsetWidth === document.querySelector('.report-tools').clientWidth"));
   assert.ok(await evaluate(`(async () => {
     window.scrollTo({top:0, behavior:'instant'});
-    await new Promise(requestAnimationFrame);
     const menu = document.querySelector('.chapter-menu');
     const more = document.querySelector('.chapter-more');
+    // 视口缩小后，章节栏要等 ResizeObserver 通知并在下一帧重算溢出状态。
+    for (let i = 0; i < 60 && more.hidden; i++) await new Promise(requestAnimationFrame);
     if (more.hidden || document.querySelector('.report-origin').open) return false;
     more.click();
     const first = menu.querySelector('a:not([hidden])');
     const box = first.getBoundingClientRect();
     const hit = first.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-    document.querySelector('#q').focus();
+    document.querySelector('.report-actions button').focus({preventScroll:true});
     if (!hit || !menu.hidden) return false;
     location.hash = 'disk-hdd-0';
     await new Promise(requestAnimationFrame);
@@ -327,7 +363,7 @@ try {
     const scroller = row.closest('.table-scroll');
     return visible && scroller.scrollWidth > scroller.clientWidth
       && localStorage.getItem('nasdiag.storageView') === 'storage';
-  })()`));
+  })()`), '窄屏章节菜单应可用，SMART 锚点应切换视图并露出异常列');
   results.push('窄屏章节首项可点击，离焦收起，SMART 异常值在固定列右侧可见');
   assert.equal(await evaluate(`(async () => {
     document.querySelector('[data-view=disks]').click();
@@ -345,14 +381,16 @@ try {
     return visible;
   })()`), true);
   results.push('硬盘视图窄屏点击 SMART 提醒自动露出异常列');
-  assert.equal(await evaluate(`(() => {
+  assert.equal(await evaluate(`(async () => {
     const section = document.querySelector('#boot-records');
+    const changed = new Promise(resolve => section.addEventListener('toggle', resolve, {once:true}));
     section.open = true;
+    await changed;
     const content = section.querySelector('.table-scroll');
     return content.scrollWidth > content.clientWidth
       && document.documentElement.scrollWidth === document.documentElement.clientWidth;
   })()`), true);
-  results.push('窄屏章节导航和搜索换行，宽表格独立滚动，页首和页尾使用构建版本');
+  results.push('窄屏章节导航保持单行，宽表格独立滚动，页首和页尾使用构建版本');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const image = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(join(output, 'report.png'), Buffer.from(image.data, 'base64'));
@@ -385,6 +423,57 @@ try {
   while (Date.now() < reloadUntil && !await evaluate("!window.beforeReload && document.readyState === 'complete'")) await delay(50);
   assert.ok(await evaluate("!window.beforeReload && document.querySelector('[data-view=disks][aria-pressed=true]') && document.querySelector('.disk-list tr:target')?.id === 'disk-hdd-0'"));
   results.push('重新打开带 SMART 锚点的离线报告，恢复硬盘视图和定位目标');
+  // 直接打开第二页中间的一行，原生锚点滚动不能把记录藏在吸顶表头下。
+  await evaluate("history.replaceState(null, '', '#smart-record-0-20'); window.beforeReload = true");
+  await send('Page.reload');
+  const historyUntil = Date.now() + 10000;
+  while (Date.now() < historyUntil && !await evaluate("!window.beforeReload && document.readyState === 'complete'")) await delay(50);
+  assert.ok(await evaluate(`(async () => {
+    async function visible(id, page) {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const row = document.getElementById(id);
+      if (!row?.offsetHeight || row.closest('.record-pages').querySelector('input').value !== page) return false;
+      const rect = row.getBoundingClientRect();
+      const head = row.closest('table').querySelector('th').getBoundingClientRect();
+      const nav = document.querySelector('.report-tools').getBoundingClientRect();
+      const scroll = row.closest('.table-scroll').getBoundingClientRect();
+      return rect.top >= Math.max(nav.bottom, head.bottom) - 1 && rect.bottom <= Math.min(innerHeight, scroll.bottom) + 1;
+    }
+    if (!await visible('smart-record-0-20', '2')) return false;
+    for (const [action, id, page] of [
+      [() => location.hash = 'smart-record-0-100', 'smart-record-0-100', '1'],
+      [() => history.back(), 'smart-record-0-20', '2'],
+      [() => history.forward(), 'smart-record-0-100', '1'],
+    ]) {
+      const changed = new Promise(resolve => window.addEventListener('hashchange', resolve, {once:true}));
+      action();
+      await changed;
+      if (!await visible(id, page)) return false;
+    }
+    return true;
+  })()`), '历史锚点应切换到正确页，目标行不被固定表头遮挡');
+  results.push('直接打开 SMART 历史链接和浏览器前进后退均可跨页定位到可见行');
+  await send('Emulation.setScriptExecutionDisabled', {value:true});
+  const loaded = new Promise(resolve => {
+    function onLoad({data}){
+      if (JSON.parse(String(data)).method !== 'Page.loadEventFired') return;
+      socket.removeEventListener('message', onLoad);
+      resolve();
+    }
+    socket.addEventListener('message', onLoad);
+  });
+  await send('Page.enable');
+  await send('Page.reload');
+  await Promise.race([loaded, delay(5000)]);
+  const {root} = await send('DOM.getDocument', {depth:1});
+  const fallback = await send('DOM.querySelectorAll', {nodeId:root.nodeId, selector:'.evidence-pages[data-groups="101"] .match'});
+  assert.equal(fallback.nodeIds.length, 101, '禁用脚本时须保留全部证据');
+  for (const [selector, count] of [['#boot-records tbody tr',51], ['[data-smart-disk] tbody tr',152], ['.record-pages .rec table',152]]) {
+    const {nodeIds} = await send('DOM.querySelectorAll', {nodeId:root.nodeId, selector});
+    assert.equal(nodeIds.length, count, selector);
+  }
+  results.push('禁用脚本时仍可查看全部证据、开关机、SMART 历史和每次检测的属性表');
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions));
   await writeFile(join(output, 'results.json'), JSON.stringify({ report, results, exceptions }, null, 2));
   console.log(JSON.stringify({ output, passed: results }, null, 2));
